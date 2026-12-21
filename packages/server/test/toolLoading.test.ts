@@ -253,7 +253,7 @@ describe("the split", () => {
       const { registry, tools } = yield* workshopTools
       const offer = split(registry, tools, "workshop", claude)
       assert.deepStrictEqual(
-        offer.tools.slice(0, 13).map((t) => t.id),
+        offer.tools.slice(0, 14).map((t) => t.id),
         // The file tools are callable from the start (spec/FILES-AND-ENVIRONMENT.md §2).
         [
           "list_library",
@@ -266,12 +266,13 @@ describe("the split", () => {
           "edit_file",
           "bash",
           "bash_output",
+          "bash_input",
           "bash_stop",
           "tool_search",
           "load_skill"
         ]
       )
-      assert.strictEqual(offer.deferred.size, tools.length - 11)
+      assert.strictEqual(offer.deferred.size, tools.length - 12)
       for (const name of ["list_library", "agent", "read_file", "bash"]) assert.isFalse(offer.deferred.has(name))
     }).pipe(Effect.provide(ExecutionRegistry.layer))
   )
@@ -720,6 +721,7 @@ describe("the wire", () => {
           "edit_file",
           "bash",
           "bash_output",
+          "bash_input",
           "bash_stop",
           "tool_search",
           "load_skill"

@@ -28,6 +28,7 @@ export interface BoundImageModel {
 }
 
 export interface ToolContext {
+  readonly commandSession?: import("./commandSession.ts").CommandSession
   readonly userId: UserId
   readonly chatId: ChatId
   readonly forkId: ForkId | null

@@ -40,6 +40,7 @@ export class WorkshopFiles extends Context.Service<
   {
     readonly undoEffect: (actor: User, effect: RolloutEffect) => Effect.Effect<RolloutEffect, unknown>
     /** Takes a change back in a card file in Files (agent/tools/files.ts `reverseCardFile`). */
+    readonly inspectCommands: ReturnType<typeof makeFileTools>["inspectCommands"]
     readonly inspectSwipeFiles: ReturnType<typeof makeFileTools>["inspectSwipeFiles"]
     readonly revertSwipeFiles: ReturnType<typeof makeFileTools>["revertSwipeFiles"]
     readonly restoreSwipeFile: ReturnType<typeof makeFileTools>["restoreSwipeFile"]
@@ -194,7 +195,9 @@ export class WorkshopFiles extends Context.Service<
         ...(config.commandSandbox ? { sandboxId: config.commandSandbox } : {}),
         holding: holds.holding,
         quota,
-        onChanged: changed
+        onChanged: changed,
+        onCommandFinished: (userId, id, status) =>
+          notices.publish(userId as UserId, { _tag: "CommandFinished", id, status })
       })
       for (const tool of files.tools) yield* execution.rolloutTools.register(tool)
       const storyFiles = makeStoryFileTools({ ...dirs, dataDir: config.dataDir, locateFolder: locate })
@@ -335,6 +338,7 @@ export class WorkshopFiles extends Context.Service<
           : locate(userId, stored)
       return {
         undoEffect: files.undoEffect,
+        inspectCommands: files.inspectCommands,
         inspectSwipeFiles: files.inspectSwipeFiles,
         revertSwipeFiles: files.revertSwipeFiles,
         restoreSwipeFile: files.restoreSwipeFile,

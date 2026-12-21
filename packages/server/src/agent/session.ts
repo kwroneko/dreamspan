@@ -87,6 +87,7 @@ import {
   type StageInspectionMeta
 } from "./workflowEngine.ts"
 import { forTarget, rolloutRequest } from "./wire.ts"
+import { CommandSession } from "./commandSession.ts"
 import { Mailbox } from "./mailbox.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { declarePresence } from "./tools/sendPresence.ts"
@@ -473,6 +474,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       /** The run's own scope: background subagents run in it, so a stop stops them (spec/SUBAGENTS.md §3.2). */
       const runScope = yield* Effect.scope
       const mailbox = run.mailbox ?? new Mailbox()
+      const commandSession = new CommandSession(mailbox)
+      yield* Effect.addFinalizer(() => Effect.promise(() => commandSession.close()))
       /**
        * Its dangling calls have run (a resumed run's, §8): a background subagent it carries on
        * waits for this before its first request, so a dangling message to it is read there.
@@ -564,11 +567,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               }
               resolvedForAttempt = {
                 ...resolved,
-                messages: [
-                  ...resolved.messages.slice(0, insertAt),
-                  handoffMsg,
-                  ...resolved.messages.slice(insertAt)
-                ]
+                messages: [...resolved.messages.slice(0, insertAt), handoffMsg, ...resolved.messages.slice(insertAt)]
               }
             } else {
               // Opaque compaction (e.g. OpenAI encrypted) cannot cross connections: reassemble
@@ -736,6 +735,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         !splitPhase &&
         !stageRun &&
         (plan.assembly?.workshop === true || generation.request.workshop === true || run.kind === "workshop")
+      if (workshop && tools.some((tool) => tool.id === "bash_output"))
+        commandSession.bind(execution, request.userId, request.chatId, request.forkId ?? null)
       const background = several || workshop
       let working = { slotId: request.slotId, versionId: request.versionId }
       const historical = run.resume?.historical ?? 0
@@ -1436,6 +1437,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             }
           : {}),
         cache,
+        commandSession,
         ...(run.onDisplayChanged ? { onDisplayChanged: run.onDisplayChanged } : {}),
         ...(run.onChanged ? { onChanged: run.onChanged } : {}),
         userId: request.userId,
@@ -2139,6 +2141,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           // Stopped at one: its request is never sent, so its mail stays where its sender learns of it.
           if (run.subagent?.stopping?.()) return undefined
           // What arrived meanwhile (reports, progress, the parent's messages) goes in first (§3.2, §4).
+          commandSession.deliver()
           const mail = mailbox.drain()
           const withMail = (messages: Array<AgentMessage>) =>
             mail.length + messages.length === 0 ? undefined : { messages: [...mail, ...messages] }
@@ -2559,6 +2562,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       }
       /** What arrived for the run: into its transcript, before the next request. */
       const deliver = () => {
+        commandSession.deliver()
         const mail = mailbox.drain()
         if (mail.length > 0) agent.state.messages = [...agent.state.messages, ...mail]
         return mail.length > 0

@@ -26,6 +26,7 @@ import { assert, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { vi } from "vitest"
 import type { CapabilityMode } from "@dreamspan/shared/workshopApi.ts"
+import { withWorkshopMediaQuota } from "../src/agent/tools/workshopMediaQuota.ts"
 import { makeFileTools } from "../src/agent/tools/files.ts"
 import { birthOf } from "../src/files/sharedFolders.ts"
 import {
@@ -129,7 +130,8 @@ const world = (
     overQuota: new Set<string>(),
     /** Storage failing for the account's row, or for the consent's. */
     failAccount: false,
-    failConsent: false
+    failConsent: false,
+    failVersion: false
   }
   const versions: Array<{ userId: string; actorUserId?: string; paths: Array<string>; rolloutId?: string }> = []
   const changed: Array<{ userId: string; paths: ReadonlyArray<string> }> = []
@@ -152,6 +154,7 @@ const world = (
                 ? []
                 : [...state.grants].map(([capability, mode]) => ({ capability, mode }))
           ),
+    WorkshopOperationInfo: ({ userId }: { userId: string }) => Effect.succeed({ user: user(userId) }),
     StateEventsAt: () => Effect.succeed([]),
     WorkshopFolderMemory: () => Effect.succeed({ moves: [] }),
     FileSharesGrantedTo: ({ userId }: { userId: string }) =>
@@ -182,6 +185,7 @@ const world = (
       actorUserId?: string
       versions: ReadonlyArray<{ path: string; rolloutId?: string }>
     }) => {
+      if (state.failVersion) return Effect.fail(new Error("synthetic write error"))
       versions.push({
         userId: input.userId,
         ...(input.actorUserId ? { actorUserId: input.actorUserId } : {}),
@@ -317,7 +321,7 @@ const world = (
       }
       return "still running"
     })
-  return { files, state, versions, changed, quotaCalls, run, context, root, share, idOf, ended, dataDir }
+  return { files, quota, state, versions, changed, quotaCalls, run, tool, context, root, share, idOf, ended, dataDir }
 }
 
 it("does not attribute a second workshop's write to a command already running", async () => {
@@ -803,4 +807,251 @@ it.live.skipIf(!commands)(
       assert.include(yield* w.ended("ada", second), "stopped: running without a sandbox was turned off")
     }),
   120_000
+)
+
+it.live.skipIf(!commands || !linuxBwrap.inputModes?.includes("tty"))(
+  "a sandbox terminal keeps its private TTY, owner, branch and input limits",
+  () =>
+    Effect.gen(function* () {
+      const w = world()
+      w.state.grants.set("commands.network", "off")
+      const started = yield* w.run("ben", "bash", {
+        command:
+          '[[ -t 0 && -t 1 && -z "$HTTPS_PROXY" ]] || exit 3; stty size; echo waiting; read -r line; printf "got %s" "$line" | tee answer.txt',
+        tty: true
+      })
+      const id = w.idOf(started.text)
+      const input = { id, text: "hello $(false)\n" }
+      for (const name of ["bash_input", "bash_stop", "bash_output"])
+        assert.isTrue((yield* w.run("mara", name, input)).isError)
+      for (const change of [{ chatId: "another" }, { rolloutId: "another" }, { forkId: "another" }]) {
+        const wrong = yield* w.tool("bash_input").execute({ ...w.context("ben"), ...change } as ToolContext, input)
+        assert.isTrue(wrong.isError)
+      }
+      assert.isTrue((yield* w.run("ben", "bash_input", { id, text: "語".repeat(8192) })).isError)
+      assert.isTrue((yield* w.run("ben", "bash", { command: "true" })).isError)
+      assert.isTrue((yield* w.run("ben", "write_file", { path: "other", content: "x" })).isError)
+      const prompt = yield* w.run("ben", "bash_output", { id })
+      assert.include(prompt.text, "waiting")
+      assert.include(prompt.text, "24 80")
+      const send = (text: string, eof = false) => w.run("ben", "bash_input", { id, text, eof })
+      assert.include((yield* send("語".repeat(1366))).text, "4095")
+      assert.include((yield* send("wrong", true)).text, "Nothing sent")
+      assert.include((yield* send("prefix ")).text, "Queued")
+      assert.include((yield* send("x".repeat(4090))).text, "4095")
+      assert.include((yield* send("", true)).text, "Nothing sent")
+      w.state.overQuota.add("ben")
+      assert.isTrue((yield* w.run("ben", "bash_input", input)).isError)
+      w.state.overQuota.delete("ben")
+      const sent = yield* w.run("ben", "bash_input", input)
+      assert.include(sent.text, "Queued")
+      const output = yield* w.ended("ben", id)
+      assert.include(output, "exit: 0")
+      assert.include(output, "created /files/answer.txt")
+      assert.strictEqual(
+        yield* Effect.promise(() => readFile(join(w.root("ben"), "answer.txt"), "utf8")),
+        "got prefix hello $(false)"
+      )
+      assert.isTrue((yield* w.run("ben", "bash_input", input)).isError)
+      assert.isTrue(w.versions.some((v) => v.rolloutId === "run-ben" && v.paths.includes("/files/answer.txt")))
+    }),
+  30000
+)
+
+it.live.skipIf(!commands)(
+  "interactive jobs obey timeout, EOF, stop and live network revocation",
+  () =>
+    Effect.gen(function* () {
+      const w = world()
+      const start = (command: string, timeout_ms = 30000) =>
+        w.run("ben", "bash", { command, interactive: true, timeout_ms }).pipe(Effect.map((out) => w.idOf(out.text)))
+      const timeout = yield* start("read -r x", 1000)
+      assert.include(yield* w.ended("ben", timeout), "timeout")
+      const eof = yield* start("cat; echo done")
+      yield* w.run("ben", "bash_input", { id: eof, text: "one" })
+      yield* w.run("ben", "bash_input", { id: eof, text: "two", eof: true })
+      assert.include(yield* w.ended("ben", eof), "onetwodone")
+      const stopped = yield* start("sleep 300")
+      yield* w.run("ben", "bash_stop", { id: stopped })
+      assert.include(yield* w.ended("ben", stopped), "stopped with bash_stop")
+      w.state.grants.set("commands.network", "allow")
+      const revoked = yield* start("read -r x; echo bad > bad.txt")
+      w.state.grants.set("commands.network", "off")
+      const refused = yield* w.run("ben", "bash_input", { id: revoked, text: "go\n" })
+      assert.isTrue(refused.isError)
+      assert.include(yield* w.ended("ben", revoked), "Internet from commands was turned off")
+      assert.isFalse(existsSync(join(w.root("ben"), "bad.txt")))
+      yield* w.files.resetHome("ben")
+    }),
+  30000
+)
+
+it("never falls back from an unsupported terminal to an ordinary command", async () => {
+  const held = heldSandbox()
+  const w = world({ sandbox: { ...held.sandbox, inputModes: ["pipe"] } })
+  const refused = await Effect.runPromise(w.run("ben", "bash", { command: "true", tty: true }))
+  assert.isTrue(refused.isError)
+  assert.strictEqual(held.runs(), 0)
+})
+
+it.each([true, false])(
+  "refuses competing writes across writable trees until release (interactive: %s)",
+  async (interactive) => {
+    const held = heldSandbox()
+    const w = world({ sandbox: { ...held.sandbox, inputModes: ["pipe"] } })
+    w.state.grants.set("files", "allow")
+    await w.share("edit")
+    const run = (user: string, name: string, args: Record<string, unknown>) =>
+      Effect.runPromise(w.run(user, name, args))
+    const id = w.idOf((await run("ben", "bash", { command: "wait", run_in_background: true, interactive })).text)
+    try {
+      for (const user of ["ben", "mara"]) {
+        for (const result of [
+          await run(user, "bash", { command: "true" }),
+          await run(user, "write_file", { path: "busy", content: "x" })
+        ]) {
+          assert.isTrue(result.isError)
+          assert.include(result.text, "timeout is at")
+          if (user === "ben") assert.include(result.text, id)
+          else {
+            assert.notInclude(result.text, id)
+            assert.notInclude(result.text, "bash_stop")
+          }
+        }
+        const ctx = w.context(user)
+        const error = await Effect.runPromise(
+          Effect.flip(
+            withWorkshopMediaQuota(ctx, w.quota, [{ sha256: "hash", byteSize: 1 }], "save", () =>
+              Effect.die("unexpected save")
+            )
+          )
+        )
+        assert.include((error as Error).message, "timeout is at")
+        assert.isNull(
+          await Effect.runPromise(
+            w.files.saveGeneratedImage(ctx, { bytes: Buffer.from("x"), mime: "image/png", mediaId: "synthetic" })
+          )
+        )
+      }
+      for (const [change, where] of [
+        [{ rolloutId: "other" }, "another reply"],
+        [{ chatId: "elsewhere" }, "another workshop"]
+      ] as const) {
+        const result = await Effect.runPromise(
+          w.tool("bash").execute({ ...w.context("ben"), ...change } as ToolContext, { command: "true" })
+        )
+        assert.include(result.text, where)
+        if (interactive) assert.notInclude(result.text, "bash_input")
+      }
+      assert.strictEqual(held.runs(), 1)
+    } finally {
+      await run("ben", "bash_stop", { id })
+    }
+    assert.isNotTrue((await run("mara", "write_file", { path: "free", content: "x" })).isError)
+    assert.isNotNull(
+      await Effect.runPromise(
+        w.files.saveGeneratedImage(w.context("ben"), {
+          bytes: Buffer.from("x"),
+          mime: "image/png",
+          mediaId: "synthetic"
+        })
+      )
+    )
+  }
+)
+
+it.each([true, false])(
+  "retains exit and output when the final scan or version save fails (background: %s)",
+  async (background) => {
+    const w = world({
+      sandbox: {
+        ...heldSandbox().sandbox,
+        run: async (spec) => {
+          const output = Buffer.from("\x1b[31mran once\x1b[0m\x07")
+          spec.onOutput?.(output)
+          await writeFile(join(spec.mounts[0]!.source, spec.command), "yes")
+          return {
+            exitCode: 0,
+            timedOut: false,
+            outputCapped: false,
+            head: output.toString(),
+            tail: "",
+            outputBytes: output.length,
+            cwd: null,
+            durationMs: 1
+          }
+        }
+      }
+    })
+    for (const version of [false, true]) {
+      const first = environment.scanTree
+      const scan = vi.spyOn(environment, "scanTree")
+      if (!version) {
+        scan.mockImplementationOnce(first).mockRejectedValueOnce(new Error("synthetic scan error"))
+      }
+      w.state.failVersion = version
+      try {
+        const start = await Effect.runPromise(
+          w.run("ben", "bash", { command: version ? "version" : "scan", run_in_background: background })
+        )
+        const result = background ? await Effect.runPromise(w.ended("ben", w.idOf(start.text))) : start.text
+        assert.include(result, "exit: 0")
+        assert.include(result, "ran once")
+        const [row] = w.files.inspectCommands("ben", [
+          { kind: "shell.run", rolloutId: "run-ben", toolCallId: "call-1" } as never
+        ])
+        assert.strictEqual(row?.commandReview?.output, "ran once")
+        assert.include(result, version ? "versions could not be saved" : "File scan")
+        assert.notInclude(result, "couldn't run")
+        assert.include(w.quotaCalls, "after ben")
+      } finally {
+        scan.mockRestore()
+      }
+    }
+  }
+)
+it("preserves revocation and stop reasons if the final scan fails", async () => {
+  for (const revoke of [true, false]) {
+    const w = world({ sandbox: heldSandbox().sandbox })
+    const start = await Effect.runPromise(w.run("ben", "bash", { command: "wait", run_in_background: true }))
+    const id = w.idOf(start.text)
+    const scan = vi.spyOn(environment, "scanTree").mockRejectedValueOnce(new Error("scan"))
+    try {
+      if (revoke) {
+        w.state.grants.set("commands.network", "off")
+        await Effect.runPromise(w.files.recheckCommands())
+      } else await Effect.runPromise(w.run("ben", "bash_stop", { id }))
+      const result = await Effect.runPromise(w.ended("ben", id))
+      assert.include(result, revoke ? "Internet from commands was turned off" : "stopped with bash_stop")
+      assert.include(result, "File scan")
+    } finally {
+      scan.mockRestore()
+    }
+  }
+})
+
+it.live.skipIf(!commands)("read-only watchers see edits but cannot write or claim another command's versions", () =>
+  Effect.gen(function* () {
+    const w = world()
+    w.state.grants.set("commands.network", "off")
+    yield* Effect.promise(() => w.share("edit"))
+    const start = yield* w.run("ben", "bash", {
+      command:
+        "if touch /files/nope || touch ~/nope || test -e /files/Shared/mara/notes; then exit 7; fi; while ! test -f /files/signal; do sleep .05; done; cat /files/signal",
+      run_in_background: true,
+      read_only: true,
+      timeout_ms: 15000
+    })
+    const id = w.idOf(start.text)
+    const result = yield* w.run("ben", "bash", { command: "echo observed > signal" })
+    assert.include(result.text, "exit: 0")
+    const end = yield* w.ended("ben", id)
+    assert.include(end, "exit: 0")
+    assert.include(end, "observed")
+    assert.notInclude(end, "created /files/signal")
+    assert.deepStrictEqual(
+      w.versions.flatMap((v) => v.paths),
+      ["/files/signal"]
+    )
+  })
 )

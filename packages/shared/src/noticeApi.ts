@@ -23,6 +23,7 @@ export const Notice = Schema.Union([
   Schema.TaggedStruct("UserDraftChanged", { draft: Draft }),
   /** Initial subscription and backlog overflow: re-read open private draft workspaces. */
   Schema.TaggedStruct("UserDraftSync", {}),
+  Schema.TaggedStruct("CommandFinished", { id: Schema.String, status: Schema.String }),
   /**
    * The account's Files changed (spec/FILES-AND-ENVIRONMENT.md §8.1): the folders whose listings
    * did, after an app-side change or a command's scan. `all`: the scan was partial, so any may have.

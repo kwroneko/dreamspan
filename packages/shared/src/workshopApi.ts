@@ -97,6 +97,15 @@ export const RolloutEffect = Schema.Struct({
   toolCallId: Schema.String,
   seq: Schema.Int,
   ...RolloutEffectRecord.fields,
+  commandReview: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      status: Schema.String,
+      failed: Schema.Boolean,
+      changes: Schema.String,
+      output: Schema.String
+    })
+  ),
   undoResult: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
   undoneAt: Schema.NullOr(Schema.Number),
   createdAt: Schema.Number,

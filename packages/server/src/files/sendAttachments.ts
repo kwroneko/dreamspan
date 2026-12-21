@@ -15,7 +15,7 @@ import { mediaPath } from "../db/media.ts"
 import type { AttachmentPublication, PublishedAttachments } from "../db/ops.ts"
 import { accountEnv, prepareAccount } from "./environment.ts"
 import { FilePathRefused, openFolder } from "./safePath.ts"
-import { withFileTree } from "./treeLocks.ts"
+import { FileTreeBusy, withFileTree } from "./treeLocks.ts"
 import { WorkshopFiles } from "./WorkshopFiles.ts"
 
 interface SendAttachments {
@@ -138,6 +138,11 @@ const publications = Effect.gen(function* () {
               yield* finish(row, (info) => (installed ||= info !== null))
             if (installed) yield* quota.measure(userId, true)
           }).pipe(Effect.uninterruptible)
+        ).pipe(
+          Effect.catchIf(
+            (error): error is FileTreeBusy => error instanceof FileTreeBusy,
+            () => Effect.void
+          )
         )
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("recovering attachment publications failed", cause)))
 
@@ -285,6 +290,11 @@ export const makeAttachmentSend = Effect.gen(function* () {
             )
           )
         }).pipe(Effect.uninterruptible)
+      ).pipe(
+        Effect.catchIf(
+          (error): error is FileTreeBusy => error instanceof FileTreeBusy,
+          (error) => Effect.fail(new ServerError({ message: error.message }))
+        )
       )
     })
 })

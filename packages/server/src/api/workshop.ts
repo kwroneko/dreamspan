@@ -518,14 +518,17 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
       }).pipe(internal("AnswerToolApproval")),
     ListVersionEffects: ({ versionId }) =>
       Effect.flatMap(CurrentUser, (user) =>
-        reader
-          .VersionEffects({ userId: user.id, versionId })
-          .pipe(Effect.flatMap((effects) => files.inspectSwipeFiles(user, effects)))
+        reader.VersionEffects({ userId: user.id, versionId }).pipe(
+          Effect.flatMap((effects) => files.inspectSwipeFiles(user, effects)),
+          Effect.map((effects) => files.inspectCommands(user.id, effects))
+        )
       ).pipe(internal("ListVersionEffects")),
     ListRolloutEffects: (input) =>
-      Effect.flatMap(CurrentUser, (user) => reader.ListRolloutEffects({ ...input, userId: user.id })).pipe(
-        internal("ListRolloutEffects")
-      ),
+      Effect.flatMap(CurrentUser, (user) =>
+        reader
+          .ListRolloutEffects({ ...input, userId: user.id })
+          .pipe(Effect.map((effects) => files.inspectCommands(user.id, effects)))
+      ).pipe(internal("ListRolloutEffects")),
     UndoRolloutEffect: (input) =>
       Effect.flatMap(CurrentUser, (user) => undo(user, input)).pipe(internal("UndoRolloutEffect")),
     RevertChange: ({ effects, ...options }) =>

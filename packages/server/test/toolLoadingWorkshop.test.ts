@@ -126,6 +126,7 @@ it.live("loads a deferred tool mid-run without changing the declared tools", () 
         "edit_file",
         "bash",
         "bash_output",
+        "bash_input",
         "bash_stop",
         "tool_search",
         "load_skill"

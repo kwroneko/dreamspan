@@ -36,6 +36,7 @@ export const withWorkshopMediaQuota = <A extends { readonly addedBytes: number }
           })
         )
       )
-    }).pipe(Effect.uninterruptible)
+    }).pipe(Effect.uninterruptible),
+    ctx
   )
 }

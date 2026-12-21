@@ -121,7 +121,9 @@ const CLOSE_INHERITED_FDS =
   'if cd /proc/self/fd 2>/dev/null; then for __rp_fd in *; do case "$__rp_fd" in 0|1|2|*[!0-9]*|"") ;; *) eval "exec $__rp_fd>&-" 2>/dev/null ;; esac; done; unset __rp_fd; cd /; fi'
 
 /** Shared limit-setting lines at the top of both command and program sandbox preludes. */
-const limitPreludeLines = (limits: Pick<RunSpec["limits"], "processes" | "memoryBytes" | "fileBytes" | "openFiles">) => {
+const limitPreludeLines = (
+  limits: Pick<RunSpec["limits"], "processes" | "memoryBytes" | "fileBytes" | "openFiles">
+) => {
   const kib = (bytes: number) => Math.max(1, Math.floor(bytes / 1024))
   const limit = (flag: string, value: number) =>
     `ulimit ${flag} ${value} || { echo "The sandbox couldn't set its limits." >&2; exit 125; }`
@@ -147,14 +149,18 @@ const limitPreludeLines = (limits: Pick<RunSpec["limits"], "processes" | "memory
 const prelude = (spec: RunSpec) =>
   [
     ...limitPreludeLines(spec.limits),
-    "exec 2>&1 </dev/null",
+    spec.input ? "exec 2>&1" : "exec 2>&1 </dev/null",
     spec.network === "public"
-      ? `exec 3< <(${shellQuote(process.execPath)} ${RUNTIME}/bridge.mjs ${RUNTIME}/proxy.sock ${PROXY_PORT} 2>/dev/null); read -r -t 10 __rp_ready <&3; exec 3<&-; unset __rp_ready`
+      ? `exec 3< <(${shellQuote(process.execPath)} ${RUNTIME}/bridge.mjs ${RUNTIME}/proxy.sock ${PROXY_PORT} </dev/null 2>/dev/null); read -r -t 10 __rp_ready <&3; exec 3<&-; unset __rp_ready`
       : ":",
     `trap "printf '\\n%s %s\\n' $RP_END \\"\\$PWD\\"" EXIT`,
     "unset RP_END",
     `cd -- ${shellQuote(spec.cwd)} || exit 1`,
-    'eval "$1"'
+    // util-linux script allocates a private /dev/pts terminal *after* entering the sandbox
+    // and setting limits. Keep the outer shell's exit marker off the terminal (no CRLF).
+    spec.input?.mode === "tty"
+      ? 'SHELL=/bin/bash TERM=xterm /usr/bin/script -qef -c "stty rows 24 cols 80 || exit 125; $1" /dev/null'
+      : 'eval "$1"'
   ].join("\n")
 
 const proxyEnv = (network: RunSpec["network"]): Record<string, string> => {
@@ -681,7 +687,15 @@ const spawnOnce = async (spec: SpawnSpec): Promise<SandboxProcess> => {
     throw new Error("The disk the app keeps its data on is nearly full, so the program wasn't started.")
   const env = await openSandboxEnv(bwrap, spec, {
     beforeArgs: (runDir) => writeFile(join(runDir, "rp", PROGRAM_ENV_FILE), programEnvFile(spec), { mode: 0o600 }),
-    argv: (argsFd) => ["--args", String(argsFd), "/bin/bash", "-c", spawnPrelude(spec), "dreamspan-program", ...spec.argv]
+    argv: (argsFd) => [
+      "--args",
+      String(argsFd),
+      "/bin/bash",
+      "-c",
+      spawnPrelude(spec),
+      "dreamspan-program",
+      ...spec.argv
+    ]
   })
   try {
     const child = env.spawnChild("pipe")
@@ -736,7 +750,7 @@ const runOnce = async (spec: RunSpec, signal: AbortSignal): Promise<RunResult> =
     argv: (argsFd) => ["--args", String(argsFd), "/bin/bash", "-c", prelude(spec), "dreamspan-sandbox", spec.command]
   })
   try {
-    const child = signal.aborted ? null : env.spawnChild("ignore")
+    const child = signal.aborted ? null : env.spawnChild(spec.input ? "pipe" : "ignore")
     if (child === null)
       return {
         exitCode: null,
@@ -748,6 +762,11 @@ const runOnce = async (spec: RunSpec, signal: AbortSignal): Promise<RunResult> =
         cwd: null,
         durationMs: Date.now() - started
       }
+    if (spec.input) {
+      // A child can exit between checking writability and writing (EPIPE).
+      child.stdin!.on("error", () => undefined)
+      spec.input.ready(child.stdin!)
+    }
     // The head fills once; the tail is a list of chunks trimmed from the front, so each chunk
     // is copied once however long the output runs.
     const headChunks: Array<Buffer> = []
@@ -844,6 +863,8 @@ export const linuxBwrap: CommandSandbox = {
   explanation: "Commands run in a sandbox: they see only your files and the internet.",
   platforms: ["linux"],
   available: checkAvailable,
+  readOnlyMounts: true,
+  inputModes: existsSync("/usr/bin/script") ? ["pipe", "tty"] : ["pipe"],
   run: runOnce,
   spawn: spawnOnce,
   note: limitsNote,

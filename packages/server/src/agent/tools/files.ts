@@ -16,6 +16,7 @@ import { lstat, readFile, readdir, rmdir, statfs, type FileHandle } from "node:f
 import { join, posix } from "node:path"
 import { Type } from "@earendil-works/pi-ai"
 import { Effect, Exit, Scope, Semaphore } from "effect"
+import { makeCommandReviews } from "../../files/commandReviews.ts"
 import { lockFileTrees, withFileTree } from "../../files/treeLocks.ts"
 import type { User, UserId } from "@dreamspan/shared/domain.ts"
 import { ATTACHMENT_COPY_ROOT } from "@dreamspan/shared/files.ts"
@@ -61,6 +62,7 @@ import {
 import {
   selectSandbox,
   type CommandSandbox,
+  type CommandInput,
   type RunLimits,
   type RunResult,
   type SandboxMount
@@ -159,6 +161,7 @@ export const FILE_TOOLS = [
   "export_to_file",
   "bash",
   "bash_output",
+  "bash_input",
   "bash_stop"
 ] as const
 
@@ -225,6 +228,7 @@ export interface FileToolDeps {
   readonly allowUnsandboxed?: boolean
   /** Where commands' whole output is kept (files/commandOutput.ts); absent: only the head and tail. */
   readonly outputs?: CommandOutputs
+  readonly onCommandFinished?: (userId: string, id: string, status: string) => void
   /** Bytes a command moved over the internet, for the account's usage display. */
   readonly onNetwork?: (userId: string, bytes: number) => void
   /** The format worker, for the card file tools; absent: they refuse. */
@@ -1016,8 +1020,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
     next: (before: Buffer | null) => Buffer,
     /** `create`: a new file only, refused when one is there. */
     kind: "write" | "edit" | "create"
-  ) =>
-    withFileTree(
+  ) => {
+    return withFileTree(
       env.userId,
       Effect.gen(function* () {
         const top = root.hostRoot
@@ -1065,8 +1069,10 @@ export const makeFileTools = (deps: FileToolDeps) => {
           }
         ]
         return { before, written, effects }
-      })
+      }),
+      ctx
     )
+  }
 
   // --- write_file
   const writeTool: RolloutTool<Record<string, unknown>> = {
@@ -1348,7 +1354,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
             }
           ]
           return { path: chosenResolved.full, effects }
-        })
+        }),
+        ctx
       )
     }).pipe(Effect.catch(() => Effect.succeed(null)))
 
@@ -1470,7 +1477,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
     call: { readonly rolloutId: string; readonly toolCallId: string } | null,
     userId: string,
     found: ReadonlyArray<PlaceChanges>,
-    budget: { left: number },
+    budget: { left: number; failed: boolean },
     actorUserId?: string
   ) =>
     Effect.gen(function* () {
@@ -1493,10 +1500,22 @@ export const makeFileTools = (deps: FileToolDeps) => {
             { bytes: read.bytes, inode: read.info.ino },
             "command",
             actorUserId
-          ).pipe(Effect.ignore)
+          ).pipe(
+            Effect.catch(() =>
+              Effect.sync(() => {
+                budget.failed = true
+              })
+            )
+          )
         }
         for (const path of changes.deleted)
-          yield* keepVersion(call, userId, `${named}/${path}`, null, "command", actorUserId).pipe(Effect.ignore)
+          yield* keepVersion(call, userId, `${named}/${path}`, null, "command", actorUserId).pipe(
+            Effect.catch(() =>
+              Effect.sync(() => {
+                budget.failed = true
+              })
+            )
+          )
       }
     })
 
@@ -1633,7 +1652,6 @@ export const makeFileTools = (deps: FileToolDeps) => {
   const afterCommand = (
     call: { readonly rolloutId: string; readonly toolCallId: string },
     userId: string,
-    result: RunResult,
     found: ReadonlyArray<PlaceChanges>
   ) =>
     Effect.gen(function* () {
@@ -1649,7 +1667,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
             Effect.orElseSucceed(() => 0)
           )
         : Infinity
-      const budget = { left: Math.min(VERSIONS_PER_COMMAND, Math.max(0, free)) }
+      const budget = { left: Math.min(VERSIONS_PER_COMMAND, Math.max(0, free)), failed: false }
       yield* keepCommandVersions(call, userId, own, budget)
       const owners = new Map<string, { handle: string; found: Array<PlaceChanges> }>()
       for (const entry of found)
@@ -1662,22 +1680,27 @@ export const makeFileTools = (deps: FileToolDeps) => {
       for (const [ownerId, owner] of owners) {
         const theirs = allChanges(owner.found, (place) => place.owner!.prefix)
         const paths = [...theirs.changed, ...theirs.created, ...theirs.deleted]
-        if (paths.length === 0 && !theirs.partial) continue
-        deps.onChanged?.(ownerId, paths, theirs.partial)
-        // The owner's versions aren't tied to this account's run: its run isn't theirs to open.
-        yield* keepCommandVersions(null, ownerId, owner.found, budget, userId)
+        if (paths.length || theirs.partial) {
+          deps.onChanged?.(ownerId, paths, theirs.partial)
+          // The owner's versions aren't tied to this account's run: its run isn't theirs to open.
+          yield* keepCommandVersions(null, ownerId, owner.found, budget, userId)
+        }
+        // Even a clean scan can omit writes under .git or node_modules.
         const over = deps.quota ? yield* deps.quota.afterCommand(ownerId).pipe(Effect.orElseSucceed(() => null)) : null
         if (over)
           notes.push(
             `${owner.handle}'s files are now over their storage limit, so commands can only read the folders ${owner.handle} shared until space is freed.`
           )
       }
-      if (result.networkBytes) deps.onNetwork?.(userId, result.networkBytes)
       // Commands can't be stopped mid-write by a quota: measured after, and the next refused.
       const overQuota = deps.quota
         ? yield* deps.quota.afterCommand(userId).pipe(Effect.orElseSucceed(() => null))
         : null
-      return { changes, overQuota: [overQuota, ...notes].filter(Boolean).join("\n") || null }
+      return {
+        changes,
+        warning: budget.failed ? "Some file versions could not be saved." : "",
+        overQuota: [overQuota, ...notes].filter(Boolean).join("\n") || null
+      }
     })
 
   /**
@@ -1715,7 +1738,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
       return deps.sandboxes.list().find((sandbox) => sandbox.unsandboxed) ?? null
     })
   /** Everything a command runs with for this account: its folders, shared folders and the app's source. */
-  const commandSetup = (ctx: ToolContext, env: AccountEnv) =>
+  const commandSetup = (ctx: ToolContext, env: AccountEnv, readOnly = false) =>
     Effect.gen(function* () {
       const grants = new Map(
         (yield* deps.reader.WorkshopGrants({ userId: ctx.userId, chatId: ctx.chatId, now: Date.now() })).map((g) => [
@@ -1726,7 +1749,11 @@ export const makeFileTools = (deps: FileToolDeps) => {
       const network: "public" | "none" =
         resolveMode(deps.registries, grants, COMMANDS_NETWORK, "outside") === "allow" ? "public" : "none"
       const source = yield* appSourceOf()
-      const shared = yield* sharedPlaces(env.userId)
+      // Mounting shares may create /files/Shared on disk. A concurrent reader
+      // must never need to create that mount point on the live file tree.
+      const shared = readOnly
+        ? { mounts: [], places: [], bound: [], readOnly: [], close: async () => {} }
+        : yield* sharedPlaces(env.userId)
       // The workshop's host folder (§3.7): opened by the no-follow walk, checked by its inode,
       // bound by that descriptor at its real path, writable.
       const host = yield* hostPlace(ctx)
@@ -1736,14 +1763,18 @@ export const makeFileTools = (deps: FileToolDeps) => {
         host && hostDir && hostInfo ? [{ source: host.path, target: host.path, writable: true, fd: hostDir.fd }] : []
       return {
         network,
-        mounts: [...accountMounts(env, source), ...shared.mounts, ...hostMount],
-        places: [
-          { root: env.filesRoot, prefix: FILES_MOUNT },
-          ...(hostMount.length
-            ? [{ root: host!.path, prefix: host!.path, walk: { root: "/", base: host!.segments } }]
-            : []),
-          ...shared.places
-        ] as ReadonlyArray<ScanPlace>,
+        mounts: [...accountMounts(env, source), ...shared.mounts, ...hostMount].map((mount) =>
+          readOnly ? { ...mount, writable: false } : mount
+        ),
+        places: readOnly
+          ? []
+          : ([
+              { root: env.filesRoot, prefix: FILES_MOUNT },
+              ...(hostMount.length
+                ? [{ root: host!.path, prefix: host!.path, walk: { root: "/", base: host!.segments } }]
+                : []),
+              ...shared.places
+            ] as ReadonlyArray<ScanPlace>),
         /** What the command was given, checked again while it runs (`recheck`). */
         bound: {
           host: hostMount.length ? { path: host!.path, inode: hostInfo!.ino } : null,
@@ -1787,7 +1818,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
    * counts as not an admin and the no-sandbox grant as not given (logged), so what only an admin
    * or that grant allows stops; the rest is checked again at the next sweep.
    */
-  const revoked = (entry: Live) =>
+  const revoked = (entry: Live, strict = false) =>
     Effect.gen(function* () {
       const account = yield* deps.reader
         .GetPasswordHash({ userId: entry.userId as never })
@@ -1799,6 +1830,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
             ).pipe(Effect.as("unknown" as const))
           )
         )
+      if (strict && account === "unknown") return "its account could not be verified"
       if (account === null) return "the account was turned off"
       const grants =
         entry.chatId === null
@@ -1810,6 +1842,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
                 Effect.catchTag("NotFound", () => Effect.succeed(null)),
                 Effect.orElseSucceed(() => undefined)
               )
+      if (strict && !grants) return "its grants could not be verified"
       if (grants === null) return "its workshop is gone"
       if (grants && resolveMode(deps.registries, grants, "commands", "outside") === "off")
         return "Run commands was turned off in its workshop"
@@ -1841,6 +1874,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
       }
       if (entry.shares.length) {
         const current = yield* sharesOf(entry.userId).pipe(Effect.orElseSucceed(() => undefined))
+        if (strict && !current) return "its shares could not be verified"
         if (current)
           for (const bound of entry.shares) {
             const now = current.find(({ share }) => share.id === bound.id)
@@ -1864,7 +1898,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
       for (const entry of [...live]) {
         if (entry.stopped !== null || (userIds && !userIds.includes(entry.userId))) continue
         const why = yield* revoked(entry)
-        if (why && entry.stopped === null) {
+        if (why && live.has(entry) && entry.stopped === null && !entry.controller.signal.aborted) {
           entry.stopped = why
           entry.controller.abort()
           stopped++
@@ -1876,7 +1910,26 @@ export const makeFileTools = (deps: FileToolDeps) => {
   // Background commands (§3.6, §5.1): children of the app, stopped after 2 hours, by bash_stop,
   // with the app, or when what they were given is taken away. Their output is read from the kept
   // output as they run. An ended one is remembered as long as its output is kept.
+  const reviews = makeCommandReviews()
+  const review = (result: RunResult, changes: ReturnType<typeof allChanges>) => ({
+    changes: headTail(
+      changesText(changes) || (changes.partial ? "File scan incomplete." : "No file changes detected."),
+      2048
+    ),
+    output:
+      result.tail || result.head.length > 1536
+        ? `${result.head.slice(0, 768)}\n…\n${(result.tail || result.head).slice(-768)}`
+        : result.head
+  })
   interface Job {
+    readonly rolloutId: string
+    readonly forkId: ToolContext["forkId"]
+    readonly input: {
+      lineBytes: number
+      mode: CommandInput
+      stream: import("node:stream").Writable | null
+      ready: PromiseWithResolvers<void>
+    } | null
     readonly id: string
     readonly userId: string
     readonly command: string
@@ -1887,6 +1940,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
     readonly live: Live
     /** Stopped with bash_stop. */
     stoppedByTool: boolean
+    status: string | null
     /** Bytes of its output already given to the agent. */
     cursor: number
     /** The end, once it ended. */
@@ -1901,6 +1955,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
   const runningJobs = () => [...jobs.values()].filter((job) => job.ended === null)
   /** Forgets ended jobs whose output is no longer kept. */
   const pruneJobs = (now = Date.now()) => {
+    reviews.prune(now)
     for (const [id, job] of jobs) if (job.ended && now - job.ended.at > OUTPUT_KEEP_MS) jobs.delete(id)
   }
   /**
@@ -1940,7 +1995,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
       "Run a bash command in a sandbox. It sees your files at /files (read and write), its own home folder at /home/user (kept between runs: pip install --user and npm install -g go there), a private /tmp, and the app's source for this version at /app-source (read-only: SOURCE.md says what it holds). Folders other accounts shared with you are at /files/Shared/<owner>/<folder> (read-only unless shared to edit). Nothing else of the server is there.",
       "Available: bash and the usual command-line tools, git, python3, node and npm, and rg where the server has them; no system package manager (apt) and no root.",
       "The working directory carries over between calls in this run (cd works); each new message starts in the working folder. timeout_ms defaults to 120000 (at most 600000); then the command and everything it started are stopped.",
-      "run_in_background: true starts it and returns at once with its id; read what it writes with bash_output and stop it with bash_stop (it's stopped after 2 hours). Use it for servers, watchers and long builds. At most 4 run in the background at once.",
+      "run_in_background: true starts it and returns at once with its id; read what it writes with bash_output and stop it with bash_stop (it's stopped after 2 hours). Writable jobs block writes and other writable commands until they finish. For concurrent watchers, use read_only: true. It mounts persistent folders read-only, omits shares and allows scratch files in private /tmp. Each command has separate loopback. Run a server and its client in the same command. At most 4 run in the background at once.",
+      "interactive: true starts a background session with stdin; tty: true requests a real terminal instead. Use bash_input to send text or request EOF and bash_output to read prompts. Finish writable sessions before other writes. Sessions stop at reply end or timeout_ms. Background completions are announced at the next request on this workshop branch.",
       "Network: when Internet from commands is on, HTTP and HTTPS reach public internet addresses through a proxy (curl, git clone https://…, pip, npm work); this server, the local network and other machines can't be reached, and raw TCP, UDP and SSH don't work.",
       "The result has the exit code, the directory after the call and the output (long output keeps its start and end; the whole output is kept, and bash_output pages through it). Files the command changed are listed; they can't be undone, so be careful with rm."
     ].join(" "),
@@ -1950,16 +2006,27 @@ export const makeFileTools = (deps: FileToolDeps) => {
         description: Type.Optional(Type.String({ maxLength: 200 })),
         timeout_ms: Type.Optional(Type.Integer({ minimum: 1000, maximum: 600_000 })),
         cwd: Type.Optional(Type.String({ maxLength: 4096 })),
-        run_in_background: Type.Optional(Type.Boolean())
+        run_in_background: Type.Optional(Type.Boolean()),
+        read_only: Type.Optional(Type.Boolean()),
+        interactive: Type.Optional(Type.Boolean()),
+        tty: Type.Optional(Type.Boolean())
       },
       { additionalProperties: false }
     ),
     summarize: (args) => String(args.description ?? args.command ?? "").slice(0, 120),
     describe: (_ctx, args) =>
       Effect.succeed({
-        title: args.run_in_background === true ? "Start this command in the background?" : "Run this command?",
+        title:
+          args.tty === true
+            ? "Start this terminal command?"
+            : args.interactive === true
+              ? "Start this interactive command?"
+              : args.run_in_background === true
+                ? "Start this command in the background?"
+                : "Run this command?",
         rows: [
           { label: "Command", value: String(args.command ?? "") },
+          ...(args.read_only === true ? [{ label: "Files", value: "Read-only, shared folders omitted" }] : []),
           ...(args.cwd ? [{ label: "In", value: String(args.cwd) }] : [])
         ]
       }),
@@ -1972,7 +2039,21 @@ export const makeFileTools = (deps: FileToolDeps) => {
           return { isError: true, text: `Commands can't run here: ${selected} The file tools still work.` }
         // The Changes row marks a command run without a sandbox.
         const commandKind = none ? "command.unsandboxed" : "command"
-        const background = args.run_in_background === true
+        const readOnly = args.read_only === true
+        if (readOnly && (none || !selected.readOnlyMounts))
+          return { isError: true, text: "Read-only mounts are unavailable here. No command was started." }
+        const mode = args.tty === true ? "tty" : args.interactive === true ? "pipe" : null
+        if (mode && ctx.offer && !ctx.offer.tools.some((tool) => tool.name === "bash_input"))
+          return { isError: true, text: "Interactive input is not available in this run." }
+        if (mode && (none || !selected.inputModes?.includes(mode)))
+          return {
+            isError: true,
+            text: "This sandbox does not support the requested input mode. No command was started."
+          }
+        const input: Job["input"] = mode
+          ? { mode, lineBytes: 0, stream: null, ready: Promise.withResolvers<void>() }
+          : null
+        const background = args.run_in_background === true || !!mode
         if (background && !deps.outputs)
           return { isError: true, text: "Commands can't run in the background here. Run it in the foreground." }
         // Without a sandbox, a background command must be held together so it can be stopped.
@@ -1995,11 +2076,12 @@ export const makeFileTools = (deps: FileToolDeps) => {
           const start = yield* currentDir(ctx, env)
           const cwd =
             typeof args.cwd === "string" && args.cwd.trim() !== "" ? posix.resolve(start, args.cwd.trim()) : start
-          const timeoutMs = background
-            ? limits.backgroundMs
-            : Math.min(Number(args.timeout_ms ?? limits.defaultTimeoutMs), limits.maxTimeoutMs)
+          const timeoutMs =
+            background && !input && args.timeout_ms === undefined
+              ? limits.backgroundMs
+              : Math.min(Number(args.timeout_ms ?? limits.defaultTimeoutMs), limits.maxTimeoutMs)
           if (deps.quota) yield* deps.quota.check(env.userId, 0, "run commands")
-          const setup = yield* commandSetup(ctx, env)
+          const setup = yield* commandSetup(ctx, env, readOnly)
           const entry: Live = {
             userId: env.userId,
             chatId: ctx.chatId,
@@ -2026,30 +2108,100 @@ export const makeFileTools = (deps: FileToolDeps) => {
                 network: setup.network,
                 limits: { ...limits.run, timeoutMs },
                 ...(sink ? { onOutput: sink.write } : {}),
+                ...(input
+                  ? {
+                      input: {
+                        mode: input.mode,
+                        ready: (stream) => {
+                          input.stream = stream
+                          input.ready.resolve()
+                        }
+                      }
+                    }
+                  : {}),
                 // Without a sandbox, a background command must be held together to be stopped.
                 ...(background ? { requireContainment: true } : {})
               },
               signal
             )
           const short = String(args.command).split("\n")[0]!.slice(0, 80)
-          const readOnlyText = setup.readOnly.length
-            ? `Read-only in this command, as their owner's files are over their storage limit: ${setup.readOnly.join(", ")}\n`
-            : ""
+          const readOnlyText = readOnly
+            ? "Persistent mounts are read-only. Shared folders are omitted.\n"
+            : setup.readOnly.length
+              ? `Read-only in this command, as their owner's files are over their storage limit: ${setup.readOnly.join(", ")}\n`
+              : ""
           // Register before checking the grants again so an immediate recheck can stop this
           // command even while the final check is reading storage.
           const checkStart = Effect.gen(function* () {
             live.add(entry)
-            const why = yield* revoked(entry)
+            const why = yield* revoked(entry, !!input)
             return entry.stopped ?? why ?? (entry.controller.signal.aborted ? "it was stopped" : null)
           })
           const endOutput = (bytes: number) =>
             Effect.promise(async () => void (await sink?.end(bytes).catch(() => undefined)))
           const notStarted = (why: string) => ({ isError: true, text: `Not started: ${why}.` })
-          const lockTrees = lockFileTrees([
-            env.userId,
-            ...setup.places.flatMap(({ owner }) => (owner ? [owner.userId] : []))
-          ]).pipe(Effect.provideService(Scope.Scope, treeScope))
+          const owners = readOnly
+            ? []
+            : [...new Set([env.userId, ...setup.places.flatMap(({ owner }) => (owner ? [owner.userId] : []))])]
+          const reservation = background
+            ? {
+                userId: env.userId,
+                chatId: ctx.chatId,
+                rolloutId: ctx.rolloutId,
+                id: sink!.id,
+                interactive: !!input,
+                deadline: null as number | null
+              }
+            : undefined
+          const lockTrees = lockFileTrees(owners, ctx, reservation).pipe(
+            Effect.provideService(Scope.Scope, treeScope),
+            // Setup may predate another writer's final measurement. Never start with
+            // a writable mount whose owner has since gone over quota.
+            Effect.andThen(
+              Effect.forEach(
+                owners,
+                (owner) =>
+                  deps.quota
+                    ? deps.quota
+                        .check(owner, 0, "run commands")
+                        .pipe(
+                          Effect.mapError((error) =>
+                            owner === env.userId
+                              ? error
+                              : new FilePathRefused(
+                                  "A shared folder is now over its owner's storage limit. Retry to mount it read-only."
+                                )
+                          )
+                        )
+                    : Effect.void,
+                { discard: true }
+              )
+            )
+          )
 
+          // A failure here can never mean the command did not run. Keep the result
+          // and refresh every writable owner's quota even if the scan itself failed.
+          const capture = (before: Effect.Success<ReturnType<typeof scanPlaces>>, result: RunResult) =>
+            Effect.gen(function* () {
+              if (result.networkBytes) deps.onNetwork?.(env.userId, result.networkBytes)
+              if (readOnly) return { changes: allChanges([]), warning: "", overQuota: null }
+              const after = yield* scanPlaces(setup.places)
+              return yield* afterCommand(call, env.userId, diffPlaces(before, after))
+            }).pipe(
+              Effect.catchCause(() =>
+                Effect.gen(function* () {
+                  for (const owner of owners) {
+                    if (deps.quota) yield* deps.quota.afterCommand(owner).pipe(Effect.ignore)
+                    deps.onChanged?.(owner, [], true)
+                  }
+                  return {
+                    changes: { ...allChanges([]), partial: true },
+                    overQuota: null,
+                    warning: "File scan or version capture failed. Changes may be missing."
+                  }
+                })
+              )
+            )
           if (background) {
             const { before, why } = yield* lockTrees.pipe(
               Effect.andThen(scanPlaces(setup.places)),
@@ -2065,7 +2217,15 @@ export const makeFileTools = (deps: FileToolDeps) => {
               )
             )
             if (why !== null) return notStarted(why)
+            reservation!.deadline = Date.now() + timeoutMs
+            let untrack: (() => void) | undefined
+            const session = ctx.commandSession
+            const stopped = () =>
+              entry.stopped ? `stopped: ${entry.stopped}` : job.stoppedByTool ? "stopped with bash_stop" : null
             const job: Job = {
+              input,
+              rolloutId: ctx.rolloutId,
+              forkId: ctx.forkId,
               id: sink!.id,
               userId: env.userId,
               command: String(args.command),
@@ -2074,57 +2234,83 @@ export const makeFileTools = (deps: FileToolDeps) => {
               kind: commandKind,
               live: entry,
               stoppedByTool: false,
+              status: null,
               cursor: 0,
               ended: null,
               done: spec(entry.controller.signal)
                 .then(async (result) => {
-                  await sink!.end(result.outputBytes)
-                  const after = await Effect.runPromise(scanPlaces(setup.places))
-                  const { changes, overQuota } = await Effect.runPromise(
-                    afterCommand(call, env.userId, result, diffPlaces(before, after))
-                  )
+                  live.delete(entry)
+                  job.status = stopped() ?? statusOf(result, timeoutMs)
+                  await sink!.end(result.outputBytes).catch(() => undefined)
+                  const { changes, overQuota, warning } = await Effect.runPromise(capture(before, result))
+                  if (warning) job.status += `. ${warning}`
+                  const status = job.status
+                  const error = entry.stopped !== null || job.stoppedByTool || failed(result)
+                  reviews.record(env.userId, call, { id: job.id, status, failed: error, ...review(result, changes) })
                   job.ended = {
                     at: Date.now(),
-                    failed: failed(result),
+                    failed: error,
                     text:
-                      `${entry.stopped ? `stopped: ${entry.stopped}` : job.stoppedByTool ? "stopped with bash_stop" : result.timedOut ? "stopped after 2 hours" : statusOf(result, timeoutMs)}\nDirectory after: ${result.cwd ?? cwd}\n` +
+                      `${status}\nDirectory after: ${result.cwd ?? cwd}\n` +
                       changesText(changes) +
                       (overQuota ? `${overQuota}\n` : "")
                   }
                 })
                 .catch(async (error: unknown) => {
+                  live.delete(entry)
+                  const status = (job.status =
+                    job.status ?? stopped() ?? (error instanceof CommandRefused ? "did not start" : "outcome unknown"))
                   await sink!.end(sink!.kept()).catch(() => undefined)
+                  reviews.record(env.userId, call, { id: job.id, status, failed: true, changes: "", output: "" })
                   job.ended = {
                     at: Date.now(),
                     failed: true,
                     text:
-                      error instanceof CommandRefused
+                      error instanceof CommandRefused && status === "did not start"
                         ? `The command didn't start: ${error.message} Run it in the foreground.\n`
-                        : "The command couldn't run.\n"
+                        : `${status}. Check output and files before retrying.\n`
                   }
                 })
                 .finally(async () => {
                   live.delete(entry)
+                  if (input) {
+                    input.ready.resolve()
+                    input.stream?.destroy()
+                    input.stream = null
+                  }
                   try {
                     await setup.close()
                   } finally {
                     leave(env.userId)
                     await Effect.runPromise(Scope.close(treeScope, Exit.void))
+                    untrack?.()
+                    session?.finished(job.id, job.status!, !!input)
+                    deps.onCommandFinished?.(env.userId, job.id, job.status!)
                   }
                 })
             }
             jobs.set(job.id, job)
+            reviews.record(env.userId, call, { id: job.id, status: "running", failed: false, changes: "", output: "" })
+            if (input)
+              untrack = session?.track(() => {
+                if (!job.status && !entry.controller.signal.aborted) {
+                  entry.stopped = "the reply ended"
+                  entry.controller.abort()
+                }
+                return job.done
+              })
+            const restriction = readOnly ? "" : "Finish before file writes or more writable commands. "
             // The job counts itself from now, and leaves when it ends.
             handedOver = true
             slot?.release()
             return {
-              text: `Started in the background as ${job.id}, in ${cwd}. Read what it writes with bash_output (id: ${job.id}); stop it with bash_stop. It's stopped after 2 hours.${setup.network === "none" ? "\nInternet from commands is off in this workshop." : ""}${readOnlyText ? `\n${readOnlyText.trimEnd()}` : ""}`,
+              text: `Started in the background as ${job.id}, in ${cwd}. Read what it writes with bash_output (id: ${job.id}); stop it with bash_stop. ${input ? `Send ${input.mode === "tty" ? "terminal" : "stdin"} input with bash_input. ${restriction}Stops when the reply ends or after ${timeoutMs} ms.` : `${restriction}Stops after ${timeoutMs} ms.`}${setup.network === "none" ? "\nInternet from commands is off in this workshop." : ""}${readOnlyText ? `\n${readOnlyText.trimEnd()}` : ""}`,
               effects: [
                 {
                   kind: "shell.run",
                   targetKind: commandKind,
                   targetId: cwd,
-                  title: `Started \`${short}\` in the background in ${cwd}`,
+                  title: `Started \`${short}\` in the background in ${cwd} (${job.id})`,
                   undo: null
                 }
               ]
@@ -2146,8 +2332,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
             }).pipe(Effect.ensuring(Effect.promise(async () => void (await runningCommand?.catch(() => undefined)))))
             live.delete(entry)
             if (result === null) return { notStarted: entry.stopped ?? "it was stopped" } as const
-            const after = yield* scanPlaces(setup.places)
-            return { result, found: diffPlaces(before, after) }
+            const status = entry.stopped ? `stopped: ${entry.stopped}` : statusOf(result, timeoutMs)
+            return { result, before, status }
           })
           const ran = yield* lockTrees.pipe(
             Effect.andThen(Semaphore.withPermit(instance)(Semaphore.withPermit(accountPermits(env.userId))(run))),
@@ -2163,16 +2349,24 @@ export const makeFileTools = (deps: FileToolDeps) => {
             yield* endOutput(0)
             return notStarted(ran.notStarted)
           }
-          const { result, found } = ran
+          const { result, before } = ran
           yield* endOutput(result.outputBytes)
           if (result.cwd) ctx.cache.set(CWD_KEY, result.cwd)
-          const { changes, overQuota } = yield* afterCommand(call, env.userId, result, found)
+          const { changes, overQuota, warning } = yield* capture(before, result)
           const output = result.tail === "" ? result.head : `${result.head}\n…\n${result.tail}`
           const shown = headTail(output)
           const cut = result.tail !== "" || shown.length < output.length
           const counts = countsOf(changes)
+          const status = warning ? `${ran.status}. ${warning}` : ran.status
+          if (sink)
+            reviews.record(env.userId, call, {
+              id: sink.id,
+              status,
+              failed: entry.stopped !== null || failed(result),
+              ...review(result, changes)
+            })
           const text =
-            `${entry.stopped ? `stopped: ${entry.stopped}` : statusOf(result, timeoutMs)}\nDirectory after: ${result.cwd ?? cwd}\n` +
+            `${status}\nDirectory after: ${result.cwd ?? cwd}\n` +
             changesText(changes) +
             readOnlyText +
             (none
@@ -2229,17 +2423,21 @@ export const makeFileTools = (deps: FileToolDeps) => {
       { additionalProperties: false }
     ),
     summarize: (args) => String(args.id ?? ""),
-    execute: wrap("commands", (_ctx, args, env) =>
+    execute: wrap("commands", (ctx, args, env) =>
       Effect.gen(function* () {
         if (!deps.outputs) return { isError: true, text: "No output is kept here." }
         const id = String(args.id)
         const job = jobs.get(id)
+        if (job?.input && (job.userId !== env.userId || job.live.chatId !== ctx.chatId || job.forkId !== ctx.forkId))
+          return { isError: true, text: `There's no kept output with the id ${id}. Output is kept for a day.` }
         const own = job && job.userId === env.userId ? job : null
         const limit = Number(args.limit ?? 400)
         const stateOf = (job: Job) =>
           job.ended
             ? `ended ${Math.round((job.ended.at - job.startedAt) / 1000)} s after it started: ${job.ended.text.trimEnd()}`
-            : `still running (for ${Math.round((Date.now() - job.startedAt) / 1000)} s)`
+            : job.status
+              ? `${job.status}. Finishing file checks.`
+              : `still running (for ${Math.round((Date.now() - job.startedAt) / 1000)} s)`
         if (own && args.offset === undefined) {
           // The rest only once it ended, so the end comes with its last output.
           if (own.ended === null)
@@ -2269,6 +2467,104 @@ export const makeFileTools = (deps: FileToolDeps) => {
     )
   }
 
+  // --- bash_input. Writing into a shell can itself execute a command. Each write
+  // goes through the same approval, live grant and outside-effect receipt as bash.
+  const inputTool: RolloutTool<Record<string, unknown>> = {
+    source: import.meta.url,
+    id: "bash_input",
+    label: "Sent command input",
+    capability: "commands",
+    effect: "outside",
+    replyTool: false,
+    storyRead: "account",
+    titleField: "id",
+    description:
+      "Send text to an interactive bash job started in this reply. Include a newline to submit a line. eof closes a pipe. Terminals can echo or transform input. Limit each terminal line to 4095 UTF-8 bytes before newline, even across calls. Request terminal EOF only between lines. A program can ignore it. Use bash_output for prompts and results. Input is recorded in tool history. Never send secrets.",
+    parameters: Type.Object(
+      {
+        id: Type.String({ maxLength: 64 }),
+        text: Type.Optional(Type.String({ maxLength: 16384 })),
+        eof: Type.Optional(Type.Boolean())
+      },
+      { additionalProperties: false }
+    ),
+    summarize: (args) => String(args.id ?? ""),
+    describe: (_ctx, args) =>
+      Effect.succeed({
+        title: "Send this input to a running command?",
+        rows: [
+          { label: "Command id", value: String(args.id) },
+          { label: "Input", value: JSON.stringify(args.text ?? "") },
+          { label: "Request EOF", value: args.eof === true ? "Yes" : "No" }
+        ]
+      }),
+    execute: wrap("commands", (ctx, args, env) =>
+      Effect.gen(function* () {
+        const job = jobs.get(String(args.id))
+        if (
+          !job?.input ||
+          job.userId !== env.userId ||
+          job.live.chatId !== ctx.chatId ||
+          job.forkId !== ctx.forkId ||
+          job.rolloutId !== ctx.rolloutId ||
+          job.status
+        )
+          return { isError: true, text: "No active interactive command with that id in this reply." }
+        const text = String(args.text ?? "")
+        const bytes = Buffer.byteLength(text)
+        const eof = args.eof === true
+        if ((!bytes && !eof) || bytes > 16384)
+          return { isError: true, text: "Send up to 16 KiB of input or set eof to close stdin." }
+        const { input, live } = job
+        if (!input.stream)
+          yield* Effect.promise(() => Promise.race([input.ready.promise, new Promise((r) => setTimeout(r, 2000))]))
+        if (deps.quota) yield* deps.quota.check(env.userId, 0, "send command input")
+        const why = yield* revoked(live, true)
+        if (why && !job.status && !live.controller.signal.aborted) {
+          live.stopped = why
+          live.controller.abort()
+          return { isError: true, text: `Command stopped: ${why}.` }
+        }
+        const stream = input.stream
+        if (live.controller.signal.aborted || job.status || stream?.writable === false)
+          return { isError: true, text: "The command or its input has closed." }
+        if (!stream || stream.writableLength + bytes > 65536)
+          return { isError: true, text: "The command is not ready for more input. Nothing sent." }
+        // Linux canonical terminals discard bytes after the 4095th until newline.
+        // Count conservatively across writes and reject the whole call before sending.
+        let lineBytes = input.lineBytes
+        if (input.mode === "tty") {
+          for (const byte of Buffer.from(text)) {
+            lineBytes = byte === 10 ? 0 : lineBytes + 1
+            if (lineBytes > 4095)
+              return {
+                isError: true,
+                text: "Terminal lines are limited to 4095 bytes before newline. Nothing sent. Use a pipe for longer lines."
+              }
+          }
+          if (eof && lineBytes)
+            return { isError: true, text: "End the terminal line with a newline before requesting EOF. Nothing sent." }
+        }
+        if (eof) stream.end(text)
+        else stream.write(text)
+        input.lineBytes = lineBytes
+        const ending = eof ? (input.mode === "tty" ? " and requested terminal EOF" : " and closed stdin") : ""
+        return {
+          text: `Queued ${bytes} bytes for ${job.id}${ending}. Check bash_output for the result.`,
+          effects: [
+            {
+              kind: "shell.run",
+              targetKind: job.kind,
+              targetId: job.cwd,
+              title: `Sent ${bytes} bytes to ${job.id}${ending}`,
+              undo: null
+            }
+          ]
+        }
+      })
+    )
+  }
+
   // --- bash_stop
   const stopTool: RolloutTool<Record<string, unknown>> = {
     source: import.meta.url,
@@ -2279,7 +2575,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
     replyTool: false,
     storyRead: "account",
     titleField: "id",
-    description: "Stop a background command (from bash with run_in_background) by its id, with everything it started.",
+    description: "Stop a background or interactive bash command by its id, with everything it started.",
     parameters: Type.Object({ id: Type.String({ maxLength: 64 }) }, { additionalProperties: false }),
     summarize: (args) => String(args.id ?? ""),
     describe: (_ctx, args) =>
@@ -2287,27 +2583,40 @@ export const makeFileTools = (deps: FileToolDeps) => {
         title: "Stop this background command?",
         rows: [{ label: "Command", value: String(args.id ?? "") }]
       }),
-    execute: wrap("commands", (_ctx, args, env) =>
+    execute: wrap("commands", (ctx, args, env) =>
       Effect.gen(function* () {
         const id = String(args.id)
         const job = jobs.get(id)
-        if (!job || job.userId !== env.userId)
+        if (
+          !job ||
+          job.userId !== env.userId ||
+          (job.input &&
+            (job.live.chatId !== ctx.chatId || job.forkId !== ctx.forkId || job.rolloutId !== ctx.rolloutId))
+        )
           return {
             isError: true,
             text: `No background command has the id ${id}. Background commands end when the app restarts.`
           }
         if (job.ended) return { text: `${id} had already ended: ${job.ended.text.trimEnd()}` }
+        if (job.status) return { text: `${id} already exited (${job.status}). Finishing file checks.` }
+        if (job.live.controller.signal.aborted)
+          return {
+            text: `${id} is already stopping${job.live.stopped ? ": " + job.live.stopped : ""}. Check bash_output.`
+          }
         job.stoppedByTool = true
         job.live.controller.abort()
         yield* Effect.promise(() => Promise.race([job.done, new Promise((r) => setTimeout(r, 10_000))]))
+        const ended = jobs.get(id)?.ended
         return {
-          text: `Stopped ${id}.${job.ended ? `\n${(job.ended as { text: string }).text.trimEnd()}` : ""}`,
+          text: ended
+            ? `Stopped ${id}.\n${ended.text.trimEnd()}`
+            : `Stop requested for ${id}. Completion is unconfirmed. Check bash_output.`,
           effects: [
             {
               kind: "shell.run",
               targetKind: job.kind,
               targetId: job.cwd,
-              title: `Stopped \`${job.command.split("\n")[0]!.slice(0, 80)}\``,
+              title: `${ended ? "Stopped" : "Requested stop for"} \`${job.command.split("\n")[0]!.slice(0, 80)}\``,
               undo: null
             }
           ]
@@ -3090,6 +3399,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
       Effect.sync(() => pruneJobs(now)).pipe(Effect.andThen(live.size ? recheck(userIds) : Effect.succeed(0))),
     /** Background commands the app remembers, running or ended (for tests and the log). */
     jobCount: () => jobs.size,
+    inspectCommands: reviews.inspect,
     tools: [
       readTool,
       listTool,
@@ -3100,6 +3410,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
       exportTool,
       bashTool,
       outputTool,
+      inputTool,
       stopTool
     ] as unknown as ReadonlyArray<RolloutTool<never>>,
     portraits,

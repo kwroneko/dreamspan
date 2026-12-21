@@ -63,7 +63,7 @@ it("every unavailable story tool refuses both declared replacement and disable",
         const copied = builtinCopies.filter((part) => part.registry === "rolloutTools").map((part) => part.id)
         expect(ids).toEqual(expect.arrayContaining([...copied, ...PLUGIN_TOOLS, ...FILE_TOOLS]))
         expect(unavailable).toHaveLength(ids.length - copied.length)
-        const commandIds = ["bash", "bash_output", "bash_stop"]
+        const commandIds = ["bash", "bash_output", "bash_input", "bash_stop"]
         for (const id of FILE_TOOLS) {
           const reason = missingBuiltinAdapter(id)
           if (id === "import_card_file") expect(reason).toMatch(/importing.*library.*approval/i)
