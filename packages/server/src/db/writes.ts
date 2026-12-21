@@ -54,6 +54,7 @@ import { type ChatRow, type ForkRow, rewriteColumns, toChat, toFork, toVersion }
 import { transaction as runTransaction } from "./tx.ts"
 import { recordStoryAt } from "./workshopPairing.ts"
 import { copyLibrary } from "./libraryAttachments.ts"
+import { carryStageRecords } from "./stageRecords.ts"
 
 /**
  * The columns a fork's copy of a version doesn't take from it: its identity, text and
@@ -807,6 +808,15 @@ export const makeWriteHandlers = (bin: Bin) =>
               }
             }
           }
+          // Each stage still made the run it made: only the reply's text was edited (spec/PERSISTENT-AGENTS.md).
+          if (source && !workshop && version.origin === "edited")
+            yield* carryStageRecords(sql, {
+              sourceVersionId: source.id,
+              targetVersionId: inserted.id,
+              rolloutOf: (id) => (id === source.rollout_id ? (clonedRolloutId ?? undefined) : id),
+              keeps: () => true,
+              now
+            })
           if (source && workshop)
             for (const field of workshop.fields)
               yield* drafts.commit(userId, field.draft ?? null, {

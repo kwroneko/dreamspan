@@ -84,18 +84,27 @@ export interface GenerationRequest {
     readonly continuation?: string
   }
   /**
-   * Partial multi-stage workflow swipe (`rewrite_keep_upstream`, `rerun_stage`, or `rerun_upstream`):
+   * Partial multi-stage workflow swipe (`rewrite_keep_upstream`, `rerun_stage`, or `rerun_upstream`),
+   * or a stopped turn of several stages carried on from where each had got (`resume`):
    * its rollout is already created (`PrepareSplitSwipe`) with kept stages' transcript, sent context,
    * and filtered state events.
    */
   readonly splitSwipe?: {
-    readonly mode: "rewrite_keep_upstream" | "rerun_stage" | "rerun_upstream"
+    readonly mode: "rewrite_keep_upstream" | "rerun_stage" | "rerun_upstream" | "resume"
     readonly targetStageId?: string
     readonly keptStageIds?: ReadonlyArray<string>
     readonly rolloutId: string
     readonly keptMessages: ReadonlyArray<unknown>
     readonly keptTools: ReadonlyArray<unknown>
     readonly keptSteps: ReadonlyArray<RolloutStep>
+    /** Background stages it keeps the finished runs of. */
+    readonly keptBackground?: ReadonlyArray<{
+      readonly stageId: string
+      readonly stageName: string
+      readonly messages: ReadonlyArray<unknown>
+    }>
+    /** `resume`: what each stage that hadn't finished had done, by stage id. */
+    readonly unfinished?: Readonly<Record<string, ReadonlyArray<unknown>>>
   }
 }
 

@@ -529,6 +529,7 @@ export const readWorkflowThinkingInfo = (
 
     if (enabledStages.length <= 1) {
       return {
+        workflowKey: resolved.workflowKey,
         replyContinuity,
         replyHasTools,
         replyStageName: replyStage?.name ?? null,
@@ -590,6 +591,7 @@ export const readWorkflowThinkingInfo = (
       })
     }
     return {
+      workflowKey: resolved.workflowKey,
       replyContinuity,
       replyHasTools,
       replyStageName: replyStage?.name ?? null,

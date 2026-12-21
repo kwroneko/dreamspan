@@ -969,6 +969,8 @@ export interface PersistedTurnReminder {
 export interface HistoryEntry {
   readonly workshopHistory?: ReadonlyArray<import("../agent/workshopHistory.ts").WorkshopMessage>
   readonly workshopEdited?: true
+  /** `workshopHistory` is from a run that summarized its earlier steps, its writer's whole view among them. */
+  readonly compactedTrace?: true
   /** Valid mid-run provider-native compaction recorded on this turn's rollout transcript. */
   readonly nativeRunCompaction?: {
     readonly summaryId: string

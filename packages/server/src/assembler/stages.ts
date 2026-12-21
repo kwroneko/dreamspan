@@ -822,6 +822,8 @@ const historyStage: AssemblerStage = {
       const usableMidRun = (entry: HistoryEntry): boolean => {
         const nc = entry.nativeRunCompaction
         if (!nc) return false
+        // Another character's summary holds what only they were sent.
+        if (summarizedForAnother(assembly, entry)) return false
         return (nativeScopeKey !== null && nc.scopeKey === nativeScopeKey) || Boolean(nc.contentText?.trim())
       }
       let hitMidRunCompaction = false
@@ -1727,6 +1729,11 @@ const continuesWithoutPrefill = (assembly: Assembly): boolean =>
   assembly.model !== null &&
   (assembly.model.prefill === "none" || assembly.model.continueUnavailable !== undefined)
 
+/** A run made for another character's own view: what it summarized may hold what only they know. */
+const summarizedForAnother = (assembly: Assembly, entry: HistoryEntry): boolean =>
+  (speakerIsolatesThinking(assembly) || (assembly.knowledge !== undefined && assembly.knowledge.view !== "shared")) &&
+  isOtherSpeakerEntry(assembly, entry)
+
 /** A message of the path as ST sends it, with the preset's names behavior (setOpenAIMessages). */
 const chatLine = (
   assembly: Assembly,
@@ -1811,8 +1818,24 @@ const chatLine = (
   const editedForStage = !isNonReplyStage && Boolean(projected.entry.workshopEdited)
   const otherSpeaker =
     !isNonReplyStage && speakerIsolatesThinking(assembly) && isOtherSpeakerEntry(assembly, projected.entry)
+  // What another character's run summarized stays theirs: only its message is sent.
+  const theirSummary = projected.entry.compactedTrace === true && summarizedForAnother(assembly, projected.entry)
+  // The run whose native summary this request starts from: the summary was made after its briefs
+  // and, for a stage that follows the reply, after the reply.
+  const startsFromSummary =
+    persistentTrace &&
+    !workshop &&
+    projected.entry.nativeRunCompaction !== undefined &&
+    assembly.providerCompaction?.id === projected.entry.nativeRunCompaction.summaryId
+  const position = assembly.request.agent?.stagePosition
+  const replySummarized = startsFromSummary && (position === "downstream" || position === "background_post")
+  if (startsFromSummary && projected.role === "assistant") preAssistantReminder = undefined
   const trace =
-    persistentTrace && projected.role === "assistant" && model && projected.entry.workshopHistory?.length
+    persistentTrace &&
+    !theirSummary &&
+    projected.role === "assistant" &&
+    model &&
+    projected.entry.workshopHistory?.length
       ? (forTarget(
           projected.entry.workshopHistory,
           { api: model.api, key: model.key, kind: model.kind },
@@ -1841,7 +1864,9 @@ const chatLine = (
     // A depth-bounded regex script changes it as the chat grows: it isn't part of the stable prefix.
     kind: !workshop && scripted.volatile ? "volatile" : "history",
     ...(trace?.length ? { workshopHistory: trace } : {}),
-    ...(isNonReplyStage && trace?.length && text.trim().length > 0 ? { stageStoryReply: true as const } : {}),
+    ...(isNonReplyStage && !replySummarized && trace?.length && text.trim().length > 0
+      ? { stageStoryReply: true as const }
+      : {}),
     ...(preAssistantReminder ? { preAssistantReminder } : {}),
     ...(ephemeralTailReminder ? { ephemeralTailReminder } : {})
   })
@@ -3687,7 +3712,7 @@ const messagesStage = sync("messages", (assembly) => {
         : []
     if (m.workshopHistory?.length) {
       const stageReplyMsg: Array<StMessage> =
-        assembly.request.agent?.stageKind === "stage" && m.content.trim()
+        m.stageStoryReply && m.content.trim()
           ? [
               {
                 role: "user",

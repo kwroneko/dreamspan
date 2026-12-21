@@ -2,7 +2,7 @@ import { agentToken } from "@dreamspan/shared/agentAudience.ts"
 import { latestNativeRunCompaction, workshopHistory } from "../agent/workshopHistory.ts"
 import { nativeRunCompactionMatchesPath } from "../agent/compaction.ts"
 import { sliceTranscriptStages } from "../agent/workflowEngine.ts"
-import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
+import { hydratePayloadValue, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { loreEffectsAt, type LoreReceipt, type LoreTimeline } from "../assembler/loreTiming.ts"
 import { refSourcePathSql } from "./library.ts"
@@ -161,6 +161,10 @@ const historyMerge = (json: string): HistoryMerge => {
 
 interface HistoryRow {
   readonly workshop_transcript: string | null
+  /** The persistent stage run `workshop_transcript` is from: its rollout and recorded workflow. */
+  readonly stage_row: string | null
+  /** An edit saved as a version of its own: its rollout is a copy of the unedited one. */
+  readonly edited_copy: number
   readonly images_json: string
   /** Its attachments saved in Files (§6.1), for the `<attachment>` lines. */
   readonly attachments_json: string
@@ -193,13 +197,47 @@ interface HistoryRow {
   readonly hidden_thinking: number
 }
 
+/** The workflow a rollout's frozen snapshot names. Snapshots never change, so it's read once. */
+const snapshotWorkflowKeys = new WeakMap<SqlClient.SqlClient, Map<string, string | null>>()
+const snapshotWorkflowKey = (sql: SqlClient.SqlClient, rolloutId: string) =>
+  Effect.gen(function* () {
+    let known = snapshotWorkflowKeys.get(sql)
+    if (!known) snapshotWorkflowKeys.set(sql, (known = new Map()))
+    const cached = known.get(rolloutId)
+    if (cached !== undefined) return cached
+    const [row] = yield* sql<{ json: string | null; blob: Uint8Array | null }>`
+      SELECT context_snapshot_json AS json, context_snapshot_blob AS blob FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
+    const snapshot = yield* hydratePayloadValue<{ readonly workflow?: { readonly key?: unknown } }>(
+      sql,
+      row?.json,
+      row?.blob
+    )
+    const key = typeof snapshot?.workflow?.key === "string" ? snapshot.workflow.key : null
+    if (known.size >= 4096) known.clear()
+    known.set(rolloutId, key)
+    return key
+  })
+
+/** A row's reminders. A brief kept for a persistent stage goes with the run it was given to. */
+const remindersOf = (row: HistoryRow, storyAgent: boolean): Pick<HistoryEntry, "reminders"> => {
+  if (row.reminders_json === "[]") return {}
+  const all = JSON.parse(row.reminders_json) as NonNullable<HistoryEntry["reminders"]>
+  const reminders = storyAgent && row.stage_row === null ? all.filter((r) => r.kind !== "stage_handoff") : all
+  return reminders.length > 0 ? { reminders } : {}
+}
+
 /**
  * The version being generated, or `next`: a reply not yet asked for, at the end of the
  * requested path (active by default), the request the cache-warmth estimate compares (DESIGN §5.5).
  */
 type Settings = {
   readonly workshopHistory?: true
+  /** Send back the stage's saved runs: those made while it was persistent, under this same workflow. */
   readonly persistentHistory?: true
+  /** The workflow it runs under (its Library entity, or `builtin:<id>`): with `stageId`, the agent's identity. */
+  readonly workflowKey?: string
+  /** The stage runs after the reply, so its runs were sent the reply's text. */
+  readonly afterReply?: boolean
   readonly cut?: string
   readonly summaryBefore?: { readonly slot: string | null; readonly depth: number }
   readonly partialBatch?: boolean
@@ -675,7 +713,12 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
 
     historyStart: (leaf, scope) =>
       Effect.map(
-        Effect.flatMap(display(leaf), (shown) => previousStartIn(sql, userId, chatId, leaf, shown, scope)),
+        Effect.flatMap(display(leaf), (shown) =>
+          previousStartIn(sql, userId, chatId, leaf, shown, scope, {
+            stageId: settings.stageId ?? "",
+            workflowKey: settings.workflowKey ?? null
+          })
+        ),
         (row) => {
           pins.historyStart = row
             ? {
@@ -792,25 +835,36 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                   floor: from === null ? 0 : from + 1
                 }
               })
-        const workshopTranscript = settings.persistentHistory
-          ? settings.stageKind === "stage" && settings.stageId
-            ? sql`COALESCE(
-                (SELECT p.transcript_json FROM stage_rollouts sr JOIN rollout_payloads p ON p.rollout_id = sr.rollout_id
-                  WHERE sr.slot_id = s.id AND sr.version_id = v.id AND sr.stage_id = ${settings.stageId}
-                    AND p.transcript_json IS NOT NULL LIMIT 1),
-                (SELECT p.transcript_json FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
-                  WHERE p.rollout_id = v.rollout_id AND r.status NOT IN ('created', 'running')
-                    AND p.transcript_json IS NOT NULL)
-              )`
-            : sql`(SELECT p.transcript_json FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
-                WHERE p.rollout_id = v.rollout_id AND r.status NOT IN ('created', 'running')
-                  AND p.transcript_json IS NOT NULL)`
-          : settings.workshopHistory
+        // A story stage's runs, only as recorded for this workflow's stage while it was persistent
+        // (spec/PERSISTENT-AGENTS.md): the version's own rollout says nothing of either.
+        // SQLite's ORDER BY can't name the outer row, so whose run it is is a column first.
+        const stageRun = (
+          column: Fragment
+        ) => sql`(SELECT run.value FROM (SELECT ${column} AS value, sr.version_id = v.id AS own
+          FROM stage_rollouts sr JOIN rollouts r ON r.id = sr.rollout_id JOIN rollout_payloads p ON p.rollout_id = r.id
+          WHERE sr.version_id IN (v.id, o.id) AND sr.stage_id = ${settings.stageId ?? ""} AND sr.continuity = 'persistent'
+            AND (sr.workflow_key IS NULL OR sr.workflow_key = ${settings.workflowKey ?? null})
+            AND r.status NOT IN ('created', 'running')) run
+          ORDER BY run.own DESC LIMIT 1)`
+        const storyAgent = settings.persistentHistory === true && !settings.workshopHistory
+        const workshopTranscript = storyAgent
+          ? settings.workflowKey === undefined
+            ? sql`NULL`
+            : stageRun(sql`p.transcript_json`)
+          : settings.persistentHistory
             ? sql`(SELECT p.transcript_json FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
                 WHERE p.rollout_id = v.rollout_id AND r.status NOT IN ('created', 'running')
+                  AND p.transcript_json IS NOT NULL)`
+            : settings.workshopHistory
+              ? sql`(SELECT p.transcript_json FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
+                WHERE p.rollout_id = v.rollout_id AND r.status NOT IN ('created', 'running')
                   AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agentAssembly.workshop') = 1)`
+              : sql`NULL`
+        const stageRow =
+          storyAgent && settings.workflowKey !== undefined
+            ? stageRun(sql`json_object('rollout', sr.rollout_id, 'workflow', sr.workflow_key)`)
             : sql`NULL`
-        const columns = sql`${workshopTranscript} AS workshop_transcript, s.id AS slot_id, s.parent_slot_id, ${sql.literal(window === null ? "s.depth" : "path.position AS depth, s.inserted")}, ${contextExcludedIn(sql, fork)} AS context_excluded,
+        const columns = sql`${workshopTranscript} AS workshop_transcript, ${stageRow} AS stage_row, s.id AS slot_id, s.parent_slot_id, ${sql.literal(window === null ? "s.depth" : "path.position AS depth, s.inserted")}, ${contextExcludedIn(sql, fork)} AS context_excluded,
             ${slotDeletedIn(sql, fork, "s")} AS slot_deleted, v.id AS version_id, o.ordinal, v.status,
             (SELECT count(*) FROM versions c WHERE c.slot_id=s.id AND c.fork_id IS NULL
               AND c.ordinal <= o.ordinal AND NOT ${versionDeletedIn(sql, fork, "c")}) AS version_number,
@@ -838,6 +892,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
               AND NOT ${versionDeletedIn(sql, fork, "c")}) AS version_count,
             f.writer AS first_writer, f.origin AS first_origin,
             (SELECT count(*) FROM version_history h WHERE h.version_id = v.id) AS amend_count,
+            (v.id = o.id AND v.origin = 'edited') AS edited_copy,
             v.macro_mode = 'template' AND EXISTS (SELECT 1 FROM state_events w WHERE w.version_id = v.id
               AND w.key = 'var.set' AND w.origin = 'rollout') AS written,
             (SELECT json_object('id', m.id, 'title', m.title, 'framing', m.framing, 'start', m.start_slot_id,
@@ -875,7 +930,22 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           FROM display_slots path CROSS JOIN slots s ON s.id = path.id ${joins}
           WHERE ${owned}
           ORDER BY path.position`
-        const visibleRows = rows.filter((row) => row.slot_deleted === 0)
+        const visibleRows = yield* Effect.forEach(
+          rows.filter((row) => row.slot_deleted === 0),
+          (row) =>
+            Effect.gen(function* () {
+              if (!storyAgent) return row
+              const run =
+                row.stage_row === null
+                  ? null
+                  : (JSON.parse(row.stage_row) as { readonly rollout: string; readonly workflow: string | null })
+              // A record from before the workflow was kept: only its own snapshot can prove it.
+              const proven =
+                run !== null &&
+                (run.workflow ?? (yield* snapshotWorkflowKey(sql, run.rollout))) === settings.workflowKey
+              return proven ? row : { ...row, workshop_transcript: null, stage_row: null }
+            })
+        )
         const hasNativeMidRun = visibleRows.some((r) => r.workshop_transcript?.includes('"nativeCompaction"'))
         const pathBeforeSlots = hasNativeMidRun ? yield* activePathSlots(sql, chatId, leaf) : null
         const read = visibleRows.map((row): HistoryEntry & { amends: number } => ({
@@ -890,17 +960,19 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
             ? (() => {
                 const raw = JSON.parse(row.workshop_transcript) as Array<AgentMessage>
                 const segments = sliceTranscriptStages(raw)
+                // A turn's blocking stages share its transcript, each in its own part. A background
+                // stage's run, or a reply that ran alone, is the whole of its own.
                 const stageTranscript =
                   segments.length > 0
                     ? settings.stageKind === "stage" && settings.stageId
-                      ? (segments.find((seg) => seg.stageId === settings.stageId)?.messages ?? null)
+                      ? (segments.findLast((seg) => seg.stageId === settings.stageId)?.messages ?? null)
                       : (segments.find((seg) => seg.kind === "reply")?.messages ?? null)
-                    : settings.stageKind === "stage"
-                      ? null
-                      : raw
+                    : raw
                 if (!stageTranscript) return {}
+                const edited = row.amend_count > 0 || (storyAgent && row.edited_copy === 1)
+                // An edit to the reply doesn't touch what a stage before it had been sent.
                 const nativeComp =
-                  settings.stageKind !== "stage" && row.amend_count === 0
+                  !edited || (settings.stageKind === "stage" && settings.afterReply !== true)
                     ? latestNativeRunCompaction(stageTranscript, row.version_id)
                     : null
                 let validNative: HistoryEntry["nativeRunCompaction"] | undefined
@@ -939,7 +1011,10 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                   ? {
                       ...(trace.length > 0 ? { workshopHistory: trace } : {}),
                       ...(validNative ? { nativeRunCompaction: validNative } : {}),
-                      ...(row.amend_count > 0 ? { workshopEdited: true as const } : {})
+                      ...(storyAgent && stageTranscript.some((m) => m.role === "rpCompaction")
+                        ? { compactedTrace: true as const }
+                        : {}),
+                      ...(edited ? { workshopEdited: true as const } : {})
                     }
                   : {}
               })()
@@ -949,13 +1024,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           ...(row.images_json !== "[]" ? { images: JSON.parse(row.images_json) } : {}),
           ...(row.attachments_json !== "[]" ? { attachments: JSON.parse(row.attachments_json) } : {}),
           ...(row.library_json !== "[]" ? { library: JSON.parse(row.library_json) } : {}),
-          // A common summary must not inherit the persistent Writer's handoffs or private turn notes.
-          ...(row.reminders_json !== "[]" &&
-          (!settings.summaryBefore ||
-            settings.persistentHistory ||
-            (settings.workshopHistory && Boolean(row.workshop_transcript)))
-            ? { reminders: JSON.parse(row.reminders_json) }
-            : {}),
+          ...(!settings.summaryBefore || settings.persistentHistory || (settings.workshopHistory && Boolean(row.workshop_transcript)) ? remindersOf(row, storyAgent) : {}),
           macroMode: row.macro_mode,
           frozen: row.frozen_macros === null ? null : (JSON.parse(row.frozen_macros) as Record<string, string>),
           written: row.written === 1,

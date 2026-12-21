@@ -50,6 +50,7 @@ import { workshopDefaultsOf } from "./workshopDefaults.ts"
 import { contractAttempts, underSendContract } from "../agent/contract.ts"
 import { knowsSql, readKnowers } from "./knowers.ts"
 import { threadStretches } from "./threadStretches.ts"
+import { stageLcmState } from "@dreamspan/shared/stageLcm.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { readBackgroundHolds } from "./backgroundMedia.ts"
 import { stateEventRowsThrough } from "./stateRead.ts"
@@ -716,19 +717,28 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         return row.result === null ? null : (JSON.parse(row.result) as string)
       }).pipe(query("RolloutReceipt")),
 
-    WorkshopSummaryContext: ({ userId, chatId, forkId, leafSlotId, rolloutId, transcript }) =>
+    WorkshopSummaryContext: ({ userId, chatId, forkId, leafSlotId, rolloutId, transcript, stage }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{
           kind: string
         }>`SELECT kind FROM chats WHERE id=${chatId} AND owner_user_id=${userId} AND deleted_at IS NULL`
         if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
-        if (!chatKinds.get(chat.kind)?.summaryTranscript) return null
-        const sources = sqlSources(sql, { userId, chatId, next: true, leafSlotId })
+        if (!stage && !chatKinds.get(chat.kind)?.summaryTranscript) return null
+        const sources = sqlSources(sql, {
+          userId,
+          chatId,
+          next: true,
+          leafSlotId,
+          // "Same as current" is the model this stage answers with, not the chat's.
+          ...(stage ? { modelOverride: stage.model } : {})
+        })
         const base = yield* Effect.map(AssemblySources, (s) => s).pipe(Effect.provide(sources.layer))
-        const state = foldState((yield* base.events(leafSlotId)).map((e) => e.event))
+        const folded = foldState((yield* base.events(leafSlotId)).map((e) => e.event))
+        const state = stage ? stageLcmState(folded, stage.stageId) : folded
         const account = yield* base.lcmDefaults!()
         const thinkingDefaults = base.thinkingDefaults ? yield* base.thinkingDefaults() : null
-        const thinkingMode = resolveThinkingPreservation(true, state.thinkingSettings, thinkingDefaults).mode
+        const thinkingMode =
+          stage?.thinkingMode ?? resolveThinkingPreservation(!stage, state.thinkingSettings, thinkingDefaults).mode
         const settings = resolveLcm(state.lcm, account)
         const { model } = yield* resolveSummaryModel(base, state.modelBindings)
         const pathSlots = leafSlotId === null ? [] : yield* activePathSlots(sql, chatId, leafSlotId)
@@ -737,12 +747,15 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             ? [{ slotId: slot.slotId, versionId: slot.visibleVersionId, amendCount: slot.amendCount }]
             : []
         )
-        const candidates = yield* sql<{
-          rollout: string
-          call: string
-          target: string
-          result: string | null
-        }>`SELECT e.rollout_id AS rollout,e.tool_call_id AS call,e.target_id AS target,receipt.result_json AS result
+        // A story stage's own calls aren't undone while it runs, and another agent's are private to it.
+        const candidates = stage
+          ? []
+          : yield* sql<{
+              rollout: string
+              call: string
+              target: string
+              result: string | null
+            }>`SELECT e.rollout_id AS rollout,e.tool_call_id AS call,e.target_id AS target,receipt.result_json AS result
           FROM rollout_effects e JOIN rollouts r ON r.id=e.rollout_id
           LEFT JOIN rollout_receipts receipt ON receipt.rollout_id=e.rollout_id AND receipt.tool_call_id=e.tool_call_id
           WHERE r.chat_id=${chatId} AND e.undone_at IS NOT NULL
@@ -959,12 +972,15 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         const sidecarRows = yield* sql<{
           readonly id: string
           readonly agent_handle: string | null
+          readonly status: string
+          readonly recorded: number
           readonly transcript: string | null
           readonly sent_context: string | null
           readonly sent_context_blob: Uint8Array | null
           readonly sidecar_meta: string | null
         }>`
-          SELECT r.id, r.agent_handle, p.transcript_json AS transcript,
+          SELECT r.id, r.agent_handle, r.status, p.transcript_json AS transcript,
+            EXISTS (SELECT 1 FROM stage_rollouts sr WHERE sr.rollout_id = r.id AND sr.version_id = ${versionId}) AS recorded,
             p.sent_context_json AS sent_context, p.sent_context_blob AS sent_context_blob,
             json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.sidecar') AS sidecar_meta
           FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
@@ -974,7 +990,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           sql,
           sidecarRows.map((sc) => ({ json: sc.sent_context, blob: sc.sent_context_blob }))
         )
-        const sidecars = sidecarRows.map((sc, idx) => {
+        const listed = sidecarRows.map((sc, idx) => {
           let stageId = sc.agent_handle || "sidecar"
           let stageName = sc.agent_handle || "Sidecar"
           if (sc.sidecar_meta) {
@@ -990,10 +1006,22 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             rolloutId: sc.id,
             stageId,
             stageName,
+            status: sc.status,
+            recorded: sc.recorded === 1,
             transcript: sc.transcript,
             sentContext: sidecarSent[idx] ?? null
           }
         })
+        // A stage's result is its recorded run's, else its newest completed one's: a later attempt
+        // that failed or was stopped replaces nothing.
+        const chosen = new Map<string, string>()
+        for (const recorded of [false, true])
+          for (const sc of listed)
+            if (sc.status === "completed" && sc.recorded === recorded) chosen.set(sc.stageId, sc.rolloutId)
+        const sidecars = listed.map(({ recorded: _recorded, ...sc }) => ({
+          ...sc,
+          selected: chosen.get(sc.stageId) === sc.rolloutId
+        }))
         return {
           chatId: row.chat_id as ChatId,
           slotId: row.slot_id as SlotId,

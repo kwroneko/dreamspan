@@ -1,0 +1,325 @@
+// What a persistent stage is sent back, and what a stopped turn of several stages carries on
+// from (spec/PERSISTENT-AGENTS.md). Synthetic workflows against a fake provider.
+import { assert, describe, it } from "@effect/vitest"
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
+import type { ChatId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
+import type { UserId } from "@dreamspan/shared/domain.ts"
+import { Effect } from "effect"
+import { builtinModelSlot, builtinPresetSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
+import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
+import { formatModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
+import { withoutRunRequests, withRunRequest } from "../src/agent/compaction.ts"
+import { planStagedResume } from "../src/agent/stageResume.ts"
+import { stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
+import { Reader, Writer } from "../src/db/Database.ts"
+import { client, posted, serverLayer, testConfig } from "./support/config.ts"
+import { enforcingAnthropic, type AnthropicBody } from "./support/enforcingAnthropic.ts"
+import { eventually, finished, generateReply } from "./support/generation.ts"
+import { json, startMockProvider } from "./support/mockProvider.ts"
+
+const call = (id: string, name: string, args: Record<string, unknown> = {}) =>
+  ({
+    role: "assistant",
+    content: [{ type: "toolCall", id, name, arguments: args }],
+    stopReason: "toolUse",
+    timestamp: 0
+  }) as unknown as AgentMessage
+const result = (id: string, name: string) =>
+  ({
+    role: "toolResult",
+    toolCallId: id,
+    toolName: name,
+    content: [{ type: "text", text: "ok" }],
+    isError: false,
+    timestamp: 0
+  }) as unknown as AgentMessage
+const said = (text: string, stopReason = "stop") =>
+  ({ role: "assistant", content: [{ type: "text", text }], stopReason, timestamp: 0 }) as unknown as AgentMessage
+const boundary = (stageId: string, kind: "reply" | "stage" = "stage") =>
+  stageBoundaryMessage({ stageId, stageName: stageId, kind })
+
+describe("a stage's part of a turn's transcript", () => {
+  it("moves a summary's span with the request it's kept without", () => {
+    const request = { role: "rpRequest", timestamp: 0 } as const
+    const summary = { role: "rpCompaction", id: "s", from: 1, through: 3, content: "x", timestamp: 0 }
+    const run = [request, call("a", "roll_dice"), result("a", "roll_dice"), summary] as unknown as Array<AgentMessage>
+    const part = withoutRunRequests(run)
+    assert.deepInclude(part[2] as object, { from: 0, through: 2 })
+    assert.deepInclude(withRunRequest(request, part)[3] as object, { from: 1, through: 3 })
+    // Already with its request: nothing moves.
+    assert.deepEqual(withRunRequest(request, run), run)
+  })
+
+  const stages = [
+    { id: "scout", kind: "stage" as const },
+    { id: "plan", kind: "stage" as const, after: ["scout"] },
+    { id: "reply", kind: "reply" as const, after: ["plan"] },
+    { id: "sync", kind: "stage" as const, after: ["reply"] }
+  ]
+
+  it("keeps finished stages and carries the unfinished one on from its own steps", () => {
+    const plan = planStagedResume({
+      transcript: JSON.stringify([
+        boundary("scout"),
+        call("f", "finish_stage"),
+        result("f", "finish_stage"),
+        boundary("plan"),
+        call("r", "roll_dice"),
+        result("r", "roll_dice"),
+        said("half a thou", "aborted")
+      ]),
+      stages,
+      content: "",
+      sent: ["scout", "plan"]
+    })
+    assert.deepEqual(
+      plan.kept.map((s) => s.stageId),
+      ["scout"]
+    )
+    assert.deepEqual(
+      plan.unfinished.plan?.map((m) => m.role),
+      ["assistant", "toolResult"]
+    )
+    assert.isFalse(plan.replied)
+    assert.lengthOf(plan.cut, 1)
+    assert.include(plan.keptCalls, "plan:r")
+    assert.isEmpty(plan.cutCalls)
+  })
+
+  it("keeps a written reply when only a stage after it was stopped", () => {
+    const plan = planStagedResume({
+      transcript: JSON.stringify([boundary("sync"), call("n", "edit_note")]),
+      stages,
+      content: "Mira nods.",
+      sent: ["reply", "sync"]
+    })
+    assert.isTrue(plan.replied, "a plain reply has no part of its own")
+    assert.deepEqual(Object.keys(plan.unfinished), ["sync"])
+    // Cut off in its text, it's written again.
+    assert.isFalse(
+      planStagedResume({
+        transcript: JSON.stringify([boundary("reply", "reply"), said("Mira no", "aborted")]),
+        stages,
+        content: "Mira no",
+        sent: ["reply"]
+      }).replied
+    )
+  })
+})
+
+const stage = (overrides: Partial<WorkflowStage> & { readonly id: string; readonly name: string }): WorkflowStage => ({
+  enabled: true,
+  kind: "stage",
+  after: [],
+  blocking: true,
+  modelSlot: "main",
+  presetSlot: "main",
+  builtinTools: [],
+  toolSlots: [],
+  instructions: "",
+  handoffs: [],
+  ...overrides
+})
+const workflow = (stages: ReadonlyArray<WorkflowStage>): WorkflowDoc => ({
+  schema_version: WORKFLOW_SCHEMA_VERSION,
+  slots: {
+    models: [builtinModelSlot("main"), builtinModelSlot("agent")],
+    presets: [builtinPresetSlot("main"), builtinPresetSlot("agent")],
+    tools: []
+  },
+  stages: [...stages]
+})
+
+const DICE = "SYNTHETIC_DICE_STAGE"
+/** The dice stage's requests, one roll and one ending a turn; everything else writes the reply. */
+const setup = (doc: WorkflowDoc) =>
+  Effect.gen(function* () {
+    const requests: Array<AnthropicBody> = []
+    const control = { failAfterRoll: false }
+    let rolls = 0
+    // Text can follow a tool's result, so this run's roll is the last call made, not the last message.
+    const rolledNow = (body: AnthropicBody) => {
+      const last = body.messages.findLast((m) => m.role === "assistant")
+      return Array.isArray(last?.content) && last.content.some((b) => b.type === "tool_use" && b.name === "roll_dice")
+    }
+    const fake = enforcingAnthropic({
+      reply: (body) => {
+        if (!JSON.stringify(body).includes(DICE)) return { thinking: "Reply thought.", text: "Mira looks up." }
+        requests.push(body)
+        if (rolledNow(body)) return { thinking: "Done.", call: { name: "finish_stage", input: { brief: "BRIEF." } } }
+        rolls++
+        return {
+          thinking: "Roll.",
+          call: { name: "roll_dice", input: { expression: "1d20", reason: `ROLL_${rolls}` } }
+        }
+      }
+    })
+    const mock = yield* Effect.acquireRelease(
+      Effect.promise(() =>
+        startMockProvider((request, res) => {
+          const body = request.body as unknown as AnthropicBody
+          if (control.failAfterRoll && JSON.stringify(body).includes(DICE) && rolledNow(body))
+            return json(res, 400, {
+              type: "error",
+              error: { type: "invalid_request_error", message: "Synthetic failure" }
+            })
+          return fake.handler(request, res)
+        })
+      ),
+      (m) => Effect.promise(() => m.close())
+    )
+    const api = yield* client()
+    const wf = yield* api.CreateWorkflow({ label: "Synthetic", doc })
+    const start = (failing = false) => {
+      control.failAfterRoll = failing
+      return generateReply(api, {
+        connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+        modelKey: "claude-opus-5-5",
+        model: { tools: true },
+        content: "Look around.",
+        before: (c) =>
+          Effect.gen(function* () {
+            const connection = (yield* api.ListConnections())[0]!.id
+            const model = (yield* api.ListModels({ connectionId: connection, includeHidden: false }))[0]!.id
+            yield* api.SetSlotModelBinding({
+              scopeKey: slotScopeKey(wf.id, "builtin", "model", "agent"),
+              picks: [formatModelSlotPick({ connection, model })]
+            })
+            yield* api.ChangeCast({
+              chatId: c.id,
+              forkId: c.currentForkId,
+              slotId: c.activeLeafSlotId,
+              change: { _tag: "Workflow", ref: wf.id }
+            })
+          })
+      })
+    }
+    const userId = (yield* api.Whoami()).id as UserId
+    const reader = yield* Reader
+    const chainAt = (chatId: ChatId, leafSlotId: SlotId, stageId: string) =>
+      reader.FindStageRolloutChain({ userId, chatId, leafSlotId, stageId })
+    /** Its record at `leafSlotId`, once there are `count` on the path: a background run ends after the reply. */
+    const recorded = (chatId: ChatId, leafSlotId: SlotId, count: number) =>
+      Effect.gen(function* () {
+        for (let i = 0; i < 1000; i++) {
+          const chain = yield* chainAt(chatId, leafSlotId, "dice")
+          if (chain.length >= count) return chain
+          yield* Effect.sleep(20)
+        }
+        return yield* Effect.die(new Error("the stage's run was never recorded"))
+      })
+    return { api, control, requests, start, userId, recorded }
+  })
+
+/** The rolls a request shows as calls the stage made. */
+const rollsIn = (body: AnthropicBody) => [...new Set(JSON.stringify(body.messages).match(/ROLL_\d+/g) ?? [])]
+
+describe("persistent stage replay", () => {
+  for (const blocking of [true, false])
+    it.live(
+      `sends a ${blocking ? "blocking" : "background"} stage only the runs it made while persistent, in this workflow`,
+      () =>
+        Effect.gen(function* () {
+          const dice = stage({
+            id: "dice",
+            name: "Dice",
+            blocking,
+            continuity: "persistent",
+            builtinTools: ["roll_dice"],
+            instructions: DICE,
+            after: blocking ? [] : ["reply"],
+            handoffs: blocking ? [{ to: "reply", mode: "required" }] : []
+          })
+          const reply = stage({ id: "reply", name: "Reply", kind: "reply", after: blocking ? ["dice"] : [] })
+          const { api, requests, start, userId, recorded } = yield* setup(workflow([dice, reply]))
+          const writer = yield* Writer
+          const first = yield* start()
+          const chatId = first.chat.id
+          const path = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+          let leaf = path.entries.at(-1)!.slotId
+          const next = (count: number) =>
+            Effect.gen(function* () {
+              const message = yield* posted(
+                api.SendMessage({ chatId, parentSlotId: leaf, branch: false, content: "And then?" })
+              )
+              const from = requests.length
+              const answer = yield* posted(api.Generate({ chatId, parentSlotId: message.entry.slotId, branch: false }))
+              yield* eventually(() => finished(first.events, answer.entry.version.id)?.status === "complete")
+              leaf = answer.entry.slotId
+              const chain = yield* recorded(chatId, leaf, count)
+              return { body: requests[from]!, chain }
+            })
+          const [one] = yield* recorded(chatId, leaf, 1)
+          assert.strictEqual(one!.continuity, "persistent")
+          const record = (
+            run: { readonly slotId: SlotId; readonly versionId: VersionId; readonly rolloutId: string },
+            workflowKey: string,
+            continuity: "per_turn" | "persistent"
+          ) =>
+            writer.RecordStageRollout({
+              userId,
+              chatId,
+              slotId: run.slotId,
+              versionId: run.versionId,
+              stageId: "dice",
+              rolloutId: run.rolloutId,
+              workflowKey,
+              continuity
+            })
+
+          // Turn 1 ran per turn: making the stage persistent since doesn't bring its calls back.
+          yield* record(one!, one!.workflowKey!, "per_turn")
+          const two = yield* next(2)
+          assert.deepEqual(rollsIn(two.body), [])
+
+          // Persistent runs come back; the per-turn one still doesn't.
+          const three = yield* next(3)
+          assert.deepEqual(rollsIn(three.body), ["ROLL_2"])
+          assert.strictEqual(three.chain[2]!.parentStageRolloutId, two.chain[1]!.rolloutId)
+
+          // Another workflow's stage of the same id is another agent.
+          yield* record(two.chain[1]!, "synthetic-other-workflow", "persistent")
+          const four = yield* next(4)
+          assert.deepEqual(rollsIn(four.body), ["ROLL_3"])
+        }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+    )
+
+  it.live("resumes a stopped turn at the stage it stopped in, from that stage's own steps", () =>
+    Effect.gen(function* () {
+      const { api, control, requests, start } = yield* setup(
+        workflow([
+          stage({
+            id: "dice",
+            name: "Dice",
+            continuity: "persistent",
+            builtinTools: ["roll_dice"],
+            instructions: DICE,
+            handoffs: [{ to: "reply", mode: "required" }]
+          }),
+          stage({ id: "reply", name: "Reply", kind: "reply", after: ["dice"] })
+        ])
+      )
+      const failed = yield* start(true)
+      const chatId = failed.chat.id
+      const path = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+      const stopped = path.entries.at(-1)!
+      assert.strictEqual(stopped.version.status, "failed")
+      assert.lengthOf(requests, 1)
+
+      control.failAfterRoll = false
+      const resumed = yield* api.ResumeVersion({
+        versionId: stopped.version.id,
+        expectedRowVersion: stopped.rowVersion
+      })
+      yield* eventually(() => finished(failed.events, resumed.version.id)?.status === "complete")
+      assert.lengthOf(requests, 2, "the roll isn't made again")
+      assert.deepEqual(rollsIn(requests[1]!), ["ROLL_1"])
+      assert.include(finished(failed.events, resumed.version.id)!.content, "Mira looks up.")
+      const steps = yield* api.GetRolloutSteps({ versionId: resumed.version.id })
+      assert.lengthOf(
+        steps.filter((s) => s.kind === "tool" && s.tool === "roll_dice"),
+        1
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+})

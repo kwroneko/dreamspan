@@ -21,6 +21,7 @@ import type {
 } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { nativeRunCompactionMatchesPath } from "../agent/compaction.ts"
+import { sliceTranscriptStages } from "../agent/workflowEngine.ts"
 import { latestNativeRunCompaction } from "../agent/workshopHistory.ts"
 import { createHash } from "node:crypto"
 import { agentToken as persistentToken } from "@dreamspan/shared/agentAudience.ts"
@@ -45,7 +46,9 @@ import type { Bin } from "./bin.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
 
 const ownedChat = (sql: SqlClient.SqlClient, userId: UserId, chatId: string) =>
-  sql<{ id: string }>`SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`.pipe(
+  sql<{
+    id: string
+  }>`SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`.pipe(
     Effect.flatMap(([row]) => (row ? Effect.succeed(row) : Effect.fail(new NotFound({ entity: "chat", id: chatId }))))
   )
 
@@ -79,7 +82,9 @@ export const activePathSlots = (
     if (leaf === null) {
       const [row] = fork
         ? yield* sql<{ tip_slot_id: string | null }>`SELECT tip_slot_id FROM forks WHERE id = ${fork}`
-        : yield* sql<{ tip_slot_id: string | null }>`SELECT active_leaf_slot_id AS tip_slot_id FROM chats WHERE id = ${chatId}`
+        : yield* sql<{
+            tip_slot_id: string | null
+          }>`SELECT active_leaf_slot_id AS tip_slot_id FROM chats WHERE id = ${chatId}`
       leaf = row?.tip_slot_id ?? null
     }
     if (leaf === null) return [] as ReadonlyArray<PathSlotInfo>
@@ -348,16 +353,22 @@ export const findValidMidRunCompactionOnPath = (
       const transcriptJson = byVersion.get(slot.visibleVersionId)
       if (!transcriptJson) continue
       const raw = JSON.parse(transcriptJson) as Array<AgentMessage>
-      const found = latestNativeRunCompaction(raw, slot.visibleVersionId)
+      // Several stages share a story run's transcript, and each compacts only its own part: this
+      // is the Writer's (spec/PERSISTENT-AGENTS.md).
+      const segments = sliceTranscriptStages(raw)
+      const own = segments.length === 0 ? raw : segments.find((s) => s.kind === "reply")?.messages
+      const found = own ? latestNativeRunCompaction(own, slot.visibleVersionId) : null
       if (!found) continue
       const sameScope = found.compaction.scopeKey === scopeKey
       if (options?.sameScopeOnly && !sameScope) continue
       if (!sameScope && !found.summary.content.trim()) continue
-      const visibleBefore = path.slice(0, i).flatMap((p) =>
-        p.visibleVersionId !== null
-          ? [{ slotId: p.slotId, versionId: p.visibleVersionId, amendCount: p.amendCount }]
-          : []
-      )
+      const visibleBefore = path
+        .slice(0, i)
+        .flatMap((p) =>
+          p.visibleVersionId !== null
+            ? [{ slotId: p.slotId, versionId: p.visibleVersionId, amendCount: p.amendCount }]
+            : []
+        )
       if (!nativeRunCompactionMatchesPath(found.compaction.coveredInputs, visibleBefore)) continue
       const prev = i > 0 ? path[i - 1]! : null
       return {
@@ -417,21 +428,19 @@ export const readPathTurnReminders = (
         const ob = order.get(b.slot_id) ?? 0
         return oa !== ob ? oa - ob : a.created_at - b.created_at
       })
-      .map(
-        (r): TurnReminder => ({
-          id: r.id,
-          chatId: r.chat_id as ChatId,
-          slotId: r.slot_id as SlotId,
-          versionId: r.version_id as VersionId,
-          stageId: r.stage_id,
-          kind: r.kind,
-          dedupeKey: r.dedupe_key,
-          title: r.title,
-          content: r.content,
-          metaJson: r.meta_json,
-          createdAt: r.created_at
-        })
-      )
+      .map((r): TurnReminder => ({
+        id: r.id,
+        chatId: r.chat_id as ChatId,
+        slotId: r.slot_id as SlotId,
+        versionId: r.version_id as VersionId,
+        stageId: r.stage_id,
+        kind: r.kind,
+        dedupeKey: r.dedupe_key,
+        title: r.title,
+        content: r.content,
+        metaJson: r.meta_json,
+        createdAt: r.created_at
+      }))
   })
 
 export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
@@ -448,9 +457,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'thinking.settings'
               AND ${eventApplies(sql, activeFork, "e")}
             ORDER BY seq DESC LIMIT 1`
-          const next: Record<string, unknown> = latest
-            ? (JSON.parse(latest.value_json) as Record<string, unknown>)
-            : {}
+          const next: Record<string, unknown> = latest ? (JSON.parse(latest.value_json) as Record<string, unknown>) : {}
           for (const [key, value] of Object.entries(change)) {
             if (value === undefined) continue
             if (value === null) delete next[key]
@@ -731,10 +738,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
                 return yield* refused("Standalone provider compaction must cover from the start of history")
               effectiveFirstSlotId = midRun.visibleBefore[0]!.slotId
               const seen = new Set(midRun.visibleBefore.map((p) => p.slotId))
-              combinedInputs = [
-                ...midRun.visibleBefore,
-                ...validInputs.filter((v) => !seen.has(v.slotId))
-              ]
+              combinedInputs = [...midRun.visibleBefore, ...validInputs.filter((v) => !seen.has(v.slotId))]
             }
           }
           const id = uuidv7()
@@ -951,17 +955,49 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           return { summaryId, revisionId }
         }).pipe(inFork(sql, chatId, forkId, leafSlotId ?? null), transaction(sql, "ConvertProviderCompaction")),
 
-      RecordStageRollout: ({ userId, chatId, slotId, versionId, stageId, rolloutId, parentStageRolloutId }) =>
+      RecordStageRollout: ({
+        userId,
+        chatId,
+        slotId,
+        versionId,
+        stageId,
+        rolloutId,
+        parentStageRolloutId,
+        workflowKey,
+        continuity,
+        historyStart
+      }) =>
         Effect.gen(function* () {
           yield* ownedChat(sql, userId, chatId)
+          const [placed] = yield* sql<{ depth: number }>`
+            SELECT s.depth FROM versions v JOIN slots s ON s.id = v.slot_id
+            JOIN rollouts r ON r.id = ${rolloutId} AND r.chat_id = s.chat_id
+            WHERE v.id = ${versionId} AND s.id = ${slotId} AND s.chat_id = ${chatId}`
+          if (!placed) return yield* new NotFound({ entity: "version", id: versionId })
+          // Structural, as a rollout's own columns are (generationWrites.ts StartRollout).
+          const [start] = historyStart?.slotId
+            ? yield* sql<{
+                depth: number
+              }>`SELECT depth FROM slots WHERE id = ${historyStart.slotId} AND chat_id = ${chatId}`
+            : []
           yield* sql`INSERT INTO stage_rollouts (
-              chat_id, slot_id, version_id, stage_id, rollout_id, parent_stage_rollout_id, created_at
+              chat_id, slot_id, version_id, stage_id, rollout_id, parent_stage_rollout_id, workflow_key, continuity,
+              history_start_slot_id, history_start_depth, history_depth, history_state_json, created_at
             ) VALUES (
-              ${chatId}, ${slotId}, ${versionId}, ${stageId}, ${rolloutId}, ${parentStageRolloutId ?? null}, ${Date.now()}
+              ${chatId}, ${slotId}, ${versionId}, ${stageId}, ${rolloutId}, ${parentStageRolloutId ?? null},
+              ${workflowKey ?? null}, ${continuity ?? "persistent"},
+              ${historyStart?.slotId ?? null}, ${historyStart ? (start?.depth ?? historyStart.depth) : null},
+              ${historyStart ? placed.depth : null}, ${historyStart?.state ?? null}, ${Date.now()}
             )
             ON CONFLICT(version_id, stage_id) DO UPDATE SET
               rollout_id = excluded.rollout_id,
               parent_stage_rollout_id = excluded.parent_stage_rollout_id,
+              workflow_key = excluded.workflow_key,
+              continuity = excluded.continuity,
+              history_start_slot_id = excluded.history_start_slot_id,
+              history_start_depth = excluded.history_start_depth,
+              history_depth = excluded.history_depth,
+              history_state_json = excluded.history_state_json,
               created_at = excluded.created_at`
         }).pipe(transaction(sql, "RecordStageRollout"))
     } satisfies Partial<Parameters<typeof WriteOps.of>[0]>
@@ -1037,7 +1073,7 @@ export const makeThinkingPreservationReadHandlers = Effect.gen(function* () {
         }))
       }).pipe(inFork(sql, chatId, forkId ?? null, leafSlotId ?? null), query("FindActiveProviderCompactions")),
 
-    FindStageRolloutChain: ({ userId, chatId, forkId, leafSlotId, stageId }) =>
+    FindStageRolloutChain: ({ userId, chatId, forkId, leafSlotId, stageId, workflowKey, idsOnly }) =>
       Effect.gen(function* () {
         yield* ownedChat(sql, userId, chatId)
         const path = yield* activePathSlots(sql, chatId, leafSlotId ?? null)
@@ -1048,16 +1084,19 @@ export const makeThinkingPreservationReadHandlers = Effect.gen(function* () {
           slot_id: string
           version_id: string
           rollout_id: string
+          workflow_key: string | null
+          continuity: "per_turn" | "persistent"
           parent_stage_rollout_id: string | null
           transcript_json: string | null
           created_at: number
         }>`
-          SELECT sr.slot_id, sr.version_id, sr.rollout_id, sr.parent_stage_rollout_id,
-            p.transcript_json, sr.created_at
+          SELECT sr.slot_id, sr.version_id, sr.rollout_id, sr.workflow_key, sr.continuity, sr.parent_stage_rollout_id,
+            ${idsOnly ? sql`NULL` : sql`p.transcript_json`} AS transcript_json, sr.created_at
           FROM stage_rollouts sr
           LEFT JOIN rollout_payloads p ON p.rollout_id = sr.rollout_id
           WHERE sr.chat_id = ${chatId} AND sr.stage_id = ${stageId}
-            AND sr.slot_id IN ${sql.in(live.map((p) => p.slotId))}`
+            AND ${workflowKey === undefined ? sql`1 = 1` : sql`sr.workflow_key = ${workflowKey} AND sr.continuity = 'persistent'`}
+            AND sr.slot_id IN (SELECT value FROM json_each(${JSON.stringify(live.map((p) => p.slotId))}))`
         return rows
           .filter((r) => bySlot.get(r.slot_id)?.versionId === r.version_id)
           .sort((a, b) => (bySlot.get(a.slot_id)?.idx ?? 0) - (bySlot.get(b.slot_id)?.idx ?? 0))
@@ -1065,6 +1104,8 @@ export const makeThinkingPreservationReadHandlers = Effect.gen(function* () {
             slotId: r.slot_id as SlotId,
             versionId: r.version_id as VersionId,
             rolloutId: r.rollout_id,
+            workflowKey: r.workflow_key,
+            continuity: r.continuity,
             parentStageRolloutId: r.parent_stage_rollout_id,
             transcriptJson: r.transcript_json,
             createdAt: r.created_at

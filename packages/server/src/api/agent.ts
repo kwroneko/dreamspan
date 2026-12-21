@@ -22,6 +22,9 @@ import { GenerationUnavailable } from "@dreamspan/shared/chatApi.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect, Option } from "effect"
 import { planResume, planStepResume, type ResumePlan, StepNotResumable, withoutThinking } from "../agent/resume.ts"
+import { joinStages, keptStageSteps, planStagedResume, type ResumedStage } from "../agent/stageResume.ts"
+import { attachedMediaIdsIn } from "../agent/workflowEngine.ts"
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { DUPLICATE_CALL, registerCalls } from "../agent/callIdentity.ts"
 import { countSteps } from "../agent/steps.ts"
 import { notesAt } from "../agent/tools/notes.ts"
@@ -53,6 +56,8 @@ interface Frozen {
   readonly inputs?: { readonly model?: { readonly prefill?: string } | null }
   readonly continuity?: { readonly historical?: number }
   readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool>; readonly contract?: string }
+  /** The stages of a turn that ran several. */
+  readonly workflow?: { readonly stages?: ReadonlyArray<ResumedStage> }
 }
 
 /**
@@ -147,6 +152,158 @@ const agentVersionResumer = Effect.gen(function* () {
         : now
     })
   /**
+   * Carries on a stopped turn of several stages (spec/PERSISTENT-AGENTS.md): finished stages keep
+   * their results, each unfinished one goes on from its own steps, and those not reached run.
+   * Each request is built from the chat as it is now, since every stage has its own.
+   */
+  const resumeStages = (at: {
+    readonly userId: UserId
+    readonly versionId: VersionId
+    readonly forkId: ForkId | null
+    readonly expectedRowVersion: number
+    readonly frozen: Frozen
+    readonly model?: RetryModel | undefined
+  }) =>
+    Effect.gen(function* () {
+      const { userId, versionId, forkId, frozen } = at
+      const material = yield* reader.SplitSwipeMaterial({ userId, versionId })
+      const source = yield* reader.GetVersion({ userId, versionId })
+      const { chatId } = material
+      const slotId = source.slotId
+      const stages = frozen.workflow?.stages ?? []
+      const sent = material.sentContext ? (JSON.parse(material.sentContext) as Record<string, unknown>) : {}
+      const sentStages = (sent.stages ?? {}) as Readonly<Record<string, Record<string, unknown>>>
+      const plan = planStagedResume({
+        transcript: material.transcript,
+        stages,
+        content: source.content,
+        sent: Object.keys(sentStages)
+      })
+      const model =
+        at.model ??
+        (yield* shownModel(reader, { userId, chatId, slotId, forkId })) ??
+        (material.connectionId && material.modelId
+          ? { connection: material.connectionId, model: material.modelId }
+          : undefined)
+      if (!model)
+        return yield* new NotResumable({
+          versionId,
+          message: "No model is chosen for this chat. Choose one, then resume."
+        })
+      const reply = stages.find((s) => s.kind === "reply")?.id
+      const hidden =
+        reply !== undefined &&
+        plan.unfinished[reply] !== undefined &&
+        (yield* reader.GetThinkingHidden({ userId, versionId, forkId })).includes("reasoning")
+      const unfinished =
+        hidden && reply !== undefined
+          ? {
+              ...plan.unfinished,
+              [reply]: withoutThinking(
+                plan.unfinished[reply]!,
+                0,
+                requiresSignedToolThinking((frozen as unknown as ContextSnapshot).inputs.model)
+              )
+            }
+          : plan.unfinished
+      // A background stage that hadn't finished starts over: its run was its own.
+      const sidecars = material.sidecars ?? []
+      const keptSidecars = sidecars.filter((s) => s.selected)
+      const left = sidecars.filter((s) => !s.selected)
+      const messagesOf = (json: string | null) =>
+        json === null ? [] : (JSON.parse(json) as ReadonlyArray<AgentMessage>)
+      const droppedMedia = new Set(left.flatMap((s) => attachedMediaIdsIn(messagesOf(s.transcript))))
+      const kept = new Set([
+        ...plan.kept.map((s) => s.stageId),
+        ...(plan.replied && reply !== undefined ? [reply] : [])
+      ])
+      const keptBackground = new Set(keptSidecars.map((s) => s.stageId))
+      const keptSent = Object.fromEntries(Object.entries(sentStages).filter(([id]) => kept.has(id)))
+      const order = (
+        Array.isArray(sent.stageOrder) ? (sent.stageOrder as Array<string>) : Object.keys(sentStages)
+      ).filter((id) => keptSent[id] !== undefined)
+      const messages = joinStages(plan.kept)
+      const tools = frozen.agent?.tools ?? []
+      const steps = keptStageSteps(plan.kept, tools)
+      const rolloutId = uuidv7()
+      const images = source.images?.filter((image) => !droppedMedia.has(image.mediaId))
+      const added = yield* writer.PrepareSplitSwipe({
+        userId,
+        sourceVersionId: versionId,
+        forkId,
+        expectedRowVersion: at.expectedRowVersion,
+        rolloutId,
+        completed: false,
+        ...(plan.replied ? { preservePresence: true } : {}),
+        version: {
+          speakerEntityId: source.speakerEntityId,
+          writer: "model",
+          content: plan.replied ? source.content : "",
+          status: "generating",
+          macroMode: "verbatim",
+          origin: "resumed",
+          sourceVersionId: source.id,
+          ...(images ? { images } : {}),
+          ...(source.direction ? { direction: source.direction } : {}),
+          ...(plan.replied && source.reasoning ? { reasoning: source.reasoning } : {}),
+          ...(plan.replied && source.replySections ? { replySections: source.replySections } : {})
+        },
+        model,
+        prepTranscript: JSON.stringify(messages),
+        prepSteps: countSteps(messages),
+        keptSentContext: JSON.stringify(
+          plan.replied
+            ? { ...sent, stages: keptSent, stageOrder: order }
+            : {
+                ...(order[0] ? keptSent[order[0]] : {}),
+                ...(order.length ? { stages: keptSent, stageOrder: order } : {})
+              }
+        ),
+        dropCallIds: plan.cutCalls,
+        dropOriginPrefixes: left.map((s) => `${s.rolloutId}:`),
+        dropStageIds: [
+          ...stages.filter((s) => !kept.has(s.id) && !keptBackground.has(s.id)).map((s) => (s.id === reply ? "" : s.id))
+        ],
+        keepSidecarRolloutIds: keptSidecars.map((s) => s.rolloutId),
+        resumed: { keptCalls: plan.keptCalls, cut: plan.cut.length > 0 ? JSON.stringify(plan.cut) : null }
+      })
+      hub.publish(chatId, { _tag: "State" })
+      const { entry } = yield* reader.GetSlot({ userId, slotId, forkId: added.forkId })
+      hub.publish(chatId, { _tag: "Slot", entry })
+      yield* generations.start({
+        userId,
+        chatId: added.chatId,
+        slotId,
+        versionId: added.version.id,
+        forkId: added.forkId,
+        model,
+        ...(plan.replied
+          ? {
+              initial: {
+                text: source.content,
+                reasoning: source.reasoning ?? "",
+                ...(source.replySections ? { sections: source.replySections } : {})
+              }
+            }
+          : {}),
+        splitSwipe: {
+          mode: "resume",
+          rolloutId,
+          keptStageIds: [...kept],
+          keptMessages: messages,
+          keptTools: tools,
+          keptSteps: steps,
+          keptBackground: keptSidecars.map((s) => ({
+            stageId: s.stageId,
+            stageName: s.stageName,
+            messages: messagesOf(s.transcript)
+          })),
+          unfinished
+        }
+      })
+      return entry
+    })
+  /**
    * A new version that carries on `versionId`'s run as `plan` keeps it (spec/AGENTIC.md §4.2):
    * written with its rollout in one transaction, then generated from the kept transcript.
    */
@@ -194,6 +351,20 @@ const agentVersionResumer = Effect.gen(function* () {
       if (material.mode === null) return yield* refuse("It wasn't written with tools.")
       if (material.versionStatus === "generating" || material.status === "running")
         return yield* refuse("It's still being written.")
+      const several = JSON.parse(material.snapshot) as Frozen
+      if ((several.workflow?.stages?.length ?? 0) > 1) {
+        // Its steps are several stages', each sent its own request, so one step can't be resumed from.
+        if (reason !== "resume") return yield* refuse("This reply has several stages. Resume it, or run a stage again.")
+        if (material.status === "completed") return yield* refuse("It finished. Run a stage again instead.")
+        return yield* resumeStages({
+          userId,
+          versionId,
+          forkId,
+          expectedRowVersion,
+          frozen: several,
+          model: options?.model
+        })
+      }
       const source = yield* reader.GetVersion({ userId, versionId })
       const sourceSlot = yield* reader.GetSlot({ userId, slotId: source.slotId, forkId })
       const chatId = sourceSlot.chatId

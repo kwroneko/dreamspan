@@ -5250,10 +5250,19 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       dropOriginRefs: Schema.optionalKey(Schema.Array(Schema.String)),
       /** `state_events.origin_ref` prefixes to drop (e.g. `<droppedSidecarRolloutId>:` so uncommitted/in-flight effects never leak). */
       dropOriginPrefixes: Schema.optionalKey(Schema.Array(Schema.String)),
+      /** Stages not kept (raw ids; `""` for the Writer): their run records and reminders stay behind. */
+      dropStageIds: Schema.optionalKey(Schema.Array(Schema.String)),
       /** Sibling sidecar child rollout IDs on the source rollout to clone onto the new rollout (without copying `llm_requests`). */
       keepSidecarRolloutIds: Schema.optionalKey(Schema.Array(Schema.String)),
       /** Preserve `presence_json` and `cast_json` from `sourceVersionId` when keeping the Reply (`rerun_stage` / `delete_stage`). */
       preservePresence: Schema.optionalKey(Schema.Boolean),
+      /**
+       * A stopped turn carried on rather than swiped: the calls whose results it keeps, and the
+       * tail it leaves behind.
+       */
+      resumed: Schema.optionalKey(
+        Schema.Struct({ keptCalls: Schema.Array(Schema.String), cut: Schema.NullOr(Schema.String) })
+      ),
       /** Preserved step duration in ms when `completed` is true (`delete_post_sync` / `delete_stage`). */
       completedDurationMs: Schema.optionalKey(Schema.NullOr(Schema.Number))
     },
@@ -5725,7 +5734,21 @@ const ThinkingPreservationWriteOps = RpcGroup.make(
       versionId: VersionId,
       stageId: Schema.String,
       rolloutId: Schema.String,
-      parentStageRolloutId: Schema.optionalKey(Schema.NullOr(Schema.String))
+      parentStageRolloutId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      /** The workflow it ran under (its Library entity, or `builtin:<id>`); absent: unknown, so never replayed. */
+      workflowKey: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      /** How the stage ran, whatever its setting says later. */
+      continuity: Schema.optionalKey(Schema.Literals(["per_turn", "persistent"])),
+      /** Where this stage's own history started, as its assembly decided. */
+      historyStart: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({
+            slotId: Schema.NullOr(SlotId),
+            depth: Schema.Int,
+            state: Schema.optionalKey(Schema.String)
+          })
+        )
+      )
     },
     success: Schema.Void,
     error: Schema.Union([NotFound, StorageError])
@@ -7193,6 +7216,8 @@ const ReadOpsOwn = RpcGroup.make(
       frozen: Schema.NullOr(Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.String))),
       /** Include state events attached to this generating version (multi-stage workflows). */
       includeVersionState: Schema.optionalKey(Schema.Boolean),
+      /** The workflow it runs under: a stage's saved runs replay only under the workflow they ran in. */
+      workflowKey: Schema.optionalKey(Schema.String),
       /** Stage-level thinking-preservation overrides for plain single-stage replies (without an agent run). */
       thinkingOverrides: Schema.optionalKey(
         Schema.Struct({
@@ -7938,7 +7963,15 @@ const ReadOpsOwn = RpcGroup.make(
       forkId: Schema.NullOr(ForkId),
       leafSlotId: Schema.NullOr(SlotId),
       rolloutId: Schema.optionalKey(Schema.String),
-      transcript: Schema.optionalKey(Schema.String)
+      transcript: Schema.optionalKey(Schema.String),
+      /** A persistent story stage's run (`""` for the Writer), with the model it answers with. */
+      stage: Schema.optionalKey(
+        Schema.Struct({
+          stageId: Schema.String,
+          model: ModelChoice,
+          thinkingMode: Schema.optionalKey(Schema.Literals(["off", "last_n", "all"]))
+        })
+      )
     },
     success: Schema.NullOr(Schema.String),
     error: Schema.Union([NotFound, StorageError, AssemblyFailed])
@@ -8173,6 +8206,10 @@ const ReadOpsOwn = RpcGroup.make(
             rolloutId: Schema.String,
             stageId: Schema.String,
             stageName: Schema.String,
+            /** The run's status: every attempt is listed, oldest first. */
+            status: Schema.String,
+            /** The attempt whose result stands for its stage: its newest completed one. */
+            selected: Schema.Boolean,
             transcript: Schema.NullOr(Schema.String),
             sentContext: Schema.NullOr(Schema.String)
           })
@@ -8713,13 +8750,19 @@ const ThinkingPreservationReadOps = RpcGroup.make(
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
-      stageId: Schema.String
+      stageId: Schema.String,
+      /** Only this workflow's persistent runs. */
+      workflowKey: Schema.optionalKey(Schema.String),
+      /** Leave the transcripts out (`transcriptJson` null). */
+      idsOnly: Schema.optionalKey(Schema.Boolean)
     },
     success: Schema.Array(
       Schema.Struct({
         slotId: SlotId,
         versionId: VersionId,
         rolloutId: Schema.String,
+        workflowKey: Schema.NullOr(Schema.String),
+        continuity: Schema.Literals(["per_turn", "persistent"]),
         parentStageRolloutId: Schema.NullOr(Schema.String),
         transcriptJson: Schema.NullOr(Schema.String),
         createdAt: Schema.Number

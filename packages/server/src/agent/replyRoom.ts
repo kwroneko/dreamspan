@@ -22,6 +22,12 @@ export const declaredTools = (
 ): ReadonlyArray<FrozenTool> =>
   counted.concat(ends.filter((t): t is AgentTool => t !== undefined) as unknown as ReadonlyArray<FrozenTool>)
 
+/** The model's window; unknown, what "Context to send" makes of it. */
+export const windowFor = (model: ModelInput, reply: number): number => {
+  const setting = model.settings?.samplers?.openai_max_context
+  return model.context ?? (setting === undefined ? ASSUMED_CONTEXT : setting + reply)
+}
+
 /**
  * The output the next request's context leaves room for, when the run's tool results (or a
  * resumed reply's carried text, `continuation`) grew it past the context size less the Reply
@@ -57,7 +63,7 @@ export const replyRoomFor = (input: {
       replyTokens: reply,
       contextTarget: model.settings?.context_target
     })
-    const window = model.context ?? (contextSetting === undefined ? ASSUMED_CONTEXT : contextSetting + reply)
+    const window = windowFor(model, reply)
     const count = (transcript: ReadonlyArray<AgentMessage>, carried?: string) =>
       reader.CountRolloutContext({
         model: JSON.stringify(model),

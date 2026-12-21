@@ -1347,6 +1347,13 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
 
         const parseTranscript = (json: string | null): ReadonlyArray<AgentMessage> =>
           json ? (JSON.parse(json) as ReadonlyArray<AgentMessage>) : []
+        /** The background results a swipe keeps, one per stage: a later failed attempt isn't one. */
+        const backgroundOf = (kept: typeof sidecarList) =>
+          kept.flatMap((sc) =>
+            sc.selected
+              ? [{ stageId: sc.stageId, stageName: sc.stageName, messages: parseTranscript(sc.transcript) }]
+              : []
+          )
         const filterImages = (droppedMediaIds: ReadonlySet<string>) => {
           if (source.images === undefined || droppedMediaIds.size === 0) return source.images
           return source.images.filter((img) => !droppedMediaIds.has(img.mediaId))
@@ -1356,6 +1363,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           (rawStages ? rawStageOrder.find((sid) => rawStages[sid]?.stageKind === "reply") : undefined) ??
           snapshot.workflow?.stages?.find((s) => s.kind === "reply")?.id ??
           "reply"
+        /** Stages as their run records name them: the Writer's is `""`. */
+        const recordIds = (ids: Iterable<string>) => [...new Set([...ids].map((id) => (id === replyStageId ? "" : id)))]
         const replyOrderIdx = rawStageOrder.indexOf(replyStageId)
         const upstreamStageIds: ReadonlyArray<string> = rawStages
           ? replyOrderIdx >= 0
@@ -1571,6 +1580,11 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             prepSteps: prepStepsCount,
             keptSentContext: JSON.stringify(keptSentRoot),
             dropCallIds,
+            dropStageIds: recordIds(
+              [...afterById.keys(), ...segments.map((s) => s.stageId), replyStageId].filter(
+                (sid) => !upstreamSet.has(sid) && !keptSidecars.some((sc) => sc.stageId === sid)
+              )
+            ),
             ...(dropOriginPrefixes.length > 0 ? { dropOriginPrefixes } : {}),
             ...(keptSidecars.length > 0 ? { keepSidecarRolloutIds: keptSidecars.map((sc) => sc.rolloutId) } : {})
           })
@@ -1588,7 +1602,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
               rolloutId: newRolloutId,
               keptMessages,
               keptTools: snapshotTools,
-              keptSteps: prepSteps
+              keptSteps: prepSteps,
+              keptBackground: backgroundOf(keptSidecars)
             }
           })
           return entry
@@ -1711,6 +1726,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             prepSteps: keptStepsCount,
             keptSentContext: JSON.stringify(keptSentRoot),
             dropCallIds,
+            dropStageIds: recordIds(dropStageIds),
             ...(dropOriginPrefixes.length > 0 ? { dropOriginPrefixes } : {}),
             ...(keptSidecars.length > 0 ? { keepSidecarRolloutIds: keptSidecars.map((sc) => sc.rolloutId) } : {})
           })
@@ -1730,7 +1746,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
               rolloutId: newRolloutId,
               keptMessages,
               keptTools: snapshotTools,
-              keptSteps
+              keptSteps,
+              keptBackground: backgroundOf(keptSidecars)
             }
           })
           return entry
@@ -1786,6 +1803,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             prepSteps: countSteps(transcript),
             keptSentContext: JSON.stringify(rawSent),
             dropCallIds: [],
+            dropStageIds: recordIds(cascadeStageIds),
             ...(dropOriginPrefixes.length > 0 ? { dropOriginPrefixes } : {}),
             ...(keptSidecars.length > 0 ? { keepSidecarRolloutIds: keptSidecars.map((sc) => sc.rolloutId) } : {}),
             completedDurationMs: material.prepDurationMs
@@ -1907,6 +1925,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           prepSteps: prepStepsCount,
           keptSentContext: JSON.stringify(keptSentRoot),
           dropCallIds,
+          dropStageIds: recordIds(dropStageIds),
           ...(dropOriginPrefixes.length > 0 ? { dropOriginPrefixes } : {}),
           ...(keptSidecars.length > 0 ? { keepSidecarRolloutIds: keptSidecars.map((sc) => sc.rolloutId) } : {}),
           ...(action === "delete_stage" ? { completedDurationMs: material.prepDurationMs } : {})
@@ -1934,7 +1953,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
               rolloutId: newRolloutId,
               keptMessages,
               keptTools: snapshotTools,
-              keptSteps: prepSteps
+              keptSteps: prepSteps,
+              keptBackground: backgroundOf(keptSidecars)
             }
           })
         }

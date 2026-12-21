@@ -69,7 +69,7 @@ export const stageContexts = (sql: SqlClient.SqlClient, userId: UserId, state: C
           instructions: stage.instructions
         }
         return {
-          agent,
+          agent, workflowKey:workflow.workflowKey,
           noteAgent:noteAgentId(workflowRef,stage),
           stageId,
           token,

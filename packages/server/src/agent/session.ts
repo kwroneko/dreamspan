@@ -46,7 +46,7 @@ import {
   makeRefusalBranchMessage,
   projectDiscardedSteps
 } from "./refusalFallback.ts"
-import { declaredTools, replyRoomFor, type ReplyRoom } from "./replyRoom.ts"
+import { declaredTools, replyRoomFor, windowFor, type ReplyRoom } from "./replyRoom.ts"
 import { effectiveContextBudget } from "@dreamspan/shared/modelSettings.ts"
 import type { AgentPlan } from "./modes.ts"
 import { countSteps, NO_REPLY, SEND_MESSAGE } from "./steps.ts"
@@ -115,7 +115,8 @@ import {
   resolveDispatch
 } from "./dispatcher.ts"
 import { cutAnswersIn, detachedLaunch, forkStart, nudgesIn, runProjection, sendOnlyTranscript } from "./messages.ts"
-import { prefixWithoutHistory } from "./compaction.ts"
+import { prefixWithoutHistory, withoutRunRequests, withRunRequest } from "./compaction.ts"
+import type { PersistentStage } from "./workshopCompactor.ts"
 import { taskSnapshot } from "@dreamspan/shared/workshopTasks.ts"
 import { taskListMessage, UPDATE_TASKS } from "./taskNote.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
@@ -124,6 +125,12 @@ import { loadedSet, loadPoints, selfLoaded, type Skill, type ToolLoadingWire } f
 import { executionRegistry } from "../execution.ts"
 import { compactionScopeForModel, type ActiveProviderCompaction } from "../providers/compaction.ts"
 import { resolveEffectiveWireApi } from "@dreamspan/shared/providerWire.ts"
+
+type AssembleInput = Parameters<Reader["Service"]["AssembleContext"]>[0]
+export type StageAssembly = Pick<
+  AssembleInput,
+  "agent" | "preset" | "decisions" | "workflowKey" | "includeVersionState" | "partialBatch"
+>
 
 /** What an agent turn needs beyond a plain reply's. */
 export interface AgentRun {
@@ -134,6 +141,10 @@ export interface AgentRun {
   readonly checkpoints?: ReadonlyArray<number>
   /** Verbatim history already inside the frozen prefix, counted by assembly. */
   readonly recentPrefix?: number | undefined
+  /** A workflow stage running as a persistent agent: its own steps are summarized as it goes (workshopCompactor.ts). */
+  readonly persistentStage?: PersistentStage | undefined
+  /** What its context was assembled with beyond the message, to assemble it again for another model. */
+  readonly assembly?: StageAssembly
   readonly plan: AgentPlan
   readonly mode: string
   readonly tools: ReadonlyArray<RolloutTool<never>>
@@ -248,6 +259,8 @@ export interface AgentRun {
         readonly priorSteps?: ReadonlyArray<RolloutStep>
         readonly priorMessages?: ReadonlyArray<AgentMessage>
         readonly deferTranscriptSave?: boolean
+        /** With `deferTranscriptSave`: saves its messages so far beside its wave's; false when it couldn't. */
+        readonly saveTranscript?: (messages: ReadonlyArray<AgentMessage>) => Promise<boolean>
         readonly liveStages?: (ownSteps: ReadonlyArray<RolloutStep>) => ReadonlyArray<VersionStage>
         readonly onSteps?: (ownSteps: ReadonlyArray<RolloutStep>) => void
         readonly onDone?: (result: {
@@ -512,6 +525,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         ? { ...basePrefix, breakpoints: [...new Set([...basePrefix.breakpoints, ...run.checkpoints])] }
         : basePrefix
       let activeResolved = resolved
+      /** The request it goes out with, as counted: another once a refusal retry had to change it. */
+      let countedRequest = generation.request
       let activePrefix = prefix
       let activeProviderCompaction = generation.request.providerCompaction
       // An inline provider can replace the whole history, including a fork's fixed task.
@@ -599,6 +614,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     versionId: working.versionId,
                     ...(request.forkId !== undefined ? { forkId: request.forkId } : {}),
                     ...(generation.noteAgent === undefined ? {} : { noteAgent: generation.noteAgent }),
+                    ...run.assembly,
                     model: { connection: attempt.connection, model: attempt.model },
                     now: Date.now(),
                     timeZone: "UTC",
@@ -617,6 +633,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             activeProviderCompaction = origComp
           }
           activeResolved = resolvedForAttempt
+          countedRequest = resolvedForAttempt === resolved ? generation.request : resolvedForAttempt
           const nextBase = rolloutPrefix(resolvedForAttempt, nextModel)
           activePrefix = run.checkpoints?.length
             ? { ...nextBase, breakpoints: [...new Set([...nextBase.breakpoints, ...run.checkpoints])] }
@@ -1021,7 +1038,27 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
 
       /** The typed failure behind an `error` turn, for the version's failure class. */
       let failure: GenerationFailed | undefined
-      const seed = run.resume?.transcript as ReadonlyArray<AgentMessage> | undefined
+      const kickoff = (): AgentMessage & { readonly role: "rpRequest" } => ({
+        role: "rpRequest",
+        timestamp: Date.now(),
+        ...(sendOnly
+          ? { contract: "send_message" as const }
+          : stageRun?.role === "stage"
+            ? {
+                contract:
+                  stageRun.stage.phase === "post"
+                    ? ("post" as const)
+                    : stageRun.stage.phase === "sidecar"
+                      ? ("sidecar" as const)
+                      : ("prep" as const)
+              }
+            : splitPhase?.kind === "prep" || splitPhase?.kind === "post" || splitPhase?.kind === "sidecar"
+              ? { contract: splitPhase.kind }
+              : {})
+      })
+      const carried = run.resume?.transcript as ReadonlyArray<AgentMessage> | undefined
+      // A stage's part of a turn's transcript is kept without its request.
+      const seed = carried && stageRun ? withRunRequest(kickoff(), carried) : carried
       // Subagent historical counts include its own resumed calls for spend accounting.
       // A follow-up starts new receipts after the inherited child history.
       const receiptStart = run.resume?.receiptStart ?? (run.subagent ? forkStart(seed ?? []) : historical)
@@ -1055,6 +1092,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       let continuation = plan.contract === "send_message" ? undefined : run.resume?.continuation
       /** The room the next request leaves the reply when the run grew its context (replyRoom.ts). */
       let replyRoom: ReplyRoom | undefined
+      let summaryFailed = false
       /** Whether this turn streamed any output into the body. */
       const body = { text: false }
       let partialSavedAt = Date.now()
@@ -1163,7 +1201,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               offerTools ? piTools : undefined,
               {
                 explicitTail: activeModel.cacheBreakpoints === "explicit",
-                replayReasoning: background,
+                replayReasoning: background || run.persistentStage !== undefined,
                 reasoningTarget: activeTarget,
                 vision: activeModel.vision,
                 maxImages: activeModel.maxImages,
@@ -2009,24 +2047,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               ? sendOnlyTranscript(seed)
               : seed.slice()
             : [
-                {
-                  role: "rpRequest",
-                  timestamp: Date.now(),
-                  ...(sendOnly
-                    ? { contract: "send_message" as const }
-                    : stageRun?.role === "stage"
-                      ? {
-                          contract:
-                            stageRun.stage.phase === "post"
-                              ? ("post" as const)
-                              : stageRun.stage.phase === "sidecar"
-                                ? ("sidecar" as const)
-                                : ("prep" as const)
-                        }
-                      : splitPhase?.kind === "prep" || splitPhase?.kind === "post" || splitPhase?.kind === "sidecar"
-                        ? { contract: splitPhase.kind }
-                        : {})
-                },
+                kickoff(),
                 ...(cap <= 1
                   ? [
                       {
@@ -2077,14 +2098,64 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               finishSidecarTool
             ]
           )
-          // A workshop's summaries keep its run within the room for the reply (workshopCompactor.ts).
+          // A workshop's summaries keep its run within the room for the reply (workshopCompactor.ts),
+          // and a persistent story stage's keep its own.
           if (!execution.chatKinds.get(run.kind ?? "")?.summaryTranscript) {
+            const reply = generation.request.samplers.max_tokens
+            const stageCompactor = run.persistentStage && execution.runCompactors.get("workshop")
+            let changed = false
+            // After a failure it's only tried again once the steps no longer fit beside the whole reply.
+            if (run.persistentStage && stageCompactor && (!summaryFailed || replyRoom !== undefined)) {
+              try {
+                const compacted = await runPromise(
+                  stageCompactor.compact({
+                    ...(continuation ? { continuation } : {}),
+                    reader: run.reader,
+                    providers,
+                    request,
+                    rolloutId,
+                    model: activeModel,
+                    prefix: countedRequest,
+                    recentPrefix: run.recentPrefix,
+                    messages: context.messages,
+                    tools,
+                    reserve: reply,
+                    window: windowFor(activeModel, reply),
+                    stage: run.persistentStage,
+                    leafSlotId: generation.leafSlotId as import("@dreamspan/shared/chat.ts").SlotId | null
+                  }),
+                  { signal }
+                )
+                if (compacted.length !== context.messages.length) {
+                  context.messages = [...compacted]
+                  agent.state.messages = [...compacted]
+                  changed = true
+                  summaryFailed = false
+                  // The summary is saved before anything is sent that rests on it.
+                  if (!(await flush()))
+                    throw new GenerationFailed({
+                      class: "server",
+                      message: `"${run.persistentStage.stageName}" couldn't save its summary. Try again.`
+                    })
+                }
+              } catch (error) {
+                // Unsaved, it can't go on. Otherwise nothing was shortened, and the request still
+                // goes out as it is where it fits, below.
+                if (changed || signal?.aborted) {
+                  if (error instanceof GenerationFailed) failure = error
+                  throw error
+                }
+                summaryFailed = true
+                if (!(error instanceof GenerationFailed && error.class === "budget"))
+                  request.onNotice?.(`"${run.persistentStage.stageName}" couldn't shorten its earlier steps.`)
+              }
+            }
             try {
               replyRoom = await runPromise(
                 replyRoomFor({
                   reader: run.reader,
                   model: activeModel,
-                  request: generation.request,
+                  request: countedRequest,
                   messages: context.messages,
                   tools,
                   // The carried text goes out with the next request (`streamFn`).
@@ -2093,10 +2164,17 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 { signal }
               )
             } catch (error) {
-              if (error instanceof GenerationFailed) failure = error
-              throw error
+              if (error instanceof GenerationFailed)
+                failure =
+                  stageRun?.role === "stage"
+                    ? new GenerationFailed({
+                        class: error.class,
+                        message: `Stage "${stageRun.stage.stageName}": ${error.message}`
+                      })
+                    : error
+              throw failure ?? error
             }
-            return
+            return changed ? { context: { ...context, messages: agent.state.messages.slice() } } : undefined
           }
           const compactor = execution.runCompactors.get("workshop")
           if (!compactor) throw new Error("Workshop summaries are unavailable.")
@@ -2350,9 +2428,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           if (stageRun.role === "stage" && (stageRun.background || stageRun.deferTranscriptSave)) {
             return [...ownMessages]
           }
-          const taggedOwn = markFinalWriteIfPlain(ownMessages).filter(
-            (m) => m.role !== "rpRequest" || (stageRun.role === "reply" && sendOnly)
-          )
+          const tagged = markFinalWriteIfPlain(ownMessages)
+          const taggedOwn = stageRun.role === "reply" && sendOnly ? tagged : withoutRunRequests(tagged)
           const boundary = stageBoundaryMessage({
             stageId: stageRun.stage.stageId,
             stageName: stageRun.stage.stageName,
@@ -2384,7 +2461,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         return deliveredInputs.length ? { deliveredInputs } : {}
       }
       const flush = (final = false) => {
-        if (stageRun?.role === "stage" && stageRun.deferTranscriptSave) return Promise.resolve(true)
+        if (stageRun?.role === "stage" && stageRun.deferTranscriptSave)
+          return stageRun.saveTranscript?.(agent.state.messages.slice()) ?? Promise.resolve(true)
         const ownMessages = agent.state.messages.slice()
         const messages = combineMessages(ownMessages)
         const record =

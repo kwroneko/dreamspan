@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
-import { WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
+import { STAGE_SUMMARY_INSTRUCTION, WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
 import { effectiveProviderCompaction } from "@dreamspan/shared/lcmSettings.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect, Option, Stream } from "effect"
@@ -45,25 +45,39 @@ interface RunCompactorInput {
   readonly leafSlotId: import("@dreamspan/shared/chat.ts").SlotId | null
   readonly reserve: number
   readonly recentPrefix?: number | undefined
+  /** A persistent story stage's run: its own summary settings, under its raw id (`""`: the Writer). */
+  readonly stage?: PersistentStage | undefined
+  /** The model's window, where the run's differs from `model.context`. */
+  readonly window?: number
   /**
    * Asked before each summary request (a subagent's, spec/SUBAGENTS.md §6.2): whether it may be
    * sent. False: no more summaries now; the request goes out as it is if it fits.
    */
   readonly beforeSummary?: () => Effect.Effect<boolean>
 }
+/** A workflow stage running as a persistent agent (spec/PERSISTENT-AGENTS.md). */
+export interface PersistentStage {
+  /** The raw stage id; `""` for the Writer. */
+  readonly stageId: string
+  readonly stageName: string
+  readonly thinkingMode?: "off" | "last_n" | "all"
+}
 export interface RunCompactor {
   readonly id: string
   readonly compact: (input: RunCompactorInput) => Effect.Effect<ReadonlyArray<AgentMessage>, GenerationFailed>
 }
 
-/** Registered workshop policy. It runs only while handling an explicit submit/Resume. */
+/**
+ * Registered policy for workshops, subagents and persistent story stages. It runs only while
+ * handling an explicit submit/Resume.
+ */
 export const workshopCompactor: RunCompactor = {
   id: "workshop",
   compact: (input) =>
     Effect.gen(function* () {
       const { reader, providers, request, model, prefix, rolloutId, tools } = input
       let messages = [...input.messages]
-      const room = (model.context ?? 128_000) - input.reserve
+      const room = (input.window ?? model.context ?? 128_000) - input.reserve
       // A fork's run starts after its parent's conversation and its task (spec/SUBAGENTS.md §2.3):
       // those are its fixed prefix, like the frozen request, never summarized.
       const forkAt = messages.findIndex((m) => m.role === "rpApp" && (m as { fork?: unknown }).fork === true)
@@ -98,8 +112,15 @@ export const workshopCompactor: RunCompactor = {
         chatId: request.chatId,
         forkId: request.forkId ?? null,
         leafSlotId: input.leafSlotId,
-        transcript: JSON.stringify(messages),
-        rolloutId
+        ...(input.stage
+          ? {
+              stage: {
+                stageId: input.stage.stageId,
+                model: { connection: model.connectionId as ConnectionId, model: model.modelId as ModelId },
+                ...(input.stage.thinkingMode === undefined ? {} : { thinkingMode: input.stage.thinkingMode })
+              }
+            }
+          : { transcript: JSON.stringify(messages), rolloutId })
       })
       if (resolved === null) {
         if ((yield* count(messages)) <= room) return messages
@@ -238,11 +259,10 @@ export const workshopCompactor: RunCompactor = {
           tools: "[]",
           text
         })
+      const base = input.stage ? STAGE_SUMMARY_INSTRUCTION : WORKSHOP_SUMMARY_INSTRUCTION
+      const story = input.stage ? { story: true as const } : {}
       const instruction = (
-        WORKSHOP_SUMMARY_INSTRUCTION +
-        (settings.tail && settings.tail !== WORKSHOP_SUMMARY_INSTRUCTION
-          ? `\nUser's summary preference: ${settings.tail}`
-          : "")
+        base + (settings.tail && settings.tail !== base ? `\nUser's summary preference: ${settings.tail}` : "")
       ).replaceAll("{{words}}", String(Math.floor(target * 0.75)))
       const checks = yield* Effect.serviceOption(SummaryChecks)
       const allowance = (summaryModel.context ?? 128_000) - target * 3 - (yield* countText(instruction)) - 128
@@ -381,6 +401,7 @@ export const workshopCompactor: RunCompactor = {
             tokenCount: compacted.value.tokenCount,
             coveredInputs: settings.pathInputs ?? []
           },
+          ...story,
           timestamp: Date.now()
         }
         return { _tag: "ok" as const, summary }
@@ -559,6 +580,7 @@ export const workshopCompactor: RunCompactor = {
                 }
               }
             : {}),
+          ...story,
           timestamp: 0
         })
         let lo = 0,
@@ -626,6 +648,7 @@ export const workshopCompactor: RunCompactor = {
             content,
             model: settings.model.key,
             changes: settings.changes,
+            ...story,
             timestamp: Date.now()
           }
         }
@@ -656,7 +679,9 @@ export const workshopCompactor: RunCompactor = {
             ? error
             : new GenerationFailed({
                 class: "server",
-                message: "The workshop couldn't write its summary. Resume to try again."
+                message: input.stage
+                  ? `"${input.stage.stageName}" couldn't write its summary. Try again.`
+                  : "The workshop couldn't write its summary. Resume to try again."
               })
         )
       )

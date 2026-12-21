@@ -208,7 +208,11 @@ describe("0002_files", () => {
           "rollout_media_trigger",
           "media_generations",
           "performance_indexes",
-          "rollout_payload_compression"
+          "rollout_payload_compression",
+          "thinking_preservation",
+          "unified_routers_and_ephemeral_tail",
+          "workshop_inputs",
+          "stage_provenance"
         ]
       )
       // The existing row is kept, an image by default.
@@ -623,7 +627,12 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0048_rollout_media_trigger",
       "0049_media_generations",
       "0050_performance_indexes",
-      "0051_rollout_payload_compression"
+      "0051_rollout_payload_compression",
+      "0052_thinking_preservation",
+      "0053_unified_routers_and_ephemeral_tail",
+      "0054_workshop_inputs",
+      "0055_summary_sources",
+      "0056_stage_provenance"
     ])
   }).pipe(Effect.provide(layer()))
 )

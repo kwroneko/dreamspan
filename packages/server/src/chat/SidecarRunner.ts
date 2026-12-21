@@ -43,7 +43,8 @@ import {
   type CompletedStageResult,
   type StageHandoffPayload
 } from "../agent/workflowEngine.ts"
-import type { Generation } from "../assembler/types.ts"
+import type { ContextSnapshot, Generation } from "../assembler/types.ts"
+import type { StageAssembly } from "../agent/session.ts"
 import { AppConfig } from "../config.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import { executionRegistry } from "../execution.ts"
@@ -57,6 +58,7 @@ import { ChatHub } from "./ChatHub.ts"
 import type { GenerationRequest } from "./Generator.ts"
 import { hydrateMessageImages } from "./messageImages.ts"
 import { Notices } from "./Notices.ts"
+import { historyStartOf, recordStageRun, type StageBrief, stageBriefs } from "./stageRuns.ts"
 
 export interface SidecarLaunchInput {
   readonly userId: UserId
@@ -73,6 +75,10 @@ export interface SidecarLaunchInput {
   readonly plannedStage: PlannedStage
   readonly startsBeforeReply: boolean
   readonly stageContinuity?: "per_turn" | "persistent"
+  /** The workflow it runs under: with its stage id, which agent it is. */
+  readonly workflowKey: string
+  /** A persistent stage's briefs, kept in its history (a per-turn one's go in `stageHandoffs`). */
+  readonly briefs?: ReadonlyArray<StageBrief>
   readonly stageThinkingMode?: "off" | "last_n" | "all"
   readonly stageThinkingLastN?: number
   readonly model: { readonly connection: ConnectionId; readonly model: ModelId }
@@ -120,6 +126,9 @@ interface ActiveSidecar {
   steps: ReadonlyArray<RolloutStep>
   fiber: Fiber.Fiber<void, never> | undefined
 }
+
+/** Reminders that belong to the reply they were made for, not to the message it answers. */
+const REPLY_BOUND: ReadonlySet<string> = new Set(["stage_handoff", "turn_cue", "ephemeral_tail"])
 
 const activeKey = (versionId: VersionId, stageId: string) => `${versionId}:${stageId}`
 
@@ -233,6 +242,49 @@ export class SidecarRunner extends Context.Service<
           })
         })
 
+      /** Its finished run's record, and the reminders it was sent, for the turns after. */
+      const keepRun = (input: SidecarLaunchInput, rolloutId: string, snapshot: ContextSnapshot) =>
+        Effect.gen(function* () {
+          const { userId, chatId, forkId, slotId, versionId, leafSlotId, stageId } = input
+          const continuity = input.stageContinuity ?? "per_turn"
+          yield* recordStageRun(reader, writer, {
+            userId,
+            chatId,
+            forkId,
+            slotId,
+            versionId,
+            leafSlotId,
+            stageId,
+            rolloutId,
+            workflowKey: input.workflowKey,
+            continuity,
+            historyStart: historyStartOf(snapshot)
+          })
+          if (continuity !== "persistent") return
+          const remind = (
+            at: { readonly slotId: SlotId; readonly versionId: VersionId },
+            reminders: Parameters<typeof writer.RecordTurnReminders>[0]["reminders"]
+          ) =>
+            reminders.length === 0
+              ? Effect.void
+              : writer.RecordTurnReminders({ userId, chatId, ...at, stageId, reminders }).pipe(Effect.ignore)
+          const assembled = snapshot.pendingPersistReminders ?? []
+          const own = assembled.filter((r) => REPLY_BOUND.has(r.kind))
+          const users = assembled.filter((r) => !REPLY_BOUND.has(r.kind))
+          yield* remind({ slotId, versionId }, [...(input.briefs ?? []), ...own])
+          if (users.length === 0) return
+          const parent =
+            leafSlotId === null
+              ? null
+              : yield* reader.GetSlot({ userId, slotId: leafSlotId, forkId }).pipe(Effect.orElseSucceed(() => null))
+          yield* remind(
+            parent?.entry.side === "user"
+              ? { slotId: parent.entry.slotId, versionId: parent.entry.version.id }
+              : { slotId, versionId },
+            users
+          )
+        })
+
       const launch = (input: SidecarLaunchInput): Effect.Effect<void> =>
         Effect.gen(function* () {
           if (Option.isNone(providersOpt)) return
@@ -318,6 +370,44 @@ export class SidecarRunner extends Context.Service<
                     stage: input.summaries
                   })
                 : input.partialBatch
+            const assembly: StageAssembly = {
+              ...(partialBatch ? { partialBatch } : {}),
+              includeVersionState: true,
+              workflowKey: input.workflowKey,
+              ...(input.preset
+                ? {
+                    preset:
+                      input.preset.revision !== undefined
+                        ? { ref: input.preset.ref, revision: input.preset.revision }
+                        : { ref: input.preset.ref }
+                  }
+                : {}),
+              ...(input.admittedLore ? { decisions: input.admittedLore } : {}),
+              agent: {
+                instructions: input.plannedStage.stage.instructions,
+                splitContract: contract,
+                stageId: input.stageId,
+                stageName: input.stageName,
+                stageKind: "stage",
+                stagePosition: input.startsBeforeReply ? "background_pre" : "background_post",
+                ...(input.stageContinuity !== undefined ? { stageContinuity: input.stageContinuity } : {}),
+                ...(input.stageThinkingMode !== undefined ? { stageThinkingMode: input.stageThinkingMode } : {}),
+                ...(input.stageThinkingLastN !== undefined ? { stageThinkingLastN: input.stageThinkingLastN } : {}),
+                allowPrefill: false,
+                speakerCardOnly: input.speakerCardOnly,
+                splitPhase: "sidecar",
+                ...(input.workingBudget !== undefined ? { workingBudget: input.workingBudget } : {}),
+                ...(input.referenceManifest ? { referenceManifest: input.referenceManifest } : {}),
+                ...(assetsManifest ? { assetsManifest } : {}),
+                ...(markerSkills ? { skills: markerSkills } : {}),
+                ...(input.briefs?.length
+                  ? { pendingReminders: input.briefs.map(({ kind, title, content }) => ({ kind, title, content })) }
+                  : {}),
+                ...(input.stageHandoffs ? { stageHandoffs: input.stageHandoffs } : {}),
+                ...(input.writtenReply ? { writtenReply: input.writtenReply } : {}),
+                ...(input.writtenReasoning ? { writtenReasoning: input.writtenReasoning } : {})
+              }
+            }
             const assembled = yield* reader
               .AssembleContext({
                 noteAgent: input.noteAgent,
@@ -329,43 +419,13 @@ export class SidecarRunner extends Context.Service<
                 now: input.assemblyNow ?? Date.now(),
                 timeZone: "UTC",
                 frozen: null,
-                ...(partialBatch ? { partialBatch } : {}),
-                includeVersionState: true,
                 model: input.model,
-                ...(input.preset
-                  ? {
-                      preset:
-                        input.preset.revision !== undefined
-                          ? { ref: input.preset.ref, revision: input.preset.revision }
-                          : { ref: input.preset.ref }
-                    }
-                  : {}),
-                ...(input.admittedLore ? { decisions: input.admittedLore } : {}),
-                agent: {
-                  instructions: input.plannedStage.stage.instructions,
-                  splitContract: contract,
-                  stageId: input.stageId,
-                  stageName: input.stageName,
-                  stageKind: "stage",
-                  stagePosition: input.startsBeforeReply ? "background_pre" : "background_post",
-                  ...(input.stageContinuity !== undefined ? { stageContinuity: input.stageContinuity } : {}),
-                  ...(input.stageThinkingMode !== undefined ? { stageThinkingMode: input.stageThinkingMode } : {}),
-                  ...(input.stageThinkingLastN !== undefined ? { stageThinkingLastN: input.stageThinkingLastN } : {}),
-                  allowPrefill: false,
-                  speakerCardOnly: input.speakerCardOnly,
-                  splitPhase: "sidecar",
-                  ...(input.workingBudget !== undefined ? { workingBudget: input.workingBudget } : {}),
-                  ...(input.referenceManifest ? { referenceManifest: input.referenceManifest } : {}),
-                  ...(assetsManifest ? { assetsManifest } : {}),
-                  ...(markerSkills ? { skills: markerSkills } : {}),
-                  ...(input.stageHandoffs ? { stageHandoffs: input.stageHandoffs } : {}),
-                  ...(input.writtenReply ? { writtenReply: input.writtenReply } : {}),
-                  ...(input.writtenReasoning ? { writtenReasoning: input.writtenReasoning } : {})
-                }
+                ...assembly
               })
               .pipe(Effect.mapError((e) => new Error(String(e))))
 
             const sidecarGen = JSON.parse(assembled.generation) as Generation
+            const assembledSnapshot = JSON.parse(assembled.snapshot) as ContextSnapshot
             const sidecarModel = sidecarGen.model
             if (!sidecarModel) {
               return yield* Effect.fail(new Error(`Model for background stage "${input.stageName}" is unavailable.`))
@@ -395,7 +455,7 @@ export class SidecarRunner extends Context.Service<
             const sidecarRolloutId = uuidv7()
             const effectiveTurnCap = input.plannedStage.stage.requestCap ?? input.turnCap ?? 12
             const snapshot = JSON.stringify({
-              ...JSON.parse(assembled.snapshot),
+              ...assembledSnapshot,
               sidecar: {
                 versionId: input.versionId,
                 stageId: input.stageId,
@@ -494,6 +554,17 @@ export class SidecarRunner extends Context.Service<
                   turnCap: effectiveTurnCap
                 },
                 mode: "default",
+                recentPrefix: assembledSnapshot.lcm?.measure?.recentNow,
+                ...(input.stageContinuity === "persistent"
+                  ? {
+                      persistentStage: {
+                        stageId: input.stageId,
+                        stageName: input.stageName,
+                        ...(input.stageThinkingMode === undefined ? {} : { thinkingMode: input.stageThinkingMode })
+                      }
+                    }
+                  : {}),
+                assembly,
                 allowsOutside: false,
                 tools: sidecarLoading.offer.tools,
                 offered: sidecarFrozen,
@@ -583,6 +654,9 @@ export class SidecarRunner extends Context.Service<
                 return finishRollout(status, errText)
               })
             )
+
+            // One started again since then isn't replaced by this run (spec/PERSISTENT-AGENTS.md).
+            if (active.get(key) === entry) yield* keepRun(input, sidecarRolloutId, assembledSnapshot)
 
             completedResult = {
               stageId: input.stageId,
@@ -805,6 +879,11 @@ export class SidecarRunner extends Context.Service<
 
           const { state, workflowData, plan } = resolved
           const resolvedSlots = JSON.parse(workflowData.resolvedSlotsJson) as ResolvedWorkflowSlots
+          const thinkingLastN = resolveThinkingPreservation(
+            false,
+            state.thinkingSettings,
+            defaults?.thinkingDefaults ?? null
+          ).lastN
 
           // Reconstruct completed upstream & background stage handoffs from stored transcripts.
           const completed = new Map<string, CompletedStageResult>()
@@ -842,7 +921,8 @@ export class SidecarRunner extends Context.Service<
             }
           }
           for (const sc of material.sidecars ?? []) {
-            if (!sc.transcript || parentStageIds.has(sc.stageId)) continue
+            // A later attempt that failed or was stopped doesn't stand for its stage.
+            if (!sc.selected || !sc.transcript || parentStageIds.has(sc.stageId)) continue
             try {
               const scMsgs = JSON.parse(sc.transcript) as ReadonlyArray<AgentMessage>
               const planned = plan.byId[sc.stageId] ?? null
@@ -899,11 +979,6 @@ export class SidecarRunner extends Context.Service<
             for (const tid of targetSet) completed.delete(tid)
           }
           const launched = new Set<string>()
-          const rpThinking = resolveThinkingPreservation(
-            false,
-            state.thinkingSettings,
-            defaults?.thinkingDefaults ?? null
-          )
           const manualMutex = getVersionMutex(versionId)
 
           const launchReady = (): Effect.Effect<boolean> =>
@@ -928,8 +1003,9 @@ export class SidecarRunner extends Context.Service<
                   stageModelChoice: stageModel,
                   mainModelChoice: mainModel
                 })
-                const handoffs = buildIncomingHandoffs(bg, completed)
                 const persistent = bg.stage.continuity === "persistent"
+                const briefs = persistent ? stageBriefs(bg, completed) : []
+                const handoffs = persistent ? "" : buildIncomingHandoffs(bg, completed)
                 const thinking = bg.stage.thinkingPreservation
                 const seesReply = dependsOnStage(plan, bg.stage.id, plan.reply.stage.id)
                 yield* launch({
@@ -945,18 +1021,13 @@ export class SidecarRunner extends Context.Service<
                   noteAgent: noteAgentId(workflowData.workflowRef, bg.stage),
                   plannedStage: bg,
                   startsBeforeReply: bg.startsBeforeReply,
-                  // As in the turn itself (ContextGenerator): a persistent stage run by hand continues its history.
-                  ...(persistent ? { stageContinuity: "persistent" as const } : {}),
+                  stageContinuity: persistent ? "persistent" : "per_turn",
+                  workflowKey: workflowData.workflowKey,
+                  ...(briefs.length > 0 ? { briefs } : {}),
                   ...(thinking && thinking !== "inherit"
-                    ? { stageThinkingMode: thinking, stageThinkingLastN: bg.stage.thinkingLastN ?? rpThinking.lastN }
+                    ? { stageThinkingMode: thinking, stageThinkingLastN: bg.stage.thinkingLastN ?? thinkingLastN }
                     : {}),
-                  summaries: persistent
-                    ? {
-                        workflowKey: workflowData.workflowRef,
-                        stageId: bg.stage.id,
-                        speaker: replySpeaker(state, version.speakerEntityId)
-                      }
-                    : "story",
+                  summaries: persistent ? { workflowKey: workflowData.workflowRef, stageId: bg.stage.id, speaker: replySpeaker(state, version.speakerEntityId) } : "story",
                   model: stageModel,
                   ...(stagePreset ? { preset: stagePreset } : {}),
                   defaultImageModel: null,

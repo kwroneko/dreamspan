@@ -834,6 +834,23 @@ export const migrationDefinitions = {
       `CREATE INDEX summary_sources_copy ON summary_sources(copied_from) WHERE copied_from IS NOT NULL`,
       `CREATE INDEX summary_sources_compaction ON summary_sources(compaction_id) WHERE compaction_id IS NOT NULL`
     ]
+  },
+  // spec/PERSISTENT-AGENTS.md: what a stage's run was when it ran. A row written before this has
+  // no workflow key; the reader takes it from the run's own snapshot, or leaves the run out.
+  "0056_stage_provenance": {
+    statements: [
+      `ALTER TABLE stage_rollouts ADD COLUMN workflow_key TEXT`,
+      `ALTER TABLE stage_rollouts ADD COLUMN continuity TEXT NOT NULL DEFAULT 'persistent'
+        CHECK (continuity IN ('per_turn', 'persistent'))`,
+      `ALTER TABLE stage_rollouts ADD COLUMN history_start_slot_id TEXT`,
+      `ALTER TABLE stage_rollouts ADD COLUMN history_start_depth INTEGER`,
+      `ALTER TABLE stage_rollouts ADD COLUMN history_depth INTEGER`,
+      `ALTER TABLE stage_rollouts ADD COLUMN history_state_json TEXT
+        CHECK (history_state_json IS NULL OR json_valid(history_state_json))`,
+      `CREATE INDEX stage_rollouts_history ON stage_rollouts(chat_id, stage_id, workflow_key, history_depth DESC)
+        WHERE history_depth IS NOT NULL`,
+      `CREATE INDEX stage_rollouts_rollout ON stage_rollouts(rollout_id, stage_id)`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

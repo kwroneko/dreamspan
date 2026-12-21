@@ -56,7 +56,11 @@ import {
   type CompletedStageResult,
   type StageHandoffPayload
 } from "../agent/workflowEngine.ts"
+import { withoutRunRequests } from "../agent/compaction.ts"
 import { SidecarRunner } from "./SidecarRunner.ts"
+import { historyStartOf, PLAIN_WORKFLOW_KEY, recordStageRun, type StageBrief, stageBriefs } from "./stageRuns.ts"
+import type { StageAssembly } from "../agent/session.ts"
+import type { PersistentStage } from "../agent/workshopCompactor.ts"
 import {
   type BoundImageModel,
   type FrozenTool,
@@ -225,6 +229,8 @@ export const layer = Layer.effect(
             readonly availableImageModels?: ReadonlyArray<BoundImageModel>
             readonly storyHelperMcpIds?: ReadonlyArray<string>
             readonly stageId?: string
+            readonly persistentStage?: PersistentStage
+            readonly workflowKey?: string
           }
         }
         const generation = {
@@ -342,6 +348,10 @@ export const layer = Layer.effect(
               : {}),
             checkpoints: (snapshot as ContinuousSnapshot).continuity?.breakpoints ?? [],
             recentPrefix: ((snapshot as ContinuousSnapshot).continuity?.prefix ?? snapshot).lcm?.measure?.recentNow,
+            ...(frozen.persistentStage ? { persistentStage: frozen.persistentStage } : {}),
+            ...(frozen.workflowKey !== undefined && snapshot.agentAssembly
+              ? { assembly: { agent: snapshot.agentAssembly, workflowKey: frozen.workflowKey } as StageAssembly }
+              : {}),
             detachedScope,
             allowsOutside: profile.allowsOutside,
             tools,
@@ -834,7 +844,12 @@ export const layer = Layer.effect(
                     })
                   }
                 } else if (note.id.includes("changed")) {
-                  toPersist.push({ kind: "changed_in_view", dedupeKey: null, title: "Changed in view", content: note.text })
+                  toPersist.push({
+                    kind: "changed_in_view",
+                    dedupeKey: null,
+                    title: "Changed in view",
+                    content: note.text
+                  })
                 } else if (note.id.includes("reversal")) {
                   toPersist.push({ kind: "reversal", dedupeKey: null, title: "Reverted changes", content: note.text })
                 } else {
@@ -842,7 +857,12 @@ export const layer = Layer.effect(
                 }
               }
               if (toPersist.length > 0) {
-                const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue", "ephemeral_tail"])
+                const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>([
+                  "stage_handoff",
+                  "direction",
+                  "turn_cue",
+                  "ephemeral_tail"
+                ])
                 const userBound = toPersist.filter((r) => !WORKSHOP_REPLY_BOUND.has(r.kind))
                 const replyBound = toPersist.filter((r) => WORKSHOP_REPLY_BOUND.has(r.kind))
                 const pendingList: Array<{
@@ -852,9 +872,7 @@ export const layer = Layer.effect(
                 }> = []
                 if (userBound.length > 0) {
                   const parentSlot = parent
-                    ? yield* reader
-                        .GetSlot({ userId, slotId: parent, forkId })
-                        .pipe(Effect.orElseSucceed(() => null))
+                    ? yield* reader.GetSlot({ userId, slotId: parent, forkId }).pipe(Effect.orElseSucceed(() => null))
                     : null
                   const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
                   const targetSlot = attachToParent ? parentSlot.entry.slotId : slotId
@@ -953,14 +971,17 @@ export const layer = Layer.effect(
             let snapshot: ContinuousSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
             // Persist assembler-generated Workshop reminders (append-on-trigger lore / mid-epoch note updates).
             if (snapshot.pendingPersistReminders?.length) {
-              const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue", "ephemeral_tail"])
+              const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>([
+                "stage_handoff",
+                "direction",
+                "turn_cue",
+                "ephemeral_tail"
+              ])
               const userBound = snapshot.pendingPersistReminders.filter((r) => !WORKSHOP_REPLY_BOUND.has(r.kind))
               const replyBound = snapshot.pendingPersistReminders.filter((r) => WORKSHOP_REPLY_BOUND.has(r.kind))
               if (userBound.length > 0) {
                 const parentSlot = parent
-                  ? yield* reader
-                      .GetSlot({ userId, slotId: parent, forkId })
-                      .pipe(Effect.orElseSucceed(() => null))
+                  ? yield* reader.GetSlot({ userId, slotId: parent, forkId }).pipe(Effect.orElseSucceed(() => null))
                   : null
                 const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
                 yield* writer
@@ -1191,6 +1212,7 @@ export const layer = Layer.effect(
               : wfData.doc
           const resolvedSlots = JSON.parse(wfData.resolvedSlotsJson) as ResolvedWorkflowSlots
           const plan = planWorkflowStages(effectiveDoc)
+          const workflowKey = plainTurn ? PLAIN_WORKFLOW_KEY : wfData.workflowKey
 
           const replyStage = plan.reply.stage
           const replyModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } | null =
@@ -1221,10 +1243,7 @@ export const layer = Layer.effect(
 
           const REPLY_BOUND_REMINDER_KINDS = new Set<TurnReminderKind>(["stage_handoff", "turn_cue", "ephemeral_tail"])
 
-          const persistSnapshotReminders = (
-            snap: ContextSnapshot,
-            stageId = ""
-          ): Effect.Effect<void> =>
+          const persistSnapshotReminders = (snap: ContextSnapshot, stageId = ""): Effect.Effect<void> =>
             Effect.gen(function* () {
               const items = snap.pendingPersistReminders
               if (!items || items.length === 0) return
@@ -1232,9 +1251,7 @@ export const layer = Layer.effect(
               const replyBound = items.filter((r) => REPLY_BOUND_REMINDER_KINDS.has(r.kind))
               if (userBound.length > 0) {
                 const parentSlot = parent
-                  ? yield* reader
-                      .GetSlot({ userId, slotId: parent, forkId })
-                      .pipe(Effect.orElseSucceed(() => null))
+                  ? yield* reader.GetSlot({ userId, slotId: parent, forkId }).pipe(Effect.orElseSucceed(() => null))
                   : null
                 const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
                 yield* writer
@@ -1389,8 +1406,7 @@ export const layer = Layer.effect(
                   .pipe(Effect.orElseSucceed(() => null))
               : null
 
-          const stageContinuityOf = (stage: WorkflowStage): "per_turn" | "persistent" =>
-            stage.continuity ?? "per_turn"
+          const stageContinuityOf = (stage: WorkflowStage): "per_turn" | "persistent" => stage.continuity ?? "per_turn"
           const stageThinkingOverrideOf = (
             stage: WorkflowStage
           ): { readonly mode?: "off" | "last_n" | "all"; readonly lastN?: number } => {
@@ -1433,8 +1449,7 @@ export const layer = Layer.effect(
           const replyStageContinuity = stageContinuityOf(replyStage)
           const replyStageThinkingOverride = stageThinkingOverrideOf(replyStage)
           const replyPlainThinkingOverrides =
-            replyStageContinuity !== "per_turn" ||
-            replyStageThinkingOverride.mode !== undefined
+            replyStageContinuity !== "per_turn" || replyStageThinkingOverride.mode !== undefined
               ? {
                   ...(replyStageContinuity !== "per_turn" ? { continuity: replyStageContinuity } : {}),
                   ...(replyStageThinkingOverride.mode !== undefined
@@ -1442,6 +1457,38 @@ export const layer = Layer.effect(
                     : {})
                 }
               : undefined
+
+          /** How the stage runs as a persistent agent; nothing for a per-turn one. */
+          const persistentStageOf = (stage: WorkflowStage): { readonly persistentStage?: PersistentStage } => {
+            if (stageContinuityOf(stage) !== "persistent") return {}
+            const { mode } = stageThinkingOverrideOf(stage)
+            return {
+              persistentStage: {
+                stageId: stage.kind === "reply" ? "" : stage.id,
+                stageName: stage.name,
+                ...(mode === undefined ? {} : { thinkingMode: mode })
+              }
+            }
+          }
+          const recordRun = (
+            stage: WorkflowStage,
+            rolloutId: string,
+            /** Its own history start; none where its rollout is the turn's and says it. */
+            snapshot: ContextSnapshot | null
+          ) =>
+            recordStageRun(reader, writer, {
+              userId,
+              chatId,
+              forkId,
+              slotId,
+              versionId,
+              leafSlotId: parent,
+              stageId: stage.kind === "reply" ? "" : stage.id,
+              rolloutId,
+              workflowKey,
+              continuity: stageContinuityOf(stage),
+              historyStart: snapshot === null ? null : historyStartOf(snapshot)
+            })
 
           const isMultiStage =
             request.splitSwipe !== undefined ||
@@ -1476,6 +1523,7 @@ export const layer = Layer.effect(
                   timeZone: "UTC",
                   frozen: null,
                   partialBatch:plainPartialBatch,
+                  workflowKey,
                   ...(replyPlainThinkingOverrides ? { thinkingOverrides: replyPlainThinkingOverrides } : {}),
                   ...(replyModelChoice ? { model: replyModelChoice } : {}),
                   ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
@@ -1505,6 +1553,7 @@ export const layer = Layer.effect(
               ? `${assembled.snapshot.slice(0, -1)},"decisionsOff":${JSON.stringify(decisionsOff)}}`
               : assembled.snapshot
             yield* openRollout({ rolloutId, generation, model, snapshotJson })
+            yield* recordRun(replyStage, rolloutId, null)
             const output = outputStrategy.create({
               prefix: model.prefill === "tool_schema" ? generation.request.prefill : null,
               request,
@@ -1539,11 +1588,40 @@ export const layer = Layer.effect(
                   )
                 : undefined
             const singlePartialBatch = yield* stagePartialBatch(replyStage)
+            let replyAssembly: StageAssembly | undefined
             const assembleSingle = (admitted?: {
               readonly stamp: string
               readonly lore: ReadonlyArray<LoreAdmission>
-            }) =>
-              reader
+            }) => {
+              const assembly: StageAssembly = {
+                partialBatch: singlePartialBatch,
+                workflowKey,
+                ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
+                ...(admitted ? { decisions: admitted } : {}),
+                agent: {
+                  ...replyInstructions(replyToolsResolved.tools.map((t) => t.id)),
+                  speakerCardOnly: state.cardsRotation === true,
+                  stageId: replyStage.id,
+                  stageName: replyStage.name,
+                  stageKind: "reply",
+                  stagePosition: "reply",
+                  stageContinuity: replyStageContinuity,
+                  ...(replyStageThinkingOverride.mode !== undefined
+                    ? {
+                        stageThinkingMode: replyStageThinkingOverride.mode,
+                        stageThinkingLastN: replyStageThinkingOverride.lastN!
+                      }
+                    : {}),
+                  allowPrefill: !replyHasTools,
+                  ...(effectiveDoc.working_budget !== undefined ? { workingBudget: effectiveDoc.working_budget } : {}),
+                  ...(replyStage.sendNudge?.trim() ? { sendNudge: replyStage.sendNudge.trim() } : {}),
+                  ...(replyToolsResolved.hasRefTools && referenceManifest ? { referenceManifest } : {}),
+                  ...(replyAssetsManifest ? { assetsManifest: replyAssetsManifest } : {}),
+                  ...(markerSkills ? { skills: markerSkills } : {})
+                }
+              }
+              replyAssembly = assembly
+              return reader
                 .AssembleContext({
                   noteAgent: WRITER_AGENT,
                   userId,
@@ -1554,33 +1632,8 @@ export const layer = Layer.effect(
                   now: assemblyNow,
                   timeZone: "UTC",
                   frozen: null,
-                  partialBatch: singlePartialBatch,
                   ...(replyModelChoice ? { model: replyModelChoice } : {}),
-                  ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
-                  ...(admitted ? { decisions: admitted } : {}),
-                  agent: {
-                    ...replyInstructions(replyToolsResolved.tools.map((t) => t.id)),
-                    speakerCardOnly: state.cardsRotation === true,
-                    stageId: replyStage.id,
-                    stageName: replyStage.name,
-                    stageKind: "reply",
-                    stagePosition: "reply",
-                    stageContinuity: replyStageContinuity,
-                    ...(replyStageThinkingOverride.mode !== undefined
-                      ? {
-                          stageThinkingMode: replyStageThinkingOverride.mode,
-                          stageThinkingLastN: replyStageThinkingOverride.lastN!
-                        }
-                      : {}),
-                    allowPrefill: !replyHasTools,
-                    ...(effectiveDoc.working_budget !== undefined
-                      ? { workingBudget: effectiveDoc.working_budget }
-                      : {}),
-                    ...(replyStage.sendNudge?.trim() ? { sendNudge: replyStage.sendNudge.trim() } : {}),
-                    ...(replyToolsResolved.hasRefTools && referenceManifest ? { referenceManifest } : {}),
-                    ...(replyAssetsManifest ? { assetsManifest: replyAssetsManifest } : {}),
-                    ...(markerSkills ? { skills: markerSkills } : {})
-                  }
+                  ...assembly
                 })
                 .pipe(
                   Effect.catchTag("AssemblyFailed", (error) =>
@@ -1593,6 +1646,7 @@ export const layer = Layer.effect(
                   ),
                   Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
                 )
+            }
             const { assembled, generation: initGen, decisionsOff } = yield* checkpointAndDecideLore(assembleSingle)
             let generation = initGen
             let snapshot: ContinuousSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
@@ -1609,6 +1663,7 @@ export const layer = Layer.effect(
                 ? `${assembled.snapshot.slice(0, -1)},"decisionsOff":${JSON.stringify(decisionsOff)}}`
                 : assembled.snapshot
               yield* openRollout({ rolloutId, generation, model, snapshotJson })
+              yield* recordRun(replyStage, rolloutId, null)
               const output = outputStrategy.create({
                 prefix: model.prefill === "tool_schema" ? generation.request.prefill : null,
                 request,
@@ -1707,9 +1762,12 @@ export const layer = Layer.effect(
                 ? { availableImageModels: replyToolsResolved.availableImageModels }
                 : {}),
               ...(storyHelperMcpIds !== undefined ? { storyHelperMcpIds: [...storyHelperMcpIds] } : {}),
-              ...(!isLegacyBranchAgent ? { stageId: replyStage.id } : {})
+              ...(!isLegacyBranchAgent ? { stageId: replyStage.id } : {}),
+              workflowKey,
+              ...persistentStageOf(replyStage)
             })}}`
             yield* openRollout({ rolloutId, generation, model, snapshotJson, mode: "default" })
+            yield* recordRun(replyStage, rolloutId, null)
             const output = outputStrategy.create({ prefix: null, request, generation, rolloutId })
             const b2StoryMcp = isLegacyBranchAgent
               ? { mcpChoices, choicesNow: branchMcpNow(request) }
@@ -1741,6 +1799,8 @@ export const layer = Layer.effect(
                 ...(snapshotSendNudge === undefined ? {} : { sendNudge: snapshotSendNudge }),
                 mode: "default",
                 recentPrefix: snapshotRecentPrefix,
+                ...persistentStageOf(replyStage),
+                ...(replyAssembly ? { assembly: replyAssembly } : {}),
                 allowsOutside: false,
                 tools: offer.tools,
                 offered: frozenTools,
@@ -1797,6 +1857,7 @@ export const layer = Layer.effect(
                 timeZone: "UTC",
                 frozen: null,
                 partialBatch,
+                workflowKey,
                 ...(replyModelChoice ? { model: replyModelChoice } : {}),
                 ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
                 ...(admitted ? { decisions: admitted } : {})
@@ -1914,7 +1975,7 @@ export const layer = Layer.effect(
               ...(decisionsOff.length ? { decisionsOff } : {}),
               workflow: {
                 ref: wfData.workflowRef,
-                key: wfData.workflowKey,
+                key: workflowKey,
                 label: wfData.workflowLabel,
                 spoilerSafe: effectiveDoc.spoiler_safe === true,
                 stages: effectiveDoc.stages
@@ -1961,10 +2022,7 @@ export const layer = Layer.effect(
           const tracker = createWriteTracker(request.initial)
 
           const stageReminderScope = (stageId: string): string => (stageId === replyStage.id ? "" : stageId)
-          const pendingAssistantHandoffs = new Map<
-            string,
-            Array<{ readonly kind: TurnReminderKind; readonly title: string; readonly content: string }>
-          >()
+          const pendingAssistantHandoffs = new Map<string, Array<StageBrief>>()
 
           /**
            * Persists outbound `<stage_handoff>` briefs into `turn_reminders` attached to this
@@ -1973,34 +2031,22 @@ export const layer = Layer.effect(
            */
           const persistOutboundStageHandoffs = (res: CompletedStageResult): Effect.Effect<void> =>
             Effect.gen(function* () {
-              for (const edge of res.outboundHandoffs) {
-                const targetPlanned = plan.byId[edge.to]
-                if (!targetPlanned) continue
-                if (stageContinuityOf(targetPlanned.stage) !== "persistent") continue
-                const formatted = buildIncomingHandoffs(
-                  targetPlanned,
-                  new Map([[res.stageId, res]])
-                )
-                if (!formatted?.trim()) continue
-                const title = `Brief from ${res.stageName}`
-                const list = pendingAssistantHandoffs.get(edge.to) ?? []
-                list.push({ kind: "stage_handoff", title, content: formatted })
-                pendingAssistantHandoffs.set(edge.to, list)
+              for (const to of new Set(res.outboundHandoffs.map((edge) => edge.to))) {
+                const target = plan.byId[to]
+                if (!target || stageContinuityOf(target.stage) !== "persistent") continue
+                const briefs = stageBriefs(target, new Map([[res.stageId, res]]))
+                if (briefs.length === 0) continue
+                pendingAssistantHandoffs.set(to, [...(pendingAssistantHandoffs.get(to) ?? []), ...briefs])
+                // A background stage keeps its own, with the run they went to (SidecarRunner.ts).
+                if (!target.stage.blocking && target.stage.kind !== "reply") continue
                 yield* writer
                   .RecordTurnReminders({
                     userId,
                     chatId,
                     slotId,
                     versionId,
-                    stageId: stageReminderScope(edge.to),
-                    reminders: [
-                      {
-                        kind: "stage_handoff",
-                        dedupeKey: `handoff:${res.stageId}->${edge.to}`,
-                        title,
-                        content: formatted
-                      }
-                    ]
+                    stageId: stageReminderScope(to),
+                    reminders: briefs
                   })
                   .pipe(Effect.ignore)
               }
@@ -2051,6 +2097,30 @@ export const layer = Layer.effect(
               completed.set(seg.stageId, keptResult)
               yield* persistOutboundStageHandoffs(keptResult)
             }
+            // Background stages it keeps: done, so what follows them can go on.
+            for (const kept of sw.keptBackground ?? []) {
+              const planned = plan.byId[kept.stageId] ?? null
+              const messages = kept.messages as ReadonlyArray<AgentMessage>
+              const keptResult: CompletedStageResult = {
+                stageId: kept.stageId,
+                stageName: planned?.stage.name ?? kept.stageName,
+                stageKind: "stage",
+                includeAutoSummary: planned?.stage.includeAutoSummary !== false,
+                handoff: reconstructStageHandoff(planned, messages),
+                messages,
+                tools: keptTools,
+                steps: [],
+                outboundHandoffs: planned?.outboundHandoffs ?? []
+              }
+              launchedBackground.add(kept.stageId)
+              completed.set(kept.stageId, keptResult)
+              yield* persistOutboundStageHandoffs(keptResult)
+            }
+          }
+          /** What an unfinished stage of a resumed turn had done: it carries on from there. */
+          const carriedOn = (stageId: string) => {
+            const transcript = request.splitSwipe?.unfinished?.[stageId] as ReadonlyArray<AgentMessage> | undefined
+            return transcript?.length ? { resume: { transcript } } : {}
           }
 
           const cancelBeforeReplyBackgrounds = (): Effect.Effect<void> =>
@@ -2080,8 +2150,10 @@ export const layer = Layer.effect(
                 const bgModel = resolvedSlots.models[bg.stage.modelSlot]?.models[0] ?? effectiveMainModel
                 const bgPreset = resolvedSlots.presets[bg.stage.presetSlot]?.preset
                 const bgTools = resolveToolsForStage(bg, bgModel)
-                const bgHandoffs = buildIncomingHandoffs(bg, completed)
                 const bgContinuity = stageContinuityOf(bg.stage)
+                // A persistent stage keeps its briefs in its history, so they aren't sent to it twice.
+                const bgBriefs = bgContinuity === "persistent" ? stageBriefs(bg, completed) : []
+                const bgHandoffs = bgContinuity === "persistent" ? "" : buildIncomingHandoffs(bg, completed)
                 const bgThinkingOverride = stageThinkingOverrideOf(bg.stage)
                 const seesReply = dependsOnStage(plan, bg.stage.id, plan.reply.stage.id)
                 yield* sidecarRunner.launch({
@@ -2098,6 +2170,8 @@ export const layer = Layer.effect(
                   plannedStage: bg,
                   startsBeforeReply: bg.startsBeforeReply,
                   stageContinuity: bgContinuity,
+                  workflowKey,
+                  ...(bgBriefs.length > 0 ? { briefs: bgBriefs } : {}),
                   ...(bgThinkingOverride.mode !== undefined
                     ? {
                         stageThinkingMode: bgThinkingOverride.mode,
@@ -2134,36 +2208,11 @@ export const layer = Layer.effect(
                     Effect.gen(function* () {
                       if (aborted || turnPassed) return
                       completed.set(bg.stage.id, outcome)
+                      yield* persistOutboundStageHandoffs(outcome)
                       yield* launchReadyBackgroundStages()
                     })
                 })
               }
-            })
-
-          const recordPersistentStageRollout = (stage: WorkflowStage): Effect.Effect<void> =>
-            Effect.gen(function* () {
-              if (stage.kind !== "stage" || stageContinuityOf(stage) !== "persistent") return
-              const priorChain = yield* reader
-                .FindStageRolloutChain({
-                  userId,
-                  chatId,
-                  ...(forkId !== null ? { forkId } : {}),
-                  ...(parent !== null ? { leafSlotId: parent } : {}),
-                  stageId: stage.id
-                })
-                .pipe(Effect.orElseSucceed(() => []))
-              const parentStageRolloutId = priorChain.at(-1)?.rolloutId ?? null
-              yield* writer
-                .RecordStageRollout({
-                  userId,
-                  chatId,
-                  slotId,
-                  versionId,
-                  stageId: stage.id,
-                  rolloutId,
-                  parentStageRolloutId
-                })
-                .pipe(Effect.ignore)
             })
 
           /** Prepares and returns the Effect running one non-Reply blocking stage. */
@@ -2172,15 +2221,18 @@ export const layer = Layer.effect(
             readonly position: "upstream" | "downstream"
             readonly deferTranscriptSave: boolean
             readonly onSteps?: (ownSteps: ReadonlyArray<RolloutStep>) => void
+            readonly saveTranscript?: (messages: ReadonlyArray<AgentMessage>) => Promise<boolean>
           }): Effect.Effect<
             {
+              /** Once it's done: its record, for the turns after. */
+              readonly record: Effect.Effect<void>
               readonly stream: Stream.Stream<GenerationChunk, GenerationFailed>
               readonly getResult: () => CompletedStageResult
             },
             GenerationFailed
           > =>
             Effect.gen(function* () {
-              const { plannedStage, position, deferTranscriptSave, onSteps } = opts
+              const { plannedStage, position, deferTranscriptSave, onSteps, saveTranscript } = opts
               const { stage } = plannedStage
               const stageModelChoice = resolvedSlots.models[stage.modelSlot]?.models[0] ?? effectiveMainModel
               const stagePresetChoice = resolvedSlots.presets[stage.presetSlot]?.preset
@@ -2225,6 +2277,40 @@ export const layer = Layer.effect(
               const volatileStageHandoffs = stContinuity === "persistent" ? undefined : stageHandoffs
 
               const waitedPartialBatch = yield* stagePartialBatch(stage)
+              const stageAssembly: StageAssembly = {
+                partialBatch: waitedPartialBatch,
+                includeVersionState: true,
+                workflowKey,
+                ...(stagePresetChoice ? { preset: toPresetArg(stagePresetChoice) } : {}),
+                ...(admittedLore ? { decisions: admittedLore } : {}),
+                agent: {
+                  instructions: stage.instructions,
+                  splitContract: contract,
+                  stageId: stage.id,
+                  stageName: stage.name,
+                  stageKind: "stage",
+                  stagePosition: position,
+                  stageContinuity: stContinuity,
+                  ...(stThinkingOverride.mode !== undefined
+                    ? { stageThinkingMode: stThinkingOverride.mode, stageThinkingLastN: stThinkingOverride.lastN! }
+                    : {}),
+                  ...(stagePendingHandoffs && stagePendingHandoffs.length > 0
+                    ? { pendingReminders: stagePendingHandoffs }
+                    : {}),
+                  allowPrefill: false,
+                  speakerCardOnly: state.cardsRotation === true,
+                  splitPhase: stagePhase === "prep" ? "prep" : "post",
+                  ...(effectiveDoc.working_budget !== undefined ? { workingBudget: effectiveDoc.working_budget } : {}),
+                  ...(volatileStageHandoffs ? { stageHandoffs: volatileStageHandoffs } : {}),
+                  ...(stageTools.hasRefTools && referenceManifest ? { referenceManifest } : {}),
+                  ...(stageAssetsManifest ? { assetsManifest: stageAssetsManifest } : {}),
+                  ...(stageMarkerSkills ? { skills: stageMarkerSkills } : {}),
+                  ...(seesReply ? { writtenReply: tracker.text() } : {}),
+                  ...(seesReply && stage.receiveReplyReasoning !== false && tracker.writtenReasoning()
+                    ? { writtenReasoning: tracker.writtenReasoning() }
+                    : {})
+                }
+              }
               const assembled = yield* reader
                 .AssembleContext({
                   noteAgent: noteAgentId(wfData.workflowRef, stage),
@@ -2236,40 +2322,8 @@ export const layer = Layer.effect(
                   now: assemblyNow,
                   timeZone: "UTC",
                   frozen: null,
-                  partialBatch: waitedPartialBatch,
-                  includeVersionState: true,
                   model: stageModelChoice,
-                  ...(stagePresetChoice ? { preset: toPresetArg(stagePresetChoice) } : {}),
-                  ...(admittedLore ? { decisions: admittedLore } : {}),
-                  agent: {
-                    instructions: stage.instructions,
-                    splitContract: contract,
-                    stageId: stage.id,
-                    stageName: stage.name,
-                    stageKind: "stage",
-                    stagePosition: position,
-                    stageContinuity: stContinuity,
-                    ...(stThinkingOverride.mode !== undefined
-                      ? { stageThinkingMode: stThinkingOverride.mode, stageThinkingLastN: stThinkingOverride.lastN! }
-                      : {}),
-                    ...(stagePendingHandoffs && stagePendingHandoffs.length > 0
-                      ? { pendingReminders: stagePendingHandoffs }
-                      : {}),
-                    allowPrefill: false,
-                    speakerCardOnly: state.cardsRotation === true,
-                    splitPhase: stagePhase === "prep" ? "prep" : "post",
-                    ...(effectiveDoc.working_budget !== undefined
-                      ? { workingBudget: effectiveDoc.working_budget }
-                      : {}),
-                    ...(volatileStageHandoffs ? { stageHandoffs: volatileStageHandoffs } : {}),
-                    ...(stageTools.hasRefTools && referenceManifest ? { referenceManifest } : {}),
-                    ...(stageAssetsManifest ? { assetsManifest: stageAssetsManifest } : {}),
-                    ...(stageMarkerSkills ? { skills: stageMarkerSkills } : {}),
-                    ...(seesReply ? { writtenReply: tracker.text() } : {}),
-                    ...(seesReply && stage.receiveReplyReasoning !== false && tracker.writtenReasoning()
-                      ? { writtenReasoning: tracker.writtenReasoning() }
-                      : {})
-                  }
+                  ...stageAssembly
                 })
                 .pipe(
                   Effect.catchTag("AssemblyFailed", (error) =>
@@ -2369,6 +2423,9 @@ export const layer = Layer.effect(
                   },
                   mode: "default",
                   recentPrefix: stageSnapshot.lcm?.measure?.recentNow,
+                  ...persistentStageOf(stage),
+                  assembly: stageAssembly,
+                  ...carriedOn(stage.id),
                   allowsOutside: false,
                   tools: stageLoading.offer.tools,
                   offered: stageFrozen,
@@ -2428,6 +2485,7 @@ export const layer = Layer.effect(
                       return snapshotLiveStages()
                     },
                     ...(onSteps ? { onSteps } : {}),
+                    ...(saveTranscript ? { saveTranscript } : {}),
                     onDone: (res) => {
                       donePayload = { handoff: res.handoff, messages: res.messages, steps: res.steps }
                     }
@@ -2448,7 +2506,7 @@ export const layer = Layer.effect(
                 outboundHandoffs: plannedStage.outboundHandoffs
               })
 
-              return { stream: stageStream, getResult }
+              return { stream: stageStream, getResult, record: recordRun(stage, rolloutId, stageSnapshot) }
             })
 
           /** Runs one wave of blocking stages (sequentially for 1 stage, concurrently for N > 1 stages). */
@@ -2556,11 +2614,11 @@ export const layer = Layer.effect(
                           const res = prepared.value.getResult()
                           completed.set(res.stageId, res)
                           yield* persistOutboundStageHandoffs(res)
-                          yield* recordPersistentStageRollout(plannedStage.stage)
+                          yield* prepared.value.record
                           accumulatedMessages = [
                             ...accumulatedMessages,
                             stageBoundaryMessage({ stageId: res.stageId, stageName: res.stageName, kind: "stage" }),
-                            ...res.messages.filter((m) => m.role !== "rpRequest")
+                            ...withoutRunRequests(res.messages)
                           ]
                           accumulatedSteps = [...accumulatedSteps, ...res.steps]
                           setLiveStage({
@@ -2602,6 +2660,36 @@ export const layer = Layer.effect(
                 // Parallel wave (N > 1 stages): run all stages concurrently via Effect.all({ concurrency: "unbounded" })
                 const queue = yield* Queue.unbounded<GenerationChunk, GenerationFailed | Cause.Done>()
                 const perStageSteps = new Map<string, ReadonlyArray<RolloutStep>>()
+                const records = new Map<string, Effect.Effect<void>>()
+                const waveMessages = new Map<string, ReadonlyArray<AgentMessage>>()
+                /** The turn's transcript with what each stage of the wave has done so far. */
+                const saveWave = () => {
+                  const messages = [
+                    ...accumulatedMessages,
+                    ...wave.flatMap(({ stage }) => {
+                      const own = waveMessages.get(stage.id)
+                      return own
+                        ? [
+                            stageBoundaryMessage({ stageId: stage.id, stageName: stage.name, kind: "stage" }),
+                            ...withoutRunRequests(own)
+                          ]
+                        : []
+                    })
+                  ]
+                  return writer
+                    .SaveRolloutTranscript({
+                      userId,
+                      rolloutId,
+                      transcript: JSON.stringify(messages),
+                      steps: countSteps(messages)
+                    })
+                    .pipe(
+                      Effect.as(true),
+                      Effect.catch((error) =>
+                        Effect.as(Effect.logWarning("Saving a workflow wave's steps failed", error), false)
+                      )
+                    )
+                }
                 for (const plannedStage of wave) {
                   setLiveStage({
                     id: plannedStage.stage.id,
@@ -2630,6 +2718,10 @@ export const layer = Layer.effect(
                             plannedStage,
                             position,
                             deferTranscriptSave: true,
+                            saveTranscript: (own) => {
+                              waveMessages.set(plannedStage.stage.id, own)
+                              return Effect.runPromise(saveWave())
+                            },
                             onSteps: (ownSteps) => {
                               perStageSteps.set(plannedStage.stage.id, ownSteps)
                               setLiveStage({
@@ -2647,6 +2739,7 @@ export const layer = Layer.effect(
                               emitMergedSteps()
                             }
                           })
+                          records.set(plannedStage.stage.id, exec.record)
                           yield* Stream.runDrain(exec.stream)
                           const done = exec.getResult()
                           perStageSteps.set(plannedStage.stage.id, done.steps)
@@ -2703,12 +2796,11 @@ export const layer = Layer.effect(
                       if (res === null) continue
                       completed.set(res.stageId, res)
                       yield* persistOutboundStageHandoffs(res)
-                      const plannedStageForRow = plan.byId[res.stageId]
-                      if (plannedStageForRow) yield* recordPersistentStageRollout(plannedStageForRow.stage)
+                      yield* records.get(res.stageId) ?? Effect.void
                       accumulatedMessages = [
                         ...accumulatedMessages,
                         stageBoundaryMessage({ stageId: res.stageId, stageName: res.stageName, kind: "stage" }),
-                        ...res.messages.filter((m) => m.role !== "rpRequest")
+                        ...withoutRunRequests(res.messages)
                       ]
                       accumulatedSteps = [...accumulatedSteps, ...res.steps]
                       const planned = plan.byId[res.stageId]
@@ -2803,6 +2895,41 @@ export const layer = Layer.effect(
                 const volatileReplyHandoffs = replyContinuity === "persistent" ? undefined : replyHandoffs
 
                 const writerPartialBatch = yield* stagePartialBatch(replyStage)
+                const writerAssembly: StageAssembly = {
+                  partialBatch: writerPartialBatch,
+                  includeVersionState: true,
+                  workflowKey,
+                  ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
+                  ...(admittedLore ? { decisions: admittedLore } : {}),
+                  agent: {
+                    ...replyInstructions(replyOfferedTools.map((t) => t.id)),
+                    speakerCardOnly: state.cardsRotation === true,
+                    stageId: replyStage.id,
+                    stageName: replyStage.name,
+                    stageKind: "reply",
+                    stagePosition: "reply",
+                    stageContinuity: replyContinuity,
+                    ...(replyThinkingOverride.mode !== undefined
+                      ? {
+                          stageThinkingMode: replyThinkingOverride.mode,
+                          stageThinkingLastN: replyThinkingOverride.lastN!
+                        }
+                      : {}),
+                    ...(replyPendingHandoffs && replyPendingHandoffs.length > 0
+                      ? { pendingReminders: replyPendingHandoffs }
+                      : {}),
+                    allowPrefill: !replyHasTools,
+                    splitPhase: "write",
+                    ...(effectiveDoc.working_budget !== undefined
+                      ? { workingBudget: effectiveDoc.working_budget }
+                      : {}),
+                    ...(replyStage.sendNudge?.trim() ? { sendNudge: replyStage.sendNudge.trim() } : {}),
+                    ...(volatileReplyHandoffs ? { stageHandoffs: volatileReplyHandoffs } : {}),
+                    ...(replyToolsResolved.hasRefTools && referenceManifest ? { referenceManifest } : {}),
+                    ...(replyAssetsManifest ? { assetsManifest: replyAssetsManifest } : {}),
+                    ...(replyMarkerSkills ? { skills: replyMarkerSkills } : {})
+                  }
+                }
                 const writerAssembled = yield* reader
                   .AssembleContext({
                     noteAgent: WRITER_AGENT,
@@ -2814,39 +2941,8 @@ export const layer = Layer.effect(
                     now: assemblyNow,
                     timeZone: "UTC",
                     frozen: null,
-                    partialBatch: writerPartialBatch,
-                    includeVersionState: true,
                     model: effectiveMainModel,
-                    ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
-                    ...(admittedLore ? { decisions: admittedLore } : {}),
-                    agent: {
-                      ...replyInstructions(replyOfferedTools.map((t) => t.id)),
-                      speakerCardOnly: state.cardsRotation === true,
-                      stageId: replyStage.id,
-                      stageName: replyStage.name,
-                      stageKind: "reply",
-                      stagePosition: "reply",
-                      stageContinuity: replyContinuity,
-                      ...(replyThinkingOverride.mode !== undefined
-                        ? {
-                            stageThinkingMode: replyThinkingOverride.mode,
-                            stageThinkingLastN: replyThinkingOverride.lastN!
-                          }
-                        : {}),
-                      ...(replyPendingHandoffs && replyPendingHandoffs.length > 0
-                        ? { pendingReminders: replyPendingHandoffs }
-                        : {}),
-                      allowPrefill: !replyHasTools,
-                      splitPhase: "write",
-                      ...(effectiveDoc.working_budget !== undefined
-                        ? { workingBudget: effectiveDoc.working_budget }
-                        : {}),
-                      ...(replyStage.sendNudge?.trim() ? { sendNudge: replyStage.sendNudge.trim() } : {}),
-                      ...(volatileReplyHandoffs ? { stageHandoffs: volatileReplyHandoffs } : {}),
-                      ...(replyToolsResolved.hasRefTools && referenceManifest ? { referenceManifest } : {}),
-                      ...(replyAssetsManifest ? { assetsManifest: replyAssetsManifest } : {}),
-                      ...(replyMarkerSkills ? { skills: replyMarkerSkills } : {})
-                    }
+                    ...writerAssembly
                   })
                   .pipe(
                     Effect.catchTag("AssemblyFailed", (error) =>
@@ -2872,6 +2968,7 @@ export const layer = Layer.effect(
                     message: "No model is chosen: bind one to this chat, or choose a default model."
                   })
                 }
+                yield* recordRun(replyStage, rolloutId, writerSnapshot)
 
                 let innerStream: Stream.Stream<GenerationChunk, GenerationFailed>
                 if (!replyHasTools) {
@@ -2955,6 +3052,9 @@ export const layer = Layer.effect(
                       ...(writerSendNudge === undefined ? {} : { sendNudge: writerSendNudge }),
                       mode: "default",
                       recentPrefix: writerRecentPrefix,
+                      ...persistentStageOf(replyStage),
+                      assembly: writerAssembly,
+                      ...carriedOn(replyStage.id),
                       allowsOutside: false,
                       tools: writeLoading.offer.tools,
                       offered: writeFrozen,
@@ -3085,6 +3185,26 @@ export const layer = Layer.effect(
                 ? [{ steps: accumulatedSteps, stages: snapshotLiveStages() }]
                 : [])
             ])
+            if (sw.mode === "resume") {
+              const kept = new Set(sw.keptStageIds ?? [])
+              const replied = kept.has(replyStage.id)
+              replyCompleted = replied
+              let stream: Stream.Stream<GenerationChunk, GenerationFailed> = initStream.pipe(
+                Stream.concat(Stream.fromEffect(launchReadyBackgroundStages()).pipe(Stream.drain))
+              )
+              const rest = (waves: ReadonlyArray<ReadonlyArray<PlannedStage>>, position: "upstream" | "downstream") => {
+                for (const wave of waves) {
+                  const left = wave.filter((s) => !kept.has(s.stage.id))
+                  if (left.length > 0) stream = stream.pipe(Stream.concat(runBlockingWaveStream(left, position)))
+                }
+              }
+              if (!replied) {
+                rest(plan.upstreamWaves, "upstream")
+                stream = stream.pipe(Stream.concat(buildReplyStageStream()))
+              }
+              rest(plan.downstreamWaves, "downstream")
+              return stream.pipe(Stream.onExit(() => (!replyCompleted ? cancelBeforeReplyBackgrounds() : Effect.void)))
+            }
             if (sw.mode === "rerun_stage") {
               replyCompleted = true
               const targetStage =

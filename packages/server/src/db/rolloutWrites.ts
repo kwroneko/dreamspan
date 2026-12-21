@@ -3,7 +3,7 @@ import { ownedModel } from "./generationSettings.ts"
 // the stopped one's effects for the calls kept. The effects themselves: rolloutEffects.ts.
 import { NotResumable } from "@dreamspan/shared/agent.ts"
 import type { ChatId, ForkId, Version } from "@dreamspan/shared/chat.ts"
-import { NotFound, type StaleWrite } from "@dreamspan/shared/errors.ts"
+import { NotFound, StaleWrite } from "@dreamspan/shared/errors.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
 import { SqlClient, type SqlError } from "effect/sql"
@@ -20,6 +20,7 @@ import {
 } from "./forkState.ts"
 import { placeAsShown } from "./forkOrder.ts"
 import type { ForkRow } from "./rows.ts"
+import { carryStageRecords } from "./stageRecords.ts"
 import type { StorageError, WriteOps } from "./ops.ts"
 import { transaction } from "./tx.ts"
 import { parsePresence } from "@dreamspan/shared/knowledge.ts"
@@ -241,6 +242,14 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
             yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
               SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
               WHERE rollout_id = ${source.rollout_id} AND tool_call_id = ${id}`
+          // What the stopped run already recorded still holds.
+          yield* carryStageRecords(sql, {
+            sourceVersionId: versionId,
+            targetVersionId: added.version.id,
+            rolloutOf: (id) => (id === source.rollout_id ? rolloutId : undefined),
+            keeps: () => true,
+            now
+          })
           // Library/setup changes have one canonical undo record on their originating run.
           // Only receipts travel: replay never creates another change or another undo target.
           if (branch)
@@ -270,8 +279,10 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
         dropCallIds,
         dropOriginRefs,
         dropOriginPrefixes,
+        dropStageIds,
         keepSidecarRolloutIds,
         preservePresence,
+        resumed,
         completedDurationMs
       }) =>
         Effect.gen(function* () {
@@ -289,6 +300,18 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
             WHERE v.id = ${sourceVersionId} AND c.owner_user_id = ${userId} AND r.kind = 'generation'
               AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
           if (!source) return yield* new NotFound({ entity: "split rollout", id: sourceVersionId })
+          if (resumed) {
+            const [busy] = yield* sql`
+              SELECT 1 FROM versions WHERE deleted_at IS NULL AND status = 'generating'
+                AND (id = ${sourceVersionId} OR (source_version_id = ${sourceVersionId} AND origin = 'resumed'))`
+            if (busy)
+              return yield* new StaleWrite({
+                entity: "version",
+                id: sourceVersionId,
+                expected: expectedRowVersion,
+                actual: expectedRowVersion
+              })
+          }
           const added = yield* addSelectedVersion({
             userId,
             slotId: source.slot_id as never,
@@ -423,69 +446,16 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
                 FROM rollout_media WHERE rollout_id = ${sc.id}`
             }
           }
-          // Preserve retained persistent-stage rollout links and turn reminders (excluding stages
-          // dropped or being re-run by this SplitSwipe action) so `rerun_stage` and `delete_stage`
-          // keep unaffected stages' persisted briefs and rollout history intact.
-          const droppedStageIds = new Set(
-            (dropOriginPrefixes ?? [])
-              .filter((p) => p.startsWith("stage:"))
-              .map((p) => p.slice("stage:".length).replace(/:$/, ""))
-              .filter(Boolean)
-          )
-          const srcStageRollouts = yield* sql<{
-            readonly chat_id: string
-            readonly slot_id: string
-            readonly stage_id: string
-            readonly rollout_id: string
-            readonly parent_stage_rollout_id: string | null
-          }>`
-            SELECT chat_id, slot_id, stage_id, rollout_id, parent_stage_rollout_id
-            FROM stage_rollouts WHERE version_id = ${sourceVersionId}`
-          for (const sr of srcStageRollouts) {
-            if (droppedStageIds.has(sr.stage_id)) continue
-            const mappedRollout =
-              sr.rollout_id === source.rollout_id ? rolloutId : (sidecarRemap.get(sr.rollout_id) ?? rolloutId)
-            yield* sql`INSERT OR IGNORE INTO stage_rollouts (
-                chat_id, slot_id, version_id, stage_id, rollout_id, parent_stage_rollout_id, created_at
-              ) VALUES (
-                ${sr.chat_id}, ${sr.slot_id}, ${added.version.id}, ${sr.stage_id},
-                ${mappedRollout}, ${sr.parent_stage_rollout_id}, ${now}
-              )`
-          }
-          const srcReminders = yield* sql<{
-            readonly chat_id: string
-            readonly slot_id: string
-            readonly stage_id: string
-            readonly kind: string
-            readonly dedupe_key: string | null
-            readonly title: string | null
-            readonly content: string
-            readonly meta_json: string | null
-          }>`
-            SELECT chat_id, slot_id, stage_id, kind, dedupe_key, title, content, meta_json
-            FROM turn_reminders WHERE version_id = ${sourceVersionId}
-            ORDER BY created_at ASC, id ASC`
-          for (const rem of srcReminders) {
-            if (rem.stage_id && droppedStageIds.has(rem.stage_id)) continue
-            if (rem.kind === "stage_handoff" && rem.dedupe_key?.startsWith("handoff:")) {
-              const arrow = rem.dedupe_key.indexOf("->")
-              const fromStage = arrow > "handoff:".length ? rem.dedupe_key.slice("handoff:".length, arrow) : ""
-              if (fromStage && droppedStageIds.has(fromStage)) continue
-            }
-            yield* sql`INSERT INTO turn_reminders ${sql.insert({
-              id: uuidv7(),
-              chat_id: rem.chat_id,
-              slot_id: rem.slot_id,
-              version_id: added.version.id,
-              stage_id: rem.stage_id,
-              kind: rem.kind,
-              dedupe_key: rem.dedupe_key,
-              title: rem.title,
-              content: rem.content,
-              meta_json: rem.meta_json,
-              created_at: now
-            })}`
-          }
+          // The kept stages' run records and briefs: what this swipe drops or writes again leaves
+          // its own behind, so an unselected attempt is never replayed as this version's.
+          const droppedStageIds = new Set(dropStageIds ?? [])
+          yield* carryStageRecords(sql, {
+            sourceVersionId,
+            targetVersionId: added.version.id,
+            rolloutOf: (id) => (id === source.rollout_id ? rolloutId : sidecarRemap.get(id)),
+            keeps: (id) => !droppedStageIds.has(id),
+            now
+          })
 
           // Copy active causal state events attached to the source version EXCEPT those produced by
           // dropped stages (blocking or background child rollouts). Never copy llm_requests rows!
@@ -524,6 +494,22 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
               return originRef
             }
           })
+          if (resumed) {
+            for (const id of resumed.keptCalls)
+              yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
+                SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
+                WHERE rollout_id = ${source.rollout_id} AND tool_call_id = ${id}`
+            if (resumed.cut !== null)
+              yield* sql`INSERT INTO rollout_branches ${sql.insert({
+                rollout_id: rolloutId,
+                branch_no: 1,
+                fork_index: (JSON.parse(prepTranscript) as Array<unknown>).length,
+                reason: "resume",
+                messages_json: resumed.cut,
+                created_at: now
+              })}`
+            yield* sql`UPDATE rollouts SET contract_outcome = NULL, contract_nudges = NULL WHERE id = ${source.rollout_id}`
+          }
           return added
         }).pipe(transaction(sql, "PrepareSplitSwipe"))
     } satisfies Partial<Handlers>

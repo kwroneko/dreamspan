@@ -177,7 +177,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               cut: leafSlotId,
               stageKind: context.stage.kind,
               stageId: context.stageId,
-              persistentHistory: true,
+              workflowKey:context!.workflowKey, afterReply:context!.agent.stagePosition==="downstream" || context!.agent.stagePosition==="background_post", persistentHistory: true,
               ...(context.preset ? { presetOverride: context.preset } : {})
             })
           : ordinary
@@ -337,7 +337,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 cut: leafSlotId,
                 stageKind: context.stage.kind,
                 stageId: context.stageId,
-                persistentHistory: true,
+                workflowKey:context!.workflowKey, afterReply:context!.agent.stagePosition==="downstream" || context!.agent.stagePosition==="background_post", persistentHistory: true,
                 modelOverride: context.model,
                 ...(context.preset ? { presetOverride: context.preset } : {})
               }).layer
@@ -569,7 +569,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           ? {
               stageKind: context.stage.kind,
               stageId: context.stageId,
-              persistentHistory: true as const,
+              workflowKey:context!.workflowKey, afterReply:context!.agent.stagePosition==="downstream" || context!.agent.stagePosition==="background_post", persistentHistory: true as const,
               ...(context.preset ? { presetOverride: context.preset } : {})
             }
           : {}

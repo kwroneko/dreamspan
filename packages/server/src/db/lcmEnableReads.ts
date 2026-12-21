@@ -178,7 +178,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
               Effect.provide(
                 sqlSources(sql, {
                   ...at0,
-                  persistentHistory: true,
+                  workflowKey:context!.workflowKey, afterReply:context!.agent.stagePosition==="downstream" || context!.agent.stagePosition==="background_post", persistentHistory: true,
                   stageId,
                   stageKind: agent.kind,
                   ...(agentPreset ? { presetOverride: agentPreset } : {})
@@ -419,7 +419,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
                   ...position,
                   stageKind: context.stage.kind,
                   stageId,
-                  persistentHistory: true,
+                  workflowKey:context!.workflowKey, afterReply:context!.agent.stagePosition==="downstream" || context!.agent.stagePosition==="background_post", persistentHistory: true,
                   ...(context.preset ? { presetOverride: context.preset } : {})
                 }).layer
               )

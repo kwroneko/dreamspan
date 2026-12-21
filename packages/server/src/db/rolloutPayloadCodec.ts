@@ -279,7 +279,7 @@ export const extractSnapshotMeta = (parsed: unknown): string => {
 
 /**
  * Extracts only the tiny metadata fields queried directly in SQL from `sent_context_json`,
- * preserving exact JSON paths (`$.phases` keys, `$.historyCheckpointSent`).
+ * preserving exact JSON paths (`$.phases` keys, `$.historyCheckpointSent`, each stage's own checkpoint).
  */
 export const extractSentMeta = (parsed: unknown): string => {
   if (!isRecord(parsed)) return "{}"
@@ -299,6 +299,7 @@ export const extractSentMeta = (parsed: unknown): string => {
       if (typeof raw.stageKind === "string") entry.stageKind = raw.stageKind
       if (typeof raw.phase === "string") entry.phase = raw.phase
       if (Array.isArray(raw.after)) entry.after = raw.after
+      if (raw.historyCheckpointSent !== undefined) entry.historyCheckpointSent = raw.historyCheckpointSent
       setOwn(stages, id, entry)
     }
     if (Object.keys(stages).length > 0) meta.stages = stages

@@ -225,6 +225,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
       model,
       preset,
       includeVersionState,
+      workflowKey,
       thinkingOverrides,
       agent,
       decisions,
@@ -239,8 +240,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
         const thinkingChat = thinkingRow ? JSON.parse(thinkingRow.value_json) : null
         const thinkingDefs = (yield* readDefaults(sql, userId)).thinkingDefaults ?? null
         const resolvedMode = resolveThinkingPreservation(Boolean(agent?.workshop), thinkingChat, thinkingDefs)
-        const effectiveContinuity =
-          agent?.stageContinuity ?? thinkingOverrides?.continuity ?? resolvedMode.continuity
+        const effectiveContinuity = agent?.stageContinuity ?? thinkingOverrides?.continuity ?? resolvedMode.continuity
         const persistent = effectiveContinuity === "persistent"
         const sources = sqlSources(sql, {
           userId,
@@ -253,6 +253,10 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           ...(persistent ? { persistentHistory: true } : {}),
           ...(agent?.stageId ? { stageId: agent.stageKind === "reply" ? "" : agent.stageId } : {}),
           ...(agent?.stageKind ? { stageKind: agent.stageKind } : {}),
+          ...(workflowKey === undefined ? {} : { workflowKey }),
+          ...(agent?.stagePosition === "downstream" || agent?.stagePosition === "background_post"
+            ? { afterReply: true }
+            : {}),
           ...(model === undefined ? {} : { modelOverride: model }),
           ...(preset === undefined ? {} : { presetOverride: preset })
         })
@@ -466,7 +470,8 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           next: true,
           leafSlotId: leafSlotId ?? null,
           ...(isWorkshop ? { workshopHistory: true } : {}),
-          ...(warmContinuity === "persistent" ? { persistentHistory: true } : {})
+          ...(warmContinuity === "persistent" ? { persistentHistory: true } : {}),
+          ...(warmWorkflowInfo ? { workflowKey: warmWorkflowInfo.workflowKey } : {})
         })
         const next = yield* assembler
           .assemble({
@@ -571,8 +576,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             : { size: requestSize(next, view.request, sources.pins().target.depth) }
         const workflowInfo =
           !isWorkshop && !(next instanceof AssemblyFailed)
-            ? (warmWorkflowInfo ??
-              (yield* readWorkflowThinkingInfo(sql, userId, chatId, leaf, nextFork, warmThinking)))
+            ? (warmWorkflowInfo ?? (yield* readWorkflowThinkingInfo(sql, userId, chatId, leaf, nextFork, warmThinking)))
             : undefined
         const stageHealth = workflowInfo?.stages
         const fallbackHealth: ThinkingHealth = {
@@ -874,7 +878,8 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           next: true,
           leafSlotId: leafSlotId ?? null,
           ...(isWorkshop ? { workshopHistory: true } : {}),
-          ...(nextContinuity === "persistent" ? { persistentHistory: true } : {})
+          ...(nextContinuity === "persistent" ? { persistentHistory: true } : {}),
+          ...(nextWorkflowInfo ? { workflowKey: nextWorkflowInfo.workflowKey } : {})
         })
         const next = yield* assembler
           .assemble({

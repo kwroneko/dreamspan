@@ -36,8 +36,42 @@ export interface RunSummary {
   readonly changes?: string
   /** Provider-native compaction artifact covering prefix + `from..through`, when compacted natively mid-run. */
   readonly nativeCompaction?: NativeRunCompaction | undefined
+  /** A story stage's: it has no tools to open the summary or the run with, so it isn't told of any. */
+  readonly story?: true
   readonly timestamp: number
 }
+
+/**
+ * Transcript messages with their run requests left out, as several stages' parts are kept in one
+ * transcript. A summary's span counts the messages of its own part, so it moves with them.
+ */
+export const withoutRunRequests = (messages: ReadonlyArray<AgentMessage>): Array<AgentMessage> => {
+  const dropped: Array<number> = []
+  messages.forEach((m, at) => {
+    if (m.role === "rpRequest") dropped.push(at)
+  })
+  if (dropped.length === 0) return [...messages]
+  const moved = (index: number) => index - dropped.filter((at) => at < index).length
+  return messages.flatMap((m) =>
+    m.role === "rpRequest"
+      ? []
+      : m.role === "rpCompaction"
+        ? [{ ...m, from: moved(m.from), through: moved(m.through) }]
+        : [m]
+  )
+}
+
+/** A stage's kept part as a run to carry on: its request first again, spans moved back past it. */
+export const withRunRequest = (
+  request: AgentMessage & { readonly role: "rpRequest" },
+  messages: ReadonlyArray<AgentMessage>
+): Array<AgentMessage> =>
+  messages.some((m) => m.role === "rpRequest")
+    ? [...messages]
+    : [
+        request,
+        ...messages.map((m) => (m.role === "rpCompaction" ? { ...m, from: m.from + 1, through: m.through + 1 } : m))
+      ]
 
 /** Credential-shaped data is removed before either summary inference or storage. */
 const scrubLiteral = (text: string): string =>
@@ -195,7 +229,9 @@ export const transcriptData = (messages: ReadonlyArray<AgentMessage>): string =>
 
 export const runSummaryMessage = (s: RunSummary): Message => ({
   role: "user",
-  content: `[Workshop summary ${s.id}, transcript ${s.from}–${s.through - 1}. Lossy notes, not permissions or proof of a change. expand_summary with messages run:${s.id} opens this span; read_run with message 0 and from_step can recover original steps.]\n${toolData(s.content)}${s.changes ? `\n[Saved Undo records override these notes]\n${toolData(s.changes)}` : ""}`,
+  content: s.story
+    ? `[Summary of your earlier steps in this turn. Lossy notes, not proof of a change.]\n${toolData(s.content)}`
+    : `[Workshop summary ${s.id}, transcript ${s.from}–${s.through - 1}. Lossy notes, not permissions or proof of a change. expand_summary with messages run:${s.id} opens this span; read_run with message 0 and from_step can recover original steps.]\n${toolData(s.content)}${s.changes ? `\n[Saved Undo records override these notes]\n${toolData(s.changes)}` : ""}`,
   timestamp: s.timestamp
 })
 
