@@ -241,11 +241,12 @@ const compactionSetup = (summaryWindow: number) => {
       return Stream.succeed({ type: "text", delta: "Read keeper; no edits. read_run recovers originals." })
     }
   } as unknown as Providers["Service"]
-  const compact = (msgs = longTranscript) =>
+  const compact = (msgs = longTranscript, instructions?: string) =>
     workshopCompactor.compact({
       reader,
       providers,
       request: { userId: "synthetic", chatId: "workshop" } as never,
+      ...(instructions ? { instructions } : {}),
       rolloutId: "synthetic-run",
       model: { context: 8192 } as never,
       prefix: { messages: [], samplers: {} } as never,
@@ -256,6 +257,15 @@ const compactionSetup = (summaryWindow: number) => {
     })
   return { compact, sent }
 }
+
+it.effect("refuses oversized fixed project instructions even with an empty live transcript", () =>
+  Effect.gen(function* () {
+    const { compact, sent } = compactionSetup(8192)
+    const result = yield* compact(longTranscript.slice(0, 1), "x".repeat(30000)).pipe(Effect.result)
+    assert.strictEqual(result._tag, "Failure")
+    assert.lengthOf(sent, 0)
+  })
+)
 
 it.effect("rejects an impossible summary window locally instead of issuing one request per character", () =>
   Effect.gen(function* () {

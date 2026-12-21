@@ -8,6 +8,8 @@ import { completeFixture, fixtureSql, summaryJob } from "./support/lcmFixtures.t
 // the other's data and is refused or sees nothing, and the owner's data is unchanged
 // afterwards. Probes run both ways, so an admin doesn't get into a user's data either,
 // except for admin-only RPCs, where admins may.
+import { mkdir, writeFile } from "node:fs/promises"
+import { join as joinPath } from "node:path"
 import { readFileSync } from "node:fs"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { AppApi, type AppRpcs } from "@dreamspan/shared/api.ts"
@@ -6693,4 +6695,31 @@ layer(Layer.effect(Parties, seed).pipe(Layer.provide(serverLayer(config, slowGen
       )
     )
   }
+  it.effect("rejects foreign ProjectInstructions reads, grants and revocations on an active Workshop", () =>
+    Effect.gen(function* () {
+      const { alice, bob } = yield* Parties
+      for (const [actor, owner] of [[alice, bob], [bob, alice]] as const) {
+        const chat = yield* owner.api.CreateWorkshop({})
+        const at = { chatId: chat.id, slotId: null, forkId: null }
+        const folder = joinPath(config.dataDir, "files", owner.user.id)
+        yield* Effect.promise(async () => {
+          await mkdir(folder, { recursive: true })
+          await writeFile(joinPath(folder, "AGENTS.md"), "Synthetic private instructions")
+        })
+        const { sources, revision } = yield* owner.api.ListProjectInstructions(at)
+        const grant = { ...at, path: sources[0]!.path, digest: sources[0]!.current!.digest, revision }
+        yield* refused(actor.api.SetProjectInstructionTrust(grant), "NotFound")
+        yield* owner.api.SetProjectInstructionTrust(grant)
+        const saved = yield* owner.api.ListProjectInstructions(at)
+        assert.isTrue(saved.sources[0]!.active)
+        yield* refused(actor.api.ListProjectInstructions(at), "NotFound")
+        yield* refused(
+          actor.api.SetProjectInstructionTrust({ ...grant, digest: null, revision: saved.revision }),
+          "NotFound"
+        )
+        assert.deepStrictEqual(yield* owner.api.ListProjectInstructions(at), saved)
+
+      }
+    })
+  )
 })

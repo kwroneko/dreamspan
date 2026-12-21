@@ -249,6 +249,8 @@ export const ProviderRetryPolicy = Context.Reference<RetryPolicy>("rp/providers/
 })
 
 export interface StreamRequest {
+  /** Live authorization of revocable request inputs, checked again after waits and on retries. */
+  readonly validateSend?: Effect.Effect<string | null>
   readonly userId: UserId
   readonly connectionId: ConnectionId
   readonly modelId: ModelId
@@ -3051,6 +3053,14 @@ export const layer = (options: ProvidersOptions = {}) =>
               const heard = () => {
                 if (heardAt !== null) heardAt = Date.now()
               }
+              const validateSend = async () => {
+                if (!request.validateSend) return
+                const refusal = await runProviderEffect(request.validateSend, { signal })
+                if (refusal !== null) {
+                  state.refused = refusal
+                  throw new Error(refusal)
+                }
+              }
               const observed: typeof fetch = async (input, init) => {
                 if (state.pendingIdentity) {
                   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -3099,6 +3109,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                     throw error
                   }
                 )
+                await validateSend()
                 // Queued before any HTTP is sent, so it commits ahead of the rollout's later
                 // writes, but not awaited: the request needn't wait on the writer.
                 recording = recordSent?.()
@@ -3559,10 +3570,11 @@ export const layer = (options: ProvidersOptions = {}) =>
                           Effect.logWarning(`recording the context sent for ${rolloutId} failed`, error)
                         )
                       )
-                    if (!prepared.kind.acceptsFetch) {
-                      recording = recordSent()
-                      recordSent = undefined
-                    }
+                  }
+                  if (!prepared.kind.acceptsFetch) {
+                    await validateSend()
+                    recording = recordSent?.()
+                    recordSent = undefined
                   }
                   if (configuration !== null && configuration !== autoConfigurationStamp()) {
                     state.refused = autoChanged().message

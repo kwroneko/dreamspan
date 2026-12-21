@@ -188,24 +188,25 @@ export const workshopCompactor: RunCompactor = {
         )
       }
       const initialMeasured = yield* measure(messages)
-      if (fits(initialMeasured, false)) return messages
-      // When OpenRouter inline threshold compaction is active, defer to the server's inline
-      // compaction unless we are breaching the hard 90% room safety ceiling.
-      if (
-        useProviderCompaction &&
-        nativeStrategy?.mode === "inline_threshold" &&
-        initialMeasured.total <= (initialMeasured.hasNative ? staticTrigger : trigger)
-      ) {
-        return messages
-      }
       // A fixed prefix cannot be replaced by a text transcript summary (native compaction can fold it).
-      if ((useOnDemandNative ? staticFixed : fixed) >= room)
+      if ((useOnDemandNative || initialMeasured.hasNative ? staticFixed : fixed) >= room)
         return yield* new GenerationFailed({
           class: "budget",
           message:
             "The instructions and earlier messages exceed this model's room. Choose a model with more room, then resume."
         })
 
+      if (fits(initialMeasured, false)) return messages
+      // When OpenRouter inline threshold compaction is active, defer to the server's inline
+      // compaction unless we are breaching the hard 90% room safety ceiling.
+      if (
+        useProviderCompaction &&
+        !input.instructions &&
+        nativeStrategy?.mode === "inline_threshold" &&
+        initialMeasured.total <= (initialMeasured.hasNative ? staticTrigger : trigger)
+      ) {
+        return messages
+      }
       const summaryModel = settings.model
       const target = Math.max(
         64,

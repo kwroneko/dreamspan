@@ -1043,6 +1043,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       /** Whether this turn streamed any output into the body. */
       const body = { text: false }
       let partialSavedAt = Date.now()
+      let countedInstructions: string | null = null
       const projectSources =
         !run.subagent && tools.some((t) => t.id === "read_file") ? run.projectInstructions : undefined
       const streamFn: StreamFn = (piModel, transcript, options) => {
@@ -1162,6 +1163,15 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               connectionId: activeModel.connectionId as ConnectionId,
               modelId: activeModel.modelId as ModelId,
               context: wire.context,
+              ...(instructions && projectSources
+                ? {
+                    validateSend: Effect.map(projectSources, (current) =>
+                      current === instructions
+                        ? null
+                        : "Project instructions changed before sending. Resume to use the current instructions."
+                    )
+                  }
+                : {}),
               inspection: {
                 request: generation.request,
                 model: activeModel,
@@ -1209,93 +1219,92 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               }
             })
           }
-          const response = projectSources
-            ? Stream.unwrap(Effect.map(projectSources, withInstructions))
-            : withInstructions(null)
+          // Use exactly the bytes budgeted before compaction. The transport rechecks them
+          // after any summary, queue wait or retry and refuses stale payloads.
+          const response = withInstructions(countedInstructions)
           const fiber = runFork(
-            response
-              .pipe(
-                Stream.runForEach((event) =>
-                  Effect.gen(function* () {
-                    if (event.type === "retrying" && event.notice) request.onNotice?.(event.notice)
-                    else if (event.type === "waiting-cache") request.onWaitingCache?.(event.waiting)
-                    else if (event.type === "attempt") requestId = event.requestId
-                    else if (event.type === "done") {
-                      if (event.upstream) request.onUpstream?.(event.upstream)
-                      done = { ...event.message, inspectionRequestId: event.requestId } as AssistantMessage
-                      rawArguments = event.toolArguments
-                    } else if (event.type === "toolcall") {
-                      const sending = sends && (event.name === SEND_MESSAGE || event.name === NO_REPLY) && !last
-                      // Thinking before the message is the message's reasoning; text before any
-                      // call, or thinking before another tool, was a step.
-                      const restart = !called && body.text && (!sending || prose)
-                      called = true
-                      // Kept on a turn cut off after it, so a resume resamples rather than continues it.
-                      partial = {
-                        ...partial,
-                        content: [
-                          ...partial.content,
-                          {
-                            type: "toolCall",
-                            id: event.id,
-                            name: event.name,
-                            arguments: (event.arguments ?? {}) as Record<string, never>
+            response.pipe(
+              Stream.runForEach((event) =>
+                Effect.gen(function* () {
+                  if (event.type === "retrying" && event.notice) request.onNotice?.(event.notice)
+                  else if (event.type === "waiting-cache") request.onWaitingCache?.(event.waiting)
+                  else if (event.type === "attempt") requestId = event.requestId
+                  else if (event.type === "done") {
+                    if (event.upstream) request.onUpstream?.(event.upstream)
+                    done = { ...event.message, inspectionRequestId: event.requestId } as AssistantMessage
+                    rawArguments = event.toolArguments
+                  } else if (event.type === "toolcall") {
+                    const sending = sends && (event.name === SEND_MESSAGE || event.name === NO_REPLY) && !last
+                    // Thinking before the message is the message's reasoning; text before any
+                    // call, or thinking before another tool, was a step.
+                    const restart = !called && body.text && (!sending || prose)
+                    called = true
+                    // Kept on a turn cut off after it, so a resume resamples rather than continues it.
+                    partial = {
+                      ...partial,
+                      content: [
+                        ...partial.content,
+                        {
+                          type: "toolCall",
+                          id: event.id,
+                          name: event.name,
+                          arguments: (event.arguments ?? {}) as Record<string, never>
+                        }
+                      ]
+                    }
+                    if (restart) {
+                      showSteps(false, partial)
+                      emit({ restart: true })
+                    }
+                  } else if (event.type === "text" || event.type === "thinking") {
+                    // Preserve the failed/aborted turn too; a stop must not replace its
+                    // already visible text with an empty assistant in the transcript.
+                    const previous = partial.content.at(-1)
+                    const same = previous?.type === event.type
+                    const block =
+                      event.type === "text"
+                        ? {
+                            type: "text" as const,
+                            text: (previous?.type === "text" ? previous.text : "") + event.delta
                           }
-                        ]
-                      }
-                      if (restart) {
-                        showSteps(false, partial)
-                        emit({ restart: true })
-                      }
-                    } else if (event.type === "text" || event.type === "thinking") {
-                      // Preserve the failed/aborted turn too; a stop must not replace its
-                      // already visible text with an empty assistant in the transcript.
-                      const previous = partial.content.at(-1)
-                      const same = previous?.type === event.type
-                      const block =
-                        event.type === "text"
-                          ? {
-                              type: "text" as const,
-                              text: (previous?.type === "text" ? previous.text : "") + event.delta
-                            }
-                          : {
-                              type: "thinking" as const,
-                              thinking: (previous?.type === "thinking" ? previous.thinking : "") + event.delta
-                            }
-                      partial = {
-                        ...partial,
-                        content: [...(same ? partial.content.slice(0, -1) : partial.content), block]
-                      }
-                      // At most every PARTIAL_SAVE_MS, and once more that long after a delta, so a
-                      // stream that stalls and then dies with the app still leaves its text.
-                      const due = partialSavedAt + PARTIAL_SAVE_MS - Date.now()
-                      if (due <= 0) {
-                        if (saveTimer !== undefined) clearTimeout(saveTimer)
+                        : {
+                            type: "thinking" as const,
+                            thinking: (previous?.type === "thinking" ? previous.thinking : "") + event.delta
+                          }
+                    partial = {
+                      ...partial,
+                      content: [...(same ? partial.content.slice(0, -1) : partial.content), block]
+                    }
+                    // At most every PARTIAL_SAVE_MS, and once more that long after a delta, so a
+                    // stream that stalls and then dies with the app still leaves its text.
+                    const due = partialSavedAt + PARTIAL_SAVE_MS - Date.now()
+                    if (due <= 0) {
+                      if (saveTimer !== undefined) clearTimeout(saveTimer)
+                      saveTimer = undefined
+                      partialSavedAt = Date.now()
+                      savePartial(partial)
+                    } else
+                      saveTimer ??= setTimeout(() => {
                         saveTimer = undefined
                         partialSavedAt = Date.now()
                         savePartial(partial)
-                      } else
-                        saveTimer ??= setTimeout(() => {
-                          saveTimer = undefined
-                          partialSavedAt = Date.now()
-                          savePartial(partial)
-                        }, due)
-                      // Split-model Prep and Post phases never stream prose or thinking into the writer's reply body.
-                      if (isNonWriteSplit) return
-                      const decoded = yield* output.decode(event)
-                      if (Result.isFailure(decoded) || called) return
-                      // Under the send tool alone, a turn's text isn't the reply: it shows in Steps
-                      // once the turn ends (spec/REPLY-CONTRACT.md §3.2). The cap's answer is.
-                      if (typeof decoded.success === "string") {
-                        if (decoded.success.trim()) prose = true
-                        if (sendOnly && !last) return
-                      }
-                      body.text = true
-                      emit(decoded.success)
+                      }, due)
+                    // Split-model Prep and Post phases never stream prose or thinking into the writer's reply body.
+                    if (isNonWriteSplit) return
+                    const decoded = yield* output.decode(event)
+                    if (Result.isFailure(decoded) || called) return
+                    // Under the send tool alone, a turn's text isn't the reply: it shows in Steps
+                    // once the turn ends (spec/REPLY-CONTRACT.md §3.2). The cap's answer is.
+                    if (typeof decoded.success === "string") {
+                      if (decoded.success.trim()) prose = true
+                      if (sendOnly && !last) return
                     }
-                  })
-                )
+                    body.text = true
+                    emit(decoded.success)
+                  }
+                })
               )
+            )
           )
           const abort = () => runFork(Fiber.interrupt(fiber))
           currentAbort = abort
@@ -1954,6 +1963,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             // Count the live text as fixed overhead only. Revalidate it after
             // compaction, which may take a long time or involve another model.
             const instructions = projectSources ? await runPromise(projectSources, { signal }) : null
+            countedInstructions = instructions
             const compacted = await runPromise(
               compactor.compact({
                 ...(instructions ? { instructions } : {}),

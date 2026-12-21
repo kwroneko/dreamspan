@@ -113,12 +113,19 @@ it.live(
       const file = join(folder, "project/AGENTS.md")
       const requests: string[] = []
       let resume = false
+      let retry = false
       const mock = yield* Effect.acquireRelease(
         Effect.promise(() =>
           startMockProvider(async (request, res) => {
             const messages = JSON.stringify(request.body?.messages)
             if (!messages?.includes("F2 SYNTHETIC")) return sse(res, completionChunks(["Ready."], {}))
             requests.push(messages)
+            if (retry) {
+              await writeFile(join(folder, "AGENTS.md"), "WITHDRAWN")
+              res.writeHead(503, { "content-type": "application/json" })
+              res.end(JSON.stringify({ error: { message: "Retry synthetic request" } }))
+              return
+            }
             if (requests.length === 1) {
               await writeFile(file, "REPLACEMENT")
               return sse(res, [
@@ -213,6 +220,20 @@ it.live(
         assert.notInclude(request, "REPLACEMENT")
       }
       for (const request of requests.slice(2)) assert.notInclude(request, "TRUSTED ")
+      const current = yield* api.ListProjectInstructions(at)
+      const root = current.sources[0]!
+      yield* api.SetProjectInstructionTrust({
+        ...at,
+        path: root.path,
+        digest: root.current!.digest,
+        revision: current.revision
+      })
+      retry = true
+      const changed = yield* start()
+      yield* eventually(() => !!finished(events, changed.version.id), 45000)
+      assert.lengthOf(requests, 5, "a retry cannot resend withdrawn instructions")
+      assert.include(requests[4]!, "TRUSTED ROOT")
+      assert.strictEqual(finished(events, changed.version.id)!.status, "failed")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   },
   90_000

@@ -26,6 +26,7 @@ const discover = async (root: string, folder: string, hostInode: number | null, 
   const host = hostInode !== null
   const parts = host ? segmentsOf(folder) : resolveFilesPath(folder, FILES_MOUNT).segments
   if (!host && parts.length > 64) return { sources, reason: "The working folder is more than 64 levels deep." }
+  const unchanged: Array<() => Promise<boolean>> = []
   let available = 32 * 1024
   for (let depth = host ? parts.length : 0; depth <= parts.length; depth++) {
     const segments = [...parts.slice(0, depth), "AGENTS.md"]
@@ -36,6 +37,7 @@ const discover = async (root: string, folder: string, hostInode: number | null, 
     const file = await readRegularFile(base, segments, 16 * 1024, hostInode).catch(() => null)
     // Reject a concurrent replacement or append, even if the old length was read in full.
     if (!file || !sameFileEntry(file.info, await statPath(base, segments).catch(() => null))) continue
+    unchanged.push(async () => sameFileEntry(file.info, await statPath(base, segments).catch(() => null)))
     const { bytes, truncated } = file
     const unavailable = (reason: string) => sources.push({ path, trustedDigest, current: null, active: false, reason })
     if (truncated) {
@@ -65,6 +67,8 @@ const discover = async (root: string, folder: string, hostInode: number | null, 
             : "Awaiting review."
     })
   }
+  if (!(await Promise.all(unchanged.map((check) => check()))).every(Boolean))
+    return { sources: [], reason: "Project instructions changed during discovery. Refresh to review them." }
   return { sources, reason: null }
 }
 
@@ -114,6 +118,8 @@ export const makeProjectInstructions = (
       const found = yield* Effect.promise(() =>
         discover(rootOf(position.userId), folder, stored?.host ? stored.inode : null, trusted, review)
       )
+      if (stored && (yield* locate(position.userId, stored, admin)) !== folder)
+        return result("The working folder changed during discovery.")
       return result(found.reason, found.sources)
     })
   // Just-in-time wire data, absent from snapshots, reminders, summaries and
