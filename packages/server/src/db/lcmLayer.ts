@@ -1,4 +1,4 @@
-import { noteAccessAt } from "./lcmNotes.ts"
+import { noteAccessAt, type NoteSource } from "./lcmNotes.ts"
 import { firstStagePosition } from "./stageAudience.ts"
 import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
 import {displacedByOwn} from "./lcmStage.ts"
@@ -227,7 +227,7 @@ const selectLayer = (
   view?: LayerView,
   excludeDeletedInputs = false,
   compactionScope?: string | null,
-  noteLeaf = leaf
+  noteSource: NoteSource = leaf
 ) =>
   Effect.gen(function* () {
     const [any] = yield* sql<{
@@ -292,7 +292,7 @@ const selectLayer = (
         AND json_type(v.value,'$.inherited')='array' ORDER BY path.depth DESC LIMIT 1`
       if (pin) inherited = new Map(JSON.parse(pin.parts) as [string, string][])
     }
-    const allowed = yield* noteAccessAt(sql, chatId, noteLeaf, view?.identities)
+    const allowed = yield* noteAccessAt(sql, chatId, noteSource, view?.identities)
     for (const candidate of candidates) {
       if (!allowed(candidate.note_ids_json)) continue
       if (sharedEnds !== null && (sharedEnds.get(candidate.id) ?? -1) >= unknownFrom!) continue
@@ -418,7 +418,7 @@ const selectLayer = (
       let coveredByCompaction = false
       if (expected !== undefined && expected > 0 && leaf !== null && !characterIds(view?.identities)) {
         const compPath = yield* activePathSlots(sql, chatId, leaf)
-        const comps = yield* validCompactionsOnPath(sql, chatId, compPath, { stageId: token ?? "", activeOnly: true, noteLeaf })
+        const comps = yield* validCompactionsOnPath(sql, chatId, compPath, { stageId: token ?? "", activeOnly: true, noteSource })
         if (comps.length > 0) {
           const posBySlot = new Map(compPath.map((p) => [p.slotId, p.position]))
           const firstVisiblePos = compPath.find((p) => p.visibleVersionId !== null)?.position ?? 0
@@ -461,7 +461,7 @@ const selectLayer = (
 export const selectSummaryLayer: typeof selectLayer = (...args) =>
   Effect.gen(function* () {
     const kept = yield* SummaryReads
-    const [, userId, chatId, leaf, partial = false, view, excludeDeleted = false, compactionScope, noteLeaf = leaf] = args
+    const [, userId, chatId, leaf, partial = false, view, excludeDeleted = false, compactionScope, noteSource = leaf] = args
     const fork = yield* viewAt(args[0], chatId, leaf)
     const key = JSON.stringify([
       userId,
@@ -472,13 +472,13 @@ export const selectSummaryLayer: typeof selectLayer = (...args) =>
       view ?? null,
       excludeDeleted,
       compactionScope ?? null,
-      noteLeaf
+      noteSource
     ])
     const hit = kept?.layers.get(key)
     if (hit) return hit
     if (partial && kept?.facts.some((f) => f.fork === fork && [...f.rows.values()].every((r) => r.batch_id === null))) {
       const shared = kept.layers.get(
-        JSON.stringify([userId, chatId, leaf, fork, false, view ?? null, excludeDeleted, compactionScope ?? null, noteLeaf])
+        JSON.stringify([userId, chatId, leaf, fork, false, view ?? null, excludeDeleted, compactionScope ?? null, noteSource])
       )
       if (shared) return shared
     }

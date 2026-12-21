@@ -553,7 +553,7 @@ export interface ContextSnapshot {
     readonly samplers: AssembledRequest["samplers"]
   }
   readonly summaryJob?: {
-    /** Additional exclusions at the planning leaf when the request cuts history earlier. */
+    /** Additional exclusions at the job fork's display end when this attempt was assembled. */
     readonly excludedNotes?: readonly string[]
     /** Transitive dependencies, null when a legacy prefix lacks provenance. */
     readonly noteInputs?: readonly string[] | null

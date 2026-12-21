@@ -19,8 +19,8 @@ import { readSummary } from "./lcmReads.ts"
 import { NotFound } from "./ops.ts"
 import { firstStagePosition, stageContexts, stageStateAt, stageView } from "./stageAudience.ts"
 
-/** The newest message of the fork in view, where its workflow is read. */
-const tipOf = (sql: SqlClient.SqlClient, chatId: string) =>
+/** The newest message shown on the fork in view, including trailing insertions. */
+export const summaryTip = (sql: SqlClient.SqlClient, chatId: string) =>
   Effect.gen(function* () {
     const fork = yield* viewAt(sql, chatId, null)
     const [row] = yield* sql<{
@@ -45,7 +45,7 @@ export const stageScope = Effect.fnUntraced(function* (
   view?: LayerView
 ) {
   if (agentToken(view?.identities) !== undefined) return yield* new NotFound({ entity: "summary viewer", id: chatId })
-  const at = leaf ?? (yield* tipOf(sql, chatId))
+  const at = leaf ?? (yield* summaryTip(sql, chatId))
   const scoped = yield* stageView(sql, userId, chatId, at, stageId ?? "", view)
   if (stageId && agentToken(scoped?.identities) === undefined) {
     const state = yield* stageStateAt(sql, chatId, at)

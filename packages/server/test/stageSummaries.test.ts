@@ -4,11 +4,13 @@ import { inlineRequests } from "./support/inlineStage.ts"
 // made in its own copy in its own branch, and no other history sees or loses anything. Synthetic.
 import { assert } from "@effect/vitest"
 import { Effect } from "effect"
-import type { ForkId } from "@dreamspan/shared/chat.ts"
+import { type ForkId, NewVersion } from "@dreamspan/shared/chat.ts"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
 import { newChatNote } from "@dreamspan/shared/editing.ts"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
+import type { ContextSnapshot } from "../src/assembler/types.ts"
+import { takeSummaryPrefix } from "../src/lcm/prefix.ts"
 import { cardDoc } from "./support/docs.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { lcmHarness, lcmTest } from "./support/lcmHarness.ts"
@@ -626,5 +628,150 @@ lcmTest("native compactions and their converted text follow the same note audien
     yield* route(["main"])
     assert.isEmpty(yield* h.api.ListProviderCompactions(at))
     assert.deepEqual((yield* layer("research")).map((s) => s.id), (yield* layer()).map((s) => s.id))
+  })
+)
+
+lcmTest("a target-slot edit screens both the manual stage's summary pins and its native handoff", (server) =>
+  Effect.gen(function* () {
+    const { h, base, ref, route, layer, note } = yield* withSummaryNote(server)
+    yield* h.enqueue(2, 3)
+    yield* h.runNext
+    const [clean, affected] = yield* layer("research")
+    const pins = yield* (yield* inlineRequests(h))("research", h.rows[6]!)
+    const native = yield* h.writer.RecordInlineProviderCompaction({
+      ...base,
+      ...pins,
+      scopeKey: "synthetic",
+      providerKind: "anthropic",
+      format: "anthropic_compaction",
+      contentText: "NATIVE LEDGER",
+      payloadJson: "{}"
+    })
+    const target = h.rows[7]!
+    const rerun = (versionId = target.version.id) => h.reader.AssembleContext({
+      ...base,
+      slotId: target.slotId,
+      versionId,
+      includeVersionState: true,
+      noteAgent: `${ref}/research`,
+      now: Date.now(),
+      timeZone: "UTC",
+      frozen: null,
+      agent: {
+        stageId: "research",
+        stageKind: "stage",
+        stageContinuity: "persistent",
+        instructions: "Review the story.",
+        speakerCardOnly: false
+      }
+    }).pipe(Effect.map(({ snapshot }) => JSON.parse(snapshot) as ContextSnapshot))
+    const before = yield* rerun()
+    assert.deepEqual(before.sources!.lcm!.summaries.map((s) => s.id), [clean!.id, affected!.id])
+    assert.include(JSON.stringify(before.request), "NATIVE LEDGER")
+    yield* route(["main"])
+    const after = yield* rerun()
+    assert.deepEqual(after.sources!.lcm!.summaries.map((s) => s.id), [clean!.id])
+    assert.isEmpty(after.sources!.providerCompactions!)
+    assert.notInclude(JSON.stringify(after.request), "LEDGER")
+    assert.notInclude(JSON.stringify(after.request), "Message 7.")
+    assert.include(after.notesWithheld!, note)
+    const swipe = yield* h.writer.AddVersion({
+      userId: h.userId,
+      slotId: target.slotId,
+      forkId: base.forkId,
+      select: true,
+      commitDraft: null,
+      version: new NewVersion({
+        speakerEntityId: null,
+        writer: "human",
+        content: "Alternate turn.",
+        status: "complete",
+        macroMode: "verbatim",
+        origin: "user_written"
+      })
+    })
+    const alternate = yield* rerun(swipe.id)
+    assert.deepEqual(alternate.lcm!.selected.map((s) => s.id), [clean!.id])
+    assert.notInclude(JSON.stringify(alternate.request), "LEDGER")
+    // The predecessor lookup is separately dispatched with the old planning leaf.
+    const predecessors = h.reader.FindActiveProviderCompactions({
+      ...base,
+      leafSlotId: h.rows[6]!.slotId,
+      stageId: pins.stageId
+    })
+    assert.isEmpty(yield* predecessors)
+    yield* route([`${ref}/research`])
+    assert.deepEqual((yield* predecessors).map((r) => r.id), [native!.id])
+    assert.include(JSON.stringify((yield* rerun(swipe.id)).request), "NATIVE LEDGER")
+  })
+)
+
+lcmTest("a retry refreshes note access on its own fork while preserving the original chunk", (server) =>
+  Effect.gen(function* () {
+    const { h, base, main, leafSlotId, note, layer } = yield* withSummaryNote(server)
+    yield* h.enqueue(2, 3)
+    yield* h.runNext
+    const [clean, affected] = yield* layer()
+    const queued = yield* h.enqueue(4, 5)
+    const claim = Effect.gen(function* () {
+      const job = (yield* h.writer.ClaimSummaryJob({ userId: h.userId }))!
+      assert.strictEqual(job.id, queued.id)
+      assert.strictEqual(job.leafSlotId, leafSlotId)
+      return { userId: h.userId, jobId: job.id, attempt: job.epoch }
+    })
+    const first = yield* claim
+    const before = JSON.parse((yield* h.reader.AssembleSummary(first)).snapshot) as ContextSnapshot
+    assert.include(JSON.stringify(before.request), "THE HIDDEN LEDGER")
+    assert.deepEqual(before.summaryJob!.noteInputs, [note])
+    assert.deepEqual(before.lcm!.selected.map((s) => s.id), [clean!.id, affected!.id])
+    // Pin a prefix with the old permissions, as a job triggered by a reply would.
+    // Unknown inputs on an older prefix remain unknown on the new summary too.
+    const pin = (prefix: ReturnType<typeof takeSummaryPrefix>) =>
+      fixtureSql(h.dataDir, [{
+        sql: "UPDATE summarization_jobs SET prefix_json=? WHERE id=?",
+        params: [JSON.stringify(prefix), queued.id]
+      }])
+    const prefix = takeSummaryPrefix(before)
+    const { noteInputs: _notes, ...legacy } = prefix
+    yield* pin(legacy)
+    const older = JSON.parse((yield* h.reader.AssembleSummary(first)).snapshot) as ContextSnapshot
+    assert.isNull(older.summaryJob!.noteInputs)
+    yield* h.writer.ReleaseSummaryJob(first)
+    yield* pin(prefix)
+    const later = yield* h.append("LATER TURN")
+    yield* h.writer.SetNoteAudience({ ...base, slotId: later.slotId, note, agents: ["main"] })
+    yield* h.writer.CreateFork({ userId: h.userId, chatId: h.chat.id, fromForkId: main, atSlotId: leafSlotId })
+    const retry = yield* h.reader.AssembleSummary(yield* claim)
+    const after = JSON.parse(retry.snapshot) as ContextSnapshot
+    assert.deepEqual([retry.from, retry.to], [5, 6])
+    assert.deepEqual(after.summaryJob!.inputs, before.summaryJob!.inputs)
+    assert.deepEqual(after.summaryJob!.excludedNotes, [note])
+    assert.deepEqual(after.summaryJob!.noteInputs, [])
+    assert.isUndefined(after.summaryJob!.prefix)
+    assert.deepEqual(after.lcm!.selected.map((s) => s.id), [clean!.id])
+    assert.notInclude(JSON.stringify(after.request), "THE HIDDEN LEDGER")
+    assert.notInclude(JSON.stringify(after.request), "LATER TURN")
+  })
+)
+
+lcmTest("a later turn can withdraw a queued condensation part before dispatch", (server) =>
+  Effect.gen(function* () {
+    const { h, base, leafSlotId, note, layer } = yield* withSummaryNote(server)
+    yield* h.enqueue(2, 3)
+    yield* h.runNext
+    const children = (yield* layer()).map((s) => s.id)
+    const [queued] = yield* h.writer.EnqueueCondensations({
+      ...base,
+      leafSlotId,
+      requestClass: "interactive",
+      jobs: [{ level: 2, children, target: 100, eager: false }]
+    })
+    const later = yield* h.append("LATER TURN")
+    yield* h.writer.SetNoteAudience({ ...base, slotId: later.slotId, note, agents: ["main"] })
+    const job = (yield* h.writer.ClaimSummaryJob({ userId: h.userId }))!
+    assert.strictEqual(job.id, queued!.id)
+    const error = yield* Effect.flip(h.reader.AssembleSummary({ userId: h.userId, jobId: job.id, attempt: job.epoch }))
+    assert.strictEqual(error._tag, "AssemblyFailed")
+    assert.include(error.message, "audience for a condensation input changed")
   })
 )

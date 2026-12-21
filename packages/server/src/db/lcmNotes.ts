@@ -19,10 +19,25 @@ export const noteAccess = (excluded: readonly string[]) => {
     !hidden.size || (json !== null && !(JSON.parse(json) as string[]).some((id) => hidden.has(id)))
 }
 
+/** Assembly already folded the effective routing, which can include edits after its history cut.
+ * Other consumers resolve routing at a position on the fork in view. */
+export type NoteSource = NonNullable<ChatState["noteAudiences"]> | string | null
+
+export const noteAudiencesAt = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  chatId: string,
+  leaf: string | null
+) {
+  const state = yield* stateOfKeys(sql, chatId as ChatId, leaf as SlotId | null, yield* viewAt(sql, chatId, leaf), [
+    "note.audience"
+  ])
+  return state.noteAudiences ?? {}
+})
+
 export const noteAccessAt = (
   sql: SqlClient.SqlClient,
   chatId: string,
-  leaf: string | null,
+  source: NoteSource,
   identities?: readonly string[],
   inlineAgent?: string
 ) =>
@@ -32,10 +47,9 @@ export const noteAccessAt = (
     // Per-turn inline compactions have a bare stage id. Only the executing assembly
     // can supply its qualified identity. A common planning job still has no agent.
     const agent = ref ? noteAgentId(ref, { id: id ?? "", kind: id ? "stage" : "reply" }) : inlineAgent
-    const state = yield* stateOfKeys(sql, chatId as ChatId, leaf as SlotId | null, yield* viewAt(sql, chatId, leaf), [
-      "note.audience"
-    ])
-    return noteAccess(excludedNotes(state.noteAudiences, agent))
+    const audiences =
+      typeof source === "object" && source !== null ? source : yield* noteAudiencesAt(sql, chatId, source)
+    return noteAccess(excludedNotes(audiences, agent))
   })
 
 /** Screen by-id reads (queued parts, coverage ranges) without loading stored requests. */

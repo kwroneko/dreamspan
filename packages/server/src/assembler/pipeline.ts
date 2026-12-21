@@ -92,7 +92,8 @@ export class AssemblySources extends Context.Service<
     readonly summaryLayer: (
       leaf: string | null,
       identities?: ReadonlyArray<string>,
-      compactionScope?: string | null
+      compactionScope?: string | null,
+      noteAudiences?: ChatState["noteAudiences"]
     ) => Effect.Effect<SummaryLayer, SourceError>
     /** The source reads each view's own summaries (`summaryLayer` with identities). */
     readonly viewLayers?: true
@@ -159,7 +160,8 @@ export class AssemblySources extends Context.Service<
     readonly providerCompactions?: (
       leaf: string | null,
       stageId?: string,
-      noteAgent?: string
+      noteAgent?: string,
+      noteAudiences?: ChatState["noteAudiences"]
     ) => Effect.Effect<
       {
         readonly compactions: ReadonlyArray<import("../providers/compaction.ts").CompactionCandidate>

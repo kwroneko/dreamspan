@@ -1,4 +1,4 @@
-import { combinedNotes, noteAccessAt } from "./lcmNotes.ts"
+import { combinedNotes, noteAccessAt, type NoteSource } from "./lcmNotes.ts"
 // Storage operations for Thinking Preservation, immutable per-turn reminders, provider-native
 // compactions, and per-stage persistent workflow rollout chains (spec/THINKING-PRESERVATION.md).
 // Runs inside the database writer/reader workers; never touches SQLite on the main thread.
@@ -7,7 +7,7 @@ import { lastShown, onForkPath } from "./forks.ts"
 import { pickSwipe } from "./lcmFork.ts"
 import { firstStagePosition } from "./stageAudience.ts"
 import { effectiveOverride } from "./forkState.ts"
-import { stageScope } from "./lcmStage.ts"
+import { stageScope, summaryTip } from "./lcmStage.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import type { ChatId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
@@ -259,7 +259,7 @@ export const validCompactionsOnPath = (
     readonly stageId?: string
     readonly scopeKey?: string
     readonly activeOnly?: boolean
-    readonly noteLeaf?: string | null
+    readonly noteSource?: NoteSource
     readonly noteAgent?: string
   } = {}
 ) =>
@@ -282,7 +282,7 @@ export const validCompactionsOnPath = (
     const allowed = yield* noteAccessAt(
       sql,
       chatId,
-      options.noteLeaf ?? path.at(-1)!.slotId,
+      options.noteSource === undefined ? path.at(-1)!.slotId : options.noteSource,
       [options.stageId ?? ""],
       options.noteAgent
     )
@@ -757,13 +757,12 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             fork_id: string | null
             level: number
             claim_epoch: number
-            leaf_slot_id: string
             rollout_id: string | null
             first_slot_id: string
             last_slot_id: string
             audience_json: string | null
           }>`
-            SELECT j.chat_id, j.fork_id, j.level, coalesce(j.leaf_slot_id, j.last_slot_id) AS leaf_slot_id, j.claim_epoch, j.rollout_id, j.first_slot_id, j.last_slot_id, j.audience_json
+            SELECT j.chat_id, j.fork_id, j.level, j.claim_epoch, j.rollout_id, j.first_slot_id, j.last_slot_id, j.audience_json
             FROM summarization_jobs j JOIN chats c ON c.id = j.chat_id
             WHERE j.id = ${jobId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND j.status = 'processing'`
           if (!job) return yield* new NotFound({ entity: "summary job", id: jobId })
@@ -845,12 +844,9 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             readonly amendCount: number
           }> = validInputs
           if (parentCompactionId) {
-            const validParents = yield* validCompactionsOnPath(sql, job.chat_id, path, {
-              noteLeaf: job.leaf_slot_id,
-              stageId,
-              scopeKey,
-              activeOnly: true
-            }).pipe(inFork(sql, job.chat_id, job.fork_id, job.last_slot_id))
+            const validParents = yield* summaryPredecessors(sql, job.chat_id, path, stageId, scopeKey).pipe(
+              inFork(sql, job.chat_id, job.fork_id, job.last_slot_id)
+            )
             const parentRow = validParents.find((r) => r.id === parentCompactionId)
             if (!parentRow)
               return yield* refused("Parent provider compaction is not active and valid on this branch path")
@@ -1170,6 +1166,23 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
     } satisfies Partial<Parameters<typeof WriteOps.of>[0]>
   })
 
+/** Dispatch and completion both validate predecessors on the historical path with
+ * current permissions in the job fork. */
+const summaryPredecessors = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  chatId: string,
+  path: ReadonlyArray<PathSlotInfo>,
+  stageId: string,
+  scopeKey?: string
+) {
+  return yield* validCompactionsOnPath(sql, chatId, path, {
+    stageId,
+    ...(scopeKey !== undefined ? { scopeKey } : {}),
+    activeOnly: true,
+    noteSource: yield* summaryTip(sql, chatId)
+  })
+})
+
 export const makeThinkingPreservationReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return {
@@ -1228,11 +1241,7 @@ export const makeThinkingPreservationReadHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* ownedChat(sql, userId, chatId)
         const path = yield* activePathSlots(sql, chatId, leafSlotId ?? null)
-        const rows = yield* validCompactionsOnPath(sql, chatId, path, {
-          stageId: stageId ?? "",
-          ...(scopeKey !== undefined ? { scopeKey } : {}),
-          activeOnly: true
-        })
+        const rows = yield* summaryPredecessors(sql, chatId, path, stageId ?? "", scopeKey)
         return rows.map((row) => ({
           ...toCompactionView(row),
           payloadJson: row.payload_json,

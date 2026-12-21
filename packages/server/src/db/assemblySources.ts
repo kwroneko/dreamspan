@@ -49,7 +49,7 @@ import { isStretchView, knowsSql, readKnowers, readMergeRows } from "./knowers.t
 import { threadStretches } from "./threadStretches.ts"
 import { audienceKey, firstUnknownPosition, stretchOnPath } from "./lcmAudience.ts"
 import { resolveModel } from "@dreamspan/shared/providers.ts"
-import { FoldableEvent } from "@dreamspan/shared/state.ts"
+import { type ChatState, FoldableEvent } from "@dreamspan/shared/state.ts"
 import { Effect, Layer, Schema } from "effect"
 import type { Fragment } from "effect/sql/Statement"
 import type { SqlClient, SqlError } from "effect/sql"
@@ -213,7 +213,11 @@ type Settings = {
   /** The stage runs after the reply, so its runs were sent the reply's text. */
   readonly afterReply?: boolean
   readonly cut?: string
-  readonly summaryBefore?: { readonly slot: string | null; readonly depth: number; readonly noteLeaf: string }
+  readonly summaryBefore?: {
+    readonly slot: string | null
+    readonly depth: number
+    readonly noteAudiences: NonNullable<ChatState["noteAudiences"]>
+  }
   readonly partialBatch?: boolean
   /** A condensation's request: the layer before `summaryBefore`, then exactly these parts, ending at `cursor`. */
   readonly condense?: {
@@ -612,7 +616,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
   const history = noteHistory(sql, userId, chatId)
   const live = AssemblySources.of({
     viewLayers: true,
-    summaryLayer: (leaf, asked, compactionScope) =>
+    summaryLayer: (leaf, asked, compactionScope, noteAudiences) =>
       // A stretch view (db/knowers.ts) only where a separate join is on the path; elsewhere the shared layer.
       Effect.gen(function* () {
         // A private summary's continuity belongs to the planning fork, including when its
@@ -642,7 +646,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           view,
           true,
           compactionScope,
-          settings.summaryBefore?.noteLeaf ?? leaf
+          settings.summaryBefore?.noteAudiences ?? noteAudiences ?? leaf
         ).pipe(
           Effect.map((layer) =>
             settings.condense
@@ -1438,7 +1442,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         pins.inlineStageStamp = yield* inlineStageStamp(sql, token, path)
         return pins.inlineStageStamp
       }),
-    providerCompactions: (leaf, stageId, noteAgent) =>
+    providerCompactions: (leaf, stageId, noteAgent, noteAudiences) =>
       Effect.gen(function* () {
         const path = yield* activePathSlots(sql, chatId, leaf)
         // 0-based display-path positions matching `lcmLayer.ts` `cursorDepth` and `lcmPlanning.ts`.
@@ -1447,6 +1451,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         const rows = yield* validCompactionsOnPath(sql, chatId, path, {
           stageId: stageId ?? settings.stageId ?? "",
           ...(noteAgent ? { noteAgent } : {}),
+          noteSource: settings.summaryBefore?.noteAudiences ?? noteAudiences ?? leaf,
           activeOnly: true
         })
         const compactions = rows.map((row) => ({

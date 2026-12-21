@@ -75,10 +75,14 @@ export const lcmStage: AssemblerStage = {
       // A persistent stage reads its own history (spec/PERSISTENT-AGENTS.md §3): the summaries it shares
       // with the story, then its own.
       const agent = assembly.agentScope
+      // A manual rerun or swipe can change routing on the target itself, beyond the
+      // history leaf. Even an empty map is authoritative when an edit restores All.
+      const noteAudiences = need(assembly, "state").noteAudiences ?? {}
       let layer = yield* sources.summaryLayer(
         leaf,
         agent === undefined ? identities : [...(identities ?? []), agent],
-        scopeKey
+        scopeKey,
+        noteAudiences
       )
       // Provider-native compaction (Anthropic signed / OpenAI encrypted) + cross-provider handoff & switch-back.
       // Disabled whenever speaker-specific visibility (`hasRestrictedView`) is active so a shared compaction
@@ -88,7 +92,8 @@ export const lcmStage: AssemblerStage = {
         const { compactions: rawCompactions, slotDepths, firstVisibleDepth = 0 } = yield* sources.providerCompactions(
           leaf,
           compStageId,
-          assembly.request.noteAgent
+          assembly.request.noteAgent,
+          noteAudiences
         )
         const leafDepth = leaf !== null ? (slotDepths.get(leaf) ?? -1) : -1
         // Never select an inline compaction that covers all the way through `leaf` (that only

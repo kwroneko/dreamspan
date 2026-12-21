@@ -1,5 +1,6 @@
 import {isStretchView} from "./knowers.ts"
-import { blockedSummaries, combinedNotes, excludedNotes, noteAccess } from "./lcmNotes.ts"
+import { blockedSummaries, combinedNotes, excludedNotes, noteAccess, noteAudiencesAt } from "./lcmNotes.ts"
+import { summaryTip } from "./lcmStage.ts"
 import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
 import { stageInputStamp } from "./stageInputs.ts"
 import { firstStagePosition, stageContexts, stageStateAt } from "./stageAudience.ts"
@@ -568,7 +569,10 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             reason: "invalid_document",
             message: "This persistent agent is no longer active."
           })
-        const excluded = excludedNotes(atLeaf.noteAudiences, context?.noteAgent)
+        // Keep the planned workflow and chunk. Only routing follows the job fork's
+        // display end on each attempt, even if another fork is now current.
+        const noteAudiences = yield* noteAudiencesAt(sql, job.chatId, yield* summaryTip(sql, job.chatId))
+        const excluded = excludedNotes(noteAudiences, context?.noteAgent)
         const allowed = noteAccess(excluded)
         const stageOptions = context
           ? {
@@ -604,8 +608,17 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             SELECT input_child_ids FROM summarization_jobs WHERE id = ${jobId}`
           const selected =
             token && allIds
-              ? (yield* selectSummaryLayer(sql, userId, job.chatId, job.leafSlotId, true, { identities: allIds }, true))
-                  .summaries
+              ? (yield* selectSummaryLayer(
+                  sql,
+                  userId,
+                  job.chatId,
+                  job.leafSlotId,
+                  true,
+                  { identities: allIds },
+                  true,
+                  undefined,
+                  noteAudiences
+                )).summaries
               : []
           for (const id of JSON.parse(declared?.input_child_ids ?? "[]") as Array<string>)
             children.push(
@@ -665,13 +678,14 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               message: "The condensation's parts do not cover the job's chain."
             })
         }
+        const summaryBefore = { slot: chain[0]!.previous, depth: chain[0]!.position - 1, noteAudiences }
         const baseSources = sqlSources(sql, {
           ...stageOptions,
           userId,
           chatId: job.chatId,
           next: true,
           cut: job.lastSlotId,
-          summaryBefore: { slot: chain[0]!.previous, depth: chain[0]!.position - 1, noteLeaf: job.leafSlotId },
+          summaryBefore,
           partialBatch: true,
           ...(job.level > 1
             ? { condense: { children, cursor: job.lastSlotId, cursorDepth: chain.at(-1)!.position } }
@@ -731,7 +745,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 chatId: job.chatId,
                 next: true,
                 cut: job.lastSlotId,
-                summaryBefore: { slot: chain[0]!.previous, depth: chain[0]!.position - 1, noteLeaf: job.leafSlotId },
+                summaryBefore,
                 partialBatch: true,
                 ...(context ? stageOptions : { workshopHistory: true as const }),
                 ...(job.modelJson
@@ -1015,7 +1029,10 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 : []
             )
           : []
-        const noteInputs = yield* combinedNotes(sql, built.noteInputs ?? [], [
+        // A legacy prefix may be reused while everything is public. Its descendants
+        // still cannot prove the absence of a note that becomes private later.
+        const direct = prefix && prefix.noteInputs === undefined ? null : (built.noteInputs ?? [])
+        const noteInputs = yield* combinedNotes(sql, direct, [
           ...new Set([
             ...children.map((s) => s.id),
             ...built.pieces.flatMap(({ messages, source }) =>
