@@ -421,7 +421,8 @@ const readPreset = (file: Json, r: ReportBuilder): PresetDoc => {
         "absent_join_prompt",
         "prep_prompt",
         "post_sync_prompt",
-        "sidecar_prompt"
+        "sidecar_prompt",
+        "dreamspan_tool_guidance_v1"
       ]
         .filter((key) => src[key] !== undefined)
         .map((key) => [key, str(key, "")])
@@ -663,8 +664,11 @@ const readPrompt = (p: Json, path: Path, ids: FreshIds, r: ReportBuilder): Prese
     r.add("warning", "preset.invalid_value", `${what} has an unknown role, so \`system\` is used.`, [...path, "role"])
   const order =
     typeof p.injection_order === "number" || typeof p.injection_order === "string" ? Number(p.injection_order) : NaN
+  const workshop = p.dreamspan_workshop
+  const knownWorkshop = workshop === "section-v1" || workshop === "facts-v1"
   const unsupported: Json = {}
   for (const key of Object.keys(p)) {
+    if (knownWorkshop && key === "dreamspan_workshop") continue
     if (PROMPT_FIELDS.has(key)) continue
     unsupported[key] = p[key]
     if (!ST_PROMPT_EXTRAS.has(key))
@@ -681,6 +685,7 @@ const readPrompt = (p: Json, path: Path, ids: FreshIds, r: ReportBuilder): Prese
     // ST sends a relative prompt from the order only when this is exactly `false`.
     system_prompt: p.system_prompt !== false,
     marker: Boolean(p.marker),
+    ...(knownWorkshop ? { dreamspan_workshop: workshop } : {}),
     injection_position: p.injection_position === 1 ? "absolute" : "relative",
     injection_depth: validDepth(p.injection_depth) ? p.injection_depth : DEFAULT_DEPTH,
     injection_order: Number.isFinite(order) ? order : DEFAULT_INJECTION_ORDER,
@@ -951,6 +956,7 @@ export const exportStPreset = (stored: PresetDoc): Json => {
       content: p.content,
       system_prompt: p.system_prompt,
       marker: p.marker,
+      ...(p.dreamspan_workshop ? { dreamspan_workshop: p.dreamspan_workshop } : {}),
       injection_position: p.injection_position === "absolute" ? 1 : 0,
       injection_depth: p.injection_depth,
       injection_order: p.injection_order,

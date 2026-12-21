@@ -2,16 +2,13 @@
 // reply that uses tools is told with the end of the request when its preset's prompt is empty or
 // missing. Shared so the preset editor shows the same text the server sends.
 
+import type { UtilityPrompts } from "./docs/preset.ts"
+
 /** How the reply is given (DESIGN §7.2). */
 export type ReplyContract = "final_text" | "send_message" | "both" | "several"
 
-/** The default text, given the tools actually offered and how the reply is taken. */
-export const agentInstructions = (
-  offered: ReadonlyArray<string>,
-  contract: ReplyContract,
-  /** Whether the reply may pass with no_reply; by default, wherever the send tool alone is the way. */
-  options?: { readonly noReply?: boolean }
-) =>
+/** The default tool guidance: advice, given the tools actually offered. A preset can replace it. */
+export const toolGuidance = (offered: ReadonlyArray<string>) =>
   [
     offered.length > 0
       ? "Before writing, you may use your tools when helpful. Batch independent tool calls in parallel in one step rather than sequentially."
@@ -24,17 +21,54 @@ export const agentInstructions = (
       : "",
     offered.includes("roll_dice")
       ? "Use roll_dice for random checks, saves, attacks, or tables instead of inventing numbers (hidden=true for secret DM rolls)."
-      : "",
-    contract === "final_text"
-      ? "When you're ready, write the reply as your answer, and nothing else."
-      : contract === "send_message"
-        ? (options?.noReply ?? true)
-          ? "When you're ready, send the reply with send_message. If your character says nothing this turn, call no_reply instead."
-          : "When you're ready, send the reply with send_message."
-        : "When you're ready, send the reply with send_message, or write it as your answer."
+      : ""
   ]
     .filter(Boolean)
     .join(" ")
+
+/** How the reply must be given: the protocol, always the app's own text. */
+export const replyContractText = (
+  contract: ReplyContract,
+  /** Whether the reply may pass with no_reply; by default, wherever the send tool alone is the way. */
+  options?: { readonly noReply?: boolean }
+) =>
+  contract === "final_text"
+    ? "When you're ready, write the reply as your answer, and nothing else."
+    : contract === "send_message"
+      ? (options?.noReply ?? true)
+        ? "When you're ready, send the reply with send_message. If your character says nothing this turn, call no_reply instead."
+        : "When you're ready, send the reply with send_message."
+      : "When you're ready, send the reply with send_message, or write it as your answer."
+
+/** The default text, given the tools actually offered and how the reply is taken. */
+export const agentInstructions = (
+  offered: ReadonlyArray<string>,
+  contract: ReplyContract,
+  options?: { readonly noReply?: boolean }
+) => [toolGuidance(offered), replyContractText(contract, options)].filter(Boolean).join(" ")
+
+/**
+ * The preset's own tool guidance (spec/WORKSHOP-PARITY.md D): replaces `toolGuidance` in a story
+ * reply whose workflow stage has no instructions of its own. Never in the prompt order: it's sent
+ * where the stage instructions go. A preset without it, or with it empty, sends the default.
+ */
+export const TOOL_GUIDANCE_PROMPT = {
+  field: "dreamspan_tool_guidance_v1",
+  label: "When a reply uses tools",
+  hint: "How the model should use its tools before it writes. Sent when the workflow's Reply stage has no instructions of its own. Leave it empty for the default."
+} as const
+
+/** What the editor starts a preset's own tool guidance from: the default, for any set of tools. */
+export const TOOL_GUIDANCE_TEMPLATE = [
+  toolGuidance(["any"]),
+  "When these tools are offered:",
+  ...["ref_read_file", "pin_context", "roll_dice"].map(
+    (id) => `- ${toolGuidance([id]).slice(toolGuidance(["any"]).length + 1)}`
+  )
+].join("\n")
+
+/** The preset's own tool guidance, or null when it has none or it's empty. */
+export const ownToolGuidance = (utility: UtilityPrompts) => utility[TOOL_GUIDANCE_PROMPT.field]?.trim() || null
 
 /**
  * The preset prompt "When the reply wasn't sent" (spec/REPLY-CONTRACT.md §3.3): what the app tells

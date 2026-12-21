@@ -610,6 +610,8 @@ describe("Unit 2: Story Workflow DAG Execution Engine", () => {
               ...builtinPreset.prompts.filter((p) => p.identifier !== agentInstructionsPrompt.identifier),
               { ...agentInstructionsPrompt, content: "NEVER_USED_WHEN_DISABLED" }
             ],
+            // The Reply stage has instructions of its own, so the preset's guidance isn't sent.
+            utility_prompts: { ...builtinPreset.utility_prompts, dreamspan_tool_guidance_v1: "PRESET_TOOL_GUIDANCE" },
             order: [
               ...builtinPreset.order.filter(
                 (e) =>
@@ -714,6 +716,7 @@ describe("Unit 2: Story Workflow DAG Execution Engine", () => {
           "disabled marker must NEVER suppress stage instructions"
         )
         assert.notInclude(replyText1, "NEVER_USED_WHEN_DISABLED")
+        assert.notInclude(replyText1, "PRESET_TOOL_GUIDANCE")
         assert.include(replyText1, "HANDOFF_MARKER_PAYLOAD")
         // Volatile tail ordering: history < stageHandoffs < agentInstructions
         assert.isBelow(replyText1.indexOf("UNIQUE_USER_HISTORY_SENTINEL"), replyText1.indexOf("HANDOFF_MARKER_PAYLOAD"))

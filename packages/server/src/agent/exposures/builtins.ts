@@ -3,6 +3,7 @@ import { checkStoryReadScope } from "../storyReadScope.ts"
 import { documentDiff, documentChangeRows, safeAgentDocument, executableNotice } from "../../db/agentDocuments.ts"
 import { promptPreset } from "@dreamspan/shared/docs/preset.ts"
 import { builtinPreset } from "../../db/assemblySources.ts"
+import { workshopPreset } from "../../db/workshopSeeds.ts"
 import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { workshopLimits } from "../../workshopLimits.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
@@ -381,15 +382,14 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
     }
   ),
   exposure("create_preset", "CreatePreset", "library.write", "library", "Create a preset", {
-    describe: (payload) =>
-      Effect.succeed({
+    describe: (payload) => {
+      const changes = documentDiff({}, payload.base === "workshop" ? workshopPreset() : promptPreset(builtinPreset))
+      return Effect.succeed({
         title: `Create the preset “${String(payload.label)}”`,
-        rows: [
-          ...documentChangeRows(documentDiff({}, promptPreset(builtinPreset))),
-          { label: "Executable content", value: executableNotice }
-        ],
-        changes: documentDiff({}, promptPreset(builtinPreset))
+        rows: [...documentChangeRows(changes), { label: "Executable content", value: executableNotice }],
+        changes
       })
+    }
   }),
   exposure("create_lorebook", "CreateLorebook", "library.write", "library", "Create a lorebook", {
     describe: (payload) =>

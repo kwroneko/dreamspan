@@ -273,7 +273,7 @@ export function PresetEditor({
 }
 
 // Contributions not assigned a dedicated page stay reachable alongside panel and media permissions.
-const dedicated = ["preset.end-of-request", "preset.reply-sections"]
+const dedicated = ["preset.end-of-request", "preset.tool-guidance", "preset.reply-sections"]
 
 function PresetSettings({
   store,
@@ -287,6 +287,8 @@ function PresetSettings({
   switch (section) {
     case "end":
       return <SlotOutlet slot={presetEditorSections} props={{ store }} only="preset.end-of-request" />
+    case "tools":
+      return <SlotOutlet slot={presetEditorSections} props={{ store }} only="preset.tool-guidance" />
     case "thinking":
       return <SlotOutlet slot={presetEditorSections} props={{ store }} only="preset.reply-sections" />
     case "panels":

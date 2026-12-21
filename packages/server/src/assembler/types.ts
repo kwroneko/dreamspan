@@ -15,7 +15,7 @@ import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { Schema } from "effect"
 
 /** Bump whenever identical inputs would assemble differently. Missing means version 0. */
-export const ASSEMBLER_VERSION = 94
+export const ASSEMBLER_VERSION = 96
 
 export type Role = "system" | "user" | "assistant"
 
@@ -383,10 +383,23 @@ export interface NoteReplacement {
   piece?: number
 }
 
+/** What the app tells a workshop's assistant whatever its preset says (spec/WORKSHOP-PARITY.md D). */
+export interface WorkshopFacts {
+  readonly capabilities: string
+  readonly sideChat?: string
+}
+
 /** What an agent reply mode changes in its context (spec/AGENTIC.md §6). */
 export interface AgentAssembly {
   /** Told the model with the end of the request: its tools, and how to give its reply. */
   readonly instructions: string
+  /**
+   * A story reply's default tool guidance, sent before `instructions` unless the preset has its
+   * own. Absent: the stage's instructions are the workflow's, sent as they are.
+   */
+  readonly guidance?: string
+  /** A workshop's generated facts; absent: `instructions` holds everything. */
+  readonly facts?: WorkshopFacts
   /** Card-swap: the preset's card places hold only the speaker's card (DESIGN §5.2). */
   readonly speakerCardOnly: boolean
   readonly workshop?: boolean

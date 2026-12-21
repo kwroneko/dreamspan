@@ -8,6 +8,7 @@ import { presetScopes } from "./searchScopes.ts"
 import {
   PlaceholderSource,
   PromptKindTag,
+  markerSource,
   promptKind,
   SummariesPlaceholder,
   VolatileBadge,
@@ -30,7 +31,13 @@ import {
   perFieldMarkers,
   presetOrder
 } from "@dreamspan/shared/presetOrder.ts"
-import { WORKSHOP_PIECE_IDS } from "@dreamspan/shared/workshopPreset.ts"
+import {
+  hasWorkshopSections,
+  isWorkshopPiece,
+  WORKSHOP_TURN,
+  workshopSectionsAt,
+  workshopSectionsFor
+} from "@dreamspan/shared/workshopPreset.ts"
 import { CONDITION_LABELS, conditionOf, presetWarnings, TRIGGERS } from "@dreamspan/shared/presetConditions.ts"
 import { DIRECTION_PROMPT } from "@dreamspan/shared/endOfRequest.ts"
 import { type FieldPath, textField } from "@dreamspan/shared/editing.ts"
@@ -99,14 +106,18 @@ const conditionBadges = {
 
 const workflowMarkers = [stageHandoffsPrompt, agentInstructionsPrompt]
 const placement = (id: string) => workflowMarkers.find((m) => m.identifier === id)
-const switchHint = (entry: PromptOrderEntry, name: string) =>
-  placement(entry.identifier)
+const switchHint = (entry: PromptOrderEntry, name: string, facts: boolean) =>
+  facts
     ? entry.enabled
-      ? "Use default end-of-request placement."
-      : `Place ${name} here.`
-    : entry.enabled
-      ? `Stops sending ${name}.`
-      : `Sends ${name}.`
+      ? "Moves it to its default place, just above the chat history."
+      : `Places ${name} here.`
+    : placement(entry.identifier)
+      ? entry.enabled
+        ? "Use default end-of-request placement."
+        : `Place ${name} here.`
+      : entry.enabled
+        ? `Stops sending ${name}.`
+        : `Sends ${name}.`
 const NEW_PROMPT_HINT = "Adds a new prompt at the end of the list."
 const DEFINITIONS_LABEL = "Card definitions block"
 const DEFINITIONS_BUTTON = "Add definitions block"
@@ -324,6 +335,7 @@ function PromptOptions({ store, path, prompt }: { store: EditorStore; path: Fiel
 
 /** Main and ST's system prompts keep their place; markers have no text to lose. */
 const deletable = (entry: PromptOrderEntry, prompt: PresetPrompt) =>
+  entry.identifier === WORKSHOP_TURN ||
   entry.identifier === "ownTurnNotes" ||
   !!placement(entry.identifier) ||
   (entry.identifier !== "main" && !prompt.system_prompt && !prompt.marker)
@@ -470,8 +482,10 @@ function PromptBlock({
   const kind = promptKind(prompt)
   const landmark = entry.identifier === "chatHistory"
 
-  const sendSwitch = entry.identifier !== "newestMessage" && (
-    <Tooltip label={switchHint(entry, name)}>
+  const legacy = entry.identifier === WORKSHOP_TURN
+  const facts = prompt.dreamspan_workshop === "facts-v1"
+  const sendSwitch = !legacy && entry.identifier !== "newestMessage" && (
+    <Tooltip label={switchHint(entry, name, facts)}>
       <span className="inline-flex">
         <Switch
           labelHidden
@@ -485,7 +499,7 @@ function PromptBlock({
             )
           }
         >
-          <span className="sr-only">{workflowMarker ? `Place ${name} here` : `Send ${name}`}</span>
+          <span className="sr-only">{workflowMarker || facts ? `Place ${name} here` : `Send ${name}`}</span>
         </Switch>
       </span>
     </Tooltip>
@@ -533,14 +547,18 @@ function PromptBlock({
         >
           {landmark && !nameMatch ? "Chat history" : markedName}
         </span>
-        {!entry.enabled && (
+        {!legacy && !entry.enabled && (
           <Tooltip
             label={
-              workflowMarker ? "Uses the default position at the end of the request." : "This block is switched off."
+              facts
+                ? "Workshop capabilities are sent just before the chat history."
+                : workflowMarker
+                  ? "Uses the default position at the end of the request."
+                  : "This block is switched off."
             }
           >
             <span>
-              <Badge>{workflowMarker ? "default position" : "off"}</Badge>
+              <Badge>{workflowMarker || facts ? "default position" : "off"}</Badge>
             </span>
           </Tooltip>
         )}
@@ -566,7 +584,7 @@ function PromptBlock({
       }
       hint={collapsed ? "Click to show the prompt’s text" : "Click to hide the prompt’s text"}
       derived={label.derived}
-      dim={!entry.enabled}
+      dim={!legacy && !entry.enabled}
       detail={
         column &&
         collapsed &&
@@ -654,7 +672,7 @@ function PromptBlock({
     </Menu>
   )
 
-  const optionsToggle = !prompt.marker && (
+  const optionsToggle = !legacy && !prompt.marker && (
     <BlockOptionsToggle
       open={optionsOpen}
       onToggle={toggleOptions}
@@ -692,10 +710,15 @@ function PromptBlock({
               {first}
             </div>
           )}
+          {legacy && (
+            <p className="px-1 text-xs leading-5 text-muted">
+              Always sent in workshops when filled. Clear or delete this prompt to remove the override.
+            </p>
+          )}
           {prompt.marker && (
             <div data-prompt-description className="px-1 pb-1">
               <PlaceholderSource
-                identifier={prompt.identifier}
+                identifier={markerSource(prompt)}
                 heading={kind?.label ?? prompt.name}
                 byDefinitions={byDefinitions}
               />
@@ -715,7 +738,7 @@ function PromptBlock({
             {!prompt.marker && aboveBreakpoint && <VolatileBadge names={volatileMacros(content)} />}
             {replacedBadge}
             {summary}
-            {!prompt.marker && <SendBadges prompt={prompt} />}
+            {!legacy && !prompt.marker && <SendBadges prompt={prompt} />}
             <TokenCount prompt={prompt} content={content} context={context} replaced={Boolean(noted)} />
           </div>
         )}
@@ -744,20 +767,20 @@ function PromptBlock({
             {summary}
             {open && (
               <>
-                <SendBadges prompt={prompt} />
+                {!legacy && <SendBadges prompt={prompt} />}
                 <TokenCount prompt={prompt} content={content} context={context} replaced={Boolean(noted)} />
               </>
             )}
           </div>
         )}
-      {open && optionsOpen && (
+      {!legacy && open && optionsOpen && (
         <BlockOptions>
           <PromptOptions store={store} path={path} prompt={prompt} />
         </BlockOptions>
       )}
       {full && <OverrideNote entry={entry} context={context} className="px-3 pb-2" />}
       {open && (
-        <BlockBody dim={!entry.enabled}>
+        <BlockBody dim={!legacy && !entry.enabled}>
           <TextField
             store={store}
             path={[...path, "content"]}
@@ -1023,6 +1046,26 @@ export function PromptDocument({
       // A card can't replace a prompt made here unless the user allows it (DESIGN §5.0).
       forbid_overrides: true
     })
+  }
+  const turnText = useText(store, [...at(WORKSHOP_TURN), "content"])
+  const workshopTurn = prompts.some((p) => p.identifier === WORKSHOP_TURN) && turnText.trim() !== ""
+  const forWorkshop = prompts.some((p) => p.identifier === WORKSHOP_TURN || isWorkshopPiece(p))
+  const factsId = prompts.find((p) => p.dreamspan_workshop === "facts-v1")?.identifier
+  /** Adds the workshop sections together, after the card, behind the unsaved bar like any prompt. */
+  const addWorkshopSections = () => {
+    const sections = workshopSectionsFor(
+      prompts.map((p) => (p.identifier === WORKSHOP_TURN ? { ...p, content: turnText } : p))
+    )
+    const at = workshopSectionsAt(order)
+    sections.forEach(({ prompt }, i) =>
+      addPresetPrompt(store, prompt, [
+        ...order.slice(0, at),
+        ...sections.slice(0, i + 1).map((s) => ({ identifier: s.prompt.identifier, enabled: s.enabled })),
+        ...order.slice(at)
+      ])
+    )
+    const first = sections[0]?.prompt.identifier
+    if (first) jump(first, true)
   }
   const hasOwnTurn = order.some((e) => e.identifier === ownTurnNotes.identifier)
   const hasDefinitions = order.some((e) => e.identifier === charDefinitions.identifier)
@@ -1305,7 +1348,38 @@ export function PromptDocument({
       </SortableList>
       {history >= 0 && afterHistory >= order.length && tailStarts}
       {!newestAfterTail && slot("Notes at the very end", (p) => p.mode === "section" && p.section === "tail_end")}
-      {!prompts.some((p) => WORKSHOP_PIECE_IDS.has(p.identifier)) &&
+      {/* The first Workshop seed has no distinguishing pieces. Any preset can be used in a workshop. */}
+      {!hasWorkshopSections(prompts) && (
+        <Block
+          data-workshop-sections
+          data-prompt-type="placeholder"
+          className="prompt-placeholder my-1 flex min-h-10 flex-wrap items-center gap-2 px-3 py-2 text-sm"
+        >
+          <div className="min-w-0 flex-1 basis-44">
+            <span className="font-medium">Workshop sections</span>
+            <p className="text-xs leading-5 text-muted">
+              {workshopTurn
+                ? "The Workshop turn prompt replaces the app's instructions."
+                : forWorkshop
+                  ? "The app's default workshop instructions are sent."
+                  : "If you use this preset in a workshop, you can edit the default instructions here."}
+            </p>
+          </div>
+          <Button
+            className="h-8! px-2!"
+            hint={
+              workshopTurn
+                ? "Adds the editable sections switched off, and the workshop's capabilities. Your Workshop turn prompt stays."
+                : "Replaces the default instructions with sections you can edit: autonomy, tool use, delegation and communication."
+            }
+            onClick={addWorkshopSections}
+          >
+            <Icon name="plus" />
+            Add sections
+          </Button>
+        </Block>
+      )}
+      {!forWorkshop &&
         workflowMarkers.map((marker) => {
           if (order.some((e) => e.identifier === marker.identifier)) return null
           const instructions = order.findIndex((e) => e.identifier === agentInstructionsPrompt.identifier)
@@ -1374,7 +1448,7 @@ export function PromptDocument({
                 itemKey={(e) => e.identifier}
                 itemLabel={(e) => names.get(e.identifier) ?? e.identifier}
                 itemClassName={(e) =>
-                  `${e.enabled ? "text-text" : "text-muted opacity-55"} ${e.identifier === "chatHistory" ? "font-semibold" : ""}`
+                  `${e.enabled || e.identifier === WORKSHOP_TURN ? "text-text" : "text-muted opacity-55"} ${e.identifier === "chatHistory" ? "font-semibold" : ""}`
                 }
                 label="Outline order"
                 namesAsHandles
@@ -1386,15 +1460,15 @@ export function PromptDocument({
                   return (
                     <div
                       data-outline-item={e.identifier}
-                      data-enabled={e.enabled ? "true" : "false"}
+                      data-enabled={e.enabled || e.identifier === WORKSHOP_TURN ? "true" : "false"}
                       className="flex min-w-0 items-center gap-1 rounded-md hover:bg-surface-raised"
                     >
                       {handle}
-                      {e.identifier === "newestMessage" ? (
+                      {e.identifier === "newestMessage" || e.identifier === WORKSHOP_TURN ? (
                         <span aria-hidden="true" className="w-7 shrink-0" />
                       ) : (
                         <span className="flex w-7 shrink-0 items-center justify-center pr-1">
-                          <Tooltip label={switchHint(e, label)}>
+                          <Tooltip label={switchHint(e, label, e.identifier === factsId)}>
                             <span className="inline-flex">
                               <Switch
                                 size="mini"

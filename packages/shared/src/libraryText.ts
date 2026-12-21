@@ -112,6 +112,8 @@ export const fieldLabel = (kind: EntityKind, doc: Doc, path: FieldPath, removedF
   const [top, second, ...rest] = path
   const first = LABELS[kind]?.[String(top)] ?? words(String(top))
   if (second === undefined) return first
+  if (kind === "preset" && top === "utility_prompts" && second === "dreamspan_tool_guidance_v1")
+    return "Tool guidance"
   if (second === ORDER_UNIT) return /order$/i.test(first) ? first : `${first} order`
   // A card's embedded book is labelled as a lorebook is: "Lorebook: Entry “Harbour”: Order".
   if (kind === "card" && top === "character_book") {

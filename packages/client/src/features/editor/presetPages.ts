@@ -1,4 +1,5 @@
 import type { FieldPath } from "@dreamspan/shared/editing.ts"
+import { TOOL_GUIDANCE_PROMPT } from "@dreamspan/shared/agentInstructions.ts"
 import { endOfRequestText } from "@dreamspan/shared/endOfRequest.ts"
 
 export const presetSectionKey = (layout: "column" | "document", ref: string) => `presetSection:${layout}:${ref}`
@@ -19,9 +20,10 @@ export const presetPages = [
   {
     value: "replies",
     label: "Replies",
-    description: "Final instructions, prefill and thinking.",
+    description: "Final instructions, tool guidance, prefill and thinking.",
     sections: [
       { id: "end", label: "End of request", detail: "Who speaks, continuation and guidance" },
+      { id: "tools", label: "Tool guidance", detail: "How replies use their tools" },
       { id: "prefill", label: "Prefill", detail: "Reply prefixes and continuation spacing" },
       { id: "thinking", label: "Thinking", detail: "Tags and reasoning history" }
     ]
@@ -49,6 +51,8 @@ export function presetSectionFor([key, field]: FieldPath): PresetSection {
     }
     case "utility_prompts":
       switch (field) {
+        case TOOL_GUIDANCE_PROMPT.field:
+          return "tools"
         case "merge_section_prompt":
         case "merge_join_prompt":
         case "absent_gap_prompt":

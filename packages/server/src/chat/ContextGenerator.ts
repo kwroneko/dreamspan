@@ -20,7 +20,7 @@ import { Providers } from "../providers/Providers.ts"
 import { GenerationFailed, type GenerationChunk, type GenerationRequest, Generator } from "./Generator.ts"
 import { throughParse } from "./replySections.ts"
 import { ChatHub } from "./ChatHub.ts"
-import { agentInstructions } from "@dreamspan/shared/agentInstructions.ts"
+import { replyContractText, toolGuidance } from "@dreamspan/shared/agentInstructions.ts"
 import { type ReplySections, sectionsDisplay } from "@dreamspan/shared/replySections.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import { DEFAULT_REQUEST_CAP, foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
@@ -914,6 +914,14 @@ export const layer = Layer.effect(
                               plan.contract,
                               { off, noReply: plan.noReply === true }
                             ) ?? "",
+                          ...(plan.assembly?.facts
+                            ? {
+                                facts: plan.assembly.facts(
+                                  tools.map((t) => t.id),
+                                  off
+                                )
+                              }
+                            : {}),
                           speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
                           ...(plan.assembly?.workshop ? { workshop: true } : {}),
                           ...(turnNotes.length ? { turnNotes } : {}),
@@ -1354,11 +1362,18 @@ export const layer = Layer.effect(
                   ...(replyNoReply ? [noReplyDefinition] : [])
                 ]
 
-          const replyInstructionsText = (offeredIds: ReadonlyArray<string>): string => {
+          // The stage's own text is the workflow's and replaces all of it; without one, the preset may
+          // word the guidance and the app adds how the reply is given.
+          const replyInstructions = (
+            offeredIds: ReadonlyArray<string>
+          ): { readonly instructions: string; readonly guidance?: string } => {
             const custom = replyStage.instructions.trim()
-            if (custom) return custom
-            if (!replyHasTools) return ""
-            return agentInstructions(offeredIds, replyContract, { noReply: replyNoReply })
+            if (custom) return { instructions: custom }
+            if (!replyHasTools) return { instructions: "" }
+            return {
+              instructions: replyContractText(replyContract, { noReply: replyNoReply }),
+              guidance: toolGuidance(offeredIds)
+            }
           }
 
           const referenceManifest =
@@ -1502,7 +1517,7 @@ export const layer = Layer.effect(
                   ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
                   ...(admitted ? { decisions: admitted } : {}),
                   agent: {
-                    instructions: replyInstructionsText(replyToolsResolved.tools.map((t) => t.id)),
+                    ...replyInstructions(replyToolsResolved.tools.map((t) => t.id)),
                     speakerCardOnly: state.cardsRotation === true,
                     stageId: replyStage.id,
                     stageName: replyStage.name,
@@ -2750,7 +2765,7 @@ export const layer = Layer.effect(
                     ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
                     ...(admittedLore ? { decisions: admittedLore } : {}),
                     agent: {
-                      instructions: replyInstructionsText(replyOfferedTools.map((t) => t.id)),
+                      ...replyInstructions(replyOfferedTools.map((t) => t.id)),
                       speakerCardOnly: state.cardsRotation === true,
                       stageId: replyStage.id,
                       stageName: replyStage.name,

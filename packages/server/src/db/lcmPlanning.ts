@@ -36,7 +36,7 @@ import type { SlotId } from "@dreamspan/shared/chat.ts"
 import { SqlClient } from "effect/sql"
 import { AssemblySources } from "../assembler/pipeline.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
-import { AssemblyFailed, generationOf, type ContextSnapshot } from "../assembler/types.ts"
+import { AssemblyFailed, generationOf, type ContextSnapshot, type WorkshopFacts } from "../assembler/types.ts"
 import { usedEntries } from "./usedEntries.ts"
 import { wireContext } from "../assembler/wire.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
@@ -604,7 +604,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           })
         const clipTokens = job.clipTokens
         let liveWorkshopAgent:
-          | { readonly instructions: string; readonly tools: ReadonlyArray<FrozenTool> }
+          | { readonly instructions: string; readonly facts?: WorkshopFacts; readonly tools: ReadonlyArray<FrozenTool> }
           | undefined
         let liveReplyTools: ReadonlyArray<FrozenTool> = []
         let precedingSlotId: string | null = null
@@ -632,7 +632,9 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             ORDER BY r.started_at DESC, r.id DESC LIMIT 1`
           const prevSnap = latestRollout
             ? yield* hydratePayloadValue<{
-                readonly request?: { readonly agent?: { readonly instructions?: string } }
+                readonly request?: {
+                  readonly agent?: { readonly instructions?: string; readonly facts?: WorkshopFacts }
+                }
                 readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool> }
               }>(sql, latestRollout.context_snapshot_json, latestRollout.context_snapshot_blob).pipe(
                 Effect.orElseSucceed(() => null)
@@ -641,6 +643,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           if (liveWorkshopPrefix) {
             liveWorkshopAgent = {
               instructions: prevSnap?.request?.agent?.instructions ?? "",
+              ...(prevSnap?.request?.agent?.facts ? { facts: prevSnap.request.agent.facts } : {}),
               tools: prevSnap?.agent?.tools ?? []
             }
           } else {
@@ -692,6 +695,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               ? {
                   agent: {
                     instructions: liveWorkshopAgent.instructions,
+                    ...(liveWorkshopAgent.facts ? { facts: liveWorkshopAgent.facts } : {}),
                     speakerCardOnly: false,
                     workshop: true
                   }

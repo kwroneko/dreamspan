@@ -11,9 +11,14 @@ const slots: Record<string, readonly [string, string]> = {
   main: ["Main", "The main instruction for the chat. A card's own prompt can replace it."],
   jailbreak: ["Post-history", "Instructions sent after the chat history. A card's own prompt can replace it."],
   nsfw: ["Auxiliary", "Additional instructions alongside the main prompt."],
+  workshopTurn: [
+    "Workshop turn",
+    "Always sent in workshop replies when filled. Clear or delete it to remove the override."
+  ],
   enhanceDefinitions: ["Enhance definitions", "Instructions for expanding the character definitions."]
 }
 const markers: Record<string, readonly [string, IconName, string]> = {
+  chatHistory: ["Chat history", "chat", "The messages of the chat"],
   agentInstructions: [
     "Workflow / stage instructions",
     "branch",
@@ -23,6 +28,11 @@ const markers: Record<string, readonly [string, IconName, string]> = {
     "Stage handoffs",
     "insert",
     "Messages from earlier stages, normally placed just before stage instructions."
+  ],
+  workshopFacts: [
+    "Workshop capabilities",
+    "info",
+    "What is turned off, what asks you first and what can be undone. The app writes this for each reply."
   ],
   worldInfoBefore: ["World Info before", "insert-above", "Lorebook entries placed before the character definitions"],
   worldInfoAfter: ["World Info after", "insert-below", "Lorebook entries placed after the character definitions"],
@@ -41,10 +51,16 @@ const markers: Record<string, readonly [string, IconName, string]> = {
   summaries: ["Summaries", "summary", "The chat's summaries of earlier messages"]
 }
 
+/** A tagged facts marker may have a suffix when the preferred identifier was already in use. */
+export function markerSource(prompt: PresetPrompt) {
+  if (prompt.dreamspan_workshop === "facts-v1") return "workshopFacts"
+  return prompt.identifier === "workshopFacts" ? "" : prompt.identifier
+}
+
 export function promptKind(prompt: PresetPrompt) {
   if (prompt.identifier === "chatHistory")
     return { label: "Chat history", icon: "chat" as const, hint: "The messages of the chat" }
-  const marker = markers[prompt.identifier]
+  const marker = markers[markerSource(prompt)]
   if (prompt.marker)
     return {
       label: marker?.[0] ?? prompt.name,
@@ -67,6 +83,11 @@ const sourceHelp: Record<string, readonly [string, string, string?]> = {
     "handoffs addressed to this stage",
     "Choose recipients in Workflow → Stages.",
     "Place this below Chat history to preserve the KV cache across turns."
+  ],
+  workshopFacts: [
+    "what the assistant can do in this workshop",
+    "Change what it may do under the workshop's capabilities.",
+    "Always sent before the chat history: switched off or placed below it, it goes just above. Beside a story, it also says what the side chat covers."
   ],
   charDescription: [
     "each character's Description from their cards",
@@ -144,13 +165,13 @@ export function PlaceholderSource({
   source?: ReactNode
   about?: string
 }) {
-  const kind = promptKind({ identifier, marker: true } as PresetPrompt)
+  const marker = markers[identifier]
   return (
     <span className="mr-1 mb-1 flex min-w-0 items-start gap-1">
       <span data-placeholder-source className="min-w-0 text-xs leading-5 text-muted italic [overflow-wrap:anywhere]">
-        {source ?? kind?.hint}
+        {source ?? marker?.[2] ?? "No content source"}
       </span>
-      <AboutHint heading={`${heading ?? kind?.label ?? identifier} source`}>
+      <AboutHint heading={`${heading ?? marker?.[0] ?? identifier} source`}>
         {about ?? placeholderHelp(identifier, byDefinitions)}
       </AboutHint>
     </span>

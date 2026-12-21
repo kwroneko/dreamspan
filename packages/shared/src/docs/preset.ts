@@ -54,6 +54,8 @@ export const PresetPrompt = Schema.Struct({
    */
   system_prompt: Schema.Boolean,
   marker: Schema.Boolean,
+  /** Explicit opt-in. Imported prompts may share any of our suggested identifiers. */
+  dreamspan_workshop: Schema.optionalKey(Schema.Literals(["section-v1", "facts-v1"])),
   /** `absolute` is ST's "in-chat": inserted into the history at `injection_depth`. */
   injection_position: Schema.Literals(["relative", "absolute"]),
   injection_depth: InjectionDepth,
@@ -144,7 +146,9 @@ const UtilityPrompts = Schema.Struct({
   prep_prompt: Schema.optionalKey(Schema.String),
   post_sync_prompt: Schema.optionalKey(Schema.String),
   /** Optional preset override for the 4th role (Sidecar phase) instructions (spec/IMAGE-MODELS-AND-SIDECAR.md). */
-  sidecar_prompt: Schema.optionalKey(Schema.String)
+  sidecar_prompt: Schema.optionalKey(Schema.String),
+  /** Advice for the default Reply stage, independent of all ordered ST prompts. */
+  dreamspan_tool_guidance_v1: Schema.optionalKey(Schema.String)
 })
 export type UtilityPrompts = typeof UtilityPrompts.Type
 

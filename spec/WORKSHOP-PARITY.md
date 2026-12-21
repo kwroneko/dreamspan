@@ -1,6 +1,6 @@
 # Workshop agent sessions and shared agent execution
 
-**Status** Sections A, B, C, E, F2, F3 and G are implemented and obsolete as proposals. See ARCHITECTURE.md for the implementation record.
+**Status** Sections A, B, C, D, E, F2, F3 and G are implemented and obsolete as proposals. See ARCHITECTURE.md for the implementation record.
 
 ## Goal
 
@@ -33,6 +33,8 @@ B3. **Implemented 2026-12-21, obsolete as a proposal.** See ARCHITECTURE.md §16
 All agent sessions including Workshop, children, RP helpers and workflow stages can overlap independent calls in one model response. Declare concurrency safety explicitly. Default unknown tools to ordered execution. Bound concurrency and preserve provider result order and tool IDs. Serialize dependent operations, approvals where required, state mutations, terminal calls and unclassified plugins. A read classification alone is insufficient, for example generation can incur cost. Account for aggregate result budgets deterministically. Test overlap with barriers, reverse completion, errors, cancellation, Resume and mixed batches.
 
 ## D. Editable prompting
+
+**Status** Built 2026-12-21, obsolete as a proposal: ARCHITECTURE.md §16, "Editable prompting".
 
 Ship a forkable Workshop preset with visible editable sections covering purpose, autonomy and verification, tool use, delegation, communication and personal workspace preferences. Preserve existing customized presets and legacy workshopTurn overrides. Separate generated capability facts, side-chat scope and working directory from prose. Correct the blanket undo promise. Make generated behavioral defaults editable for RP while retaining workflow-owned stage text and placement markers. Preserve imported preset behavior and the static prefix. Permission enforcement and protocol validation remain in code.
 

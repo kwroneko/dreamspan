@@ -516,24 +516,24 @@ const forkable = (entries: ReadonlyArray<SubagentModelEntry> | undefined) =>
 const modelLines = (entries: ReadonlyArray<SubagentModelEntry>) =>
   entries.map((e) => `- ${e.alias}: ${e.name}.${e.note.trim() ? ` ${e.note.trim()}` : ""}`).join("\n")
 
-/** The tool's description: when to delegate, when not, the types and the models it offers (§2.1, §5.1). */
+/** The tool's description: how delegation works, the types and the models it offers (§2.1, §5.1). */
 const description = (
   entries?: ReadonlyArray<SubagentModelEntry>,
   background = false,
   types: ReadonlyArray<SubagentType> = workshopTypes
 ) =>
   [
-    "Hands one task to a subagent: a helper that works on its own, in a fresh context, and returns a report. Use it for searches or reading that would take many calls (looking through many cards, chats or files), or to keep long material out of your own context. Don't use it for a single lookup you can do yourself.",
-    "In task context the subagent sees your task and selected skills and references without this conversation: say exactly what to do and what to report. It has the tools its type lists, never more than yours, and it can't start subagents of its own. You wait for its report, which comes back as this call's result.",
+    "Hands one task to a subagent: a helper that works on its own, in a fresh context, and returns a report.",
+    "In task context the subagent sees your task and selected skills and references without this conversation. It has the tools its type lists, never more than yours, and it can't start subagents of its own. You wait for its report, which comes back as this call's result.",
     // A fork runs only on `same` (§2.3): where it isn't picked, a fork is never offered.
     ...(forkable(entries)
       ? [
-          'With `context: "fork"` it sees this conversation as it is now, then its task: use that when the task needs what was said here. A fork runs on your own model (`same`) and starts from what you were just sent, so it costs little to start.'
+          'With `context: "fork"` it sees this conversation as it is now, then its task. A fork runs on your own model (`same`) and starts from what you were just sent, so it costs little to start.'
         ]
       : []),
     ...(background
       ? [
-          "With `background: true` the call returns at once and you carry on; its report reaches you later as a message, and you can tell the user what you're waiting for. Start several in the background to work in parallel. Your reply doesn't end while they run: when you've said what you have so far, end your turn and their reports come to you.",
+          "With `background: true` the call returns at once and you carry on; its report reaches you later as a message. Your reply doesn't end while they run: when you've said what you have so far, end your turn and their reports come to you.",
           "Each subagent has a handle (research-2) in its result: `message_agent` sends it more instructions while it runs, or a follow-up once it has finished (it remembers what it read)."
         ]
       : [
@@ -546,9 +546,7 @@ const description = (
       })
       .join(" ")}`,
     ...(entries && entries.length > 0
-      ? [
-          `Models it may run on (\`model\`, by name; only these):\n${modelLines(entries)}\nChoose a cheaper one for simple lookups and a stronger one for hard reading.`
-        ]
+      ? [`Models it may run on (\`model\`, by name; only these):\n${modelLines(entries)}`]
       : [])
   ].join("\n\n")
 

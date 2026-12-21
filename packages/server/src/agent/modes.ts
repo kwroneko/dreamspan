@@ -4,6 +4,7 @@ import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import { agentInstructions } from "@dreamspan/shared/agentInstructions.ts"
 import type { PresetAgentDefaults } from "@dreamspan/shared/docs/preset.ts"
 import { type ChatState } from "@dreamspan/shared/state.ts"
+import type { WorkshopFacts } from "../assembler/types.ts"
 
 export type OutputContract = "final_text" | "send_message" | "both" | "several"
 
@@ -43,6 +44,11 @@ export interface AgentPlan {
         readonly noReply?: boolean
       }
     ) => string
+    /**
+     * A workshop's generated facts, apart from its `instructions` prose, which the preset's own
+     * sections then replace. Absent: the instructions hold everything and are always sent.
+     */
+    readonly facts?: (offered: ReadonlyArray<string>, off: ReadonlyArray<string>) => WorkshopFacts
     /** Card-swap: only the speaking character's card is sent, where the preset puts cards. */
     readonly speakerCardOnly: boolean
     readonly workshop?: boolean

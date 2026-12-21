@@ -344,9 +344,9 @@ export function workshopChatTests() {
           await shot("reply")
           await expectLayout(page, info, `workshop-reply-${width}-${theme}`, { scope: "article:last-of-type" })
 
-          // The run's request names the workshop's instructions.
+          // The run's request names the workshop's capabilities.
           await steps.first().getByRole("link", { name: "Open the run" }).click()
-          await expect(page.getByText("Workshop instructions").first()).toBeVisible()
+          await expect(page.getByText("Workshop capabilities").first()).toBeVisible()
           await expect(page.getByText("First request", { exact: true })).toHaveCount(0)
           await expectLayout(page, info, `workshop-run-${width}-${theme}`)
           await page.goBack()

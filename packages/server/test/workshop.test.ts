@@ -7,6 +7,7 @@ import { FILE_TOOLS } from "../src/agent/tools/files.ts"
 import { WORKSHOP_HISTORY_TOOLS } from "../src/agent/tools/runs.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { mainPrompt } from "@dreamspan/shared/presetOrder.ts"
+import type { PresetDoc } from "@dreamspan/shared/docs/preset.ts"
 import { textField } from "@dreamspan/shared/editing.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Type } from "@earendil-works/pi-ai"
@@ -350,7 +351,7 @@ describe("workshop", () => {
           names
         )
         assert.isTrue(
-          snapshot.pieces.some((p) => p.source.kind === "assembler" && p.source.what === "Workshop instructions")
+          snapshot.pieces.some((p) => p.source.kind === "assembler" && p.source.what === "Workshop capabilities")
         )
         // Live edits and scoped tool replacements cannot change the recorded/rebuilt request.
         const card = (yield* api.ListLibrary({ kind: "card" })).find((r) => r.label === "Assistant")!
@@ -366,7 +367,8 @@ describe("workshop", () => {
         )
         assert.notStrictEqual(setup.chat.id, chat.id)
         const seedPreset = (yield* api.ListLibrary({ kind: "preset" })).find((r) => r.label === "Workshop")!
-        const doc = (yield* api.OpenEditor({ refId: seedPreset.id })).doc
+        const doc = (yield* api.OpenEditor({ refId: seedPreset.id })).doc as unknown as PresetDoc
+        const sections = new Set(doc.prompts.filter((p) => p.dreamspan_workshop).map((p) => p.identifier))
         const custom = yield* (yield* Writer).CreateEntity({
           userId: me.id,
           kind: "preset",
@@ -378,7 +380,7 @@ describe("workshop", () => {
           doc: {
             ...doc,
             prompts: [
-              ...(doc.prompts as Array<object>),
+              ...doc.prompts.filter((p) => !sections.has(p.identifier)),
               {
                 ...mainPrompt,
                 identifier: "workshopTurn",
@@ -386,7 +388,10 @@ describe("workshop", () => {
                 content: "Custom workshop instructions for {{user}}."
               }
             ],
-            order: [...(doc.order as Array<object>), { identifier: "workshopTurn", enabled: true }]
+            order: [
+              ...doc.order.filter((e) => !sections.has(e.identifier)),
+              { identifier: "workshopTurn", enabled: false }
+            ]
           }
         })
         const customChat = yield* api.CreateWorkshop({})
@@ -402,6 +407,8 @@ describe("workshop", () => {
         const customText = customSnapshot.request.messages.map((m) => m.content).join("\n")
         assert.strictEqual(customText.split("Custom workshop instructions for").length - 1, 1)
         assert.notInclude(customText, "Use the tools to look things up")
+        // An older override replaces everything, the app's facts included, as it always did.
+        assert.notInclude(customText, "Turned off in this workshop")
         assert.notInclude(customText, "{{user}}")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     }
@@ -639,7 +646,7 @@ describe("workshop", () => {
       const inspected = yield* api.GetRunContext({ versionId: resumed.version.id })
       assert.strictEqual(inspected.capture, "captured")
       assert.isTrue(
-        inspected.messages.some((message) => message.sources.some((source) => source.label === "Workshop instructions"))
+        inspected.messages.some((message) => message.sources.some((source) => source.label === "Workshop capabilities"))
       )
       assert.strictEqual(
         (yield* reader.RolloutMaterial({ userId: user.id, versionId: resumed.version.id })).snapshot,

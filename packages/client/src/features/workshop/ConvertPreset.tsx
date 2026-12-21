@@ -2,7 +2,7 @@
 // from this one's saved version. The story pieces are listed to keep, drop or reword; the
 // workshop pieces are added. The original never changes.
 import type { PresetDoc } from "@dreamspan/shared/docs/preset.ts"
-import { choiceOf, type ConversionChoice, conversionItems, workshopPieces } from "@dreamspan/shared/workshopPreset.ts"
+import { choiceOf, type ConversionChoice, conversionItems, workshopAdditions } from "@dreamspan/shared/workshopPreset.ts"
 import { useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useMemo } from "react"
 import { ErrorAlert, useAction } from "../../actions.tsx"
@@ -55,6 +55,7 @@ function ConvertDialog({
   const navigate = useNavigate()
   const action = useAction()
   const items = useMemo(() => conversionItems(doc), [doc])
+  const added = workshopAdditions(doc.prompts).filter((p) => p.prompt.identifier !== "workspaceInstructions")
   const draft = useUserDraft(
     `workshop-convert:${refId}`,
     "Workshop preset",
@@ -156,14 +157,11 @@ function ConvertDialog({
             onChange={(event) => edit({ instructions: event.currentTarget.value })}
           />
         </Field>
-        <p className="text-sm text-muted">
-          Also added:{" "}
-          {workshopPieces()
-            .slice(1)
-            .map((p) => p.prompt.name)
-            .join(", ")}
-          , filled in as the app gets them.
-        </p>
+        {added.length > 0 && (
+          <p className="text-sm text-muted">
+            The new preset also includes {added.map((p) => p.prompt.name).join(", ")}.
+          </p>
+        )}
         <ErrorAlert error={action.error} />
         <UserDraftStatus draft={draft} />
         <DialogActions>
