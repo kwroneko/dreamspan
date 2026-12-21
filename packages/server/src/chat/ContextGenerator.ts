@@ -36,7 +36,6 @@ import {
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { defaultMode, planTurn, type OutputContract } from "../agent/modes.ts"
 import { countSteps } from "../agent/steps.ts"
-import { TASKS_NOTE } from "../agent/taskNote.ts"
 import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
 import {
@@ -830,14 +829,13 @@ export const layer = Layer.effect(
                       content: note.text
                     })
                   }
-                } else if (note.id === TASKS_NOTE) {
-                  // On the reply itself, never the message it answers: another swipe or branch from
-                  // that message may have another list.
-                  const last = priorReminders.findLast((r) => r.dedupeKey === TASKS_NOTE)?.content
-                  if (note.text !== last)
-                    toPersist.push({ kind: "custom", dedupeKey: TASKS_NOTE, title: "Task list", content: note.text })
                 } else if (note.id.includes("changed")) {
-                  toPersist.push({ kind: "changed_in_view", dedupeKey: null, title: "Changed in view", content: note.text })
+                  toPersist.push({
+                    kind: "changed_in_view",
+                    dedupeKey: null,
+                    title: "Changed in view",
+                    content: note.text
+                  })
                 } else if (note.id.includes("reversal")) {
                   toPersist.push({ kind: "reversal", dedupeKey: null, title: "Reverted changes", content: note.text })
                 } else {
@@ -851,10 +849,8 @@ export const layer = Layer.effect(
                   "turn_cue",
                   "ephemeral_tail"
                 ])
-                const onReply = (r: (typeof toPersist)[number]) =>
-                  WORKSHOP_REPLY_BOUND.has(r.kind) || r.dedupeKey === TASKS_NOTE
-                const userBound = toPersist.filter((r) => !onReply(r))
-                const replyBound = toPersist.filter(onReply)
+                const userBound = toPersist.filter((r) => !WORKSHOP_REPLY_BOUND.has(r.kind))
+                const replyBound = toPersist.filter((r) => WORKSHOP_REPLY_BOUND.has(r.kind))
                 const pendingList: Array<{
                   readonly kind: TurnReminderKind
                   readonly title?: string | null
@@ -862,9 +858,7 @@ export const layer = Layer.effect(
                 }> = []
                 if (userBound.length > 0) {
                   const parentSlot = parent
-                    ? yield* reader
-                        .GetSlot({ userId, slotId: parent, forkId })
-                        .pipe(Effect.orElseSucceed(() => null))
+                    ? yield* reader.GetSlot({ userId, slotId: parent, forkId }).pipe(Effect.orElseSucceed(() => null))
                     : null
                   const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
                   const targetSlot = attachToParent ? parentSlot.entry.slotId : slotId
@@ -962,14 +956,17 @@ export const layer = Layer.effect(
             let snapshot: ContinuousSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
             // Persist assembler-generated Workshop reminders (append-on-trigger lore / mid-epoch note updates).
             if (snapshot.pendingPersistReminders?.length) {
-              const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue", "ephemeral_tail"])
+              const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>([
+                "stage_handoff",
+                "direction",
+                "turn_cue",
+                "ephemeral_tail"
+              ])
               const userBound = snapshot.pendingPersistReminders.filter((r) => !WORKSHOP_REPLY_BOUND.has(r.kind))
               const replyBound = snapshot.pendingPersistReminders.filter((r) => WORKSHOP_REPLY_BOUND.has(r.kind))
               if (userBound.length > 0) {
                 const parentSlot = parent
-                  ? yield* reader
-                      .GetSlot({ userId, slotId: parent, forkId })
-                      .pipe(Effect.orElseSucceed(() => null))
+                  ? yield* reader.GetSlot({ userId, slotId: parent, forkId }).pipe(Effect.orElseSucceed(() => null))
                   : null
                 const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
                 yield* writer
@@ -1229,10 +1226,7 @@ export const layer = Layer.effect(
 
           const REPLY_BOUND_REMINDER_KINDS = new Set<TurnReminderKind>(["stage_handoff", "turn_cue", "ephemeral_tail"])
 
-          const persistSnapshotReminders = (
-            snap: ContextSnapshot,
-            stageId = ""
-          ): Effect.Effect<void> =>
+          const persistSnapshotReminders = (snap: ContextSnapshot, stageId = ""): Effect.Effect<void> =>
             Effect.gen(function* () {
               const items = snap.pendingPersistReminders
               if (!items || items.length === 0) return
@@ -1240,9 +1234,7 @@ export const layer = Layer.effect(
               const replyBound = items.filter((r) => REPLY_BOUND_REMINDER_KINDS.has(r.kind))
               if (userBound.length > 0) {
                 const parentSlot = parent
-                  ? yield* reader
-                      .GetSlot({ userId, slotId: parent, forkId })
-                      .pipe(Effect.orElseSucceed(() => null))
+                  ? yield* reader.GetSlot({ userId, slotId: parent, forkId }).pipe(Effect.orElseSucceed(() => null))
                   : null
                 const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
                 yield* writer
@@ -1397,8 +1389,7 @@ export const layer = Layer.effect(
                   .pipe(Effect.orElseSucceed(() => null))
               : null
 
-          const stageContinuityOf = (stage: WorkflowStage): "per_turn" | "persistent" =>
-            stage.continuity ?? "per_turn"
+          const stageContinuityOf = (stage: WorkflowStage): "per_turn" | "persistent" => stage.continuity ?? "per_turn"
           const stageThinkingOverrideOf = (
             stage: WorkflowStage
           ): { readonly mode?: "off" | "last_n" | "all"; readonly lastN?: number } => {
@@ -1409,8 +1400,7 @@ export const layer = Layer.effect(
           const replyStageContinuity = stageContinuityOf(replyStage)
           const replyStageThinkingOverride = stageThinkingOverrideOf(replyStage)
           const replyPlainThinkingOverrides =
-            replyStageContinuity !== "per_turn" ||
-            replyStageThinkingOverride.mode !== undefined
+            replyStageContinuity !== "per_turn" || replyStageThinkingOverride.mode !== undefined
               ? {
                   ...(replyStageContinuity !== "per_turn" ? { continuity: replyStageContinuity } : {}),
                   ...(replyStageThinkingOverride.mode !== undefined
@@ -1947,10 +1937,7 @@ export const layer = Layer.effect(
                 const targetPlanned = plan.byId[edge.to]
                 if (!targetPlanned) continue
                 if (stageContinuityOf(targetPlanned.stage) !== "persistent") continue
-                const formatted = buildIncomingHandoffs(
-                  targetPlanned,
-                  new Map([[res.stageId, res]])
-                )
+                const formatted = buildIncomingHandoffs(targetPlanned, new Map([[res.stageId, res]]))
                 if (!formatted?.trim()) continue
                 const title = `Brief from ${res.stageName}`
                 const list = pendingAssistantHandoffs.get(edge.to) ?? []

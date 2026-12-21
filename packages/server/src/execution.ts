@@ -24,7 +24,6 @@ import { rollDice } from "./agent/tools/dice.ts"
 import { editNote, listNotes, switchNote, writeNote } from "./agent/tools/notes.ts"
 import { pinContext, unpinContext } from "./agent/tools/workingContext.ts"
 import { updateTasks } from "./agent/tools/tasks.ts"
-import { tasksNote } from "./agent/taskNote.ts"
 import { lookupLore } from "./agent/tools/lore.ts"
 import { setPresence } from "./agent/tools/presence.ts"
 import {
@@ -260,7 +259,7 @@ export class ExecutionRegistry extends Context.Service<
         toolLoadingWires,
         skills,
         toolLoaders,
-        turnNotes: makeRegistry<TurnNote>([tasksNote]),
+        turnNotes: makeRegistry<TurnNote>(),
         subagentTypes,
         subagentWorkspaces: makeRegistry<SubagentWorkspaces>(),
         pluginWorkingCopies: makeRegistry<PluginWorkingCopy>(),

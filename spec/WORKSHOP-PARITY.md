@@ -1,6 +1,6 @@
 # Workshop agent sessions and shared agent execution
 
-**Status** Sections A, B, C, D, E, F2, F3, F4 and G are implemented and obsolete as proposals. See ARCHITECTURE.md for the implementation record.
+**Status** Implemented 2026-12-21. All sections are obsolete as proposals. See [ARCHITECTURE.md](../ARCHITECTURE.md) for the implementation and [the guide](../docs/GUIDE.md) for the user controls.
 
 ## Goal
 

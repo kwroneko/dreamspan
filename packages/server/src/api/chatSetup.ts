@@ -41,7 +41,7 @@ import { WorkshopFiles } from "../files/WorkshopFiles.ts"
 import { remoteOf } from "@dreamspan/shared/cardSources.ts"
 import { NotFound, ServerError } from "@dreamspan/shared/errors.ts"
 import { CardSources } from "../sources/CardSources.ts"
-import { applyTaskEvent, type TaskEvent, taskListProblem } from "@dreamspan/shared/workshopTasks.ts"
+import { applyTaskEvent, type TaskEvent, taskListProblem, taskSnapshot } from "@dreamspan/shared/workshopTasks.ts"
 import { newTaskId } from "../agent/tools/tasks.ts"
 
 /** How long a branch list waits for the shared shell snapshot before it lists the rows stored so far. */
@@ -202,7 +202,7 @@ const toEvent = (change: Exclude<CastChange, { readonly _tag: "Persona" }>): Sta
         value: { id: newTaskId(change.kind), kind: change.kind, text: change.text.trim() }
       }
     case "WorkshopTaskEdit": {
-      const { _tag, ...value } = change
+      const { _tag, expectedText: _expectedText, ...value } = change
       return { key: "workshop.task_edit", value }
     }
     case "WorkshopTaskRemove": {
@@ -1386,6 +1386,14 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
           // An entry the assistant removed meanwhile, or of another swipe.
           if (change._tag !== "WorkshopTaskAdd" && change.id !== undefined && !list.some((e) => e.id === change.id))
             return yield* new NotFound({ entity: "task", id: change.id })
+          if (
+            change._tag === "WorkshopTaskEdit" &&
+            change.expectedText !== undefined &&
+            list.find((entry) => entry.id === change.id)?.text !== change.expectedText
+          )
+            return yield* new ServerError({
+              message: "This entry changed while you were editing. Reopen it before saving."
+            })
           const data = toEvent(change) as TaskEvent
           const problem =
             data.key === "workshop.task"
@@ -1394,16 +1402,23 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
                 ? taskListProblem(applyTaskEvent(list, data))
                 : null
           if (problem !== null) return yield* new ServerError({ message: problem })
-          yield* writer.AddStateEvent({
-            userId: id,
-            chatId,
-            forkId: forkId ?? null,
-            slotId,
-            displayEnd,
-            versionId: null,
-            scope: null,
-            data
-          })
+          yield* writer
+            .AddStateEvent({
+              userId: id,
+              chatId,
+              forkId: forkId ?? null,
+              slotId,
+              displayEnd,
+              versionId: null,
+              scope: null,
+              data,
+              expectedTasks: taskSnapshot(list)
+            })
+            .pipe(
+              Effect.catchTag("StorageError", (error) =>
+                Effect.fail(error.operation === "WorkshopTasks" ? new ServerError({ message: error.message }) : error)
+              )
+            )
         } else {
           yield* writer.AddStateEvent({
             userId: id,

@@ -47,7 +47,8 @@ function EntryEditor({
   change: Change
   close: () => void
 }) {
-  const typed = useDurableText(place, "Text", entry.text)
+  const [expectedText] = useState(entry.text)
+  const typed = useDurableText(place, "Text", expectedText)
   const text = typed.text.trim()
   return (
     <li className="px-2 py-2" data-task-entry={entry.id}>
@@ -58,7 +59,7 @@ function EntryEditor({
           if (text === "") return
           if (text === entry.text) return close()
           void typed
-            .commit(() => change({ _tag: "WorkshopTaskEdit", id: entry.id, text }))
+            .commit(() => change({ _tag: "WorkshopTaskEdit", id: entry.id, text, expectedText }))
             .then((saved) => saved && close())
         }}
       >

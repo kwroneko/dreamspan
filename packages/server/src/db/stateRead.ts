@@ -1,3 +1,4 @@
+import { applyTaskEvent, taskSnapshot, type TaskEvent, type TaskEntry } from "@dreamspan/shared/workshopTasks.ts"
 import type { SqlClient } from "effect/sql"
 import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 import { Effect } from "effect"
@@ -52,6 +53,31 @@ const displayIn = (sql: SqlClient.SqlClient, chatId: ChatId, slotId: SlotId | nu
       (yield* sql<{ id: string | null }>`SELECT current_fork_id AS id FROM chats WHERE id = ${chatId}`)[0]?.id ??
       null
     return (yield* displayThrough(sql, chatId, id, slotId))?.pieces ?? null
+  })
+
+/** The same branch projection as StateEventsAt, rechecked inside the writer transaction. */
+export const tasksStillMatch = (
+  sql: SqlClient.SqlClient,
+  chatId: ChatId,
+  slotId: SlotId | null,
+  fork: string | null,
+  expected: string
+) =>
+  Effect.gen(function* () {
+    const shown = yield* displayIn(sql, chatId, slotId, fork)
+    const rows = yield* eventsOnPath<StateEventRow>(
+      sql,
+      chatId,
+      slotId,
+      fork,
+      "ev.key, ev.scope, ev.value_json",
+      shown,
+      ["workshop.task", "workshop.task_edit", "workshop.task_remove"]
+    )
+    let list: ReadonlyArray<TaskEntry> = []
+    for (const row of rows)
+      list = applyTaskEvent(list, { key: row.key, value: JSON.parse(row.value_json) } as TaskEvent)
+    return taskSnapshot(list) === expected
   })
 
 /** The existing assembly/editor projection, without provenance columns. */

@@ -31,6 +31,8 @@ import { forTarget, rolloutRequest } from "./wire.ts"
 import type { FrozenTool } from "./tools.ts"
 
 interface RunCompactorInput {
+  readonly taskTail?: (history: ReadonlyArray<AgentMessage>) => AgentMessage | null
+  readonly continuation?: string
   readonly instructions?: string
   readonly reader: Reader["Service"]
   readonly providers: Providers["Service"]
@@ -70,14 +72,18 @@ export const workshopCompactor: RunCompactor = {
         reader.CountRolloutContext({
           model: JSON.stringify(model),
           request: JSON.stringify(req),
+          ...(input.continuation ? { continuation: input.continuation } : {}),
           transcript: JSON.stringify(
             input.instructions ? [...history, { role: "rpApp", content: input.instructions, timestamp: 0 }] : history
           ),
           tools: JSON.stringify(tools)
         })
-      const count = (history: ReadonlyArray<AgentMessage>) => countWithPrefix(prefix, history)
+      const count = (history: ReadonlyArray<AgentMessage>) => {
+        const tasks = input.taskTail?.(history)
+        return countWithPrefix(prefix, tasks ? [...history, tasks] : history)
+      }
       const fixedHistory = forkAt >= 0 ? messages.slice(0, floor) : messages.filter((m) => m.role === "rpRequest")
-      const fixed = yield* count(fixedHistory)
+      const fixed = yield* countWithPrefix(prefix, fixedHistory)
       // Inherited summaries (including opaque native artifacts) belong to the immutable
       // prefix. Only the child's own layer can be rewritten or condensed.
       const summaries = (history: ReadonlyArray<AgentMessage>) =>
@@ -145,7 +151,15 @@ export const workshopCompactor: RunCompactor = {
         if (at < 0) messages.push(entry)
         else messages[at] = entry
       }
-      if (!settings.enabled) return messages
+      if (!settings.enabled) {
+        if (input.taskTail && (yield* count(messages)) > room)
+          return yield* new GenerationFailed({
+            class: "budget",
+            message:
+              "The task list and conversation exceed the available context. Shorten the list or enable summaries."
+          })
+        return messages
+      }
       // Count summary messages separately from recent raw steps. Tool definitions and loading
       // envelopes still count against the actual model window, even with a tiny recent band.
       const measure = Effect.fnUntraced(function* (history: ReadonlyArray<AgentMessage>) {
@@ -162,7 +176,7 @@ export const workshopCompactor: RunCompactor = {
           }
         }
         const layer = summaries(history).map(runSummaryMessage)
-        const layerTokens = layer.length ? (yield* count([...fixedHistory, ...layer])) - fixed : 0
+        const layerTokens = layer.length ? (yield* countWithPrefix(prefix, [...fixedHistory, ...layer])) - fixed : 0
         return {
           total,
           layer: layerTokens,
@@ -296,10 +310,7 @@ export const workshopCompactor: RunCompactor = {
             : undefined
         const targetInfo = { api: model.api, key: model.key, kind: model.kind }
         const slice = messages.slice(0, through)
-        const suffix = forTarget(
-          liveSuffix(slice, prevNative ? { nativeScopeKey: scopeKey } : undefined),
-          targetInfo
-        )
+        const suffix = forTarget(liveSuffix(slice, prevNative ? { nativeScopeKey: scopeKey } : undefined), targetInfo)
         const baseWire = rolloutPrefix({ ...baseReq, prefill: null }, model)
         const compactReq = rolloutRequest(
           baseWire,

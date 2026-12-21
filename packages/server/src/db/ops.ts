@@ -2731,6 +2731,7 @@ const WriteOpsChatOwn = RpcGroup.make(
    */
   Rpc.make("AddStateEvent", {
     payload: {
+      expectedTasks: Schema.optionalKey(Schema.String),
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
@@ -4889,6 +4890,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
    */
   Rpc.make("ApplyRolloutEffect", {
     payload: {
+      expectedTasks: Schema.optionalKey(Schema.String),
       userId: UserId,
       rolloutId: Schema.String,
       toolCallId: Schema.String,

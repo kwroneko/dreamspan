@@ -685,7 +685,7 @@ export const CastChange = Schema.Union([
   Schema.TaggedStruct("StoryReferenceFolder", { path: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4096))) }),
   /** A workshop's task list (`workshop.task*`): the user adds an entry, changes one's fields, or removes one or all. */
   Schema.TaggedStruct("WorkshopTaskAdd", { kind: TaskEntryKind, text: TaskEntryText }),
-  Schema.TaggedStruct("WorkshopTaskEdit", TaskEdit.fields),
+  Schema.TaggedStruct("WorkshopTaskEdit", { ...TaskEdit.fields, expectedText: Schema.optionalKey(TaskEntryText) }),
   Schema.TaggedStruct("WorkshopTaskRemove", {
     id: Schema.optionalKey(TaskEntryId),
     all: Schema.optionalKey(Schema.Literal(true))

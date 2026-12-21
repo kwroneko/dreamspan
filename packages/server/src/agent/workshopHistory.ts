@@ -13,7 +13,7 @@ import { firstTurnAfter, turnResults } from "./callIdentity.ts"
 import { isNudge } from "./messages.ts"
 import { messageBounds, NO_REPLY, SEND_MESSAGE } from "./steps.ts"
 
-export type WorkshopMessage = RecordedAssistant | ToolResultMessage | UserMessage
+export type WorkshopMessage = RecordedAssistant | ToolResultMessage | (UserMessage & { readonly tasks?: true })
 
 /** Latest active mid-run native compaction recorded inside `versionId`'s rollout slice, if any. */
 export const latestNativeRunCompaction = (
@@ -71,7 +71,7 @@ export const workshopHistory = (
     }
     const turn = transcript[i]!
     if (turn.role === "rpApp" && i > after && (turn.report || turn.humanInput || turn.tasks)) {
-      output.push({ role: "user", content: turn.content, timestamp: 0 })
+      output.push({ role: "user", content: turn.content, timestamp: 0, ...(turn.tasks ? { tasks: true } : {}) })
       continue
     }
     if (turn.role !== "assistant" || isNudge(transcript[i + 1])) continue

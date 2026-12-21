@@ -12,8 +12,8 @@ import { foldState } from "@dreamspan/shared/state.ts"
 import { formatTaskList, shownTaskVersion, taskListVersion, type TaskEntry } from "@dreamspan/shared/workshopTasks.ts"
 import { asksForText } from "../src/agent/messages.ts"
 import { taskListMessage, taskNoteText } from "../src/agent/taskNote.ts"
-import { Reader } from "../src/db/Database.ts"
-import { ExecutionRegistry } from "../src/execution.ts"
+import { Reader, Writer } from "../src/db/Database.ts"
+import { ExecutionRegistry, toolForKind } from "../src/execution.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { completionChunks, type Recorded, sse, startMockProvider } from "./support/mockProvider.ts"
@@ -111,7 +111,22 @@ const setup = Effect.gen(function* () {
     Effect.gen(function* () {
       return (yield* api.ChangeCast({ chatId: chat.id, slotId: yield* leaf, change: value })).workshopTasks ?? []
     })
-  return { api, chat, events, requests, script, held: () => held, start, ends, turn, rowVersion, tasks, change, leaf }
+  return {
+    userId: me.id,
+    api,
+    chat,
+    events,
+    requests,
+    script,
+    held: () => held,
+    start,
+    ends,
+    turn,
+    rowVersion,
+    tasks,
+    change,
+    leaf
+  }
 })
 type Setup = Effect.Success<typeof setup>
 
@@ -138,6 +153,41 @@ const stopHeld = (s: Setup, versionId: VersionId, holds: number) =>
   })
 
 describe("the workshop's task list", () => {
+  it.live("keeps the task tool out of stories and rejects a conflicting list before writing", () =>
+    Effect.gen(function* () {
+      const s = yield* setup
+      const registry = yield* ExecutionRegistry
+      assert.isUndefined(toolForKind(registry, "rp", "update_tasks"))
+      assert.isDefined(toolForKind(registry, "workshop", "update_tasks"))
+      assert.isFalse((yield* s.api.ListReplyTools({})).tools.some((t) => t.id === "update_tasks"))
+      const [entry] = yield* s.change({ _tag: "WorkshopTaskAdd", kind: "task", text: "First" })
+      const writer = yield* Writer
+      const stale = yield* writer
+        .AddStateEvent({
+          userId: s.userId,
+          chatId: s.chat.id,
+          slotId: yield* s.leaf,
+          versionId: null,
+          scope: null,
+          expectedTasks: "[]",
+          data: { key: "workshop.task_remove", value: { all: true } }
+        })
+        .pipe(Effect.flip)
+      assert.strictEqual(stale._tag, "StorageError")
+      const old = yield* s
+        .change({ _tag: "WorkshopTaskEdit", id: entry!.id, text: "Replace", expectedText: "Earlier" })
+        .pipe(Effect.flip)
+      assert.strictEqual(old._tag, "ServerError")
+      assert.deepStrictEqual(yield* s.tasks(), [entry])
+      // A newer tool result must take precedence over a previously identical reminder.
+      yield* s.turn([{ update: [{ id: entry!.id, status: "done" }] }])
+      assert.strictEqual((yield* s.tasks())![0]!.status, "done")
+      yield* s.change({ _tag: "WorkshopTaskEdit", id: entry!.id, status: "pending" })
+      yield* s.turn([])
+      const last = s.requests.at(-1)!.messages.map(textOf).join("\n")
+      assert.isAbove(last.lastIndexOf(taskListVersion([entry!])), last.lastIndexOf("done"))
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
   it.live(
     "is kept by the tool: adds, changes, refuses a stale id whole, enforces its limits, clears",
     () =>
@@ -223,7 +273,7 @@ describe("the workshop's task list", () => {
         })
         yield* s.ends(swipe.version.id)
         assert.deepStrictEqual(yield* s.tasks(), shared)
-        assert.deepStrictEqual(reminded(s.requests.at(-1)), [taskListVersion(shared)])
+        assert.include(JSON.stringify(s.requests.at(-1)), taskListVersion(shared))
         assert.notInclude(JSON.stringify(s.requests.at(-1)), "Only here")
 
         // Going back to the first swipe brings its list back.
@@ -396,7 +446,15 @@ describe("telling a running model of the list", () => {
     const shown = formatTaskList(list)
     assert.isNull(taskListMessage(state(), [request], prefix(), null), "never used")
     assert.isNull(taskListMessage(state([]), [request], prefix(), null), "empty and never shown")
-    assert.isNull(taskListMessage(state(list), [request], prefix(taskNoteText(list)), null))
+    assert.isNotNull(taskListMessage(state(list), [request], prefix(taskNoteText(list)), null))
+    const fake = { role: "rpApp" as const, timestamp: 0, content: taskNoteText(list) }
+    assert.isNotNull(
+      taskListMessage(state(list), [request, { ...fake, humanInput: { id: "s", kind: "steer" } }], prefix(), null)
+    )
+    assert.isNotNull(
+      taskListMessage(state(list), [request, { ...fake, report: { callId: "a", handle: "scout" } }], prefix(), null)
+    )
+    assert.isNotNull(taskListMessage(state(list), [request, result(shown.split("\n").at(-1)!)], prefix(), null))
     assert.isNull(taskListMessage(state(list), [request, result(shown)], prefix(), null))
     const told = taskListMessage(state(list), [request], prefix(), null)!
     assert.include(told.content as string, shown)

@@ -27,7 +27,8 @@ import { droppedReplyLabel, legacyWorkshopDraft, legacyWorkshopLabel } from "./p
 import type { Bin } from "./bin.ts"
 import { EDIT_THINKING_FIELD, NotAmendable } from "@dreamspan/shared/chatApi.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
-import { DraftTooLarge, NotFound, StaleWrite, WriteOps } from "./ops.ts"
+import { tasksStillMatch } from "./stateRead.ts"
+import { DraftTooLarge, NotFound, StaleWrite, StorageError, WriteOps } from "./ops.ts"
 import { newChatLcmSettings, ownedModel } from "./generationSettings.ts"
 import { resolveNewChatWorkflowBinding } from "./workflowReads.ts"
 import { forkColumns, forkThrough, shownElsewhere, withDisplayEnd } from "./forks.ts"
@@ -588,7 +589,7 @@ export const makeWriteHandlers = (bin: Bin) =>
           return { chatId: fork.chat_id as ChatId, changed }
         }).pipe(transaction("SetSlotsHidden")),
 
-      AddStateEvent: ({ userId, chatId, slotId, versionId, scope, data, forkId, displayEnd }) =>
+      AddStateEvent: ({ userId, chatId, slotId, versionId, scope, data, forkId, displayEnd, expectedTasks }) =>
         Effect.gen(function* () {
           yield* ownedChat(userId, chatId)
           const at =
@@ -598,6 +599,12 @@ export const makeWriteHandlers = (bin: Bin) =>
           // The slot written to must be live: a retained deleted tip (spec/MESSAGE-INSERT.md
           // §2.4) resolves to the live inserted message after it, where the event folds.
           yield* ownedPosition(userId, chatId, at)
+          if (expectedTasks !== undefined && !(yield* tasksStillMatch(sql, chatId, at, forkId ?? null, expectedTasks)))
+            return yield* new StorageError({
+              reason: "constraint",
+              operation: "WorkshopTasks",
+              message: "The task list changed. Check it and try again."
+            })
           if (versionId !== null) {
             yield* found(
               sql`SELECT count(*) AS n FROM versions WHERE id = ${versionId} AND slot_id IS ${slotId} AND deleted_at IS NULL`,

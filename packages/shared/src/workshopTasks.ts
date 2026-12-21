@@ -89,11 +89,15 @@ export const applyTaskEvent = (list: ReadonlyArray<TaskEntry>, event: TaskEvent)
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
 
+/** Compare the precise list the caller validated. Never use a display hash as a write condition. */
+export const taskSnapshot = (list: ReadonlyArray<TaskEntry>) =>
+  JSON.stringify(list.map((e) => [e.id, e.kind, e.text, e.status ?? null, e.refs ?? []]))
+
 const VERSION = /Task list version ([0-9a-f]{8})\b/g
 
 /** Names the list's exact contents (FNV-1a), to tell whether what a model was shown is still so. */
 export const taskListVersion = (list: ReadonlyArray<TaskEntry>): string => {
-  const text = JSON.stringify(list.map((e) => [e.id, e.kind, e.text, e.status ?? null, e.refs ?? []]))
+  const text = taskSnapshot(list)
   let hash = 0x811c9dc5
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
   return (hash >>> 0).toString(16).padStart(8, "0")

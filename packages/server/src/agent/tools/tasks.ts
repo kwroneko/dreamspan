@@ -17,6 +17,7 @@ import {
   type TaskEntryKind,
   type TaskEvent,
   taskListProblem,
+  taskSnapshot,
   type TaskStatus
 } from "@dreamspan/shared/workshopTasks.ts"
 import { Effect } from "effect"
@@ -56,6 +57,7 @@ export const updateTasks: RolloutTool<{
   label: "Task list",
   explanation: "Kept the task list and working notes for this branch",
   effect: "chat_state",
+  replyTool: false,
   description:
     "Keep the task list and short working notes for work with several steps; skip it for simple requests. " +
     "Mark a task active when you start it, blocked when it can't go on (say why in its text) and done only once it's finished and checked. " +
@@ -161,14 +163,31 @@ export const updateTasks: RolloutTool<{
         const next = [...events.filter((e) => e.key !== "workshop.task").reduce(applyTaskEvent, current), ...added]
         const problem = taskListProblem(next)
         if (problem !== null) return refuse(problem)
-        const { result } = yield* context.writer.ApplyRolloutEffect({
-          userId: context.userId,
-          rolloutId: context.rolloutId,
-          toolCallId: context.toolCallId,
-          events,
-          result: savedToolResult(context, formatTaskList(next))
-        })
-        return { text: result }
+        const expectedTasks = taskSnapshot(current)
+        const shown = context.cache.get(UPDATE_TASKS)
+        if (shown !== undefined && shown !== expectedTasks)
+          return refuse("The user changed the list since the request.")
+        const written = yield* context.writer
+          .ApplyRolloutEffect({
+            expectedTasks,
+            userId: context.userId,
+            rolloutId: context.rolloutId,
+            toolCallId: context.toolCallId,
+            events,
+            result: savedToolResult(context, formatTaskList(next))
+          })
+          .pipe(
+            Effect.catchTag("StorageError", (error) =>
+              error.operation === "WorkshopTasks" ? Effect.succeed(null) : Effect.fail(error)
+            )
+          )
+        if (!written)
+          return {
+            text: "The list changed during this call. No changes were saved. Read it again before editing.",
+            isError: true
+          }
+        if (!written.replayed) context.cache.set(UPDATE_TASKS, taskSnapshot(next))
+        return { text: written.result }
       })
     )
 }

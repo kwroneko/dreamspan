@@ -25,10 +25,10 @@ import { shownElsewhere } from "./forks.ts"
 import { imageTarget, writeOverride } from "./forkState.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
 import { discardUnheldMedia, mediaHeldBy, mediaPath, rolloutMediaHeldBy } from "./media.ts"
-import { NotFound, type WriteOps } from "./ops.ts"
+import { NotFound, StorageError, type WriteOps } from "./ops.ts"
 import { presenceJson } from "./participation.ts"
 import { putUserSetting } from "./settings.ts"
-import { stateEventsThrough } from "./stateRead.ts"
+import { stateEventsThrough, tasksStillMatch } from "./stateRead.ts"
 import { withoutPurged } from "./stateRefs.ts"
 import { transaction } from "./tx.ts"
 
@@ -98,7 +98,7 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
         }>`SELECT result_json FROM rollout_receipts WHERE rollout_id = ${rolloutId} AND tool_call_id = ${toolCallId}`
         return JSON.parse(row!.result_json) as string
       }).pipe(transaction(sql, "RecordRolloutEffects")),
-    ApplyRolloutEffect: ({ userId, rolloutId, toolCallId, events, notes, result }) =>
+    ApplyRolloutEffect: ({ userId, rolloutId, toolCallId, events, notes, result, expectedTasks }) =>
       Effect.gen(function* () {
         const [rollout] = yield* sql<{
           readonly chat_id: string
@@ -127,6 +127,21 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
         if (rollout.status !== "running" && rollout.status !== "created")
           return yield* new NotFound({ entity: "running rollout", id: rolloutId })
         const ref = effectRef(rolloutId, toolCallId)
+        if (
+          expectedTasks !== undefined &&
+          !(yield* tasksStillMatch(
+            sql,
+            rollout.chat_id as ChatId,
+            rollout.slot_id as SlotId,
+            rollout.fork_id,
+            expectedTasks
+          ))
+        )
+          return yield* new StorageError({
+            reason: "constraint",
+            operation: "WorkshopTasks",
+            message: "The task list changed. Read it again before editing."
+          })
         const written: Array<EventData> = []
         for (const write of notes ?? []) {
           if ("create" in write) {

@@ -237,12 +237,6 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
               return !originRef?.startsWith(prefix) || kept.has(originRef)
             }
           })
-          // A workshop reply's own reminders were sent in the frozen request it carries on: the next
-          // turn repeats them before it. (A story's stages write theirs again as they run.)
-          for (const { id: _id, ...rem } of yield* sql<{ id: string } & Record<string, string | number | null>>`
-            SELECT m.* FROM turn_reminders m JOIN rollouts r ON r.id = ${source.rollout_id} AND r.kind = 'workshop'
-            WHERE m.version_id = ${versionId} AND m.stage_id = '' ORDER BY m.created_at, m.id`)
-            yield* sql`INSERT INTO turn_reminders ${sql.insert({ ...rem, id: uuidv7(), version_id: added.version.id })}`
           for (const id of keptCalls)
             yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
               SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
