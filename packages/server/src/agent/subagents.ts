@@ -2037,7 +2037,10 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
                   )
               : null
           })
-          .pipe(Effect.catchCause((cause) => Effect.logError(`closing subagent ${rolloutId} failed`, cause)))
+          .pipe(
+            Effect.asVoid,
+            Effect.catchCause((cause) => Effect.logError(`closing subagent ${rolloutId} failed`, cause))
+          )
       )
     )
     let cancelled = false

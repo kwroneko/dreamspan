@@ -6,6 +6,8 @@ import { type ChatId, type EntityId, NewVersion, type SlotId, type VersionId } f
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect } from "effect"
+import { uuidv7 } from "@dreamspan/shared/id.ts"
+import { fixtureSql } from "./support/lcmFixtures.ts"
 import { builtinModelSlot, builtinPresetSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { formatModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
@@ -307,7 +309,8 @@ const setup = (doc: WorkflowDoc) =>
 const rollsIn = (body: AnthropicBody) => [...new Set(JSON.stringify(body.messages).match(/ROLL_\d+/g) ?? [])]
 
 describe("persistent stage replay", () => {
-  for (const blocking of [true, false])
+  for (const blocking of [true, false]) {
+    const config = testConfig()
     it.live(
       `sends a ${blocking ? "blocking" : "background"} stage only the runs it made while persistent, in this workflow`,
       () =>
@@ -324,7 +327,6 @@ describe("persistent stage replay", () => {
           })
           const reply = stage({ id: "reply", name: "Reply", kind: "reply", after: blocking ? ["dice"] : [] })
           const { api, requests, start, userId, recorded } = yield* setup(workflow([dice, reply]))
-          const writer = yield* Writer
           const first = yield* start()
           const chatId = first.chat.id
           const path = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
@@ -348,16 +350,13 @@ describe("persistent stage replay", () => {
             workflowKey: string,
             continuity: "per_turn" | "persistent"
           ) =>
-            writer.RecordStageRollout({
-              userId,
-              chatId,
-              slotId: run.slotId,
-              versionId: run.versionId,
-              stageId: "dice",
-              rolloutId: run.rolloutId,
-              workflowKey,
-              continuity
-            })
+            fixtureSql(config.dataDir, [
+              {
+                sql: `UPDATE stage_rollouts SET workflow_key = ?, continuity = ?
+                  WHERE version_id = ? AND stage_id = 'dice' AND rollout_id = ?`,
+                params: [workflowKey, continuity, run.versionId, run.rolloutId]
+              }
+            ])
 
           // Turn 1 ran per turn: making the stage persistent since doesn't bring its calls back.
           yield* record(one!, one!.workflowKey!, "per_turn")
@@ -373,8 +372,112 @@ describe("persistent stage replay", () => {
           yield* record(two.chain[1]!, "synthetic-other-workflow", "persistent")
           const four = yield* next(4)
           assert.deepEqual(rollsIn(four.body), ["ROLL_3"])
-        }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+        }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     )
+  }
+
+  it.live("only the pinned background attempt can replace the selected run and its entire set of briefs", () =>
+    Effect.gen(function* () {
+      const { api, start, userId } = yield* setup(workflow([stage({ id: "reply", name: "Reply", kind: "reply" })]))
+      const first = yield* start()
+      const reader = yield* Reader
+      const writer = yield* Writer
+      const versionId = first.version.id
+      const material = reader.SplitSwipeMaterial({ userId, versionId })
+      const root = yield* material
+      const { chatId, slotId } = root
+      const stageId = "ledger"
+      const scope = { userId, chatId, stageId, leafSlotId: slotId }
+      const launch = Effect.gen(function* () {
+        const rolloutId = uuidv7()
+        const pinned = yield* writer.PinStageRun({
+          userId,
+          chatId,
+          forkId: null,
+          slotId,
+          versionId,
+          leafSlotId: first.sent.slotId,
+          stageId,
+          rolloutId,
+          workflowKey: "synthetic",
+          continuity: "persistent"
+        })
+        assert.isTrue(pinned)
+        yield* writer.StartSidecarRollout({
+          userId,
+          parentRolloutId: root.rolloutId,
+          rolloutId,
+          connectionId: first.connection.id,
+          modelId: first.model.id,
+          snapshot: JSON.stringify({ sidecar: { versionId, stageId } }),
+          mode: "default",
+          versionId,
+          stageId
+        })
+        return rolloutId
+      })
+      const finish = (rolloutId: string, ...briefs: string[]) =>
+        writer.FinishRollout({
+          userId,
+          rolloutId,
+          versionId,
+          status: "completed",
+          error: null,
+          stage: {
+            stageId,
+            historyStart: null,
+            reminders: briefs.map((content, i) => ({
+              kind: "stage_handoff" as const,
+              dedupeKey: `handoff:source${i}->ledger`,
+              content
+            }))
+          }
+        })
+      const check = (expected: string, ...briefs: string[]) =>
+        Effect.gen(function* () {
+          const selected = (yield* material).sidecars?.filter((s) => s.selected)
+          assert.deepEqual(selected?.map((s) => s.rolloutId), [expected])
+          assert.deepEqual((yield* reader.FindStageRolloutChain(scope)).map((r) => r.rolloutId), [expected])
+          const reminders = yield* reader.ListTurnReminders(scope)
+          assert.deepEqual(reminders.filter((r) => r.versionId === versionId).map((r) => r.content), briefs)
+          const page = yield* api.ReadAgentHistory({ chatId, stageId, range: { _tag: "Bottom" } })
+          const turn = page.turns.at(-1)!
+          assert.strictEqual(turn.run?.rolloutId, expected)
+          assert.deepEqual(turn.attempts.filter((a) => a.selected).map((a) => a.rolloutId), [expected])
+        })
+
+      const original = yield* launch
+      assert.isTrue(yield* finish(original, "old", "obsolete"))
+      const late = yield* launch
+      const replacement = yield* launch
+      yield* check(original, "old", "obsolete")
+      assert.isTrue(yield* finish(replacement, "new"))
+      assert.isFalse(yield* finish(late, "must never return"))
+      yield* check(replacement, "new")
+
+      const cancelled = yield* launch
+      yield* writer.ReleaseStageRun({ userId, rolloutId: cancelled })
+      assert.isFalse(yield* finish(cancelled, "cancelled"))
+      yield* check(replacement, "new")
+
+      // Even the newest attempt is stale if an input changed after launch.
+      const stale = yield* launch
+      yield* writer.RecordTurnReminders({
+        userId,
+        chatId,
+        slotId: first.sent.slotId,
+        versionId: first.sent.version.id,
+        stageId,
+        reminders: [{ kind: "lore", content: "changed input" }]
+      })
+      assert.isFalse(yield* finish(stale, "stale"))
+      yield* check(replacement, "new")
+      const empty = yield* launch
+      assert.isTrue(yield* finish(empty))
+      yield* check(empty)
+      assert.deepEqual((yield* reader.ListTurnReminders(scope)).map((r) => r.content), ["changed input"])
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
 
   it.live("keeps the original stages across Continue and pins their private work only for their viewer", () =>
     Effect.gen(function* () {

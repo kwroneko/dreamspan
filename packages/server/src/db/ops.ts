@@ -2823,6 +2823,28 @@ const FileVersionWrite = Schema.Struct({
 
 export class WriteOpsChat extends mergeOps(WriteOpsChatOwn, McpWriteOps) {}
 
+const TurnReminderInputs = Schema.Array(
+  Schema.Struct({
+    kind: TurnReminderKind,
+    dedupeKey: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    title: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    content: Schema.String,
+    metaJson: Schema.optionalKey(Schema.NullOr(Schema.String))
+  })
+)
+
+const StageResult = Schema.Struct({
+  stageId: Schema.String,
+  reminders: TurnReminderInputs,
+  historyStart: Schema.NullOr(
+    Schema.Struct({
+      slotId: Schema.NullOr(SlotId),
+      depth: Schema.Int,
+      state: Schema.optionalKey(Schema.String)
+    })
+  )
+})
+
 const WriteOpsLibraryOwn = RpcGroup.make(
   Rpc.make("SetPluginPins", {
     payload: { userId: UserId, owner: Schema.String, value: PluginPins, revision: Schema.Int },
@@ -4924,9 +4946,11 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       rolloutId: Schema.String,
       versionId: Schema.NullOr(VersionId),
       status: Schema.Literals(["completed", "stopped", "failed"]),
-      error: Schema.NullOr(Schema.String)
+      error: Schema.NullOr(Schema.String),
+      /** A successful sidecar publishes its selection in the same transaction as its outcome. */
+      stage: Schema.optionalKey(StageResult)
     },
-    success: Schema.Void,
+    success: Schema.Boolean,
     error: Schema.Union([NotFound, StorageError])
   }),
   /**
@@ -5633,15 +5657,7 @@ const ThinkingPreservationWriteOps = RpcGroup.make(
       slotId: SlotId,
       versionId: VersionId,
       stageId: Schema.String,
-      reminders: Schema.Array(
-        Schema.Struct({
-          kind: TurnReminderKind,
-          dedupeKey: Schema.optionalKey(Schema.NullOr(Schema.String)),
-          title: Schema.optionalKey(Schema.NullOr(Schema.String)),
-          content: Schema.String,
-          metaJson: Schema.optionalKey(Schema.NullOr(Schema.String))
-        })
-      )
+      reminders: TurnReminderInputs
     },
     success: Schema.Array(Schema.String),
     error: Schema.Union([NotFound, StorageError])
@@ -5749,31 +5765,36 @@ const ThinkingPreservationWriteOps = RpcGroup.make(
     success: Schema.Struct({ summaryId: Schema.String, revisionId: Schema.String }),
     error: Schema.Union([NotFound, StorageError])
   }),
-  Rpc.make("RecordStageRollout", {
+  /** Claim this version's stage before assembly, without disturbing its last successful run. */
+  Rpc.make("PinStageRun", {
     payload: {
       userId: UserId,
       chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
       slotId: SlotId,
       versionId: VersionId,
+      leafSlotId: Schema.NullOr(SlotId),
       stageId: Schema.String,
       rolloutId: Schema.String,
-      parentStageRolloutId: Schema.optionalKey(Schema.NullOr(Schema.String)),
-      /** The workflow it ran under (its Library entity, or `builtin:<id>`); absent: unknown, so never replayed. */
-      workflowKey: Schema.optionalKey(Schema.NullOr(Schema.String)),
-      /** How the stage ran, whatever its setting says later. */
-      continuity: Schema.optionalKey(Schema.Literals(["per_turn", "persistent"])),
-      /** Where this stage's own history started, as its assembly decided. */
-      historyStart: Schema.optionalKey(
-        Schema.NullOr(
-          Schema.Struct({
-            slotId: Schema.NullOr(SlotId),
-            depth: Schema.Int,
-            state: Schema.optionalKey(Schema.String)
-          })
-        )
-      )
+      workflowKey: Schema.String,
+      continuity: Schema.Literals(["per_turn", "persistent"])
     },
+    success: Schema.Boolean,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("ReleaseStageRun", {
+    payload: { userId: UserId, rolloutId: Schema.String },
     success: Schema.Void,
+    error: StorageError
+  }),
+  Rpc.make("RecordStageRollout", {
+    payload: {
+      userId: UserId,
+      versionId: VersionId,
+      rolloutId: Schema.String,
+      stage: StageResult
+    },
+    success: Schema.Boolean,
     error: Schema.Union([NotFound, StorageError])
   })
 )
@@ -8233,7 +8254,7 @@ const ReadOpsOwn = RpcGroup.make(
             workflowKey: Schema.optionalKey(Schema.String),
             /** The run's status: every attempt is listed, oldest first. */
             status: Schema.String,
-            /** The attempt whose result stands for its stage: its newest completed one. */
+            /** The recorded attempt, falling back to the newest completed run on older turns. */
             selected: Schema.Boolean,
             transcript: Schema.NullOr(Schema.String),
             sentContext: Schema.NullOr(Schema.String)

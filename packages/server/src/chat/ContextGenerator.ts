@@ -59,7 +59,7 @@ import {
 import { withoutRunRequests } from "../agent/compaction.ts"
 import { matchesStageGraph, stageGraph } from "../agent/stageResume.ts"
 import { SidecarRunner } from "./SidecarRunner.ts"
-import { historyStartOf, PLAIN_WORKFLOW_KEY, recordStageRun, type StageBrief, stageBriefs } from "./stageRuns.ts"
+import { PLAIN_WORKFLOW_KEY, type StageBrief, stageBriefs, stageResultRecord } from "./stageRuns.ts"
 import type { StageAssembly } from "../agent/session.ts"
 import type { PersistentStage } from "../agent/workshopCompactor.ts"
 import {
@@ -141,7 +141,7 @@ export const layer = Layer.effect(
               )
             : null
         })
-        .pipe(Effect.catch((error) => Effect.logError(`closing rollout ${rolloutId} failed`, error)))
+        .pipe(Effect.asVoid, Effect.catch((error) => Effect.logError(`closing rollout ${rolloutId} failed`, error)))
 
     const emptyAfterPrefill = (
       request: GenerationRequest,
@@ -1259,54 +1259,6 @@ export const layer = Layer.effect(
             accountDefaults?.thinkingDefaults ?? null
           )
 
-          const REPLY_BOUND_REMINDER_KINDS = new Set<TurnReminderKind>(["stage_handoff", "turn_cue", "ephemeral_tail"])
-
-          const persistSnapshotReminders = (snap: ContextSnapshot, stageId = ""): Effect.Effect<void> =>
-            Effect.gen(function* () {
-              const items = snap.pendingPersistReminders
-              if (!items || items.length === 0) return
-              const userBound = items.filter((r) => !REPLY_BOUND_REMINDER_KINDS.has(r.kind))
-              const replyBound = items.filter((r) => REPLY_BOUND_REMINDER_KINDS.has(r.kind))
-              if (userBound.length > 0) {
-                const parentSlot = parent
-                  ? yield* reader.GetSlot({ userId, slotId: parent, forkId }).pipe(Effect.orElseSucceed(() => null))
-                  : null
-                const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
-                yield* writer
-                  .RecordTurnReminders({
-                    userId,
-                    chatId,
-                    slotId: attachToParent ? parentSlot.entry.slotId : slotId,
-                    versionId: attachToParent ? parentSlot.entry.version.id : versionId,
-                    stageId,
-                    reminders: userBound.map((r) => ({
-                      kind: r.kind,
-                      dedupeKey: r.dedupeKey,
-                      title: r.title,
-                      content: r.content
-                    }))
-                  })
-                  .pipe(Effect.ignore)
-              }
-              if (replyBound.length > 0) {
-                yield* writer
-                  .RecordTurnReminders({
-                    userId,
-                    chatId,
-                    slotId,
-                    versionId,
-                    stageId,
-                    reminders: replyBound.map((r) => ({
-                      kind: r.kind,
-                      dedupeKey: r.dedupeKey,
-                      title: r.title,
-                      content: r.content
-                    }))
-                  })
-                  .pipe(Effect.ignore)
-              }
-            })
-
           const resolveToolsForStage = (
             plannedStage: PlannedStage,
             stageModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } | null
@@ -1488,31 +1440,43 @@ export const layer = Layer.effect(
               }
             }
           }
-          const recordRun = (
-            stage: WorkflowStage,
-            rolloutId: string,
-            /** Its own history start; none where its rollout is the turn's and says it. */
-            snapshot: ContextSnapshot | null
-          ) =>
-            recordStageRun(reader, writer, {
-              userId,
-              chatId,
-              forkId,
-              slotId,
-              versionId,
-              leafSlotId: parent,
-              stageId: stage.kind === "reply" ? "" : stage.id,
-              rolloutId,
-              workflowKey,
-              continuity: stageContinuityOf(stage),
-              historyStart: snapshot === null ? null : historyStartOf(snapshot)
-            })
-
           const isMultiStage =
             request.splitSwipe !== undefined ||
             plan.upstreamWaves.length > 0 ||
             plan.downstreamWaves.length > 0 ||
             plan.backgroundStages.length > 0
+
+          const rolloutId = request.splitSwipe?.rolloutId ?? uuidv7()
+          // A failed assembly or interrupted wave may leave unconsumed claims.
+          yield* Effect.addFinalizer(() => writer.ReleaseStageRun({ userId, rolloutId }).pipe(Effect.ignore))
+          const requireSelection = (selected: boolean) =>
+            selected
+              ? Effect.void
+              : Effect.fail(new GenerationFailed({ class: "server", message: "The stage's selected history changed." }))
+          const pinRun = (stage: WorkflowStage) =>
+            writer
+              .PinStageRun({
+                userId,
+                chatId,
+                forkId,
+                slotId,
+                versionId,
+                leafSlotId: parent,
+                stageId: stage.kind === "reply" ? "" : stage.id,
+                rolloutId,
+                workflowKey,
+                continuity: stageContinuityOf(stage)
+              })
+              .pipe(Effect.catch(serverFailure("PinStageRun")), Effect.flatMap(requireSelection))
+          const recordRun = (stage: WorkflowStage, snapshot: ContextSnapshot, briefs?: ReadonlyArray<StageBrief>) =>
+            writer
+              .RecordStageRollout({
+                userId,
+                versionId,
+                rolloutId,
+                stage: stageResultRecord(stage.kind === "reply" ? "" : stage.id, snapshot, briefs, isMultiStage)
+              })
+              .pipe(Effect.catch(serverFailure("RecordStageRollout")), Effect.flatMap(requireSelection))
 
           const outputStrategy = execution.replies.get("reply")
           const agentStrategy = execution.replyStrategies.get("agent")
@@ -1524,6 +1488,7 @@ export const layer = Layer.effect(
           // B1. Fast 1-Request Plain Path (`builtin:plain` / 0 tools / 0 other stages)
           // -------------------------------------------------------------------------
           if (!isMultiStage && !replyHasTools && replyStage.instructions.trim() === "") {
+            yield* pinRun(replyStage)
             const plainPartialBatch = yield* stagePartialBatch(replyStage)
             const assemblePlain = (admitted?: {
               readonly stamp: string
@@ -1559,20 +1524,17 @@ export const layer = Layer.effect(
                   Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
                 )
             const { assembled, generation, decisionsOff } = yield* checkpointAndDecideLore(assemblePlain)
-            // Continue appends to the selected reply. Keep the Writer's original run and reminders.
-            if (!request.initial) yield* persistSnapshotReminders(JSON.parse(assembled.snapshot) as ContextSnapshot, "")
             const { model } = generation
             if (model === null)
               return yield* new GenerationFailed({
                 class: "no_model",
                 message: "No model is chosen: bind one to this chat, or choose a default model."
               })
-            const rolloutId = uuidv7()
             const snapshotJson = decisionsOff.length
               ? `${assembled.snapshot.slice(0, -1)},"decisionsOff":${JSON.stringify(decisionsOff)}}`
               : assembled.snapshot
             yield* openRollout({ rolloutId, generation, model, snapshotJson })
-            if (!request.initial) yield* recordRun(replyStage, rolloutId, null)
+            if (!request.initial) yield* recordRun(replyStage, JSON.parse(assembled.snapshot) as ContextSnapshot)
             const output = outputStrategy.create({
               prefix: model.prefill === "tool_schema" ? generation.request.prefill : null,
               request,
@@ -1606,6 +1568,7 @@ export const layer = Layer.effect(
                     yield* offerableTools({ reader, userId }, replyToolsResolved.tools)
                   )
                 : undefined
+            yield* pinRun(replyStage)
             const singlePartialBatch = yield* stagePartialBatch(replyStage)
             let replyAssembly: StageAssembly | undefined
             const assembleSingle = (admitted?: {
@@ -1669,7 +1632,6 @@ export const layer = Layer.effect(
             const { assembled, generation: initGen, decisionsOff } = yield* checkpointAndDecideLore(assembleSingle)
             let generation = initGen
             let snapshot: ContinuousSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
-            yield* persistSnapshotReminders(snapshot, "")
             const { model } = generation
             if (model === null)
               return yield* new GenerationFailed({
@@ -1677,12 +1639,11 @@ export const layer = Layer.effect(
                 message: "No model is chosen: bind one to this chat, or choose a default model."
               })
             if (!replyHasTools) {
-              const rolloutId = uuidv7()
               const snapshotJson = decisionsOff.length
                 ? `${assembled.snapshot.slice(0, -1)},"decisionsOff":${JSON.stringify(decisionsOff)}}`
                 : assembled.snapshot
               yield* openRollout({ rolloutId, generation, model, snapshotJson })
-              yield* recordRun(replyStage, rolloutId, null)
+              yield* recordRun(replyStage, snapshot)
               const output = outputStrategy.create({
                 prefix: model.prefill === "tool_schema" ? generation.request.prefill : null,
                 request,
@@ -1737,7 +1698,6 @@ export const layer = Layer.effect(
                 ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                 : [])
             ]
-            const rolloutId = uuidv7()
             const prepared = yield* prepareToolSnapshots(runTools, {
               userId,
               chatId,
@@ -1786,7 +1746,7 @@ export const layer = Layer.effect(
               ...persistentStageOf(replyStage)
             })}}`
             yield* openRollout({ rolloutId, generation, model, snapshotJson, mode: "default" })
-            yield* recordRun(replyStage, rolloutId, null)
+            yield* recordRun(replyStage, snapshot)
             const output = outputStrategy.create({ prefix: null, request, generation, rolloutId })
             const b2StoryMcp = isLegacyBranchAgent
               ? { mcpChoices, choicesNow: branchMcpNow(request) }
@@ -1981,11 +1941,8 @@ export const layer = Layer.effect(
           for (const t of replyContractTools) addSnapshotTool(t)
 
           // Open or reuse rollout
-          let rolloutId: string
           if (request.splitSwipe) {
-            rolloutId = request.splitSwipe.rolloutId
           } else {
-            rolloutId = uuidv7()
             const baseSnapshot = JSON.parse(baseAssembled.snapshot) as ContinuousSnapshot
             const multiSnapshotJson = `${JSON.stringify({
               ...baseSnapshot,
@@ -2036,37 +1993,6 @@ export const layer = Layer.effect(
           let aborted = false
           const tracker = createWriteTracker(request.initial)
 
-          const stageReminderScope = (stageId: string): string => (stageId === replyStage.id ? "" : stageId)
-          const pendingAssistantHandoffs = new Map<string, Array<StageBrief>>()
-
-          /**
-           * Persists outbound `<stage_handoff>` briefs into `turn_reminders` attached to this
-           * reply `(slotId, versionId)` for any target stage running as a Persistent Agent so
-           * Turn T+1 replays the selected swipe's exact brief bytes until compaction.
-           */
-          const persistOutboundStageHandoffs = (res: CompletedStageResult): Effect.Effect<void> =>
-            Effect.gen(function* () {
-              for (const to of new Set(res.outboundHandoffs.map((edge) => edge.to))) {
-                const target = plan.byId[to]
-                if (!target || stageContinuityOf(target.stage) !== "persistent") continue
-                const briefs = stageBriefs(target, new Map([[res.stageId, res]]))
-                if (briefs.length === 0) continue
-                pendingAssistantHandoffs.set(to, [...(pendingAssistantHandoffs.get(to) ?? []), ...briefs])
-                // A background stage keeps its own, with the run they went to (SidecarRunner.ts).
-                if (!target.stage.blocking && target.stage.kind !== "reply") continue
-                yield* writer
-                  .RecordTurnReminders({
-                    userId,
-                    chatId,
-                    slotId,
-                    versionId,
-                    stageId: stageReminderScope(to),
-                    reminders: briefs
-                  })
-                  .pipe(Effect.ignore)
-              }
-            })
-
           if (request.splitSwipe) {
             const sw = request.splitSwipe
             accumulatedMessages = [...(sw.keptMessages as ReadonlyArray<AgentMessage>)]
@@ -2110,7 +2036,6 @@ export const layer = Layer.effect(
                 outboundHandoffs: planned?.outboundHandoffs ?? []
               }
               completed.set(seg.stageId, keptResult)
-              yield* persistOutboundStageHandoffs(keptResult)
             }
             // Background stages it keeps: done, so what follows them can go on.
             for (const kept of sw.keptBackground ?? []) {
@@ -2129,7 +2054,6 @@ export const layer = Layer.effect(
               }
               launchedBackground.add(kept.stageId)
               completed.set(kept.stageId, keptResult)
-              yield* persistOutboundStageHandoffs(keptResult)
             }
           }
           /** What an unfinished stage of a resumed turn had done: it carries on from there. */
@@ -2227,7 +2151,6 @@ export const layer = Layer.effect(
                     Effect.gen(function* () {
                       if (aborted || turnPassed) return
                       completed.set(bg.stage.id, outcome)
-                      yield* persistOutboundStageHandoffs(outcome)
                       yield* launchReadyBackgroundStages()
                     })
                 })
@@ -2243,8 +2166,6 @@ export const layer = Layer.effect(
             readonly saveTranscript?: (messages: ReadonlyArray<AgentMessage>) => Promise<boolean>
           }): Effect.Effect<
             {
-              /** Once it's done: its record, for the turns after. */
-              readonly record: Effect.Effect<void>
               readonly stream: Stream.Stream<GenerationChunk, GenerationFailed>
               readonly getResult: () => CompletedStageResult
             },
@@ -2257,7 +2178,7 @@ export const layer = Layer.effect(
               const stagePresetChoice = resolvedSlots.presets[stage.presetSlot]?.preset
               const stageTools = resolveToolsForStage(plannedStage, stageModelChoice)
               const allowPass = position === "upstream" && stage.allowPass === true && !passedHere
-              const stageHandoffs = buildIncomingHandoffs(plannedStage, completed)
+              yield* pinRun(stage)
               const stageAssetsManifest = stageTools.hasVisualTools
                 ? yield* buildStoryAssetsManifest(reader, {
                     userId,
@@ -2290,10 +2211,9 @@ export const layer = Layer.effect(
               const contract = stageContractText(plannedStage, allowPass)
               const stContinuity = stageContinuityOf(stage)
               const stThinkingOverride = stageThinkingOverrideOf(stage)
-              const stagePendingHandoffs = pendingAssistantHandoffs.get(stage.id)
-              // When this stage is a Persistent Agent, incoming handoffs were already persisted in
-              // `turn_reminders` for this stage — avoid sending a disappearing volatile duplicate.
-              const volatileStageHandoffs = stContinuity === "persistent" ? undefined : stageHandoffs
+              const stagePendingHandoffs = stContinuity === "persistent" ? stageBriefs(plannedStage, completed) : []
+              const volatileStageHandoffs =
+                stContinuity === "persistent" ? undefined : buildIncomingHandoffs(plannedStage, completed)
 
               const waitedPartialBatch = yield* stagePartialBatch(stage)
               const stageAssembly: StageAssembly = {
@@ -2313,7 +2233,7 @@ export const layer = Layer.effect(
                   ...(stThinkingOverride.mode !== undefined
                     ? { stageThinkingMode: stThinkingOverride.mode, stageThinkingLastN: stThinkingOverride.lastN! }
                     : {}),
-                  ...(stagePendingHandoffs && stagePendingHandoffs.length > 0
+                  ...(stagePendingHandoffs.length > 0
                     ? { pendingReminders: stagePendingHandoffs }
                     : {}),
                   allowPrefill: false,
@@ -2358,7 +2278,6 @@ export const layer = Layer.effect(
 
               let stageGen = JSON.parse(assembled.generation) as Generation
               const stageSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
-              yield* persistSnapshotReminders(stageSnapshot, stage.id)
               const stageModel = stageGen.model
               if (stageModel === null) {
                 return yield* new GenerationFailed({
@@ -2525,7 +2444,11 @@ export const layer = Layer.effect(
                 outboundHandoffs: plannedStage.outboundHandoffs
               })
 
-              return { stream: stageStream, getResult, record: recordRun(stage, rolloutId, stageSnapshot) }
+              const record = recordRun(stage, stageSnapshot, stagePendingHandoffs)
+              return {
+                stream: stageStream.pipe(Stream.concat(Stream.fromEffect(record).pipe(Stream.drain))),
+                getResult
+              }
             })
 
           /** Runs one wave of blocking stages (sequentially for 1 stage, concurrently for N > 1 stages). */
@@ -2586,6 +2509,7 @@ export const layer = Layer.effect(
                     })
                   }
 
+                  let failed = false
                   const stageStream =
                     position === "downstream"
                       ? prepared.value.stream.pipe(
@@ -2594,6 +2518,7 @@ export const layer = Layer.effect(
                               Effect.logWarning(`Stage "${plannedStage.stage.name}" failed`, err).pipe(
                                 Effect.tap(() =>
                                   Effect.sync(() => {
+                                    failed = true
                                     setLiveStage({
                                       id: plannedStage.stage.id,
                                       name: plannedStage.stage.name,
@@ -2630,10 +2555,9 @@ export const layer = Layer.effect(
                     Stream.concat(
                       Stream.unwrap(
                         Effect.gen(function* () {
+                          if (failed) return Stream.empty
                           const res = prepared.value.getResult()
                           completed.set(res.stageId, res)
-                          yield* persistOutboundStageHandoffs(res)
-                          yield* prepared.value.record
                           accumulatedMessages = [
                             ...accumulatedMessages,
                             stageBoundaryMessage({ stageId: res.stageId, stageName: res.stageName, kind: "stage" }),
@@ -2819,7 +2743,6 @@ export const layer = Layer.effect(
                     for (const res of results) {
                       if (res === null) continue
                       completed.set(res.stageId, res)
-                      yield* persistOutboundStageHandoffs(res)
                       accumulatedMessages = [
                         ...accumulatedMessages,
                         stageBoundaryMessage({ stageId: res.stageId, stageName: res.stageName, kind: "stage" }),
@@ -2873,7 +2796,7 @@ export const layer = Layer.effect(
             Stream.unwrap(
               Effect.gen(function* () {
                 if (turnPassed) return Stream.empty
-                const replyHandoffs = buildIncomingHandoffs(plan.reply, completed)
+                yield* pinRun(replyStage)
                 const replyAssetsManifest = replyToolsResolved.hasVisualTools
                   ? yield* buildStoryAssetsManifest(reader, {
                       userId,
@@ -2912,10 +2835,9 @@ export const layer = Layer.effect(
 
                 const replyContinuity = stageContinuityOf(replyStage)
                 const replyThinkingOverride = stageThinkingOverrideOf(replyStage)
-                const replyPendingHandoffs = pendingAssistantHandoffs.get(replyStage.id)
-                // When Reply runs as a Persistent Agent, upstream handoffs were already persisted in
-                // `turn_reminders` for `stageId: ""`, so omit the volatile tail duplicate.
-                const volatileReplyHandoffs = replyContinuity === "persistent" ? undefined : replyHandoffs
+                const replyPendingHandoffs = replyContinuity === "persistent" ? stageBriefs(plan.reply, completed) : []
+                const volatileReplyHandoffs =
+                  replyContinuity === "persistent" ? undefined : buildIncomingHandoffs(plan.reply, completed)
 
                 const writerPartialBatch = yield* stagePartialBatch(replyStage)
                 const writerAssembly: StageAssembly = {
@@ -2938,7 +2860,7 @@ export const layer = Layer.effect(
                           stageThinkingLastN: replyThinkingOverride.lastN!
                         }
                       : {}),
-                    ...(replyPendingHandoffs && replyPendingHandoffs.length > 0
+                    ...(replyPendingHandoffs.length > 0
                       ? { pendingReminders: replyPendingHandoffs }
                       : {}),
                     allowPrefill: !replyHasTools,
@@ -2981,7 +2903,6 @@ export const layer = Layer.effect(
 
                 const writerGen = JSON.parse(writerAssembled.generation) as Generation
                 const writerSnapshot = JSON.parse(writerAssembled.snapshot) as ContinuousSnapshot
-                yield* persistSnapshotReminders(writerSnapshot, "")
                 const writerSendNudge = writerSnapshot.sendNudge
                 const writerRecentPrefix = writerSnapshot.lcm?.measure?.recentNow
                 const writerModel = writerGen.model
@@ -2991,7 +2912,7 @@ export const layer = Layer.effect(
                     message: "No model is chosen: bind one to this chat, or choose a default model."
                   })
                 }
-                yield* recordRun(replyStage, rolloutId, writerSnapshot)
+                yield* recordRun(replyStage, writerSnapshot, replyPendingHandoffs)
 
                 let innerStream: Stream.Stream<GenerationChunk, GenerationFailed>
                 if (!replyHasTools) {

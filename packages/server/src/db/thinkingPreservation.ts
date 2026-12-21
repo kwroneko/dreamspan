@@ -24,7 +24,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { nativeRunCompactionMatchesPath } from "../agent/compaction.ts"
 import { latestNativeRunCompaction } from "../agent/workshopHistory.ts"
 import { createHash } from "node:crypto"
-import { agentToken as persistentToken } from "@dreamspan/shared/agentAudience.ts"
+import { agentToken as persistentToken, stageToken } from "@dreamspan/shared/agentAudience.ts"
 import { swipeGroupOf } from "./lcmFork.ts"
 import { existingCopy } from "./lcmStage.ts"
 import { readSummary } from "./lcmReads.ts"
@@ -456,10 +456,193 @@ export const readPathTurnReminders = (
       }))
   })
 
+type Writes = Parameters<typeof WriteOps.of>[0]
+
+const writeReminders = (
+  sql: SqlClient.SqlClient,
+  { chatId, slotId, versionId, stageId, reminders }: Parameters<Writes["RecordTurnReminders"]>[0]
+) =>
+  Effect.gen(function* () {
+    const now = Date.now()
+    const inserted: Array<string> = []
+    const UPSERT_KINDS = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue", "ephemeral_tail"])
+    for (const item of reminders) {
+      if (item.dedupeKey != null) {
+        const [existing] = yield* sql<{ id: string }>`
+          SELECT id FROM turn_reminders
+          WHERE chat_id = ${chatId} AND slot_id = ${slotId} AND version_id = ${versionId}
+            AND stage_id = ${stageId} AND kind = ${item.kind} AND dedupe_key = ${item.dedupeKey}
+          LIMIT 1`
+        if (existing) {
+          if (UPSERT_KINDS.has(item.kind)) {
+            yield* sql`
+              UPDATE turn_reminders
+              SET title = ${item.title ?? null}, content = ${item.content}, meta_json = ${item.metaJson ?? null}
+              WHERE id = ${existing.id}`
+          }
+          continue
+        }
+      }
+      const id = uuidv7()
+      yield* sql`INSERT INTO turn_reminders ${sql.insert({
+        id,
+        chat_id: chatId,
+        slot_id: slotId,
+        version_id: versionId,
+        stage_id: stageId,
+        kind: item.kind,
+        dedupe_key: item.dedupeKey ?? null,
+        title: item.title ?? null,
+        content: item.content,
+        meta_json: item.metaJson ?? null,
+        created_at: now
+      })}`
+      inserted.push(id)
+    }
+    return inserted
+  })
+
+interface StagePin {
+  readonly user_id: UserId
+  readonly chat_id: ChatId
+  readonly fork_id: string | null
+  readonly slot_id: SlotId
+  readonly version_id: VersionId
+  readonly leaf_slot_id: SlotId | null
+  readonly stage_id: string
+  readonly rollout_id: string
+  readonly workflow_key: string
+  readonly continuity: "persistent" | "per_turn"
+}
+
+/** Pin the selection in the originating fork, even when another fork becomes current. The tip
+ * may advance while a background stage runs. Only its prefix through the input leaf matters. */
+const stageSelection = (sql: SqlClient.SqlClient, pin: StagePin) =>
+  Effect.gen(function* () {
+    const { chat_id: chatId, slot_id: slotId, version_id: versionId, fork_id: fork, leaf_slot_id: leaf } = pin
+    if (fork !== null) {
+      const [branch] = yield* sql<{ id: string; tip_slot_id: string | null }>`
+        SELECT id, tip_slot_id FROM forks WHERE id = ${fork} AND chat_id = ${chatId} AND deleted_at IS NULL`
+      if (!branch || !(yield* onForkPath(sql, chatId, branch, slotId))) return null
+    }
+    const [target] = yield* sql<{ depth: number; shown: string; edits: number; selected: string | null }>`
+      SELECT s.depth, ${shownIn(sql, fork, "s")} AS shown,
+        (SELECT count(*) FROM version_history h WHERE h.version_id = v.id) AS edits, sr.rollout_id AS selected
+      FROM versions v JOIN slots s ON s.id = v.slot_id
+      LEFT JOIN stage_rollouts sr ON sr.version_id = v.id AND sr.stage_id = ${pin.stage_id}
+      WHERE v.id = ${versionId} AND s.id = ${slotId} AND s.chat_id = ${chatId}
+        AND NOT ${slotDeletedIn(sql, fork, "s")} AND NOT ${shownVersionDeletedIn(sql, fork, "v")}`
+    if (!target) return null
+    const [parent] =
+      leaf === null
+        ? []
+        : yield* sql<{ id: VersionId; user_side: number; edits: number }>`
+            SELECT v.id, (SELECT f.writer = 'human' AND f.origin <> 'greeting' FROM versions f
+              WHERE f.slot_id = s.id AND f.fork_id IS NULL ORDER BY f.ordinal LIMIT 1) AS user_side,
+              (SELECT count(*) FROM version_history h WHERE h.version_id = v.id) AS edits
+            FROM slots s JOIN versions v ON v.id = ${shownIn(sql, fork, "s")}
+            WHERE s.chat_id = ${chatId} AND s.id = ${leaf} AND NOT ${slotDeletedIn(sql, fork, "s")}`
+    let previous: string | null = null
+    let prefix: string | null = null
+    if (leaf !== null && pin.continuity === "persistent") {
+      const path = yield* activePathSlots(sql, chatId, leaf).pipe(inFork(sql, chatId, fork, leaf))
+      prefix = yield* inlineStageStamp(sql, stageToken(pin.workflow_key, pin.stage_id), path)
+      const [last] = yield* sql<{ rollout_id: string }>`
+        SELECT sr.rollout_id FROM json_each(${JSON.stringify(path.map((p) => p.shownVersionId))}) j
+        JOIN stage_rollouts sr ON sr.version_id = j.value AND sr.stage_id = ${pin.stage_id}
+        WHERE sr.workflow_key = ${pin.workflow_key} AND sr.continuity = 'persistent'
+        ORDER BY j.key DESC LIMIT 1`
+      previous = last?.rollout_id ?? null
+    }
+    return {
+      stamp: JSON.stringify([target, parent, previous, prefix]),
+      depth: target.depth,
+      previous,
+      userVersion: parent?.user_side === 1 ? parent.id : null
+    }
+  })
+
+const replyBound = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue", "ephemeral_tail"])
+
+/** Called inside RecordStageRollout or FinishRollout. Consuming the claim, checking its inputs,
+ * replacing the recipient's reminders and publishing the new lineage are one writer transaction. */
+export const commitStageRun = (
+  sql: SqlClient.SqlClient,
+  { userId, versionId, rolloutId, stage }: Parameters<Writes["RecordStageRollout"]>[0],
+  sidecar: boolean
+) =>
+  Effect.gen(function* () {
+    const { stageId, historyStart, reminders } = stage
+    const [pin] = yield* sql<StagePin & { stamp: string }>`
+      DELETE FROM stage_attempts WHERE user_id = ${userId} AND version_id = ${versionId}
+        AND stage_id = ${stageId} AND rollout_id = ${rolloutId} RETURNING *`
+    if (!pin) return false
+    const { chat_id: chatId, slot_id: slotId, leaf_slot_id: leaf } = pin
+    yield* ownedChat(sql, userId, chatId)
+    const [run] = yield* sql`
+      SELECT 1 FROM versions v JOIN rollouts r ON r.id = ${rolloutId} AND r.chat_id = ${chatId}
+      WHERE v.id = ${versionId} AND r.status = 'running' AND ${sidecar
+        ? sql`r.role = 'sidecar' AND r.spawned_by_rollout_id = v.rollout_id AND r.agent_handle = ${stageId}`
+        : sql`r.id = v.rollout_id`}`
+    if (!run) return false
+    const current = yield* stageSelection(sql, pin)
+    if (!current || current.stamp !== pin.stamp) return false
+
+    // A user turn's append-only lore/notes may serve multiple swipes. Only this recipient's
+    // own reply rows belong exclusively to the replaced attempt, including an empty replacement.
+    yield* sql`DELETE FROM turn_reminders WHERE chat_id = ${chatId} AND slot_id = ${slotId}
+      AND version_id = ${versionId} AND stage_id = ${stageId}`
+    const here = { userId, chatId, slotId, versionId, stageId }
+    if (leaf !== null && current.userVersion !== null) {
+      yield* writeReminders(sql, {
+        ...here,
+        slotId: leaf,
+        versionId: current.userVersion,
+        reminders: reminders.filter((r) => !replyBound.has(r.kind))
+      })
+      yield* writeReminders(sql, { ...here, reminders: reminders.filter((r) => replyBound.has(r.kind)) })
+    } else {
+      yield* writeReminders(sql, { ...here, reminders })
+    }
+    // Structural, as a rollout's own columns are (generationWrites.ts StartRollout).
+    const [start] = historyStart?.slotId
+      ? yield* sql<{
+          depth: number
+        }>`SELECT depth FROM slots WHERE id = ${historyStart.slotId} AND chat_id = ${chatId}`
+      : []
+    yield* sql`INSERT INTO stage_rollouts (
+        chat_id, slot_id, version_id, stage_id, rollout_id, parent_stage_rollout_id, workflow_key, continuity,
+        history_start_slot_id, history_start_depth, history_depth, history_state_json, created_at
+      ) VALUES (
+        ${chatId}, ${slotId}, ${versionId}, ${stageId}, ${rolloutId}, ${current.previous},
+        ${pin.workflow_key}, ${pin.continuity},
+        ${historyStart?.slotId ?? null}, ${historyStart ? (start?.depth ?? historyStart.depth) : null},
+        ${historyStart ? current.depth : null}, ${historyStart?.state ?? null}, ${Date.now()}
+      )
+      ON CONFLICT(version_id, stage_id) DO UPDATE SET
+        rollout_id = excluded.rollout_id,
+        parent_stage_rollout_id = excluded.parent_stage_rollout_id,
+        workflow_key = excluded.workflow_key,
+        continuity = excluded.continuity,
+        history_start_slot_id = excluded.history_start_slot_id,
+        history_start_depth = excluded.history_start_depth,
+        history_depth = excluded.history_depth,
+        history_state_json = excluded.history_state_json,
+        created_at = excluded.created_at`
+    return true
+  })
+
 export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const graph = makeGraphWrites(sql, bin.drafts)
+    // Only live attempts may publish. Restart loses all claims, leaving committed runs intact.
+    yield* sql`CREATE TEMP TABLE IF NOT EXISTS stage_attempts (
+      user_id TEXT NOT NULL, chat_id TEXT NOT NULL, fork_id TEXT, slot_id TEXT NOT NULL,
+      version_id TEXT NOT NULL, leaf_slot_id TEXT, stage_id TEXT NOT NULL, rollout_id TEXT NOT NULL,
+      workflow_key TEXT NOT NULL, continuity TEXT NOT NULL, stamp TEXT NOT NULL,
+      PRIMARY KEY (version_id, stage_id)
+    ) WITHOUT ROWID`
     return {
       ChangeThinkingSettings: ({ userId, chatId, forkId, change }) =>
         Effect.gen(function* () {
@@ -487,46 +670,10 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           )
         }).pipe(transaction(sql, "ChangeThinkingSettings")),
 
-      RecordTurnReminders: ({ userId, chatId, slotId, versionId, stageId, reminders }) =>
+      RecordTurnReminders: (input) =>
         Effect.gen(function* () {
-          yield* ownedChat(sql, userId, chatId)
-          const now = Date.now()
-          const inserted: Array<string> = []
-          const UPSERT_KINDS = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue", "ephemeral_tail"])
-          for (const item of reminders) {
-            if (item.dedupeKey != null) {
-              const [existing] = yield* sql<{ id: string }>`
-                SELECT id FROM turn_reminders
-                WHERE chat_id = ${chatId} AND slot_id = ${slotId} AND version_id = ${versionId}
-                  AND stage_id = ${stageId} AND kind = ${item.kind} AND dedupe_key = ${item.dedupeKey}
-                LIMIT 1`
-              if (existing) {
-                if (UPSERT_KINDS.has(item.kind)) {
-                  yield* sql`
-                    UPDATE turn_reminders
-                    SET title = ${item.title ?? null}, content = ${item.content}, meta_json = ${item.metaJson ?? null}
-                    WHERE id = ${existing.id}`
-                }
-                continue
-              }
-            }
-            const id = uuidv7()
-            yield* sql`INSERT INTO turn_reminders ${sql.insert({
-              id,
-              chat_id: chatId,
-              slot_id: slotId,
-              version_id: versionId,
-              stage_id: stageId,
-              kind: item.kind,
-              dedupe_key: item.dedupeKey ?? null,
-              title: item.title ?? null,
-              content: item.content,
-              meta_json: item.metaJson ?? null,
-              created_at: now
-            })}`
-            inserted.push(id)
-          }
-          return inserted
+          yield* ownedChat(sql, input.userId, input.chatId)
+          return yield* writeReminders(sql, input)
         }).pipe(transaction(sql, "RecordTurnReminders")),
 
       SaveProviderCompaction: ({
@@ -981,51 +1128,45 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           return { summaryId, revisionId }
         }).pipe(inFork(sql, chatId, forkId, leafSlotId ?? null), transaction(sql, "ConvertProviderCompaction")),
 
-      RecordStageRollout: ({
+      PinStageRun: ({
         userId,
         chatId,
+        forkId,
         slotId,
         versionId,
+        leafSlotId,
         stageId,
         rolloutId,
-        parentStageRolloutId,
         workflowKey,
-        continuity,
-        historyStart
+        continuity
       }) =>
         Effect.gen(function* () {
           yield* ownedChat(sql, userId, chatId)
-          const [placed] = yield* sql<{ depth: number }>`
-            SELECT s.depth FROM versions v JOIN slots s ON s.id = v.slot_id
-            JOIN rollouts r ON r.id = ${rolloutId} AND r.chat_id = s.chat_id
-            WHERE v.id = ${versionId} AND s.id = ${slotId} AND s.chat_id = ${chatId}`
-          if (!placed) return yield* new NotFound({ entity: "version", id: versionId })
-          // Structural, as a rollout's own columns are (generationWrites.ts StartRollout).
-          const [start] = historyStart?.slotId
-            ? yield* sql<{
-                depth: number
-              }>`SELECT depth FROM slots WHERE id = ${historyStart.slotId} AND chat_id = ${chatId}`
-            : []
-          yield* sql`INSERT INTO stage_rollouts (
-              chat_id, slot_id, version_id, stage_id, rollout_id, parent_stage_rollout_id, workflow_key, continuity,
-              history_start_slot_id, history_start_depth, history_depth, history_state_json, created_at
-            ) VALUES (
-              ${chatId}, ${slotId}, ${versionId}, ${stageId}, ${rolloutId}, ${parentStageRolloutId ?? null},
-              ${workflowKey ?? null}, ${continuity ?? "persistent"},
-              ${historyStart?.slotId ?? null}, ${historyStart ? (start?.depth ?? historyStart.depth) : null},
-              ${historyStart ? placed.depth : null}, ${historyStart?.state ?? null}, ${Date.now()}
-            )
-            ON CONFLICT(version_id, stage_id) DO UPDATE SET
-              rollout_id = excluded.rollout_id,
-              parent_stage_rollout_id = excluded.parent_stage_rollout_id,
-              workflow_key = excluded.workflow_key,
-              continuity = excluded.continuity,
-              history_start_slot_id = excluded.history_start_slot_id,
-              history_start_depth = excluded.history_start_depth,
-              history_depth = excluded.history_depth,
-              history_state_json = excluded.history_state_json,
-              created_at = excluded.created_at`
-        }).pipe(transaction(sql, "RecordStageRollout"))
+          const pin = {
+            user_id: userId,
+            chat_id: chatId,
+            fork_id: forkId ?? (yield* forkAt(sql, chatId, slotId)),
+            slot_id: slotId,
+            version_id: versionId,
+            leaf_slot_id: leafSlotId,
+            stage_id: stageId,
+            rollout_id: rolloutId,
+            workflow_key: workflowKey,
+            continuity
+          }
+          const selection = yield* stageSelection(sql, pin)
+          if (!selection) return false
+          yield* sql`INSERT OR REPLACE INTO stage_attempts ${sql.insert({ ...pin, stamp: selection.stamp })}`
+          return true
+        }).pipe(transaction(sql, "PinStageRun")),
+
+      ReleaseStageRun: ({ userId, rolloutId }) =>
+        sql`DELETE FROM stage_attempts WHERE user_id = ${userId} AND rollout_id = ${rolloutId}`.pipe(
+          Effect.asVoid,
+          transaction(sql, "ReleaseStageRun")
+        ),
+
+      RecordStageRollout: (input) => commitStageRun(sql, input, false).pipe(transaction(sql, "RecordStageRollout"))
     } satisfies Partial<Parameters<typeof WriteOps.of>[0]>
   })
 

@@ -392,6 +392,20 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
         yield* sidecarsOf([...swipes.values()].flat().flatMap((v) => (v.rollout_id === null ? [] : [v.rollout_id]))),
         (s) => s.parent
       )
+      const records = yield* sql<{
+        version_id: string
+        stage_id: string
+        rollout_id: string
+        continuity: "persistent" | "per_turn"
+      }>`
+        SELECT sr.version_id, sr.stage_id, sr.rollout_id, sr.continuity
+        FROM json_each(${JSON.stringify([...swipes.values()].flat().map((v) => v.id))}) wanted
+        JOIN stage_rollouts sr ON sr.version_id = wanted.value`
+      const byVersion = Map.groupBy(records, (r) => r.version_id)
+      const selectedChild = (version: string, id: string, children: ReadonlyArray<Sidecar>) => {
+        const recorded = byVersion.get(version)?.find((r) => r.stage_id === id)
+        return recorded?.rollout_id ?? children.findLast((s) => s.stageId === id && s.status === "completed")?.id
+      }
       const excluded = new Set(
         (yield* sql<{ id: string }>`
           SELECT s.id FROM json_each(${JSON.stringify(slots.map((s) => s.slotId))}) wanted
@@ -410,15 +424,17 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
           if (v.writer !== "model" || v.rollout_id === null || v.rollout_status === null) return []
           const base = { versionId: v.id as VersionId, swipe: at + 1 }
           const background = (sidecars.get(v.rollout_id) ?? []).filter((s) => stageId !== "" && s.stageId === stageId)
-          if (background.length > 0)
-            return background.map((s, i) => ({
+          if (background.length > 0) {
+            const selected = selectedChild(v.id, stageId, background)
+            return background.map((s) => ({
               ...base,
               rolloutId: s.id,
               status: runStatus(s.status),
               startedAt: s.startedAt,
-              selected: v.id === slot.shownVersionId && i === background.length - 1,
+              selected: v.id === slot.shownVersionId && s.id === selected,
               sidecar: s
             }))
+          }
           const stages = stagesOf(v.stages, v.phases)
           const ran = stageId === "" ? true : metaOf(stages, stageId) !== null
           return ran
@@ -437,7 +453,9 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
         const own = attempts.filter((a) => a.versionId === shown.id)
         const chosenRollout = options.chosen?.rolloutId
         const attempt =
-          chosenRollout === undefined ? (own.at(-1) ?? null) : (own.find((a) => a.rolloutId === chosenRollout) ?? null)
+          chosenRollout === undefined
+            ? (own.find((a) => a.selected) ?? own.at(-1) ?? null)
+            : (own.find((a) => a.rolloutId === chosenRollout) ?? null)
         if (chosenRollout !== undefined && attempt === null)
           return yield* new NotFound({ entity: "rollout", id: chosenRollout })
 
@@ -504,19 +522,20 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
               }
             : null)
         if (ranAs !== null) {
-          const continuity = yield* sql<{ continuity: "persistent" | "per_turn" }>`
-            SELECT continuity FROM stage_rollouts
-            WHERE version_id = ${ranAs.versionId} AND rollout_id = ${ranAs.rolloutId}
-              AND stage_id IN (${stageId}, ${stageId === "" ? (reply?.stageId ?? "") : stageId})`
+          const record = byVersion.get(ranAs.versionId)?.find(
+            (r) =>
+              r.rollout_id === ranAs.rolloutId &&
+              (r.stage_id === stageId || (stageId === "" && r.stage_id === reply?.stageId))
+          )
           const meta = metaOf(stages, stageId)
           run = {
             rolloutId: ranAs.rolloutId,
             versionId: ranAs.versionId,
             status: segment?.followed === true ? "finished" : ranAs.status,
             model: segment === null ? null : modelOf(segment.messages),
-            // Only blocking stages always record a persistent run, so only there does its absence say anything.
             continuity:
-              continuity[0]?.continuity ?? (stageId !== "" && ranAs.sidecar === null && ranAs.status !== "running" ? "per_turn" : null),
+              record?.continuity ??
+              (stageId !== "" && ranAs.sidecar === null && ranAs.status !== "running" ? "per_turn" : null),
             requestStageId: stageId === "" ? (reply?.stageId ?? null) : stageId,
             background: ranAs.sidecar !== null,
             // The inspector shows a background agent's latest run only.
@@ -564,8 +583,10 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
                 unnamed.map((h) => h.from)
               )
         const recipientOf = (h: Handoff) => h.to ?? loneRecipient(h) ?? saved.get(h.from) ?? null
+        // The current recipient's reminders do not describe an earlier or discarded attempt.
+        const ownsReminders = !attempt?.sidecar || selectedChild(shown.id, stageId, children) === attempt.rolloutId
         const reminders: ReadonlyArray<TurnReminder> =
-          briefsNeeded || detail?.startsWith("cue:")
+          ownsReminders && (briefsNeeded || detail?.startsWith("cue:"))
             ? yield* readPathTurnReminders(sql, chatId, [{ ...slot, shownVersionId: shown.id }], {})
             : []
         const incoming: Array<FullEvent> = []
@@ -584,9 +605,9 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
           })
         }
         const background: Array<Handoff> = []
-        if (briefsNeeded && run !== null && shown.rollout_id !== null) {
-          const latest = new Map(children.map((s) => [s.stageId, s]))
-          for (const s of latest.values()) {
+        if (ownsReminders && briefsNeeded && run !== null && run.continuity !== "persistent" && shown.rollout_id !== null) {
+          for (const s of children) {
+            if (selectedChild(shown.id, s.stageId, children) !== s.id) continue
             const recipient = stageId || reply?.stageId || "reply"
             if (s.stageId === recipient || !waitsFor(recipient, s.stageId)) continue
             if (delivered.some((r) => r.dedupeKey?.startsWith(`handoff:${s.stageId}->`))) continue
@@ -724,7 +745,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
         const sidecars = Map.groupBy(yield* sidecarsOf(rows.map((r) => r.rollout_id)), (s) => s.parent)
         const persistent = yield* sql<{ version_id: string; stage_id: string }>`
           SELECT sr.version_id, sr.stage_id FROM json_each(${JSON.stringify([...places.keys()])}) wanted
-          JOIN stage_rollouts sr ON sr.version_id = wanted.value AND sr.continuity='persistent' ORDER BY wanted.key`
+          JOIN stage_rollouts sr ON sr.version_id = wanted.value WHERE sr.continuity = 'persistent' ORDER BY wanted.key`
         const replyIds = new Map(rows.map((r) => [r.id, metaOf(stagesOf(r.stages, r.phases), "")?.stageId]))
         const first = new Map<string, HistoryAgent["persistentFrom"]>()
         for (const row of persistent) {

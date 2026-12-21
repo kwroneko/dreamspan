@@ -166,7 +166,7 @@ describe("agent history", () => {
         assert.include(event(reply, "handoff_in").text, "RESEARCH_BRIEF")
         assert.strictEqual(event(reply, "thinking").text, "Writer thinks 1.")
         assert.strictEqual(reply.run?.requestStageId, "reply")
-        assert.strictEqual(reply.run?.continuity,"per_turn")
+        assert.strictEqual(reply.run?.continuity, "per_turn")
 
         const ledger = (yield* read("ledger")).turns.at(-1)!
         assert.strictEqual(kinds(ledger)[0], "story", "it ran after the reply it reads")
@@ -210,13 +210,7 @@ describe("agent history", () => {
         assert.strictEqual(earlier.run?.rolloutId, again.attempts[0]!.rolloutId)
         assert.isFalse(earlier.run?.hasRequest, "the inspector shows the latest run's request")
 
-        yield* writer.RecordStageRollout({
-          ...at,
-          userId: user.id,
-          stageId: "ledger",
-          rolloutId: again.run!.rolloutId
-        })
-        assert.strictEqual((yield* read("ledger")).turns.at(-1)!.run?.continuity, "persistent")
+        assert.strictEqual(again.run?.continuity, "per_turn")
         const past = yield* api.ReadAgentHistoryTurn({ ...at, stageId: "ledger", rolloutId: earlier.run!.rolloutId })
         assert.isNull(past.run?.continuity)
 

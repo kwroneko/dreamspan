@@ -84,6 +84,8 @@ Build a shared server-side reader over existing version, stage, reminder, rollou
 - Read a blocking stage's own segment of a combined rollout and a background stage's own independently persisted rollout. Track the selected attempt even when a manual rerun changes no message text or version ID. Preserve failed, cancelled and superseded attempts for inspection under existing retention rules. Only selected, replayable work enters future context.
 - Distinguish the original record, what was actually sent on a particular request, and the projection for a future request. Volatile instructions, filtered thinking and expired handoffs can be historically visible without entering future replay. Use recorded requests for exact wire details. Never infer that a stage saw something merely because it appears on the final story path.
 
+**Implementation note** — The writer now pins each stage attempt before assembly and commits its selection, lineage and received reminders together. A late or cancelled background attempt cannot displace a selected run. See [Persistent story stages in ARCHITECTURE.md](../ARCHITECTURE.md) and the [synthetic replacement regression](../packages/server/test/persistentStageReplay.test.ts).
+
 ### Exact coverage [P]
 
 An agent's history can grow by more than a model window inside one story message. Give every covered interval stable endpoints within the sequence, including the rollout, stage segment and item boundary when necessary. Record the ordered inputs, selected versions and amendments, actual attempt, reminders, visibility and child revisions needed to validate it. Message numbers are for navigation.

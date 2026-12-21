@@ -61,7 +61,7 @@ import { ChatHub } from "./ChatHub.ts"
 import type { GenerationRequest } from "./Generator.ts"
 import { hydrateMessageImages } from "./messageImages.ts"
 import { Notices } from "./Notices.ts"
-import { historyStartOf, recordStageRun, type StageBrief, stageBriefs } from "./stageRuns.ts"
+import { type StageBrief, stageBriefs, stageResultRecord } from "./stageRuns.ts"
 
 export interface SidecarLaunchInput {
   readonly userId: UserId
@@ -120,6 +120,7 @@ export interface SidecarLaunchInput {
 }
 
 interface ActiveSidecar {
+  readonly rolloutId: string
   readonly key: string
   readonly userId: UserId
   readonly chatId: ChatId
@@ -131,9 +132,6 @@ interface ActiveSidecar {
   steps: ReadonlyArray<RolloutStep>
   fiber: Fiber.Fiber<void, never> | undefined
 }
-
-/** Reminders that belong to the reply they were made for, not to the message it answers. */
-const REPLY_BOUND: ReadonlySet<string> = new Set(["stage_handoff", "turn_cue", "ephemeral_tail"])
 
 const activeKey = (versionId: VersionId, stageId: string) => `${versionId}:${stageId}`
 
@@ -204,25 +202,24 @@ export class SidecarRunner extends Context.Service<
         versionMutexes.delete(versionId)
       }
 
+      const release = ({ userId, rolloutId }: ActiveSidecar) =>
+        writer.ReleaseStageRun({ userId, rolloutId }).pipe(Effect.ignore)
+
+      const stopEntry = (entry: ActiveSidecar) =>
+        Effect.gen(function* () {
+          yield* release(entry)
+          if (entry.fiber) yield* Fiber.interrupt(entry.fiber)
+        })
+
       const cancelInternal = (versionId: VersionId, stageId?: string) =>
         Effect.gen(function* () {
-          if (stageId !== undefined) {
-            const key = activeKey(versionId, stageId)
-            const entry = active.get(key)
-            if (!entry) return
-            active.delete(key)
-            if (entry.fiber) yield* Fiber.interrupt(entry.fiber)
-            return
-          }
           const matching: Array<ActiveSidecar> = []
           for (const [key, entry] of active.entries()) {
-            if (entry.versionId !== versionId) continue
+            if (entry.versionId !== versionId || (stageId !== undefined && entry.stageId !== stageId)) continue
             active.delete(key)
             matching.push(entry)
           }
-          for (const entry of matching) {
-            if (entry.fiber) yield* Fiber.interrupt(entry.fiber)
-          }
+          for (const entry of matching) yield* stopEntry(entry)
         })
 
       /**
@@ -247,49 +244,6 @@ export class SidecarRunner extends Context.Service<
           })
         })
 
-      /** Its finished run's record, and the reminders it was sent, for the turns after. */
-      const keepRun = (input: SidecarLaunchInput, rolloutId: string, snapshot: ContextSnapshot) =>
-        Effect.gen(function* () {
-          const { userId, chatId, forkId, slotId, versionId, leafSlotId, stageId } = input
-          const continuity = input.stageContinuity ?? "per_turn"
-          yield* recordStageRun(reader, writer, {
-            userId,
-            chatId,
-            forkId,
-            slotId,
-            versionId,
-            leafSlotId,
-            stageId,
-            rolloutId,
-            workflowKey: input.workflowKey,
-            continuity,
-            historyStart: historyStartOf(snapshot)
-          })
-          if (continuity !== "persistent") return
-          const remind = (
-            at: { readonly slotId: SlotId; readonly versionId: VersionId },
-            reminders: Parameters<typeof writer.RecordTurnReminders>[0]["reminders"]
-          ) =>
-            reminders.length === 0
-              ? Effect.void
-              : writer.RecordTurnReminders({ userId, chatId, ...at, stageId, reminders }).pipe(Effect.ignore)
-          const assembled = snapshot.pendingPersistReminders ?? []
-          const own = assembled.filter((r) => REPLY_BOUND.has(r.kind))
-          const users = assembled.filter((r) => !REPLY_BOUND.has(r.kind))
-          yield* remind({ slotId, versionId }, [...(input.briefs ?? []), ...own])
-          if (users.length === 0) return
-          const parent =
-            leafSlotId === null
-              ? null
-              : yield* reader.GetSlot({ userId, slotId: leafSlotId, forkId }).pipe(Effect.orElseSucceed(() => null))
-          yield* remind(
-            parent?.entry.side === "user"
-              ? { slotId: parent.entry.slotId, versionId: parent.entry.version.id }
-              : { slotId, versionId },
-            users
-          )
-        })
-
       const launch = (input: SidecarLaunchInput): Effect.Effect<void> =>
         Effect.gen(function* () {
           if (Option.isNone(providersOpt)) return
@@ -298,9 +252,9 @@ export class SidecarRunner extends Context.Service<
           const agentStrategy = execution.replyStrategies.get("agent")
           if (!outputStrategy || !agentStrategy) return
 
-          yield* cancelInternal(input.versionId, input.stageId)
-
           const key = activeKey(input.versionId, input.stageId)
+          const previous = active.get(key)
+          const sidecarRolloutId = input.checkpoint?.rolloutId ?? uuidv7()
           const after = [...input.plannedStage.effectiveAfter]
           const stageTag = {
             id: input.stageId,
@@ -309,6 +263,7 @@ export class SidecarRunner extends Context.Service<
             position: "background" as const
           }
           const entry: ActiveSidecar = {
+            rolloutId: sidecarRolloutId,
             key,
             userId: input.userId,
             chatId: input.chatId,
@@ -320,7 +275,13 @@ export class SidecarRunner extends Context.Service<
             steps: [],
             fiber: undefined
           }
+          // Reserve the launch before waiting. A third launch can supersede this one even
+          // while the first is still unwinding.
           active.set(key, entry)
+          if (previous) {
+            yield* stopEntry(previous)
+            if (active.get(key) !== entry) return
+          }
           hub.publish(input.chatId, {
             _tag: "Sidecar",
             versionId: input.versionId,
@@ -334,6 +295,20 @@ export class SidecarRunner extends Context.Service<
           let failureMessage: string | undefined
           let completedResult: CompletedStageResult | undefined
           const runEffect = Effect.gen(function* () {
+            if (active.get(key) !== entry) return yield* Effect.interrupt
+            const pinned = yield* writer.PinStageRun({
+              userId: input.userId,
+              chatId: input.chatId,
+              forkId: input.forkId,
+              slotId: input.slotId,
+              versionId: input.versionId,
+              leafSlotId: input.leafSlotId,
+              stageId: input.stageId,
+              rolloutId: sidecarRolloutId,
+              workflowKey: input.workflowKey,
+              continuity: input.stageContinuity ?? "per_turn"
+            })
+            if (!pinned || active.get(key) !== entry) return yield* Effect.interrupt
             const hasVisualTools = input.tools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id))
             const hasMcpTools = input.tools.some((t) => t.mcp !== undefined)
             const assetsManifest = hasVisualTools
@@ -458,7 +433,6 @@ export class SidecarRunner extends Context.Service<
                 ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                 : [])
             ]
-            const sidecarRolloutId = input.checkpoint?.rolloutId ?? uuidv7()
             const effectiveTurnCap = input.plannedStage.stage.requestCap ?? input.turnCap ?? 12
             const snapshot = JSON.stringify({
               ...assembledSnapshot,
@@ -495,16 +469,21 @@ export class SidecarRunner extends Context.Service<
               })
               .pipe(Effect.mapError((e) => new Error(String(e))))
 
+            let selected = false
+            const record = stageResultRecord(input.stageId, assembledSnapshot, input.briefs)
             const finishRollout = (status: "completed" | "failed" | "stopped", error: string | null) =>
-              writer
-                .FinishRollout({
-                  userId: input.userId,
-                  rolloutId: sidecarRolloutId,
-                  versionId: input.versionId,
-                  status,
-                  error
-                })
-                .pipe(Effect.catch(() => Effect.void))
+              writer.FinishRollout({
+                userId: input.userId,
+                rolloutId: sidecarRolloutId,
+                versionId: input.versionId,
+                status,
+                error,
+                ...(status === "completed"
+                  ? {
+                      stage: input.stageContinuity === "persistent" ? record : { ...record, reminders: [] }
+                    }
+                  : {})
+              })
 
             const media = makeRolloutMediaHost({
               dataDir: config.dataDir,
@@ -620,6 +599,7 @@ export class SidecarRunner extends Context.Service<
                   allowPass: false,
                   background: true,
                   onSteps: (steps) => {
+                    if (active.get(key) !== entry) return
                     const tagged = steps.map((s) => ({ ...s, stage: stageTag }))
                     entry.steps = tagged
                     entry.label = currentLabelOf(tagged)
@@ -660,26 +640,33 @@ export class SidecarRunner extends Context.Service<
               startRollout,
               () => (stageResult ? Effect.void : Stream.runDrain(stream)),
               (_, exit) => {
-                const status = Exit.isSuccess(exit)
-                  ? "completed"
-                  : Cause.hasInterruptsOnly(exit.cause)
+                const status = Exit.isFailure(exit)
+                  ? Cause.hasInterruptsOnly(exit.cause)
                     ? "stopped"
                     : "failed"
+                  : active.get(key) === entry
+                    ? "completed"
+                    : "stopped"
                 const errText = Exit.isFailure(exit)
                   ? Option.getOrNull(
                       Option.map(Cause.findErrorOption(exit.cause), (e) => (e instanceof Error ? e.message : String(e)))
                     )
                   : null
                 if (errText) failureMessage = errText.slice(0, 240)
-                return finishRollout(status, errText)
+                return finishRollout(status, errText).pipe(
+                  Effect.map((accepted) => {
+                    selected = accepted
+                  }),
+                  Effect.catch((error) =>
+                    Effect.logError("Saving background stage failed", error).pipe(
+                      Effect.andThen(finishRollout("failed", "Saving background stage failed").pipe(Effect.ignore))
+                    )
+                  )
+                )
               }
             )
 
-            // One started again since then isn't replaced by this run (spec/PERSISTENT-AGENTS.md).
-            if (active.get(key) !== entry) return
-            yield* keepRun(input, sidecarRolloutId, assembledSnapshot)
-            if (active.get(key) !== entry) return
-
+            if (!selected || active.get(key) !== entry) return yield* Effect.interrupt
             completedResult = {
               stageId: input.stageId,
               stageName: input.stageName,
@@ -694,7 +681,7 @@ export class SidecarRunner extends Context.Service<
             yield* planStage(input)
           }).pipe(
             Effect.tap(() =>
-              completedResult && input.onComplete
+              active.get(key) === entry && completedResult && input.onComplete
                 ? input
                     .onComplete(completedResult)
                     .pipe(
@@ -704,9 +691,11 @@ export class SidecarRunner extends Context.Service<
                     )
                 : Effect.void
             ),
+            Effect.ensuring(release(entry)),
             Effect.onExit((exit) =>
               Effect.sync(() => {
-                if (active.get(key) === entry) active.delete(key)
+                if (active.has(key) && active.get(key) !== entry) return
+                active.delete(key)
                 pruneVersionMutex(input.versionId)
                 const status = Exit.isSuccess(exit)
                   ? ("done" as const)
@@ -746,8 +735,8 @@ export class SidecarRunner extends Context.Service<
             )
           )
 
-          entry.fiber = yield* Effect.forkIn(runEffect, scope)
-        })
+          entry.fiber = yield* Effect.forkIn(Effect.interruptible(runEffect), scope)
+        }).pipe(Effect.uninterruptible)
 
       const stop = (userId: UserId, versionId: VersionId, stageId?: string): Effect.Effect<boolean> =>
         Effect.gen(function* () {

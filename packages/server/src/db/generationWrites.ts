@@ -48,15 +48,18 @@ import type { WriteOps } from "./ops.ts"
 import { LcmSettingsInvalid } from "@dreamspan/shared/lcm.ts"
 import { orderProblem } from "./lcmEnableWrites.ts"
 import { transaction } from "./tx.ts"
+import { commitStageRun } from "./thinkingPreservation.ts"
 import { authorizeAutoRequest, refuseBrokenTurn } from "./autoGuard.ts"
 
 export const makeGenerationWriteHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
 
   const ownedRollout = (userId: UserId, rolloutId: string) =>
-    sql<{ id: string }>`SELECT r.id FROM rollouts r JOIN chats c ON c.id = r.chat_id
+    sql<{ role: string }>`SELECT r.role FROM rollouts r JOIN chats c ON c.id = r.chat_id
       WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId}`.pipe(
-      Effect.flatMap(([row]) => (row ? Effect.void : Effect.fail(new NotFound({ entity: "rollout", id: rolloutId }))))
+      Effect.flatMap(([row]) =>
+        row ? Effect.succeed(row.role) : Effect.fail(new NotFound({ entity: "rollout", id: rolloutId }))
+      )
     )
 
   /** `var.set` events of a version, after its slot's others, recorded by a rollout. */
@@ -482,9 +485,18 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
             WHERE id = ${rolloutId}`
       }).pipe(transaction(sql, "SaveRolloutTranscript")),
 
-    FinishRollout: ({ userId, rolloutId, versionId, status, error }) =>
+    FinishRollout: ({ userId, rolloutId, versionId, status, error, stage }) =>
       Effect.gen(function* () {
-        yield* ownedRollout(userId, rolloutId)
+        const role = yield* ownedRollout(userId, rolloutId)
+        const selected =
+          role !== "sidecar" ||
+          status !== "completed" ||
+          (stage !== undefined &&
+            versionId !== null &&
+            (yield* commitStageRun(sql, { userId, rolloutId, versionId, stage }, true)))
+        // A superseded attempt stays inspectable. It must never become the legacy fallback
+        // ("newest completed") if no prior attempt was selected.
+        const outcome = selected ? status : "stopped"
         const [usage] = yield* sql<{
           requests: number
           input: number | null
@@ -499,12 +511,12 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
             min(cost_currency) AS currency
           FROM llm_requests WHERE rollout_id = ${rolloutId}`
         const now = Date.now()
-        yield* sql`UPDATE rollouts SET status = ${status}, error = ${error}, llm_requests = ${usage!.requests},
+        yield* sql`UPDATE rollouts SET status = ${outcome}, error = ${error}, llm_requests = ${usage!.requests},
           usage_input_tokens = ${usage!.input}, usage_output_tokens = ${usage!.output},
           usage_cache_read_tokens = ${usage!.cache_read}, usage_cache_write_tokens = ${usage!.cache_write},
           usage_cost = ${usage!.cost}, completed_at = ${now}, updated_at = ${now}
           WHERE id = ${rolloutId} AND (status = 'running' OR (status = 'created' AND spawned_by_rollout_id IS NOT NULL))`
-        if (versionId === null) return
+        if (versionId === null) return selected
         // Resolve the root rollout so child rollouts (including after_write & manual sidecars)
         // roll up into the version's total usage/cost alongside the parent rollout and siblings.
         const [rolloutRow] = yield* sql<{ root_id: string }>`
@@ -544,6 +556,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           currency: total!.currency,
           ...(priorRetries !== undefined ? { refusalRetries: priorRetries } : {})
         })} WHERE id = ${versionId} AND rollout_id = ${rootRolloutId}`
+        return selected
       }).pipe(transaction(sql, "FinishRollout")),
 
     RecordRefusalRetries: ({ userId, versionId, retries }) =>

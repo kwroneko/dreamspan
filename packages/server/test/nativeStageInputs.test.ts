@@ -73,9 +73,13 @@ lcmTest("inline compaction pins the requested stage, including Writer, before wa
           sql: `INSERT INTO rollouts(id,chat_id,kind,status,role,request_class,created_at,updated_at)
             VALUES(?,?,'generation','completed','assistant','interactive',1,1)`,
           params: [rolloutId, chat.chatId]
+        },
+        {
+          sql: `INSERT INTO stage_rollouts(chat_id,slot_id,version_id,stage_id,rollout_id,created_at)
+            VALUES(?,?,?,'research',?,1) ON CONFLICT(version_id,stage_id) DO UPDATE SET rollout_id=excluded.rollout_id`,
+          params: [chat.chatId, source.slotId, source.versionId, rolloutId]
         }
       ])
-      yield* h.writer.RecordStageRollout({ ...source, stageId: "research", rolloutId })
     })
     yield* attempt
     yield* reminder("", "first")
