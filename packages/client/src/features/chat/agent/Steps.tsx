@@ -468,6 +468,7 @@ function StageCard({
             session={session}
             stageId={stage.kind === "reply" ? "" : stage.id}
             versionId={version.id}
+            slotId={version.slotId}
           />
           {canRedo && (
             <Button

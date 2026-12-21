@@ -8,7 +8,7 @@ import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc, type WorkflowStage } from "@
 import { formatModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
 import { Effect } from "effect"
 import { Writer } from "../src/db/Database.ts"
-import { client, posted, serverLayer, testConfig } from "./support/config.ts"
+import { client, outcome, posted, serverLayer, testConfig } from "./support/config.ts"
 import { enforcingAnthropic } from "./support/enforcingAnthropic.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { startMockProvider } from "./support/mockProvider.ts"
@@ -176,6 +176,9 @@ describe("agent history", () => {
         // An unknown agent has turns, and no run in any of them.
         assert.isTrue((yield* read("nobody")).turns.every((t) => t.run === null && t.attempts.length === 0))
 
+        // A stage id that used to name a non-reply agent cannot claim the current writer.
+        assert.isTrue((yield* read("reply")).turns.every((t) => t.run === null && t.attempts.length === 0))
+
         // Long text comes whole when its event is opened; arguments only then.
         const at = { chatId, slotId: ledger.slotId, versionId: ledger.versionId }
         const wrote = ledger.events.find((e) => e.kind === "text")!
@@ -207,6 +210,28 @@ describe("agent history", () => {
         assert.strictEqual(earlier.run?.rolloutId, again.attempts[0]!.rolloutId)
         assert.isFalse(earlier.run?.hasRequest, "the inspector shows the latest run's request")
 
+        yield* writer.RecordStageRollout({
+          ...at,
+          userId: user.id,
+          stageId: "ledger",
+          rolloutId: again.run!.rolloutId
+        })
+        assert.strictEqual((yield* read("ledger")).turns.at(-1)!.run?.continuity, "persistent")
+        const past = yield* api.ReadAgentHistoryTurn({ ...at, stageId: "ledger", rolloutId: earlier.run!.rolloutId })
+        assert.isNull(past.run?.continuity)
+
+        // Hidden thinking disappears from the list and direct event reads. Tool ids stay unchanged.
+        yield* api.SetThinkingHidden({ versionId: reply.versionId, part: "reasoning", hidden: true })
+        for (const [stageId, original] of [["", reply], ["research", research]] as const) {
+          const hidden = (yield* read(stageId)).turns.at(-1)!
+          assert.isTrue(hidden.reasoningHidden)
+          assert.notInclude(kinds(hidden), "thinking")
+          const eventId = event(original, "thinking").id
+          assert.strictEqual(yield* outcome(api.ReadAgentHistoryEvent({ ...at, stageId, eventId })), "NotFound")
+        }
+        assert.strictEqual(event((yield* read("research")).turns.at(-1)!, "tool").id, roll.id)
+        yield* api.SetThinkingHidden({ versionId: reply.versionId, part: "reasoning", hidden: false })
+
         // A swipe adds an attempt to every agent that ran again, and the shown one is read.
         const swiped = yield* api.Regenerate({
           slotId: reply.slotId,
@@ -233,10 +258,43 @@ describe("agent history", () => {
     60_000
   )
 
+  it.live("resolves unselected swipes through their fork replacements", () =>
+    Effect.gen(function* () {
+      const api = yield* client()
+      const chat = yield* api.CreateChat({ title: "Two paths" })
+      const chatId = chat.id
+      const { entry } = yield* posted(
+        api.SendMessage({ chatId, parentSlotId: null, branch: false, content: "Original" })
+      )
+      const slotId = entry.slotId
+      const forkId = (yield* api.CreateFork({ chatId, fromForkId: chat.currentForkId, atSlotId: slotId })).fork.id
+      const copy = yield* api.AmendVersion({
+        versionId: entry.version.id,
+        forkId,
+        expectedRowVersion: entry.version.rowVersion,
+        content: "Branch copy"
+      })
+      assert.notStrictEqual(copy.id, entry.version.id)
+      const window = yield* api.ReadPath({ chatId, forkId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 1 })
+      yield* api.WriteVersion({ slotId, forkId, content: "Selected", expectedRowVersion: window.entries[0]!.rowVersion })
+      const at = { chatId, forkId, slotId, stageId: "" }
+      const old = yield* api.ReadAgentHistoryTurn({ ...at, versionId: copy.id })
+      assert.strictEqual(event(old, "story").text, "Branch copy")
+      assert.strictEqual(yield* outcome(api.ReadAgentHistoryTurn({ ...at, versionId: entry.version.id })), "NotFound")
+      assert.strictEqual(
+        yield* outcome(api.ReadAgentHistoryEvent({ ...at, versionId: entry.version.id, eventId: "story" })),
+        "NotFound"
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
   it.live("pages a long branch without repeating or losing turns", () =>
     Effect.gen(function* () {
       const api = yield* client()
       const chat = yield* api.CreateChat({ title: "Long" })
+      const writer = yield* Writer
+      const user = yield* api.Whoami()
+      const inputs: Array<{ slotId: HistoryTurn["slotId"]; versionId: HistoryTurn["versionId"]; amendCount: number }> = []
       let parent = null as HistoryTurn["slotId"] | null
       const slots: Array<HistoryTurn["slotId"]> = []
       for (let i = 0; i < 40; i++) {
@@ -245,7 +303,22 @@ describe("agent history", () => {
         )
         parent = sent.entry.slotId
         slots.push(parent)
+        inputs.push({ slotId: parent, versionId: sent.entry.version.id, amendCount: 0 })
       }
+      yield* writer.SaveProviderCompaction({
+        userId: user.id,
+        chatId: chat.id,
+        scopeKey: "test",
+        providerKind: "anthropic",
+        firstSlotId: slots[0]!,
+        lastSlotId: slots[30]!,
+        slotCount: 31,
+        format: "anthropic_compaction",
+        contentText: "Earlier messages",
+        payloadJson: "{}",
+        stageId: "",
+        inputs: inputs.slice(0, 31)
+      })
       const read = (range: Parameters<typeof api.ReadAgentHistory>[0]["range"]) =>
         api.ReadAgentHistory({ chatId: chat.id, stageId: "", range })
       const ids = (page: HistoryPage) => page.turns.map((t) => t.slotId)
@@ -274,6 +347,11 @@ describe("agent history", () => {
       assert.deepStrictEqual(ids(yield* read({ _tag: "Span", first: slots[30]!, last: null })), slots.slice(30))
       assert.deepStrictEqual(ids(yield* read({ _tag: "Span", first: slots[3]!, last: slots[5]! })), slots.slice(3, 6))
       assert.isTrue((yield* read({ _tag: "Bottom" })).turns.every((t) => t.run === null))
+      const early = yield* read({ _tag: "Span", first: slots[3]!, last: slots[5]! })
+      assert.isTrue(early.turns.every((t) => t.providerCovered && !kinds(t).includes("compaction")))
+      const last = (yield* read({ _tag: "Bottom" })).turns
+      assert.include(kinds(last.find((t) => t.slotId === slots[30])!), "compaction")
+      assert.isFalse(last.at(-1)!.providerCovered)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 })

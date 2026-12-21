@@ -105,6 +105,32 @@ export const mergeLive = (
   return { ...turn, events: merged }
 }
 
+/** Sidecar events name a version and stage. Only their latest running child can own them. */
+export const liveSource = (turn: HistoryTurn, stageId: string) => {
+  const { run } = turn
+  if (run !== null && (run.versionId !== turn.versionId || run.status !== "running")) return null
+  if (run?.background) {
+    const latest = turn.attempts.filter((a) => a.versionId === turn.versionId).at(-1)
+    if (stageId === "" || run.requestStageId !== stageId) return null
+    return latest?.rolloutId === run.rolloutId && latest.status === "running" ? "sidecar" : null
+  }
+  if (stageId !== "" && run !== null && run.requestStageId !== stageId) return null
+  return turn.generating ? "parent" : null
+}
+
+/** Preserve the saved step ordinals when filtering private reasoning. */
+export const visibleLiveEvents = (
+  turn: HistoryTurn,
+  steps: ReadonlyArray<RolloutStep>,
+  reply?: { readonly reasoning: string | null; readonly text: string | null }
+) => {
+  const work = liveEvents(steps)
+  return [
+    ...(turn.reasoningHidden ? work.filter((e) => e.kind !== "thinking") : work),
+    ...(reply ? liveReply(turn.reasoningHidden ? null : reply.reasoning, reply.text) : [])
+  ]
+}
+
 export class HistoryReader {
   private view: HistoryView = {
     turns: [],
@@ -164,7 +190,7 @@ export class HistoryReader {
     if (!result.ok) {
       this.update({ paging: null })
       // The message at the edge left the branch: what's loaded is read again as it stands.
-      if (result.error.tag === "NotFound") void this.refresh()
+      if (result.error.tag === "NotFound" || this.stale) void this.refresh()
       else this.update({ error: result.error })
       return
     }
@@ -200,14 +226,20 @@ export class HistoryReader {
       return
     }
     this.stale = false
-    const first = this.view.turns[0]
+    const before = this.view.turns
+    const first = before[0]
     if (first === undefined) return this.open(null)
     this.refreshing = true
     const generation = this.generation
     const last = this.view.newer === null ? null : this.view.turns.at(-1)!.slotId
     const result = await this.read({ _tag: "Span", first: first.slotId, last })
     this.refreshing = false
-    if (generation !== this.generation) return
+    if (generation !== this.generation) {
+      if (this.stale && !this.disposed) void this.refresh()
+      return
+    }
+    // Paging may have started or finished during the Span read. Its new edges take precedence.
+    if (this.view.paging !== null || this.view.turns !== before) return this.refresh()
     if (result.ok) this.update({ ...result.value, error: null })
     else if (result.error.tag === "NotFound") return this.open(null)
     else this.update({ error: result.error })
@@ -231,10 +263,21 @@ export type HistoryRow =
 /** What the agent's next run gets of an earlier turn's work. */
 export type Replay = "retained" | "summarized" | "historical"
 
+const replayOf = (turn: HistoryTurn, continuity: "persistent" | "per_turn" | null, through: number): Replay | null => {
+  const { run } = turn
+  if (run === null) return null
+  const attempt = turn.attempts.find((a) => a.versionId === turn.versionId && a.rolloutId === run.rolloutId)
+  if (turn.excluded || attempt?.selected === false) return "historical"
+  if (run.status === "running" || continuity === null) return null
+  if (continuity === "per_turn" || run.continuity === "per_turn") return "historical"
+  if (turn.position <= through || turn.providerCovered) return "summarized"
+  return run.continuity === "persistent" ? "retained" : null
+}
+
 export const eventKey = (slotId: string, eventId: string) => `${slotId}/${eventId}`
 
 /**
- * The window as rows. `through`: the last position a summary or a provider compaction covers for
+ * The window as rows. `through`: the last position a summary covers for
  * this agent (-1: none); `continuity`: how its next run goes on, null when it has none.
  */
 export const historyRows = (
@@ -245,19 +288,8 @@ export const historyRows = (
     readonly through: number
   }
 ): ReadonlyArray<HistoryRow> => {
-  const native = [...turns].reverse().find((t) => t.events.some((e) => e.compaction?.scope === "provider"))?.position ?? -1
-  const through = Math.max(options.through, native)
   return turns.flatMap((turn): ReadonlyArray<HistoryRow> => {
-    const replay: Replay | null =
-      turn.run === null || turn.run.status === "running" || options.continuity === null
-        ? null
-        : options.continuity === "per_turn" || turn.run.continuity === "per_turn"
-          ? "historical"
-          : turn.position <= through
-            ? "summarized"
-            : turn.run.continuity === "persistent"
-              ? "retained"
-              : null
+    const replay = replayOf(turn, options.continuity, options.through)
     const missing =
       turn.writer === "model" && turn.run === null && !turn.generating && !turn.events.some((e) => e.live !== undefined)
     return [

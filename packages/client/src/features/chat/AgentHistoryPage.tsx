@@ -14,6 +14,8 @@ import type { ChatId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { ProviderCompactionView } from "@dreamspan/shared/thinkingPreservation.ts"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { useVirtualizer } from "@tanstack/react-virtual"
+import { Option } from "effect"
+import { Atom } from "effect/reactivity"
 import {
   type ReactNode,
   useCallback,
@@ -39,6 +41,7 @@ import { showToast } from "../../ui/Toast.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { useTitle } from "../shell.tsx"
 import { useOpenBesideThis } from "../workshop/storyLink.tsx"
+import { useOpenHistoryLink } from "./AgentHistory.tsx"
 import { agentHistoryHref, HISTORY_STAGE_PARAM, historyPlace, type HistoryPlace } from "./agentHistoryPlace.ts"
 import {
   activityOf,
@@ -46,8 +49,8 @@ import {
   type HistoryRow,
   HistoryReader,
   historyRows,
-  liveEvents,
-  liveReply,
+  liveSource,
+  visibleLiveEvents,
   mergeLive,
   type Replay,
   type ShownEvent,
@@ -83,7 +86,7 @@ const statusTone = { running: "accent", finished: "neutral", stopped: "warning",
 const replayWords: Record<Replay, { readonly label: string; readonly hint: string }> = {
   retained: { label: "Retained", hint: "The agent's next run continues from this work." },
   summarized: { label: "Summarized", hint: "A summary stands in for this turn in the agent's next run." },
-  historical: { label: "Past run", hint: "The agent starts fresh each turn, so this work isn't sent to it again." }
+  historical: { label: "Past run", hint: "This work is outside the agent's current replay history." }
 }
 
 const eventIcon: Record<ShownEvent["kind"], IconName> = {
@@ -185,7 +188,7 @@ function useAgents(session: ChatSession, forkId: HistoryPlace["fork"]) {
     read()
     const off = session.subscribeActivity((event) => {
       if (event !== null && !["Hello", "State", "Reload", "Version", "Sidecar"].includes(event._tag)) return
-      if (event?._tag === "Sidecar" && event.status === "running") return
+      if (event?._tag === "Sidecar" && event.status === "running" && event.steps !== undefined) return
       timer ??= setTimeout(read, 300)
     })
     return () => {
@@ -316,31 +319,40 @@ function useAttempt(session: ChatSession, place: HistoryPlace, turns: ReadonlyAr
     return () => {
       live = false
     }
-  }, [key, session, fork, stageId, slotId, version, attempt])
+  }, [key, session, fork, stageId, slotId, version, attempt, base])
   return key !== null && read?.key === key ? read.turn : null
 }
 
-/** The turn being worked on now, with its live events; the last ones stay until the saved turn is read. */
-function useLive(
-  turns: ReadonlyArray<HistoryTurn>,
-  stageId: string
-): { readonly versionId: VersionId; readonly events: ReadonlyArray<ShownEvent> } | null {
-  const at =
-    [...turns].reverse().find((t) => t.generating || t.run?.status === "running") ?? [...turns].reverse().find((t) => t.writer === "model")
-  const versionId = at?.versionId ?? ("" as VersionId)
-  const steps = useAtomValue(liveSteps(versionId))
-  const text = useAtomValue(liveText(versionId))
-  const reasoning = useAtomValue(liveReasoning(versionId))
-  const sidecar = useAtomValue(liveSidecar(versionId)).find((s) => s.stageId === stageId)
-  const events = useMemo(() => {
-    const own = stageId !== "" && sidecar?.steps ? sidecar.steps : stepsOfAgent(steps, stageId)
-    return [...liveEvents(own), ...(stageId === "" ? liveReply(reasoning, text) : [])]
-  }, [steps, text, reasoning, sidecar, stageId])
-  const [held, setHeld] = useState<{ readonly versionId: VersionId; readonly events: typeof events } | null>(null)
-  if (events.length > 0 && (held?.events !== events || held.versionId !== versionId)) setHeld({ versionId, events })
-  const working = at !== undefined && (at.generating || at.run?.status === "running")
-  if (events.length > 0) return { versionId, events }
-  return working && held?.versionId === versionId ? held : null
+/** Subscribe to each running attempt, including background runs started on earlier messages. */
+function useLive(turns: ReadonlyArray<HistoryTurn>, stageId: string, afterReply: boolean) {
+  return useAtomValue(
+    useMemo(
+      () =>
+        Atom.make((get): ReadonlyArray<ShownTurn> => {
+          // A fresh durable read creates a new atom. Until then keep the last live snapshot
+          // when a stream clears, scoped to this precise set of versions and attempts.
+          const previous = Option.getOrUndefined(get.self<ReadonlyArray<ShownTurn>>())
+          return turns.map((turn, index) => {
+            const source = liveSource(turn, stageId)
+            if (source === null) return turn
+            const id = turn.versionId
+            const steps =
+              source === "sidecar"
+                ? get(liveSidecar(id)).find(
+                    (s) => (s.stageId ?? "sidecar") === stageId && s.status === "running"
+                  )?.steps
+                : get(liveSteps(id))
+            const reply =
+              stageId === ""
+                ? { reasoning: turn.reasoningHidden ? null : get(liveReasoning(id)), text: get(liveText(id)) }
+                : undefined
+            const events = visibleLiveEvents(turn, stepsOfAgent(steps ?? null, stageId), reply)
+            return events.length > 0 ? mergeLive(turn, events, afterReply) : (previous?.[index] ?? turn)
+          })
+        }),
+      [turns, stageId, afterReply]
+    )
+  )
 }
 
 function History({
@@ -387,28 +399,34 @@ function History({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reader, target])
 
-  useEffect(
-    () =>
-      session.subscribeActivity((event) => {
-        // Null: the connection dropped; the Hello after it reads again.
-        if (event === null) return
-        if (event._tag === "Sidecar" && event.status === "running") return
-        if (["Hello", "Slot", "Version", "State", "Reload", "Lcm", "Sidecar"].includes(event._tag)) reader.changed()
-      }),
-    [session, reader]
-  )
+  useEffect(() => {
+    const streaming = new Set<VersionId>()
+    return session.subscribeActivity((event) => {
+      if (event === null) return
+      if (event._tag === "Sidecar") {
+        if ((event.stageId ?? "sidecar") !== stageId) return
+        // Starting is published before the rollout is inserted. Read again on its first
+        // steps, then let the live atom supply further updates until the attempt ends.
+        if (event.status !== "running" || event.steps === undefined) streaming.delete(event.versionId)
+        else if (streaming.has(event.versionId)) return
+        else streaming.add(event.versionId)
+      }
+      if (event._tag === "Hello") streaming.clear()
+      if (["Hello", "Slot", "Version", "State", "Reload", "Lcm", "Sidecar"].includes(event._tag)) reader.changed()
+    })
+  }, [session, reader, stageId])
 
   const attempt = useAttempt(session, place, view.turns)
-  const live = useLive(view.turns, stageId)
-  const afterReply = agent?.position === "downstream" || agent?.position === "background"
-  const turns = useMemo(
+  const inspected = useMemo(
     () =>
-      view.turns.map((turn): ShownTurn => {
-        if (attempt !== null && attempt.slotId === turn.slotId) return { ...attempt, attempts: turn.attempts }
-        return live !== null && live.versionId === turn.versionId ? mergeLive(turn, live.events, afterReply) : turn
-      }),
-    [view.turns, attempt, live, afterReply]
+      attempt === null
+        ? view.turns
+        : view.turns.map((turn) =>
+            attempt.slotId === turn.slotId ? { ...attempt, attempts: turn.attempts } : turn
+          ),
+    [view.turns, attempt]
   )
+  const turns = useLive(inspected, stageId, agent?.position === "downstream" || agent?.position === "background")
   const through = chat.lcmShown===stageId && chat.lcmStage===stageId ? chat.lcm?.cursorPosition ?? chat.lcm?.cursorDepth ?? -1 : -1
   const rows = useMemo(
     () =>
@@ -636,16 +654,17 @@ function TurnHeader({
   speaker: string | null
   onPlace: Go
 }) {
-  const { open } = useOpenBesideThis()
+  const { open } = useOpenHistoryLink()
   const fork = place.fork ?? session.snapshot().forkId
   const forkQuery = fork === null ? "" : `fork=${encodeURIComponent(fork)}&`
-  const story = `/chats/${session.id}?${forkQuery}slot=${encodeURIComponent(turn.slotId)}`
+  const story = `/chats/${session.id}?${forkQuery}slot=${encodeURIComponent(turn.slotId)}&version=${encodeURIComponent(turn.versionId)}&timeline=originals`
   const run = turn.run
   const request =
     run?.hasRequest !== true
       ? null
       : `/chats/${session.id}/context/${run.versionId}?${forkQuery}${run.requestStageId === null ? "" : `stageId=${encodeURIComponent(run.requestStageId)}`}`
   const shown = turn.attempts.find((a) => a.rolloutId === run?.rolloutId && a.versionId === turn.versionId)
+  const noSelectedRun = !turn.attempts.some((a) => a.selected)
   return (
     <div
       data-history-turn={turn.slotId}
@@ -694,19 +713,22 @@ function TurnHeader({
       )}
       {run?.model && <span className="min-w-0 truncate text-xs text-muted">{run.model}</span>}
       <div className="ml-auto flex flex-wrap items-center gap-1">
-        {turn.attempts.length > 1 && (
+        {(turn.attempts.length > 1 || (noSelectedRun && turn.attempts.length > 0)) && (
           <div className="w-48">
             <Select
               ariaLabel={`Attempts at message ${turn.position + 1}`}
               className="h-7! text-xs!"
-              items={turn.attempts.map((a) => ({
-                value: `${a.versionId}/${a.rolloutId}`,
-                label: attemptLabel(a, turn.attempts)
-              }))}
-              value={shown === undefined ? null : `${shown.versionId}/${shown.rolloutId}`}
+              items={[
+                ...(noSelectedRun ? [{ value: "current", label: "Current swipe · no run" }] : []),
+                ...turn.attempts.map((a) => ({
+                  value: `${a.versionId}/${a.rolloutId}`,
+                  label: attemptLabel(a, turn.attempts)
+                }))
+              ]}
+              value={shown === undefined ? (noSelectedRun ? "current" : null) : `${shown.versionId}/${shown.rolloutId}`}
               placeholder="Choose an attempt"
               onValueChange={(value) => {
-                const [version, attempt] = value.split("/")
+                const [version, attempt] = value === "current" ? [] : value.split("/")
                 onPlace({ turn: turn.slotId, version, attempt, event: undefined })
               }}
             />

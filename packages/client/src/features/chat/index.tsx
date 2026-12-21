@@ -1,6 +1,8 @@
 import { SINGLE_PORTRAIT_PARAM } from "../../ui/Portrait.tsx"
 import { CAST_BROWSE_PARAMS } from "../characters/cardBrowse.tsx"
 import { tabKinds } from "../workbench/kinds.ts"
+import { HistoryMessage } from "./AgentHistory.tsx"
+import { chatOverlays } from "./presentation.tsx"
 import { registerChatHeader } from "./headerContributions.tsx"
 import { registerSummaryDetails } from "./SummaryDetails.tsx"
 import { registerEditorHistory } from "./editorHistory.tsx"
@@ -171,6 +173,7 @@ export const register = () => {
   registerPresentation()
   registerComposerControls()
   registerMessageActions()
+  chatOverlays.register({ id: "chat.history-message", order: 11, component: HistoryMessage })
   registerMessageSelection()
   registerCompositionActions()
   registerRewrites()

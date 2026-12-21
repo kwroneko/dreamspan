@@ -27,7 +27,7 @@ import {
   type StageInspectionMeta
 } from "../agent/workflowEngine.ts"
 import type { CapturedRequestTools } from "../providers/requestTools.ts"
-import { inFork, versionDeletedIn, viewAt } from "./forkState.ts"
+import { inFork, shownJoin, thinkingHiddenIn, versionDeletedIn, viewAt } from "./forkState.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { hydratePayloadValue, sqlSentMeta, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
@@ -164,7 +164,7 @@ const handoffsFrom = (segment: Segment, tools: ReadonlyArray<FrozenTool>): Reado
   )
 }
 
-const stepEvent = (step: RolloutStep, ordinal: number): FullEvent => {
+const stepEvent = (step: RolloutStep, ordinal: number, reasoningHidden: boolean): FullEvent => {
   if (step.kind === "tool")
     return {
       id: `call:${step.id}`,
@@ -179,7 +179,10 @@ const stepEvent = (step: RolloutStep, ordinal: number): FullEvent => {
       id: `s${ordinal}`,
       kind: "refusal",
       title: `Refused by ${step.fromModel}, retried on ${step.toModel}`,
-      text: step.discardedSteps.map((s) => (s.kind === "tool" ? [s.label, s.title].join(" ") : s.text)).join("\n\n")
+      text: step.discardedSteps
+        .filter((s) => !reasoningHidden || s.kind !== "thinking")
+        .map((s) => (s.kind === "tool" ? [s.label, s.title].join(" ") : s.text))
+        .join("\n\n")
     }
   return step.humanInput
     ? {
@@ -196,7 +199,8 @@ const workOf = (
   segment: Segment,
   tools: ReadonlyArray<FrozenTool>,
   final: boolean,
-  versionId: string
+  versionId: string,
+  reasoningHidden: boolean
 ): ReadonlyArray<FullEvent> => {
   const boundary = stageBoundaryMessage({ stageId: segment.stageId, stageName: segment.stageName, kind: segment.kind })
   const placed = placedSteps([boundary, ...segment.messages], tools, final, versionId)
@@ -208,7 +212,7 @@ const workOf = (
   const events = placed.map((p, ordinal) => {
     const at = p.message - 1
     const compacted = compactions.some((c) => at >= c.from && at < c.through)
-    return { at, event: { ...stepEvent(p.step, ordinal), ...(compacted ? { compacted } : {}) } }
+    return { at, event: { ...stepEvent(p.step, ordinal, reasoningHidden), ...(compacted ? { compacted } : {}) } }
   })
   for (const { m, index } of compactions) {
     const opaque = !m.content.trim()
@@ -224,7 +228,10 @@ const workOf = (
     })
   }
   // The sort is stable, so one message's steps keep their order.
-  return events.sort((a, b) => a.at - b.at).map((e) => e.event)
+  return events
+    .filter((e) => !reasoningHidden || e.event.kind !== "thinking")
+    .sort((a, b) => a.at - b.at)
+    .map((e) => e.event)
 }
 
 const modelOf = (messages: ReadonlyArray<AgentMessage>) => {
@@ -241,12 +248,10 @@ const excerpted = ({ args: _args, text, ...event }: FullEvent): HistoryEvent => 
 interface VersionRow {
   readonly id: string
   readonly slot_id: string
-  readonly ordinal: number
   readonly status: string
   readonly writer: "human" | "model"
   readonly speaker_entity_id: string | null
-  readonly source_version_id: string | null
-  readonly fork_id: string | null
+  readonly hidden_thinking: number
   readonly rollout_id: string | null
   readonly rollout_status: string | null
   readonly started_at: number | null
@@ -317,32 +322,21 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
   const swipesOf = (chatId: string, slots: ReadonlyArray<PathSlotInfo>) =>
     Effect.gen(function* () {
       const fork = yield* viewAt(sql, chatId, null)
-      const shown = slots.flatMap((s) => (s.shownVersionId === null ? [] : [s.shownVersionId]))
       const rows = yield* sql<VersionRow>`
-        SELECT v.id, v.slot_id, v.ordinal, v.status, v.writer, v.speaker_entity_id, v.source_version_id, v.fork_id,
+        SELECT v.id, v.slot_id, v.status, v.writer, v.speaker_entity_id,
+          ${thinkingHiddenIn(sql, fork, "o.id")} AS hidden_thinking,
           v.rollout_id, r.status AS rollout_status, r.started_at,
           (p.sent_context_blob IS NOT NULL OR p.sent_context_json IS NOT NULL) AS has_sent,
           json_extract(${sql.literal(sentMeta)}, '$.stages') AS stages,
           json_extract(${sql.literal(sentMeta)}, '$.phases') AS phases
         FROM json_each(${JSON.stringify(slots.map((s) => s.slotId))}) wanted
-        JOIN versions v ON v.slot_id = wanted.value
+        JOIN versions o ON o.slot_id = wanted.value AND o.fork_id IS NULL
+        ${shownJoin(sql, fork)}
         LEFT JOIN rollouts r ON r.id = v.rollout_id
         LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
-        WHERE v.id IN (SELECT value FROM json_each(${JSON.stringify(shown)}))
-          OR (v.fork_id IS NULL AND NOT ${versionDeletedIn(sql, fork, "v")})
-        ORDER BY v.ordinal, v.seq`
-      const bySlot = Map.groupBy(rows, (r) => r.slot_id)
-      for (const [slotId, list] of bySlot) {
-        const copy = list.find((v) => v.fork_id !== null)
-        if (copy !== undefined)
-          bySlot.set(
-            slotId,
-            list.some((v) => v.id === copy.source_version_id)
-              ? list.filter((v) => v !== copy).map((v) => (v.id === copy.source_version_id ? copy : v))
-              : list
-          )
-      }
-      return bySlot
+        WHERE NOT ${versionDeletedIn(sql, fork, "o")}
+        ORDER BY o.ordinal, o.seq`
+      return Map.groupBy(rows, (r) => r.slot_id)
     })
 
   const payload = (rolloutId: string) =>
@@ -364,13 +358,29 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
       return new Map(stageIds.map((id) => [id, recipientInRequest(sent?.stages?.[id] ?? null)]))
     })
 
+  /** Resolve coverage once for the whole read, even when Around reads in two directions. */
+  const coverage = (chatId: string, stageId: string, path: ReadonlyArray<PathSlotInfo>) =>
+    Effect.gen(function* () {
+      const rows = yield* validCompactionsOnPath(sql, chatId, path, { stageId, activeOnly: true })
+      const positions = new Map(path.map((slot) => [slot.slotId, slot.position]))
+      const spans = rows.map((row) => [positions.get(row.first_slot_id)!, positions.get(row.last_slot_id)!] as const)
+      return {
+        ends: Map.groupBy(rows, (row) => row.last_slot_id),
+        covers: (position: number) => spans.some(([start, end]) => position >= start && position <= end)
+      }
+    })
+
   /** The agent's turns at `slots`, each as its shown swipe ran it, or as `chosen` did. */
   const turnsAt = (
     chatId: string,
     stageId: string,
-    path: ReadonlyArray<PathSlotInfo>,
+    native: Effect.Success<ReturnType<typeof coverage>> | null,
     slots: ReadonlyArray<PathSlotInfo>,
-    options: { readonly chosen?: { readonly versionId: string; readonly rolloutId?: string }; readonly cap?: number }
+    options: {
+      readonly chosen?: { readonly versionId: string; readonly rolloutId?: string }
+      readonly cap?: number
+      readonly eventId?: string | undefined
+    }
   ) =>
     Effect.gen(function* () {
       const fork = yield* viewAt(sql, chatId, null)
@@ -384,7 +394,6 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
           SELECT s.id FROM json_each(${JSON.stringify(slots.map((s) => s.slotId))}) wanted
           JOIN slots s ON s.id = wanted.value WHERE ${contextExcludedIn(sql, fork, "s")}`).map((r) => r.id)
       )
-      const native = Map.groupBy(yield* validCompactionsOnPath(sql, chatId, path, { stageId }), (c) => c.last_slot_id)
       const turns: Array<{ readonly turn: Omit<HistoryTurn, "events">; readonly events: ReadonlyArray<FullEvent> }> = []
       let events = 0
       for (const slot of slots) {
@@ -393,6 +402,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
         const shown = list.find((v) => v.id === wanted)
         if (shown === undefined) return yield* new NotFound({ entity: "version", id: wanted ?? slot.slotId })
 
+        const reasoningHidden = (shown.hidden_thinking & 1) !== 0
         const attempts = list.flatMap((v, at): ReadonlyArray<Attempt> => {
           if (v.writer !== "model" || v.rollout_id === null || v.rollout_status === null) return []
           const base = { versionId: v.id as VersionId, swipe: at + 1 }
@@ -432,7 +442,15 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
         const reply = metaOf(stages, "")
         /** The recipient's own scope: Reply is `""` whatever its stage is called. */
         const scope = (id: string) => (id === reply?.stageId || (reply === null && id === "reply") ? "" : id)
-        const parent = shown.rollout_id === null ? { messages: [], tools: [] } : yield* payload(shown.rollout_id)
+        // An expanded story or provider marker needs no transcript. A child step needs only
+        // its own transcript. Recover other stages' briefs only when displaying handoffs.
+        const detail = options.eventId
+        const workNeeded = detail !== "story" && !detail?.startsWith("native:")
+        const briefsNeeded = detail === undefined || detail.startsWith("in:") || detail.startsWith("out:")
+        const parent =
+          shown.rollout_id !== null && workNeeded && (!attempt?.sidecar || briefsNeeded)
+            ? yield* payload(shown.rollout_id)
+            : { messages: [], tools: [] }
         const segments = segmentsOf(parent.messages)
         const work: Array<FullEvent> = []
         let run: HistoryRun | null = null
@@ -441,7 +459,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
         /** The story message was there for it to read, so it comes first. */
         let afterStory = false
         // A combined run records a stage only once it ends, so its transcript speaks for it too.
-        if (attempt?.sidecar) {
+        if (attempt?.sidecar && workNeeded) {
           const child = yield* payload(attempt.sidecar.id)
           segment = {
             stageId,
@@ -463,7 +481,9 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
           }
           afterStory = attempt.sidecar.after.length === 0 || attempt.sidecar.after.some((id) => reaches(id, new Set()))
         } else {
-          const at = segments.findIndex((s) => (stageId === "" ? s.kind === "reply" : s.stageId === stageId))
+          const at = segments.findIndex((s) =>
+            stageId === "" ? s.kind === "reply" : s.kind === "stage" && s.stageId === stageId
+          )
           segment = segments[at] ?? null
           const replyAt = segments.findIndex((s) => s.kind === "reply")
           const phase = metaOf(stages, stageId)?.phase
@@ -483,7 +503,8 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
         if (ranAs !== null) {
           const continuity = yield* sql<{ rollout_id: string }>`
             SELECT rollout_id FROM stage_rollouts
-            WHERE version_id = ${ranAs.versionId} AND stage_id IN (${stageId}, ${stageId === "" ? (reply?.stageId ?? "") : stageId})`
+            WHERE version_id = ${ranAs.versionId} AND rollout_id = ${ranAs.rolloutId}
+              AND stage_id IN (${stageId}, ${stageId === "" ? (reply?.stageId ?? "") : stageId})`
           const meta = metaOf(stages, stageId)
           run = {
             rolloutId: ranAs.rolloutId,
@@ -498,17 +519,20 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
                   ? "per_turn"
                   : null,
             requestStageId: stageId === "" ? (reply?.stageId ?? null) : stageId,
+            background: ranAs.sidecar !== null,
             // The inspector shows a background agent's latest run only.
             hasRequest:
               ranAs.sidecar !== null
                 ? own.at(-1)?.rolloutId === ranAs.rolloutId
                 : shown.has_sent === 1 && (stageId === "" || meta !== null)
           }
-          if (segment !== null) work.push(...workOf(segment, tools, run.status !== "running", shown.id))
+          if (segment !== null)
+            work.push(...workOf(segment, tools, run.status !== "running", shown.id, reasoningHidden))
         }
 
         const [message] = yield* sql<{ content: string; reasoning: string | null }>`
-          SELECT content, reasoning FROM version_records WHERE id = ${shown.id}`
+          SELECT content, ${stageId === "" && !reasoningHidden ? sql`reasoning` : sql`NULL`} AS reasoning
+          FROM version_records WHERE id = ${shown.id}`
         const story: FullEvent = {
           id: "story",
           kind: "story",
@@ -531,7 +555,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
           const waiting = [...recorded.keys()].filter((id) => waitsFor(id, h.from))
           return waiting.length === 1 ? waiting[0]! : null
         }
-        const handed = segments.flatMap((s) => handoffsFrom(s, parent.tools))
+        const handed = !briefsNeeded || run === null ? [] : segments.flatMap((s) => handoffsFrom(s, parent.tools))
         const unnamed = handed.filter((h) => h.to === null && loneRecipient(h) === null)
         const saved =
           unnamed.length === 0 || shown.rollout_id === null
@@ -541,12 +565,10 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
                 unnamed.map((h) => h.from)
               )
         const recipientOf = (h: Handoff) => h.to ?? loneRecipient(h) ?? saved.get(h.from) ?? null
-        const reminders: ReadonlyArray<TurnReminder> = yield* readPathTurnReminders(
-          sql,
-          chatId,
-          [{ ...slot, shownVersionId: shown.id }],
-          {}
-        )
+        const reminders: ReadonlyArray<TurnReminder> =
+          briefsNeeded || detail?.startsWith("cue:")
+            ? yield* readPathTurnReminders(sql, chatId, [{ ...slot, shownVersionId: shown.id }], {})
+            : []
         const incoming: Array<FullEvent> = []
         for (const cue of reminders)
           if (cue.stageId === stageId && cue.kind !== "stage_handoff")
@@ -563,10 +585,12 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
           })
         }
         const background: Array<Handoff> = []
-        if (run !== null && shown.rollout_id !== null) {
+        if (briefsNeeded && run !== null && shown.rollout_id !== null) {
           const latest = new Map(children.map((s) => [s.stageId, s]))
           for (const s of latest.values()) {
-            if (s.stageId === stageId) continue
+            const recipient = stageId || reply?.stageId || "reply"
+            if (s.stageId === recipient || !waitsFor(recipient, s.stageId)) continue
+            if (delivered.some((r) => r.dedupeKey?.startsWith(`handoff:${s.stageId}->`))) continue
             const child = yield* payload(s.id)
             background.push(
               ...handoffsFrom(
@@ -595,7 +619,8 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
             })
           }
         }
-        const outgoing = (segment === null || run === null ? [] : handoffsFrom(segment, tools)).map((h): FullEvent => {
+        const sentBriefs = briefsNeeded && segment !== null && run !== null ? handoffsFrom(segment, tools) : []
+        const outgoing = sentBriefs.map((h): FullEvent => {
           const sent = reminders.filter((r) => r.dedupeKey?.startsWith(`handoff:${h.from}->`))
           const to = recipientOf(h) ?? (sent.length === 1 ? sent[0]!.dedupeKey!.split("->")[1]! : null)
           const name = to === null ? null : (recorded.get(to)?.name ?? (scope(to) === "" ? "Reply" : to))
@@ -607,7 +632,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
             ...(to === null ? {} : { stageId: scope(to) })
           }
         })
-        const compactions = (native.get(slot.slotId) ?? []).map((c): FullEvent => ({
+        const compactions = (native?.ends.get(slot.slotId) ?? []).map((c): FullEvent => ({
           id: `native:${c.id}`,
           kind: "compaction",
           title: "Earlier turns were compacted by the provider",
@@ -631,6 +656,8 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
             speakerEntityId: shown.speaker_entity_id as HistoryTurn["speakerEntityId"],
             excluded: excluded.has(slot.slotId),
             generating: shown.status === "generating",
+            reasoningHidden,
+            providerCovered: shown.id === slot.visibleVersionId && native?.covers(slot.position) === true,
             run,
             attempts: attempts.map(({ sidecar: _sidecar, ...a }) => a)
           },
@@ -655,12 +682,18 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
     readonly slotId: string
     readonly versionId: string
     readonly rolloutId?: string | undefined
+    readonly eventId?: string
   }) =>
     Effect.gen(function* () {
       const path = yield* branch(input.userId, input.chatId)
       const slot = path.find((p) => p.slotId === input.slotId)
       if (slot === undefined) return yield* new NotFound({ entity: "message", id: input.slotId })
-      const [turn] = yield* turnsAt(input.chatId, input.stageId, path, [slot], {
+      const native =
+        input.eventId === undefined || input.eventId.startsWith("native:")
+          ? yield* coverage(input.chatId, input.stageId, path)
+          : null
+      const [turn] = yield* turnsAt(input.chatId, input.stageId, native, [slot], {
+        eventId: input.eventId,
         chosen: {
           versionId: input.versionId,
           ...(input.rolloutId === undefined ? {} : { rolloutId: input.rolloutId })
@@ -721,15 +754,16 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
     ReadAgentHistory: ({ userId, chatId, forkId, stageId, range }) =>
       Effect.gen(function* () {
         const path = yield* branch(userId, chatId)
+        const native = yield* coverage(chatId, stageId, path)
         const at = (slotId: string) => {
           const index = path.findIndex((p) => p.slotId === slotId)
           return index < 0 ? Effect.fail(new NotFound({ entity: "message", id: slotId })) : Effect.succeed(index)
         }
         const read = (from: number, to: number, cap?: number) =>
-          turnsAt(chatId, stageId, path, path.slice(Math.max(0, from), to), cap === undefined ? {} : { cap })
+          turnsAt(chatId, stageId, native, path.slice(Math.max(0, from), to), cap === undefined ? {} : { cap })
         /** Backwards from `end`, so a heavy turn cuts the far side of the page. */
         const back = (end: number, count: number) =>
-          turnsAt(chatId, stageId, path, path.slice(Math.max(0, end - count), end).toReversed(), {
+          turnsAt(chatId, stageId, native, path.slice(Math.max(0, end - count), end).toReversed(), {
             cap: PAGE_EVENTS
           }).pipe(Effect.map((turns) => turns.toReversed()))
         const turns = yield* Effect.gen(function* () {
@@ -770,7 +804,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
       attemptAt(input).pipe(Effect.map(light), inFork(sql, input.chatId, forkId, null), query("ReadAgentHistoryTurn")),
 
     ReadAgentHistoryEvent: ({ forkId, eventId, ...input }) =>
-      attemptAt(input).pipe(
+      attemptAt({ ...input, eventId }).pipe(
         Effect.flatMap((turn) => {
           const event = turn.events.find((e) => e.id === eventId)
           const detail: HistoryEventDetail | null = event ? { text: event.text, args: event.args ?? null } : null

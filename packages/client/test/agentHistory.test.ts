@@ -9,6 +9,8 @@ import {
   historyRows,
   liveEvents,
   liveReply,
+  liveSource,
+  visibleLiveEvents,
   mergeLive,
   stepsOfAgent,
   WINDOW_TURNS
@@ -31,6 +33,8 @@ const turn = (n: number, change: Partial<HistoryTurn> = {}): HistoryTurn => ({
   speakerEntityId: null,
   excluded: false,
   generating: false,
+  providerCovered: false,
+  reasoningHidden: false,
   run: {
     rolloutId: `run-${n}`,
     versionId: `version-${n}` as VersionId,
@@ -38,6 +42,7 @@ const turn = (n: number, change: Partial<HistoryTurn> = {}): HistoryTurn => ({
     model: null,
     continuity: "persistent",
     requestStageId: null,
+    background: false,
     hasRequest: false
   },
   attempts: [],
@@ -105,6 +110,48 @@ describe("the window of turns", () => {
     expect(reader.snapshot().turns.some((t) => t.position === 20)).toBe(true)
   })
 
+  it.each(["page", "span"])("keeps the expanded window when %s finishes first", async (first) => {
+    vi.useFakeTimers()
+    try {
+      const { read, all } = branch(30)
+      const reader = new HistoryReader(read)
+      await reader.open(null)
+      const old = reader.snapshot()
+      let releaseSpan = () => {}
+      let releasePage = () => {}
+      const span = new Promise<void>((resolve) => (releaseSpan = resolve))
+      const page = new Promise<void>((resolve) => (releasePage = resolve))
+      read.mockImplementationOnce(async () => {
+        await span
+        return { ok: true as const, value: old }
+      })
+      reader.changed()
+      await vi.advanceTimersByTimeAsync(150)
+      read.mockImplementationOnce(async () => {
+        await page
+        return { ok: true as const, value: { turns: all.slice(10, 20), older: slot(10), newer: slot(19) } }
+      })
+      const paging = reader.page("older")
+      all.push(turn(30))
+      if (first === "page") {
+        releasePage()
+        await paging
+        releaseSpan()
+      } else {
+        releaseSpan()
+        await vi.advanceTimersByTimeAsync(0)
+        releasePage()
+        await paging
+      }
+      await vi.runAllTimersAsync()
+      expect(read).toHaveBeenLastCalledWith({ _tag: "Span", first: slot(10), last: null })
+      expect(reader.snapshot().turns).toEqual(all.slice(10))
+      reader.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("reads what is loaded again after a burst of changes, once, with what was added at the end", async () => {
     vi.useFakeTimers()
     const { all, read } = branch(30)
@@ -139,6 +186,27 @@ describe("live work", () => {
     },
     { kind: "text", text: "Writer notes", stage: stage("writer", "reply") }
   ]
+
+  it("only overlays the running sidecar on its own version, stage and latest attempt", () => {
+    const run = { ...turn(1).run!, background: true, requestStageId: "research", status: "running" as const }
+    const latest = { ...run, swipe: 1, selected: true, startedAt: null }
+    const running = turn(1, { run, attempts: [latest] })
+    expect(liveSource(running, "research")).toBe("sidecar")
+    expect(liveSource(running, "other")).toBeNull()
+    expect(liveSource({ ...running, versionId: turn(2).versionId }, "research")).toBeNull()
+    expect(liveSource({ ...running, run: { ...run, status: "finished" } }, "research")).toBeNull()
+    expect(liveSource({ ...running, run: { ...run, rolloutId: "previous" } }, "research")).toBeNull()
+    expect(liveSource(turn(2), "research")).toBeNull()
+  })
+
+  it("keeps hidden reasoning out of live steps and the reply without renumbering visible events", () => {
+    const visible = visibleLiveEvents(turn(1, { reasoningHidden: true }), steps, {
+      reasoning: "Writer thinks",
+      text: "Mira nods"
+    })
+    expect(visible.map((e) => e.id)).toEqual(["call:c1", "s2", "story"])
+    expect(JSON.stringify(visible)).not.toContain("thinks")
+  })
 
   it("belongs to the agent that did it", () => {
     expect(stepsOfAgent(steps, "research")).toHaveLength(2)
@@ -190,16 +258,25 @@ describe("rows", () => {
     ])
   })
 
-  it("count a provider's compaction as covering the turns up to it", () => {
+  it("uses active provider coverage even outside the window, independent of historical markers", () => {
     const compacted = turn(1, {
       events: [{ ...event("native:1", "compaction", ""), compaction: { scope: "provider", opaque: true, model: null } }]
     })
-    const rows = historyRows([turn(0), compacted, turn(2)], {
-      continuity: "persistent",
-      persistentFrom: null,
-      through: -1
-    })
-    expect(labels(rows)).toEqual(["summarized", "summarized", "retained"])
+    const options = { continuity: "persistent", persistentFrom: null, through: -1 } as const
+    expect(labels(historyRows([compacted], options))).toEqual(["retained"])
+    expect(labels(historyRows([turn(0, { providerCovered: true })], options))).toEqual(["summarized"])
+  })
+
+  it("never claims an excluded turn or a superseded attempt is retained or summarized", () => {
+    const old = turn(1)
+    const attempt = { ...old.run!, swipe: 1, selected: false, startedAt: null }
+    const turns = [turn(0, { excluded: true }), { ...old, attempts: [attempt] }]
+    for (const through of [-1, 2]) {
+      expect(labels(historyRows(turns, { continuity: "persistent", persistentFrom: null, through }))).toEqual([
+        "historical",
+        "historical"
+      ])
+    }
   })
 })
 

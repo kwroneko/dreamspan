@@ -79,6 +79,7 @@ export const HistoryRun = Schema.Struct({
   continuity: Schema.NullOr(HistoryContinuity),
   /** The inspector's stage for its saved request; null: a reply with one request of its own. */
   requestStageId: Schema.NullOr(Schema.String),
+  background: Schema.Boolean,
   hasRequest: Schema.Boolean
 })
 export type HistoryRun = typeof HistoryRun.Type
@@ -106,6 +107,10 @@ export const HistoryTurn = Schema.Struct({
   /** The message is kept out of requests. */
   excluded: Schema.Boolean,
   generating: Schema.Boolean,
+  /** Fork-local visibility also governs live events that arrive after this read. */
+  reasoningHidden: Schema.Boolean,
+  /** Active provider coverage can end outside this page. */
+  providerCovered: Schema.Boolean,
   /** Null: this agent has no recorded run for the shown swipe. */
   run: Schema.NullOr(HistoryRun),
   attempts: Schema.Array(HistoryAttempt),
