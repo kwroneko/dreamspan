@@ -68,6 +68,40 @@ lcmTest(
   { timeout: 120_000 }
 )
 
+lcmTest("automatic chunks wait for the full band and leave a reply's excess for the next round", (server) =>
+  Effect.gen(function* () {
+    // Exactly 1,000 planner tokens per message, including the three tokens of overhead.
+    const message = (n: number) => `Message ${n}. `.padEnd(3988, "x")
+    const h = yield* lcmHarness(server, { messages: 19, message, context: 200_000, settings: OWNER })
+    yield* h.api.ChangeLcmSettings({ chatId: h.chat.id, change: { leafInput: null } })
+    const position = () => ({ userId: h.userId, chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })
+    const check = (first: number | null) =>
+      Effect.gen(function* () {
+        const plan = yield* h.reader.PlanSummaries(position())
+        const estimate = yield* h.reader.EstimateBackfill(position())
+        assert.strictEqual(estimate.fromScratch.l1Jobs, first === null ? 0 : 1)
+        assert.lengthOf(plan.chunks, first === null ? 0 : 1)
+        if (first === null) return
+        assert.strictEqual(plan.chunks[0]!.target, 600)
+        assert.deepStrictEqual(
+          plan.chunks[0]!.inputs.map((i) => i.slotId),
+          h.rows.slice(first, first + 8).map((r) => r.slotId)
+        )
+      })
+    yield* check(null)
+    yield* h.append(message(19))
+    yield* check(0)
+    yield* h.append(message(20))
+    yield* check(0)
+    yield* h.settle
+    // 13,000 remain. At 19,000 the next round still isn't due.
+    for (let n = 21; n < 27; n++) yield* h.append(message(n))
+    yield* check(null)
+    yield* h.append(message(27))
+    yield* check(8)
+  })
+)
+
 lcmTest("the running chat's last stretch keeps the band's chunk, after the backlog", (server) =>
   Effect.gen(function* () {
     // 50 messages, about 40,500 tokens: 28,500 before the kept 12,000.
@@ -82,7 +116,7 @@ lcmTest("the running chat's last stretch keeps the band's chunk, after the backl
     assert.isAbove(chunkTokens(plan.chunks[0]!, content), 28_000)
     assert.strictEqual(plan.chunks[0]!.target, 2400)
     yield* h.settle
-    // Now the running chat: replies past the band's midpoint plan one summary in the band's size.
+    // Now the running chat: reaching the maximum plans one summary in the band's size.
     const one = tokensOf({ content: long(0) })
     for (let n = 50; n < 70; n++) {
       yield* h.append(long(n))
@@ -91,6 +125,7 @@ lcmTest("the running chat's last stretch keeps the band's chunk, after the backl
       if (!next.chunks.length) continue
       assert.lengthOf(next.chunks, 1, "one summary a round")
       const tokens = chunkTokens(next.chunks[0]!, content)
+      assert.isAtLeast(tokens, 8_000 - one)
       assert.isAtMost(tokens, 8_000 + one)
       assert.strictEqual(next.chunks[0]!.target, 600)
       return

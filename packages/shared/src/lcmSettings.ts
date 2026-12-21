@@ -326,11 +326,7 @@ export const loweredTarget = (target: number, maximum: number, newMaximum: numbe
   return Math.max(1, share > 0 && share < newMaximum ? share : newMaximum - 1)
 }
 
-/**
- * The chunk size of a running chat's pass: the setting, else the whole recent band. Planning
- * starts at the band's midpoint, so a pass is one summary of what lies before the target then
- * (about half the band), and the other half is the time it has to be ready before the maximum.
- */
+/** Automatic uses the whole fitted gap, so one ordinary summary is due at the recent maximum. */
 export const chunkSize = (leafInput: number | null, recent: { readonly target: number; readonly maximum: number }) =>
   leafInput ?? Math.max(0, Math.floor(recent.maximum - recent.target))
 

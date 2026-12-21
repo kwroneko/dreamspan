@@ -48,6 +48,26 @@ describe("estimateBackfill", () => {
     assert.isAtMost(some.summarized, 100_000 - 120_000 * 0.5)
   })
 
+  it("uses the usual summary length across the maximum and the older-history length at two full chunks", () => {
+    const input = {
+      ...story,
+      messages: 100,
+      recentTarget: 12_000,
+      recentMax: 20_000,
+      leafInput: 8000,
+      backlogInput: 32_000,
+      backlogTarget: 2400
+    }
+    const outputs = (tokens: number) => estimateBackfill({ ...input, tokens }).plannedRequests.map((r) => r.output)
+    assert.deepStrictEqual(outputs(19_999), [])
+    assert.deepStrictEqual(outputs(20_000), [600])
+    assert.deepStrictEqual(outputs(27_999), [600])
+    assert.deepStrictEqual(outputs(28_000), [2400])
+    // After a large chunk, leave a short remainder for the next round.
+    assert.deepStrictEqual(outputs(48_000), [2400])
+    assert.strictEqual(estimateBackfill({ ...input, tokens: 19_500, triggerFraction: 0.9 }).l1Jobs, 1)
+  })
+
   it("charges cache writes for the prefix and the summaries added, where the price has them", () => {
     const priced = estimateBackfill({ ...story, cacheWrites: true })
     const free = estimateBackfill(story)

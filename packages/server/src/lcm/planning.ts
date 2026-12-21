@@ -1,3 +1,4 @@
+import { leafThresholds } from "./leafThresholds.ts"
 import { tokensOf } from "../assembler/st.ts"
 // Pure policies called by reader workers. Ownership, admission and writes stay in db/.
 import type { LcmSlot } from "../db/lcmPath.ts"
@@ -16,7 +17,7 @@ interface LeafPlanningInput {
   /** Slots a chunk ends before: where a separate context's view diverges (unit C7). */
   readonly cuts?: ReadonlySet<string>
   readonly limit: number
-  /** Trigger fraction within `[recent.target, recent.maximum]` (default `0.5`; workshops use `0.9`). */
+  /** Override the ordinary chunk trigger (workshops use 90% of the recent band). */
   readonly triggerFraction?: number
   /**
    * Keep `(human, model)` turn pairs intact across chunk boundaries so provider-native compaction
@@ -24,8 +25,7 @@ interface LeafPlanningInput {
    */
   readonly keepTurnPairs?: boolean
   /**
-   * Older history that's already there (DESIGN §8, 2026-11-29): while more than one `leafInput`
-   * chunk lies before the kept part, chunks are cut at this size and ask for this length.
+   * Size and summary length for older history, selected by `leafThresholds`.
    */
   readonly backlog?: { readonly leafInput: number; readonly target: number }
 }
@@ -55,12 +55,12 @@ export const defaultLeafPlanner: LeafPlanner = {
     held,
     cuts,
     limit,
-    triggerFraction = 0.5,
+    triggerFraction,
     keepTurnPairs = false,
     backlog
   }) => {
-    const trigger = recent.target + (recent.maximum - recent.target) * triggerFraction
-    if (raw.reduce((n, s) => n + slotCost(s), 0) <= trigger) return []
+    const thresholds = leafThresholds(recent.target, recent.maximum, leafInput, triggerFraction)
+    if (raw.reduce((n, s) => n + slotCost(s), 0) < thresholds.start) return []
     let keep = 0,
       end = raw.length
     while (end > 0 && keep < recent.target) keep += slotCost(raw[--end]!)
@@ -104,9 +104,12 @@ export const defaultLeafPlanner: LeafPlanner = {
       if (s.generating) break
       if (cuts?.has(s.id)) flush()
       if (chunks.length >= limit) break
-      // A chunk's size is chosen where it starts: older history beyond one pass's worth takes the
-      // backlog size, the rest the running chat's.
-      if (!chunk.length) size = backlog && left[at]! > leafInput ? backlog : steady
+      if (!chunk.length) {
+        // Leave the excess from a reply crossing the maximum for the next round.
+        // Keep whole messages even if the first chunk falls a little short.
+        if (thresholds.fullBand && chunks.length && keep + left[at]! < thresholds.start) break
+        size = backlog && left[at]! >= thresholds.backlog ? backlog : steady
+      }
       chunk.push(s)
       tokens += slotCost(s)
       const next = raw[at + 1]

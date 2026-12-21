@@ -1,13 +1,12 @@
 // What summarizing a chat's older history takes (spec/LCM.md §2.11): the work the planner
 // would do from the chat's state now, counted in jobs and tokens. Pure: the reader supplies the
 // chat's measurements, the main thread prices the counts. It follows the planner's rules
-// (ARCHITECTURE §16): recent messages are kept down to their target, a pass is triggered above
-// the midpoint of their target and maximum, a pass plans at most `MAX_JOBS_PER_PLAN` chunks, a chunk takes whole messages
-// until it holds `backlogInput` tokens while more than `leafInput` lie before the kept part, else
-// `leafInput`, and `fanout` summaries of a level are condensed into one by the next pass, after its
+// (ARCHITECTURE §16): the same trigger and chunk sizes, at most `MAX_JOBS_PER_PLAN` chunks
+// per pass, and `fanout` summaries of a level condensed into one by the next pass, after its
 // chunks. A reasoning model also returns its thinking with each request, counted as output (and
 // priced at the output rate) from `thinking`.
 
+import { leafThresholds } from "./leafThresholds.ts"
 import { tokensOf } from "../assembler/st.ts"
 import { MAX_CHUNK_SLOTS } from "../db/lcmLimits.ts"
 import { MAX_JOBS_PER_PLAN } from "../db/lcmMaintain.ts"
@@ -29,6 +28,7 @@ export interface BackfillInput {
   /** Recent messages' pair as the assembler fitted it, and the layer's maximum. */
   readonly recentTarget: number
   readonly recentMax: number
+  readonly triggerFraction?: number
   readonly layerMax: number
   /**
    * False: requests without the preset (DESIGN §8), whose cached part is continuity only.
@@ -41,7 +41,7 @@ export interface BackfillInput {
   readonly layer: number
   readonly leafInput: number
   readonly leafTarget: number
-  /** Chunks of older history, while more than `leafInput` lies before the kept part, and their length. */
+  /** Chunk size and requested length for older history. */
   readonly backlogInput?: number
   readonly backlogTarget?: number
   readonly fanout: number
@@ -115,12 +115,12 @@ export const estimateBackfill = (input: BackfillInput): BackfillTotals => {
   const { recentTarget, recentMax, leafInput, fanout } = input
   if (input.messages <= 0 || input.tokens <= 0 || recentMax <= 0 || leafInput <= 0) return EMPTY
   const keep = recentTarget
-  const trigger = (recentTarget + recentMax) / 2
+  const thresholds = leafThresholds(recentTarget, recentMax, leafInput, input.triggerFraction)
   const raw = input.withPreset === false
   // The instruction is the final user message in both modes, outside the reusable prefix.
   const prefixTokens = raw ? 0 : input.prefix
   const tailTokens = TAIL_TOKENS
-  if (input.tokens <= trigger) return EMPTY
+  if (input.tokens < thresholds.start) return EMPTY
   // A chunk ends once it holds `leafInput` tokens, so it overshoots by half a message on average.
   const average = input.tokens / input.messages
   const chunk = Math.min(leafInput + average / 2, MAX_CHUNK_SLOTS * average)
@@ -130,15 +130,16 @@ export const estimateBackfill = (input: BackfillInput): BackfillTotals => {
       : chunk
   const backlogTarget = backlog === chunk ? input.leafTarget : (input.backlogTarget ?? input.leafTarget)
   // Passes: each plans up to four chunks from what lies before the kept target, until recent
-  // messages are under their trigger. The last chunk of a pass is whatever is left, so it can be small.
+  // messages are under their trigger. A full-band pass leaves a partial tail in the chat.
   let total = input.tokens
   const passes: Array<Array<{ readonly body: number; readonly target: number }>> = []
   let l1Jobs = 0
-  while (total > trigger && l1Jobs < MAX_L1) {
+  while (total >= thresholds.start && l1Jobs < MAX_L1) {
     let room = total - keep
     const pass: Array<{ readonly body: number; readonly target: number }> = []
     while (room > 0 && pass.length < MAX_JOBS_PER_PLAN) {
-      const wide = room > leafInput
+      if (thresholds.fullBand && total < thresholds.start) break
+      const wide = room >= thresholds.backlog
       const size = Math.min(wide ? backlog : chunk, room)
       pass.push({ body: size, target: wide ? backlogTarget : input.leafTarget })
       room -= size

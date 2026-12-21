@@ -1,5 +1,6 @@
 import { backlogChunk, planningContext, summaryChunkBudget } from "./lcmModelBudget.ts"
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
+import { WORKSHOP_AFTER_REPLY_TRIGGER } from "@dreamspan/shared/workshopLcm.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { workshopText, workshopTranscript } from "./workshopTranscript.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
@@ -376,6 +377,8 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           leafInput,
           layerMax: built.lcm?.layerBudget?.maximum ?? 0
         })
+        const [chat] = yield* sql<{ kind: string }>`SELECT kind FROM chats WHERE id = ${chatId}`
+        const isWorkshop = chatKinds.get(chat?.kind ?? "")?.summaryTranscript === true
         const speed = yield* recentSpeed(sql, userId, model.modelId)
         const thinking = expectedThinking(model, yield* measuredThinking(sql, userId, model.modelId))
         const [priced] = yield* sql<{ write: number | null }>`
@@ -389,6 +392,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
               messages: rest.n,
               recentTarget: recent.target,
               recentMax: recent.maximum,
+              ...(isWorkshop ? { triggerFraction: WORKSHOP_AFTER_REPLY_TRIGGER } : {}),
               withPreset: settings.withPreset !== "raw",
               layerMax: built.lcm?.layerBudget?.maximum ?? Number.MAX_SAFE_INTEGER,
               prefix,

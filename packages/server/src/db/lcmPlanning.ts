@@ -15,6 +15,7 @@ import { WORKSHOP_AFTER_REPLY_TRIGGER, WORKSHOP_SUMMARY_INSTRUCTION } from "@dre
 import { chatAllows } from "./chatKindPolicy.ts"
 import { inJobFork } from "./lcmFork.ts"
 import { viewAt } from "./forkState.ts"
+import { leafThresholds } from "../lcm/leafThresholds.ts"
 import { slotCost } from "../lcm/planning.ts"
 import { withAssemblyModules } from "../assembler/modules.ts"
 import type { SummaryPrefix } from "../lcm/prefix.ts"
@@ -246,8 +247,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const active = jobs.filter((j) => onPath.has(j.lastSlotId))
         const built = yield* planningContext(assembler, sources.layer, usable)
         // Recent messages kept as written (DESIGN §8): their pair as the assembly fitted it to the
-        // history allowance. Planning starts at the midpoint, so summaries are usually ready before
-        // the maximum, and keeps the target.
+        // history allowance. A full-band chunk starts at the fitted maximum.
         const recent = built.lcm?.recentBudget ?? { target: 0, maximum: 0 }
         const windowMax = recent.maximum
         const settings = resolveLcm(state.lcm, defaults.lcm)
@@ -300,11 +300,13 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const raw = path.filter((s) => s.position > layer.cursorDepth)
         const cost = slotCost
         const total = raw.reduce((n, s) => n + cost(s), 0)
-        // Older history beyond one pass's worth before the kept part (a backfill, a reset, a long
-        // stretch) is cut into larger chunks, fitted to the summary model (DESIGN §8, 2026-11-29).
-        // Measured only then: it is one more local assembly.
+        const [chatRow] = yield* sql<{ kind: string }>`SELECT kind FROM chats WHERE id = ${chatId}`
+        const isWorkshop = chatKinds.get(chatRow?.kind ?? "")?.summaryTranscript === true
+        const triggerFraction = isWorkshop ? WORKSHOP_AFTER_REPLY_TRIGGER : undefined
+        const thresholds = leafThresholds(recent.target, recent.maximum, leafInput, triggerFraction)
+        // Skip the extra model assembly when this pass only needs the running chat's chunk.
         const wide =
-          total - recent.target > leafInput
+          total - recent.target >= thresholds.backlog
             ? yield* backlogChunk({
                 ...budgetInput,
                 leafInput,
@@ -364,8 +366,6 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const cuts = new Set(
           audience === null ? path.filter((s) => views.some((v) => v.unknownFrom === s.position)).map((s) => s.id) : []
         )
-        const [chatRow] = yield* sql<{ kind: string }>`SELECT kind FROM chats WHERE id = ${chatId}`
-        const isWorkshop = chatKinds.get(chatRow?.kind ?? "")?.summaryTranscript === true
         const thinkingMode = resolveThinkingPreservation(
           isWorkshop,
           state.thinkingSettings,
@@ -393,7 +393,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 held,
                 ...(cuts.size ? { cuts } : {}),
                 limit: MAX_JOBS_PER_PLAN,
-                ...(isWorkshop ? { triggerFraction: WORKSHOP_AFTER_REPLY_TRIGGER } : {}),
+                ...(triggerFraction === undefined ? {} : { triggerFraction }),
                 ...(keepTurnPairs ? { keepTurnPairs: true } : {}),
                 ...(backlog ? { backlog } : {})
               })
