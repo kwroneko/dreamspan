@@ -2,7 +2,7 @@
 // pass plans, what a stage waits for before it starts, and whose native compactions it reads and writes.
 import { assert, describe, it } from "@effect/vitest"
 import { Context, Effect, Layer, type Scope } from "effect"
-import type { ChatId, EntityId, SlotId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 import { builtinModelSlot, builtinPresetSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"

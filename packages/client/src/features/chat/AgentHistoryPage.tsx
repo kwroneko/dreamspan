@@ -161,9 +161,19 @@ function OpenBrowser({ chatId, place, view }: { chatId: ChatId; place: HistoryPl
     const next = new ChatSession(chatId, fork, registry, userId, (title) => showToast({ title }))
     // The first layer and its in-turn markers must already be for the linked character.
     next.setLcmViewer(viewer ?? null)
+    let opened = false
+    const ready = () => {
+      if (opened || next.snapshot().loading) return
+      opened = true
+      setSession(next)
+    }
+    const unsubscribe = next.subscribe(ready)
     next.start(null)
-    setSession(next)
-    return () => next.dispose()
+    ready()
+    return () => {
+      unsubscribe()
+      next.dispose()
+    }
   }, [chatId, fork, viewer, registry, userId])
   if (session === null)
     return (

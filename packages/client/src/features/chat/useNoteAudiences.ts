@@ -3,7 +3,7 @@
 // tab's agent no longer receives keeps its row, and its editor, until it's collapsed.
 import type { ChatNote } from "@dreamspan/shared/chatSetupApi.ts"
 import { noteAgentsOf, type NoteAudience, sameAudience } from "@dreamspan/shared/noteAudience.ts"
-import { useMemo, useRef, useState } from "react"
+import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { AppError } from "../../errors.ts"
 import { useWorkflowSelection } from "../pickers/workflowSelection.ts"
 import { ALL_NOTES, type KeptNote, keptAfter, namedAgents, receives } from "./noteAudience.ts"
@@ -42,6 +42,9 @@ export function useNoteAudiences({
   const [touched, setTouched] = useState<ReadonlySet<string>>(new Set())
   /** Each note's last write, so a second click waits for the first and builds on it. */
   const writes = useRef(new Map<string, Promise<boolean>>())
+  useLayoutEffect(() => {
+    writes.current = new Map()
+  }, [fork])
   /** Notes with a write not finished: their choice shows until the list has it. */
   const [writing, setWriting] = useState<ReadonlyMap<string, number>>(new Map())
 
@@ -49,7 +52,6 @@ export function useNoteAudiences({
   if (seen.notes !== notes || seen.tab !== tab || seen.fork !== workflow.forkId) {
     setSeen({ notes, tab, fork: workflow.forkId })
     if (seen.fork !== fork) {
-      writes.current = new Map()
       setWriting(new Map())
       setEdits(new Map())
       setTouched(new Set())

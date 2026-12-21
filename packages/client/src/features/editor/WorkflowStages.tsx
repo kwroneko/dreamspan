@@ -1,3 +1,4 @@
+import { uuid } from "../../uuid.ts"
 import { useAtomValue } from "@effect/atom-react"
 import { AsyncResult } from "effect/reactivity"
 import { DEFAULT_REQUEST_CAP, MAX_REQUEST_CAP } from "@dreamspan/shared/agentLimits.ts"
@@ -48,7 +49,7 @@ export function WorkflowStages(props: Props) {
   function add(source: WorkflowStage, action: Parameters<typeof addStage>[1]) {
     if (!store) return
     // A deleted stage can still own notes, summaries and saved attempts.
-    const stage = addStage(source, action, `stage-${crypto.randomUUID()}`, anchor)
+    const stage = addStage(source, action, `stage-${uuid()}`, anchor)
     const label = stage.name
     let name = label
     for (let i = 2; stages.some((s) => s.name === name); i++) name = label.slice(0, 97) + " " + i

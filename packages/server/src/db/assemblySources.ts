@@ -1691,7 +1691,7 @@ const replaySources = (
         })
       }),
 
-    history: (leaf, limit, after, nativeScopeKey) =>
+    history: (leaf, limit, after) =>
       Effect.gen(function* () {
         const window = yield* pinned(pins.history, keyOf(leaf, limit, after ?? null), "part of the chat")
         const ids = window.entries.map((e) => e.versionId)

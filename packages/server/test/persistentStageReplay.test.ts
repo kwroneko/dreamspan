@@ -367,7 +367,7 @@ describe("persistent stage replay", () => {
             handoffs: blocking ? [{ to: "reply", mode: "required" }] : []
           })
           const reply = stage({ id: "reply", name: "Reply", kind: "reply", after: blocking ? ["dice"] : [] })
-          const { api, requests, start, userId, recorded } = yield* setup(workflow([dice, reply]))
+          const { api, requests, start, recorded } = yield* setup(workflow([dice, reply]))
           const first = yield* start()
           const chatId = first.chat.id
           const path = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
