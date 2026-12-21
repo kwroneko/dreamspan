@@ -525,6 +525,8 @@ const ImportedLcmSummary = Schema.Struct({
 
 const OpenLlmRequest = Schema.Struct({
   id: LlmRequestId,
+  /** A persistent stage's in-run compaction or its judge, sharing a generation rollout. */
+  summaryStageToken: Schema.optionalKey(Schema.String),
   connectionId: ConnectionId,
   modelId: Schema.NullOr(ModelId),
   chatId: Schema.NullOr(ChatId),

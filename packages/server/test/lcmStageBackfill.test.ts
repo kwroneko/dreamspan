@@ -54,7 +54,32 @@ const setup = (server: Parameters<typeof lcmHarness>[0]) =>
     const status = (stageId: string) =>
       h.reader.GetBackfill({ userId, chatId: chat.id, forkId: at.forkId, stageId })
     const enable = (stageId: string) => h.writer.EnableLcm({ ...position, stageId, choice: "scratch", approved })
-    return { h, at, position, status, token, approved, enable,ref:wf.id }
+    const open = (
+      rolloutId: string,
+      purpose: "summarize" | "decision" | "generation",
+      tokens: number,
+      stageId?: string,
+      id = uuidv7() as LlmRequestId
+    ) =>
+      h.writer.OpenLlmRequest({
+        userId,
+        request: {
+          id,
+          connectionId: h.connection.id,
+          modelId: h.primary.model,
+          chatId: chat.id,
+          rolloutId,
+          versionId: null,
+          purpose,
+          ...(stageId === undefined ? {} : { summaryStageToken: token(stageId) }),
+          api: "openai-completions",
+          provider: "openai",
+          modelKey: "primary-model",
+          startedAt: Date.now(),
+          reservation: { tokens, cost: tokens / 100, currency: "USD" }
+        }
+      })
+    return { h, at, position, status, token, approved, enable, open, ref: wf.id }
   })
 
 const addCues = (h: Effect.Success<ReturnType<typeof lcmHarness>>, stageId: string, repeats: number) =>
@@ -142,7 +167,7 @@ lcmTest("pausing, driving, resetting and finishing affect only one workflow hist
 
 lcmTest("a stage's character views and judge share its cap through retries and Continue", (server) =>
   Effect.gen(function* () {
-    const { h, at, status, token, approved, enable } = yield* setup(server)
+    const { h, at, status, token, approved, enable, open } = yield* setup(server)
     const { userId } = h
     const { chatId, forkId, leafSlotId } = at
     yield* enable("research")
@@ -172,24 +197,6 @@ lcmTest("a stage's character views and judge share its cap through retries and C
       })
     const research = yield* attempt("research")
     const writer = yield* attempt("")
-    const open = (rolloutId: string, purpose: "summarize" | "decision", tokens: number) =>
-      h.writer.OpenLlmRequest({
-        userId,
-        request: {
-          id: uuidv7() as LlmRequestId,
-          connectionId: h.connection.id,
-          modelId: h.primary.model,
-          chatId,
-          rolloutId,
-          versionId: null,
-          purpose,
-          api: "openai-completions",
-          provider: "openai",
-          modelKey: "primary-model",
-          startedAt: Date.now(),
-          reservation: { tokens, cost: tokens / 100, currency: "USD" }
-        }
-      })
     assert.isTrue(yield* open(research, "summarize", 80))
     assert.isTrue(yield* open(research, "decision", 50))
     assert.isFalse(yield* open(research, "decision", 30))
@@ -204,6 +211,64 @@ lcmTest("a stage's character views and judge share its cap through retries and C
     assert.strictEqual(continued?.capTokens, 280)
     assert.closeTo(continued!.capCost!, 2.8, 1e-10)
     assert.strictEqual((yield* status(""))?.capTokens, 150)
+  }).pipe(Effect.scoped)
+)
+
+lcmTest("in-run summaries and their judges spend only their stage's allowance on a shared reply rollout", (server) =>
+  Effect.gen(function* () {
+    const { h, position, status, approved, enable, open } = yield* setup(server)
+    const { userId, chatId, forkId } = position
+    const rollout = uuidv7()
+    yield* fixtureSql(h.dataDir, [
+      {
+        sql: `INSERT INTO rollouts(id,chat_id,fork_id,kind,status,role,request_class,created_at,updated_at)
+          VALUES(?,?,?,'generation','running','reply','interactive',1,1)`,
+        params: [rollout, chatId, forkId]
+      }
+    ])
+    yield* enable("research")
+    yield* enable("")
+    const research = { userId, chatId, forkId, stageId: "research" }
+    yield* h.writer.SetBackfill({ ...research, action: "pause" })
+    assert.isFalse(yield* open(rollout, "summarize", 10, "research"))
+    assert.isFalse(yield* open(rollout, "decision", 10, "research"))
+    // Exhaust the ordinary story's allowance. Neither the Writer nor Research shares it.
+    assert.isTrue(yield* open(rollout, "summarize", 90))
+    assert.isFalse(yield* open(rollout, "summarize", 70))
+    assert.isTrue(yield* open(rollout, "summarize", 90, ""))
+    assert.isTrue(yield* open(rollout, "generation", 200))
+    assert.isTrue(yield* open(rollout, "decision", 200))
+    yield* h.writer.SetBackfill({ ...research, action: "continue", approved })
+    const id = uuidv7() as LlmRequestId
+    assert.isTrue(yield* open(rollout, "summarize", 95, "research", id))
+    assert.isTrue(yield* open(rollout, "decision", 50, "research"))
+    // The summary settles below its reservation. The interrupted judge retains its full charge.
+    yield* h.writer.CloseLlmRequest({
+      userId,
+      request: {
+        id,
+        status: "complete",
+        endedAt: Date.now(),
+        firstTokenAt: null,
+        responseModel: null,
+        upstream: null,
+        counts: { inputUncached: 60, cacheRead: 10, cacheWrite: 0, cacheWriteLong: 0, output: 10, reasoning: null },
+        usageSource: "reported",
+        rawUsage: null,
+        reportedCost: 0.8,
+        cost: { amount: 0.8, currency: "USD", formula: "reported" },
+        error: null
+      }
+    })
+    yield* h.writer.InterruptRunningLlmRequests()
+    assert.strictEqual((yield* status("research"))?.spentTokens, 130)
+    assert.closeTo((yield* status("research"))!.spentCost!, 1.3, 1e-10)
+    assert.strictEqual((yield* status(""))?.spentTokens, 90)
+    assert.isFalse(yield* open(rollout, "summarize", 30, "research"))
+    assert.strictEqual((yield* status("research"))?.state, "capped")
+    assert.isFalse(yield* open(rollout, "summarize", 1, "research"))
+    assert.isTrue(yield* open(rollout, "summarize", 10, ""))
+    assert.isTrue(yield* open(rollout, "summarize", 10, "review"))
   }).pipe(Effect.scoped)
 )
 

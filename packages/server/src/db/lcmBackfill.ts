@@ -140,7 +140,8 @@ const tokenSql = (audience: string) =>
   `(SELECT m.value FROM json_each(${audience}) m WHERE substr(m.value,1,7)='@agent:' LIMIT 1)`
 
 // The attempt survives a retry, release or reset that clears the job's current rollout.
-// A legacy rollout without an attempt belongs to the ordinary story.
+// In-run requests instead carry their own token. Untagged legacy requests with no
+// attempt belong to the ordinary story.
 const attemptToken = (rollout: string) =>
   `(SELECT ${tokenSql("sj.audience_json")} FROM summary_attempts sa
     JOIN summarization_jobs sj ON sj.id=sa.job_id WHERE sa.rollout_id=${rollout})`
@@ -160,8 +161,8 @@ export const spentSince = (
       sum(CASE WHEN reserved_cost IS NOT NULL AND usage_source IS NOT 'reported' THEN reserved_cost ELSE coalesce(cost, reserved_cost) END) AS cost, max(coalesce(cost_currency, reserved_currency)) AS currency
     FROM llm_requests WHERE chat_id = ${chatId} AND started_at >= ${since}
       AND (${forkId ?? null} IS NULL OR EXISTS(SELECT 1 FROM rollouts fr WHERE fr.id=llm_requests.rollout_id AND (fr.fork_id IS NULL OR fr.fork_id=${forkId ?? null}))) AND status <> 'running'
-      AND ${sql.literal(attemptToken("llm_requests.rollout_id"))} IS ${token ?? null}
-      AND (purpose IN ('summarize', 'condense') OR (purpose = 'decision' AND EXISTS (
+      AND coalesce(summary_stage_token, ${sql.literal(attemptToken("llm_requests.rollout_id"))}) IS ${token ?? null}
+      AND (summary_stage_token IS NOT NULL OR purpose IN ('summarize', 'condense') OR (purpose = 'decision' AND EXISTS (
         SELECT 1 FROM rollouts r WHERE r.id = llm_requests.rollout_id AND r.kind IN ('summarize', 'condense'))))`.pipe(
     Effect.map(([row]) => row!)
   )
@@ -187,6 +188,7 @@ export const admitRequest = Effect.fnUntraced(function* (
     chatId: string | null
     rolloutId: string | null
     purpose: string
+    summaryStageToken?: string
     reservation?: {
       tokens: number
       cost: number | null
@@ -196,17 +198,19 @@ export const admitRequest = Effect.fnUntraced(function* (
   }
 ) {
   if (!request.chatId) return { allowed: true, backfillId: null }
-  const related =
-    request.purpose === "summarize" ||
-    request.purpose === "condense" ||
-    (request.purpose === "decision" &&
-      request.rolloutId &&
-      (yield* sql`SELECT 1 FROM rollouts WHERE id = ${request.rolloutId} AND kind IN ('summarize', 'condense')`)
-        .length > 0)
-  if (!related) return { allowed: true, backfillId: null }
-  const [rollout] = yield* sql<{ fork_id: string | null; token: string | null }>`
-    SELECT r.fork_id, ${sql.literal(attemptToken("r.id"))} AS token FROM rollouts r WHERE r.id=${request.rolloutId}`
-  const row = yield* backfillOf(sql, request.chatId, rollout?.fork_id, rollout?.token ?? undefined)
+  if (request.purpose !== "summarize" && request.purpose !== "condense" && request.purpose !== "decision")
+    return { allowed: true, backfillId: null }
+  const [rollout] = yield* sql<{ fork_id: string | null; kind: string; token: string | null }>`
+    SELECT r.fork_id, r.kind, ${sql.literal(attemptToken("r.id"))} AS token FROM rollouts r WHERE r.id=${request.rolloutId}`
+  if (
+    request.purpose === "decision" &&
+    request.summaryStageToken === undefined &&
+    rollout?.kind !== "summarize" &&
+    rollout?.kind !== "condense"
+  )
+    return { allowed: true, backfillId: null }
+  const token = request.summaryStageToken ?? rollout?.token ?? undefined
+  const row = yield* backfillOf(sql, request.chatId, rollout?.fork_id, token)
   if (!row || row.status === "complete" || row.ownerUserId !== userId) return { allowed: true, backfillId: null }
   if (row.paused || row.capped) return { allowed: false, backfillId: row.id }
   const spent = yield* spentSince(sql, row.chatId, row.startedAt, row.forkId, row.stageToken)

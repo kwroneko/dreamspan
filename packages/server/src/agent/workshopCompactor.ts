@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
+import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { STAGE_SUMMARY_INSTRUCTION, WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
 import { effectiveProviderCompaction } from "@dreamspan/shared/lcmSettings.ts"
@@ -59,6 +60,8 @@ interface RunCompactorInput {
 }
 /** A workflow stage running as a persistent agent (spec/PERSISTENT-AGENTS.md). */
 export interface PersistentStage {
+  /** The workflow ref used by summary audiences, frozen with the run for Resume. */
+  readonly workflowRef: string
   readonly noteInputs?: ReadonlyArray<string> | undefined
   /** The raw stage id; `""` for the Writer. */
   readonly stageId: string
@@ -79,6 +82,19 @@ export const workshopCompactor: RunCompactor = {
   compact: (input) =>
     Effect.gen(function* () {
       const { reader, providers, request, model, prefix, rolloutId, tools } = input
+      // A generation rollout can hold several stages. Pin ownership on every individual request.
+      // An older frozen run without the ref cannot safely spend any history's allowance.
+      if (input.stage && !input.stage.workflowRef) return input.messages
+      const attribution = {
+        chatId: request.chatId,
+        rolloutId,
+        ...(input.stage ? { summaryStageToken: stageToken(input.stage.workflowRef, input.stage.stageId) } : {})
+      }
+      const checkInput = {
+        userId: request.userId,
+        ...attribution,
+        ...(input.stage && request.forkId ? { forkId: request.forkId } : {})
+      }
       let messages = [...input.messages]
       const room = (input.window ?? model.context ?? 128_000) - input.reserve
       // A fork's run starts after its parent's conversation and its task (spec/SUBAGENTS.md §2.3):
@@ -381,7 +397,7 @@ export const workshopCompactor: RunCompactor = {
             ...(toolLoading ? { toolLoading } : {}),
             ...(priorCompaction ? { priorCompaction } : {}),
             instructions: instruction,
-            attribution: { chatId: request.chatId, rolloutId }
+            attribution
           })
           .pipe(
             Effect.tapError((error) =>
@@ -449,7 +465,7 @@ export const workshopCompactor: RunCompactor = {
             context: wire.context,
             options: { ...wire, payload, sessionId: request.chatId },
             inspection: { request: prefix, model: summaryModel },
-            attribution: { purpose: "summarize", chatId: request.chatId, rolloutId }
+            attribution: { purpose: "summarize", ...attribution }
           })
           .pipe(
             Stream.runForEach((event) =>
@@ -465,13 +481,7 @@ export const workshopCompactor: RunCompactor = {
           })
         if (Option.isSome(checks))
           for (const check of checks.value.list()) {
-            const verdict = yield* check.check({
-              userId: request.userId,
-              chatId: request.chatId,
-              text,
-              rolloutId,
-              instruction
-            })
+            const verdict = yield* check.check({ ...checkInput, text, instruction })
             if (verdict === "refused")
               return yield* new GenerationFailed({
                 class: "server",
@@ -516,7 +526,7 @@ export const workshopCompactor: RunCompactor = {
               context: wire.context,
               options: { ...wire, sessionId: request.chatId },
               inspection: { request: assembled, model: summaryModel },
-              attribution: { purpose: "summarize", chatId: request.chatId, rolloutId }
+              attribution: { purpose: "summarize", ...attribution }
             })
             .pipe(
               Stream.runForEach((event) =>
@@ -532,13 +542,7 @@ export const workshopCompactor: RunCompactor = {
             })
           if (Option.isSome(checks))
             for (const check of checks.value.list()) {
-              const verdict = yield* check.check({
-                userId: request.userId,
-                chatId: request.chatId,
-                text,
-                rolloutId,
-                instruction
-              })
+              const verdict = yield* check.check({ ...checkInput, text, instruction })
               if (verdict === "refused")
                 return yield* new GenerationFailed({
                   class: "server",

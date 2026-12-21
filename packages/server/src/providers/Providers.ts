@@ -326,6 +326,7 @@ export interface StreamRequest {
   }
   readonly attribution: {
     readonly purpose: RequestPurpose
+    readonly summaryStageToken?: string
     readonly chatId?: ChatId | null
     readonly rolloutId?: string | null
     readonly versionId?: VersionId | null
@@ -372,6 +373,7 @@ interface DecideRequest {
     readonly chatId: ChatId | null
     readonly rolloutId: string | null
     readonly versionId?: VersionId | null
+    readonly summaryStageToken?: string
   }
 }
 
@@ -961,6 +963,7 @@ export interface ProvidersShape {
     readonly attribution: {
       readonly chatId: ChatId | null
       readonly rolloutId: string | null
+      readonly summaryStageToken?: string
     }
   }) => Effect.Effect<
     {
@@ -2943,6 +2946,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                   rolloutId: attribution.rolloutId ?? null,
                   versionId: attribution.versionId ?? null,
                   purpose: attribution.purpose,
+                  ...(attribution.summaryStageToken ? { summaryStageToken: attribution.summaryStageToken } : {}),
                   api: prepared.api,
                   provider: piModel.provider,
                   modelKey: model.key,
@@ -4742,6 +4746,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                         rolloutId: request.attribution.rolloutId,
                         versionId: request.attribution.versionId ?? null,
                         purpose: "decision",
+                        ...(request.attribution.summaryStageToken
+                          ? { summaryStageToken: request.attribution.summaryStageToken }
+                          : {}),
                         api: prepared.api,
                         provider: prepared.kind.piProvider,
                         modelKey: model.key,
@@ -5694,6 +5701,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                         rolloutId: req.attribution.rolloutId,
                         versionId: null,
                         purpose: "summarize",
+                        ...(req.attribution.summaryStageToken
+                          ? { summaryStageToken: req.attribution.summaryStageToken }
+                          : {}),
                         api: prepared.api,
                         provider: prepared.kind.piProvider,
                         modelKey: model.key,

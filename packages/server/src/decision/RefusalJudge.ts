@@ -2,7 +2,7 @@
 // §2.4; DESIGN §7.6). Soft refusals are decided here and nowhere else: no pattern, phrase or
 // length rule looks at the output. It is never mandatory: with no judge chosen, every output is
 // "unjudged" and only a provider's own refusal signal (a hard refusal) is ever detected.
-import type { ChatId, VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, ForkId, VersionId } from "@dreamspan/shared/chat.ts"
 import { parseAnswers, type DecisionQuestion } from "@dreamspan/shared/decisions.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
@@ -38,6 +38,9 @@ export interface SoftRefusalResult {
 }
 
 export interface JudgeInput {
+  /** An in-run stage summary and its judge draw on the same fork's allowance. */
+  readonly summaryStageToken?: string
+  readonly forkId?: ForkId
   readonly userId: UserId
   readonly chatId: ChatId
   /** The output being judged. */
@@ -114,14 +117,7 @@ export class RefusalJudge extends Context.Service<
 
       const runChatJudge = (
         choice: { readonly connection: ConnectionId; readonly model: ModelId },
-        input: {
-          readonly userId: UserId
-          readonly chatId: ChatId
-          readonly text: string
-          readonly instruction?: string
-          readonly rolloutId?: string
-          readonly versionId?: VersionId
-        },
+        input: JudgeInput,
         timeoutMs: number
       ): Effect.Effect<Verdict, JudgeUnavailable | ProviderError> =>
         Effect.gen(function* () {
@@ -154,6 +150,7 @@ export class RefusalJudge extends Context.Service<
                 purpose: "decision",
                 chatId: input.chatId,
                 rolloutId: input.rolloutId ?? null,
+                ...(input.summaryStageToken ? { summaryStageToken: input.summaryStageToken } : {}),
                 versionId: input.versionId ?? null
               }
             })
@@ -183,14 +180,7 @@ export class RefusalJudge extends Context.Service<
 
       const runSystemOneRefusal = (
         choice: { readonly connection: ConnectionId; readonly model: ModelId },
-        input: {
-          readonly userId: UserId
-          readonly chatId: ChatId
-          readonly text: string
-          readonly threshold: number
-          readonly rolloutId?: string
-          readonly versionId?: VersionId
-        },
+        input: JudgeInput & { readonly threshold: number },
         timeoutMs: number
       ): Effect.Effect<SoftRefusalResult> =>
         Effect.gen(function* () {
@@ -203,7 +193,7 @@ export class RefusalJudge extends Context.Service<
                   chatId: input.chatId,
                   rolloutId: decisionRolloutId,
                   slotId: null,
-                  forkId: null,
+                  forkId: input.forkId ?? null,
                   connectionId: choice.connection,
                   modelId: choice.model,
                   requestClass: "interactive",
@@ -248,6 +238,7 @@ export class RefusalJudge extends Context.Service<
               attribution: {
                 chatId: input.chatId,
                 rolloutId: recorded ? decisionRolloutId : (input.rolloutId ?? null),
+                ...(input.summaryStageToken ? { summaryStageToken: input.summaryStageToken } : {}),
                 versionId: input.versionId ?? null
               }
             })
@@ -310,18 +301,7 @@ export class RefusalJudge extends Context.Service<
           // Nothing reaches the judge's model at an ending unless the user turned that on.
           if (input.at === "ending" && defaults.judgeEndings !== true) return "unjudged" as const
           if (yield* isSystemOneConnection(input.userId, choice.connection)) {
-            const res = yield* runSystemOneRefusal(
-              choice,
-              {
-                userId: input.userId,
-                chatId: input.chatId,
-                text: input.text,
-                threshold: 0.75,
-                ...(input.rolloutId ? { rolloutId: input.rolloutId } : {}),
-                ...(input.versionId ? { versionId: input.versionId } : {})
-              },
-              JUDGE_TIMEOUT_MS
-            )
+            const res = yield* runSystemOneRefusal(choice, { ...input, threshold: 0.75 }, JUDGE_TIMEOUT_MS)
             return res.verdict === "refused" ? "refused" : res.verdict === "clear" ? "clear" : "unjudged"
           }
           return yield* runChatJudge(choice, input, JUDGE_TIMEOUT_MS)
@@ -383,13 +363,9 @@ export class RefusalJudge extends Context.Service<
       yield* checks.register({
         id: "refusal-judge",
         check: (input) =>
-          judge({
-            userId: input.userId,
-            chatId: input.chatId,
-            text: input.text,
-            ...(input.instruction ? { instruction: input.instruction } : {}),
-            rolloutId: input.rolloutId
-          }).pipe(Effect.map((verdict) => (verdict === "refused" ? ("refused" as const) : ("accepted" as const))))
+          judge(input).pipe(
+            Effect.map((verdict) => (verdict === "refused" ? ("refused" as const) : ("accepted" as const)))
+          )
       })
       return RefusalJudge.of({ judge, detectSoftRefusal })
     })

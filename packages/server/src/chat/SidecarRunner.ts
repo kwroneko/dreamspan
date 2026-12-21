@@ -549,6 +549,7 @@ export class SidecarRunner extends Context.Service<
                 ...(input.stageContinuity === "persistent"
                   ? {
                       persistentStage: {
+                        workflowRef: input.workflowRef,
                         stageId: input.stageId,
                         stageName: input.stageName,
                         ...(input.stageThinkingMode === undefined ? {} : { thinkingMode: input.stageThinkingMode })

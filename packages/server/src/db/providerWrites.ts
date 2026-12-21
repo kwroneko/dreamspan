@@ -588,6 +588,7 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
           provider: request.provider,
           model_key: request.modelKey,
           status: "running",
+          summary_stage_token: request.summaryStageToken ?? null,
           backfill_id: admission.backfillId,
           reserved_tokens: admission.backfillId ? request.reservation!.tokens : null,
           reserved_cost: admission.backfillId ? request.reservation!.cost : null,

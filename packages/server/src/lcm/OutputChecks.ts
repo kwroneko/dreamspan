@@ -1,4 +1,4 @@
-import type { ChatId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, ForkId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Context, Effect, Layer } from "effect"
 import { makeRegistry, type Registry } from "../registry.ts"
@@ -18,6 +18,8 @@ export interface SummaryCheck {
     readonly chatId: ChatId
     readonly text: string
     readonly rolloutId: string
+    readonly summaryStageToken?: string
+    readonly forkId?: ForkId
     /** The instruction the output answers. */
     readonly instruction?: string
   }) => Effect.Effect<CheckVerdict, JudgeUnavailable | ProviderError>

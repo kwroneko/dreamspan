@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest"
+import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Effect, Stream } from "effect"
 import {
@@ -22,7 +23,9 @@ import { stepsOf } from "../src/agent/steps.ts"
 import { taskNoteText } from "../src/agent/taskNote.ts"
 import { workshopCompactor } from "../src/agent/workshopCompactor.ts"
 import type { Reader } from "../src/db/Database.ts"
-import type { Providers } from "../src/providers/Providers.ts"
+import { SummaryChecks, type SummaryCheck } from "../src/lcm/OutputChecks.ts"
+import type { Providers, StreamRequest } from "../src/providers/Providers.ts"
+import { makeRegistry } from "../src/registry.ts"
 
 const assistant = (id: string, name = "read_card"): AgentMessage => ({
   role: "assistant",
@@ -215,8 +218,8 @@ it("withholds a truncated serialized result whose credential boundary is unknown
   }
 })
 
-const compactionSetup = (summaryWindow: number) => {
-  const sent: Array<unknown> = []
+const compactionSetup = (summaryWindow: number, stageId?: string) => {
+  const sent: Array<StreamRequest> = []
   const count = (text: string) => Math.ceil(text.length / 4)
   const reader = {
     CountRolloutContext: (input: { text?: string; transcript: string }) =>
@@ -230,6 +233,7 @@ const compactionSetup = (summaryWindow: number) => {
         JSON.stringify({
           enabled: true,
           target: 128,
+          ...(stageId === undefined ? {} : { withPreset: "raw" }),
           changes: "[]",
           tail: null,
           model: { api: "openai-completions", kind: "openai-chat", key: "synthetic-summary", context: summaryWindow }
@@ -237,7 +241,7 @@ const compactionSetup = (summaryWindow: number) => {
       )
   } as unknown as Reader["Service"]
   const providers = {
-    stream: (request: unknown) => {
+    stream: (request: StreamRequest) => {
       sent.push(request)
       if (summaryWindow < 256) return Stream.fail(new Error("Synthetic provider rejects oversized request"))
       return Stream.succeed({ type: "text", delta: "Read keeper; no edits. read_run recovers originals." })
@@ -251,6 +255,7 @@ const compactionSetup = (summaryWindow: number) => {
       ...(instructions ? { instructions } : {}),
       ...(tasks ? { taskTail: (): AgentMessage => ({ role: "rpApp", content: tasks, tasks: true, timestamp: 0 }) } : {}),
       rolloutId: "synthetic-run",
+      ...(stageId === undefined ? {} : { stage: { workflowRef: "workflow", stageId, stageName: "Writer" } }),
       model: { context: 8192 } as never,
       prefix: { messages: [], samplers: {} } as never,
       messages: msgs,
@@ -260,6 +265,32 @@ const compactionSetup = (summaryWindow: number) => {
     })
   return { compact, sent }
 }
+
+it.effect("every text chunk of the persistent Writer uses its workflow's summary token", () =>
+  Effect.gen(function* () {
+    const { compact, sent } = compactionSetup(4096, "")
+    const judged: Array<string | undefined> = []
+    const checks = makeRegistry<SummaryCheck>([
+      {
+        id: "capture",
+        check: (input) => {
+          judged.push(input.summaryStageToken)
+          return Effect.succeed("accepted" as const)
+        }
+      }
+    ])
+    yield* compact().pipe(Effect.provideService(SummaryChecks, checks))
+    assert.isAbove(sent.length, 1)
+    assert.deepStrictEqual(judged, sent.map(() => stageToken("workflow", "")))
+    for (const request of sent)
+      assert.deepStrictEqual(request.attribution, {
+        purpose: "summarize",
+        chatId: "workshop",
+        rolloutId: "synthetic-run",
+        summaryStageToken: stageToken("workflow", "")
+      })
+  })
+)
 
 it.effect("refuses oversized fixed project instructions even with an empty live transcript", () =>
   Effect.gen(function* () {
@@ -329,7 +360,8 @@ it.effect("uses on-demand native compaction mid-run, preserves post-cut steps, a
       cacheBreakpoints: "auto"
     } as never
     const scopeKey = compactionScopeForModel(model)
-    const compactCalls: Array<unknown> = []
+    type CompactRequest = Parameters<Providers["Service"]["compact"]>[0]
+    const compactCalls: Array<CompactRequest> = []
     const streamCalls: Array<unknown> = []
     const count = (text: string) => Math.ceil(text.length / 4)
     const prefix = {
@@ -388,7 +420,7 @@ it.effect("uses on-demand native compaction mid-run, preserves post-cut steps, a
     } as unknown as Reader["Service"]
 
     const compactSuccessProviders = {
-      compact: (req: unknown) => {
+      compact: (req: CompactRequest) => {
         compactCalls.push(req)
         return Effect.succeed({
           format: "anthropic_compaction" as const,
@@ -517,7 +549,7 @@ it.effect("uses on-demand native compaction mid-run, preserves post-cut steps, a
       providers: compactSuccessProviders,
       request: { userId: "synthetic", chatId: "story" } as never,
       rolloutId: "run-story",
-      stage: { stageId: "scout", stageName: "Scout" },
+      stage: { workflowRef: "workflow", stageId: "scout", stageName: "Scout" },
       stagePrefix: { stamp: "assembled", inputs: pathInputs },
       model,
       prefix,
@@ -525,6 +557,15 @@ it.effect("uses on-demand native compaction mid-run, preserves post-cut steps, a
       tools: [],
       leafSlotId: "slot-2" as never,
       reserve: 2048
+    })
+    assert.deepStrictEqual(compactCalls[0]?.attribution, {
+      chatId: "workshop",
+      rolloutId: "run-native"
+    })
+    assert.deepStrictEqual(compactCalls.at(-1)?.attribution, {
+      chatId: "story",
+      rolloutId: "run-story",
+      summaryStageToken: stageToken("workflow", "scout")
     })
     const saved = JSON.parse(JSON.stringify(story)) as AgentMessage[]
     const matching = validatedStageTranscript(saved, "assembled")

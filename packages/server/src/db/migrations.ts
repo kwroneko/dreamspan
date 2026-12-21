@@ -859,7 +859,17 @@ export const migrationDefinitions = {
       `ALTER TABLE provider_compactions ADD COLUMN note_ids_json TEXT CHECK (note_ids_json IS NULL OR json_valid(note_ids_json))`
     ]
   },
-  "0058_run_boundaries": { statements: runBoundariesMigration }
+  "0058_run_boundaries": { statements: runBoundariesMigration },
+  "0059_in_run_summary_stage": {
+    statements: [
+      `ALTER TABLE llm_requests ADD COLUMN summary_stage_token TEXT
+        CHECK (summary_stage_token IS NULL OR
+          (purpose IN ('summarize','condense','decision') AND substr(summary_stage_token,1,7)='@agent:'))`,
+      `CREATE TRIGGER llm_requests_summary_stage_fixed BEFORE UPDATE OF summary_stage_token ON llm_requests
+        WHEN NEW.summary_stage_token IS NOT OLD.summary_stage_token
+        BEGIN SELECT RAISE(ABORT, 'a summary request cannot change histories'); END`
+    ]
+  }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>

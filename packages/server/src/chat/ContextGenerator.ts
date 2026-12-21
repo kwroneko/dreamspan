@@ -1434,6 +1434,7 @@ export const layer = Layer.effect(
             const { mode } = stageThinkingOverrideOf(stage)
             return {
               persistentStage: {
+                workflowRef: wfData.workflowRef,
                 stageId: stage.kind === "reply" ? "" : stage.id,
                 stageName: stage.name,
                 ...(mode === undefined ? {} : { thinkingMode: mode })
