@@ -153,6 +153,7 @@ export interface AgentRun {
     readonly transcript: ReadonlyArray<unknown>
     readonly continuation?: string
     readonly historical?: number
+    readonly receiptStart?: number
   }
   /**
    * Whether a call may run now (approvals.ts): its capability's standing, asking the user first
@@ -1028,9 +1029,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       let failure: GenerationFailed | undefined
       const seed = run.resume?.transcript as ReadonlyArray<AgentMessage> | undefined
       // Subagent historical counts include its own resumed calls for spend accounting.
-      // Only the parent prefix is outside that child's receipt namespace.
+      // A follow-up starts new receipts after the inherited child history.
+      const receiptStart = run.resume?.receiptStart ?? (run.subagent ? forkStart(seed ?? []) : historical)
       const callIds = new Set<string>()
-      if (seed && !registerCalls(callIds, seed.slice(run.subagent ? forkStart(seed) : historical)))
+      if (seed && !registerCalls(callIds, seed.slice(receiptStart)))
         return yield* Queue.fail(queue, new GenerationFailed({ class: "contract", message: DUPLICATE_CALL }))
       const room = effectiveContextBudget({
         contextSetting: model.settings?.samplers?.openai_max_context,
@@ -1833,35 +1835,6 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               initial,
               recovery,
               raw.renderPage ?? (quoted ? page : (limit, marker) => fullText.slice(0, limit) + marker)
-||||||| parent of adfdaee60 (Preserve successful detached launches across refusal retries and report actual status on Resume)
-          const own = exit.value
-          // A capability turned Off answers as an unknown tool: that call loads nothing.
-          const selfLoads = autoLoad && own.text !== missingTool(tool.id)
-          const raw = selfLoads && own.isError ? { ...own, text: `${own.text}\n\n${selfLoaded(tool.id)}` } : own
-          // Skills are the intentionally approved instruction channel; loading returns app-owned
-          // frozen definitions. Every other fresh workshop result crosses the same data boundary.
-          // An MCP server's result is quoted data in a story too (spec/MCP.md §9).
-          const serverData = workshopData || tool.mcp !== undefined
-          const quote =
-            serverData &&
-            !(["tool_search", "load_skill"].includes(tool.id) && !raw.isError && !raw.dataOnly) &&
-            !raw.replayed &&
-            ![BAD_ARGS, missingTool(tool.id)].includes(own.text)
-          const result =
-            quote && !raw.dataOnly && cache.get(`tool-data:${toolCallId}`) !== raw.text
-              ? { ...raw, text: toolData(raw.text, raw.frame), dataOnly: true as const }
-              : raw
-          // A story's MCP call keeps its receipt too, so Resume answers from it (spec/MCP.md §8.2).
-          if (tool.effect !== "read" && (run.allowsOutside === true || tool.mcp !== undefined)) {
-            await runPromise(
-              writer.RecordRolloutEffects({
-                userId: request.userId,
-                rolloutId,
-                toolCallId: scopedCallId(toolCallId),
-                result: result.text,
-                isError: result.isError === true,
-                ...(result.effects ? { effects: result.effects } : {})
-              })
             )
             // A server's images, for a model that takes them (spec/MCP.md §9). Past the model's
             // image limit the provider layer sends the newest, leaving out the oldest: an edit to

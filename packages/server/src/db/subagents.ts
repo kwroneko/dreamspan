@@ -36,6 +36,7 @@ const SUBAGENTS_PER_RUN = 16
 
 /** What a child's snapshot freezes beside its `agent` block (spec/SUBAGENTS.md §2.2). */
 export interface SubagentSnapshot {
+  readonly receiptStart?: number
   readonly type: string
   readonly typeLabel: string
   readonly typeExplanation?: string

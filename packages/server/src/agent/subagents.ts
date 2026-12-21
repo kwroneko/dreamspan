@@ -414,6 +414,7 @@ interface ChildStart {
     readonly continuation?: string
     /** Messages before this run's own (a continuation's): its turn cap counts from here. */
     readonly historical?: number
+    readonly receiptStart?: number
   }
   /** Messages it takes before its first request: the parent's message to a continuation (§4). */
   readonly inbox?: ReadonlyArray<AgentMessage>
@@ -1323,7 +1324,7 @@ interface ChildSnapshot {
   readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool>; readonly cardSkills?: ReadonlyArray<Skill> }
   readonly subagent?: Pick<
     SubagentSnapshot,
-    "caps" | "type" | "context" | "fork" | "workspace" | "instructions" | "task" | "detached"
+    "caps" | "type" | "context" | "fork" | "workspace" | "instructions" | "task" | "detached" | "receiptStart"
   >
 }
 
@@ -1517,7 +1518,8 @@ const prepareCarry = (
             transcript: plan.transcript,
             ...(plan.continuation === undefined ? {} : { continuation: plan.continuation }),
             // Its limits count what it spends from here on (§8), its turns included.
-            historical: plan.transcript.length
+            historical: plan.transcript.length,
+            receiptStart: snapshot.subagent?.receiptStart ?? forkStart(plan.transcript)
           },
           // The parent's messages the stop kept it from reading reach it first (§4).
           ...(unread.length > 0 ? { inbox: unread.map(fromParent) } : {}),
@@ -1904,11 +1906,13 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       runPromise(checkSpend(warn), signal ? { signal } : undefined).catch(() => undefined)
     // A queued run, a tool approval and the provider's own queues/retries can all
     // outlive consent. Resolve the same live picks for the child's entire lifetime.
-    const consent = childModels(ctx, host).pipe(
+    const consent = authorize
+      ? Effect.map(authorize, (ok) => ok ? null : "Detached task access was withdrawn.")
+      : childModels(ctx, host).pipe(
       Effect.map((at) =>
         at === null
           ? "The app couldn't read which models subagents may use. Try again."
-          : generation.model && stillAllowed(at, host, generation.model)
+          : generation.model && allowedEntry(at, host, generation.model)
             ? null
             : `${handle}'s model is no longer allowed for subagents in this chat.`
       )
@@ -2653,6 +2657,8 @@ const continueChild = (
     const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at, entry, type)
     if (!prepared.ok) return refuse(`${prior.handle} can't be carried on. ${prepared.error}`)
     const rolloutId = uuidv7()
+    const pending = danglingCalls(transcript)
+    const receiptStart = pending.length ? transcript.findLastIndex((m) => m.role === "assistant") : transcript.length
     const continued = yield* writer
       .ContinueSubagent({
         userId,
@@ -2664,7 +2670,8 @@ const continueChild = (
         steps: countSteps(transcript),
         // Completed calls are history. Copying their receipts would answer a new
         // provider call reusing the id. Only a dangling call can still need recovery.
-        keptCalls: danglingCalls(transcript).map((call) => call.id),
+        receiptStart,
+        keptCalls: pending.map((call) => call.id),
         background,
         target,
         caps: prepared.limits.caps,
@@ -2710,7 +2717,7 @@ const continueChild = (
       skills: prepared.skills,
       limits: prepared.limits,
       // Its run so far is the start of this one: its limits count from here.
-      resume: { transcript, historical: transcript.length },
+      resume: { transcript, historical: transcript.length, receiptStart },
       inbox: [fromParent(message)],
       ...(background ? { background: true } : {}),
       ...(prepared.fork ? { fork: prepared.fork } : {}),

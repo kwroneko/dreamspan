@@ -5093,6 +5093,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       transcript: Schema.String,
       steps: Schema.Int,
       keptCalls: Schema.Array(Schema.String),
+      receiptStart: Schema.optionalKey(Schema.Int),
       background: Schema.Boolean,
       /** Current account and model limits, frozen for Resume of this follow-up. */
       caps: Schema.Struct({
