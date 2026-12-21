@@ -37,6 +37,7 @@ declare module "@earendil-works/pi-agent-core" {
       readonly role: "rpApp"
       readonly content: string
       readonly timestamp: number
+      readonly humanInput?: { readonly id: string; readonly kind: "steer" | "answer" }
       readonly nudge?: number
       /**
        * Answers to this nudge Resume cut and wrote again (each a plain turn the model wrote), so
@@ -103,6 +104,10 @@ export const liveSuffix = (
           }
         ]
       if (m.role === "rpApp") return [{ role: "user", content: m.content, timestamp: m.timestamp }]
+      if (m.role === "assistant" && "workshopQuestions" in m) {
+        const { workshopQuestions: _questions, ...assistant } = m
+        return [assistant]
+      }
       if (m.role === "assistant" || m.role === "toolResult" || m.role === "user") return [m]
       return []
     })

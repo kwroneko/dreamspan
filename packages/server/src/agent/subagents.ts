@@ -125,6 +125,7 @@ export const NEVER = new Set([
   "agent",
   "message_agent",
   ...SUBAGENT_CONTROLS,
+  "ask_user",
   STORY_HELPER,
   "no_reply",
   "send_message",

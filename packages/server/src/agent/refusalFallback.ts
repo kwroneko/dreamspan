@@ -115,7 +115,7 @@ export const findRefusalForkPoint = (
       while (forkIndex < scanEnd && messages[forkIndex]!.role !== "assistant") forkIndex++
       break
     }
-    if (m.role === "rpPosted") {
+    if (m.role === "rpPosted" || (m.role === "rpApp" && m.humanInput)) {
       forkIndex = i + 1
       break
     }

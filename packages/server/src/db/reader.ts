@@ -38,6 +38,7 @@ import { makeSubagentSettingReadHandlers } from "./subagentSettings.ts"
 import { makeMessageSearchHandlers } from "./messageSearch.ts"
 import { makeCardTextSearchHandlers } from "./cardTextSearch.ts"
 import { makeLibraryReplaceReadHandlers } from "./libraryReplace.ts"
+import { makeWorkshopInputReads } from "./workshopInputs.ts"
 import { makeWorkshopGrantReadHandlers } from "./workshopGrants.ts"
 import { makeWorkshopSightReadHandlers } from "./workshopSight.ts"
 import { makeChangeReversalReadHandlers } from "./changeReversals.ts"
@@ -102,6 +103,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                 makeCardTextSearchHandlers,
                 makeLibraryReplaceReadHandlers,
                 makeWorkshopGrantReadHandlers,
+                makeWorkshopInputReads,
                 makeWorkshopSightReadHandlers,
                 makeWorkshopAttachReadHandlers,
                 makePluginReadHandlers,
@@ -141,6 +143,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                 cardTextSearch,
                 libraryReplace,
                 grants,
+                inputs,
                 sight,
                 attached,
                 plugins,
@@ -187,6 +190,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                         ...cardTextSearch,
                         ...libraryReplace,
                         ...grants,
+                        ...inputs,
                         ...sight,
                         ...attached,
                         ...plugins,

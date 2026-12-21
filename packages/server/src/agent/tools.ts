@@ -29,6 +29,9 @@ export interface BoundImageModel {
 
 export interface ToolContext {
   readonly commandSession?: import("./commandSession.ts").CommandSession
+  readonly clarify?: (
+    question: Omit<import("@dreamspan/shared/agent.ts").Clarification, "id">
+  ) => Effect.Effect<ToolOutput>
   readonly userId: UserId
   readonly chatId: ChatId
   readonly forkId: ForkId | null
@@ -386,6 +389,8 @@ export const USER_ONLY_WRITES = [
   "SetWorkshopGrant",
   "WriteInstructionTrust",
   "ClearCapabilityGrants",
+  "SubmitWorkshopInput",
+  "DismissWorkshopInput",
   "AnswerToolApproval",
   "RequestToolApproval",
   "SettleToolApproval",

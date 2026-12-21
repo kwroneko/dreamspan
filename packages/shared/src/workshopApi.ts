@@ -1,4 +1,5 @@
-import { EntityId, ForkId, MessageLibrary, SlotId } from "./chat.ts"
+import { Draft } from "./drafts.ts"
+import { VersionId, EntityId, ForkId, MessageLibrary, SlotId } from "./chat.ts"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { Chat } from "./chat.ts"
@@ -330,6 +331,27 @@ const ProjectInstructions = Schema.Struct({
 })
 export type ProjectInstructions = typeof ProjectInstructions.Type
 
+const InputText = Schema.String.check(Schema.isPattern(/\S/), Schema.isMaxLength(16000))
+export const WorkshopInputFields = {
+  chatId: Chat.fields.id,
+  versionId: VersionId,
+  text: InputText,
+  input: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("steer"), forkId: ForkId, draftId: Schema.String, session: Schema.Int }),
+    Schema.Struct({ kind: Schema.Literal("answer"), id: Schema.String })
+  ])
+}
+export const WorkshopInputResult = Schema.Struct({ draft: Schema.NullOr(Draft), recovered: Schema.Int })
+export const WorkshopInput = Schema.Struct({
+  id: Schema.String,
+  versionId: VersionId,
+  text: Schema.String,
+  answer: Schema.Boolean,
+  active: Schema.Boolean,
+  createdAt: Schema.Int
+})
+export type WorkshopInput = typeof WorkshopInput.Type
+
 export class WorkshopApi extends RpcGroup.make(
   Rpc.make("ListProjectInstructions", {
     payload: instructionPosition,
@@ -340,6 +362,21 @@ export class WorkshopApi extends RpcGroup.make(
     payload: { ...instructionPosition, ...InstructionTrustChange },
     success: Schema.Void,
     error: Schema.Union([NotFound, GrantRefused, ServerError])
+  }),
+  Rpc.make("SubmitWorkshopInput", {
+    payload: WorkshopInputFields,
+    success: WorkshopInputResult,
+    error: Schema.Union([NotFound, ApprovalRefused, ServerError])
+  }),
+  Rpc.make("PendingWorkshopInputs", {
+    payload: { chatId: Chat.fields.id, forkId: ForkId },
+    success: Schema.Array(WorkshopInput),
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  Rpc.make("DismissWorkshopInput", {
+    payload: { chatId: Chat.fields.id, id: Schema.String },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, ServerError])
   }),
   Rpc.make("ListLibraryGrants", {
     payload: {},

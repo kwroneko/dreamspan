@@ -118,7 +118,7 @@ const close = (
   // The answer to the cap's "write now" is the reply (§3.5): the app asked for text.
   const before = span[at - 1]?.m
   const text = textOf(ending)
-  if (calls.length === 0 && before?.role === "rpApp" && !isNudge(before) && text !== "")
+  if (calls.length === 0 && before?.role === "rpApp" && !before.humanInput && !isNudge(before) && text !== "")
     return { ending: "written", failures: [] }
   // The run went on after other tools (or a call has no result yet): no ending here.
   const contractCalls = calls.filter((c) => c.name === SEND_MESSAGE || c.name === NO_REPLY)

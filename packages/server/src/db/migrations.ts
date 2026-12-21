@@ -801,6 +801,25 @@ export const migrationDefinitions = {
       `CREATE INDEX turn_reminders_dedupe ON turn_reminders(chat_id, stage_id, kind, dedupe_key)`,
       `ALTER TABLE provider_compactions ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'on_demand' CHECK (trigger_kind IN ('on_demand', 'inline'))`
     ]
+  },
+  "0054_workshop_inputs": {
+    statements: [
+      `CREATE TABLE workshop_inputs (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        fork_id TEXT NOT NULL REFERENCES forks(id) ON DELETE CASCADE,
+        version_id TEXT NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+        answer INTEGER NOT NULL CHECK(answer IN (0, 1)),
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        delivered_at INTEGER,
+        dismissed_at INTEGER
+      ) STRICT`,
+      `CREATE INDEX workshop_inputs_pending ON workshop_inputs(chat_id, fork_id, version_id)
+        WHERE delivered_at IS NULL AND dismissed_at IS NULL`,
+      `CREATE INDEX workshop_inputs_version ON workshop_inputs(version_id)`,
+      `CREATE INDEX workshop_inputs_fork ON workshop_inputs(fork_id)`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

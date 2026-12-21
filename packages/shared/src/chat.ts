@@ -327,7 +327,8 @@ export const VersionBlock = Schema.Union([
     id: Schema.String,
     start: Schema.Int,
     end: Schema.Int,
-    count: Schema.Int
+    count: Schema.Int,
+    userInputs: Schema.optionalKey(Schema.Int)
   })
 ])
 export type VersionBlock = typeof VersionBlock.Type

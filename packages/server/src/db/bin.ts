@@ -1515,6 +1515,7 @@ export const makeBin = (sql: SqlClient.SqlClient, defaults: BinLimits, now: () =
             `UPDATE version_texts SET native_reasoning = NULL
              WHERE native_reasoning IS NOT NULL AND version_seq IN (SELECT seq FROM versions WHERE ${versions})`
           )
+          yield* run(`DELETE FROM workshop_inputs WHERE version_id IN (SELECT id FROM versions WHERE ${versions})`)
           yield* run(`DELETE FROM version_history WHERE version_id IN (SELECT id FROM versions WHERE ${versions})`)
           yield* run(`DELETE FROM version_attachments WHERE version_id IN (SELECT id FROM versions WHERE ${versions})`)
           yield* run(`DELETE FROM version_library WHERE version_id IN (SELECT id FROM versions WHERE ${versions})`)
@@ -1580,6 +1581,8 @@ export const makeBin = (sql: SqlClient.SqlClient, defaults: BinLimits, now: () =
         `UPDATE slots SET branch_deleted = 1 WHERE bin_item_id IN (${items("'branch', 'threads'")})
            AND NOT EXISTS (SELECT 1 FROM slots p WHERE p.id = slots.parent_slot_id AND p.bin_item_id = slots.bin_item_id)`
       )
+      yield* run(`DELETE FROM workshop_inputs WHERE fork_id IN
+        (SELECT id FROM forks WHERE bin_item_id IN (${items("'branch', 'threads'")}))`)
       yield* run(
         `UPDATE forks SET purged_at = ?, name = NULL, tip_slot_id = NULL, cover_media_id = NULL, bin_item_id = NULL, row_version = row_version + 1
          WHERE bin_item_id IN (${items("'branch', 'threads'")})`,

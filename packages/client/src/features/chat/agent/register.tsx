@@ -18,6 +18,7 @@ import { cardDefinitionSections } from "../../editor/cardSections.ts"
 import { invokeMessageAction, messageActions, viewOf } from "../messageActions.tsx"
 import { resumeOffer } from "./resume.ts"
 import { stepActions } from "./stepActions.ts"
+import { ClarificationPanel } from "./ClarificationPanel.tsx"
 import { ApprovalPanel } from "./ApprovalPanel.tsx"
 import { SubagentPanel } from "./SubagentPanel.tsx"
 
@@ -53,6 +54,7 @@ export const registerAgent = () => [
   messageDirections.register({ id: "agent.post-and-background-stages", order: 5, component: PostAndBackgroundStages }),
   messageHeaderDetails.register({ id: "message.steps-badge", order: 15, component: StepsBadge }),
   // A call that asks the user first: what it will do, and Allow, Allow in this workshop, Decline.
+  stepActions.register({ id: "agent.clarification", order: 11, component: ClarificationPanel }),
   stepActions.register({ id: "agent.approval", order: 10, component: ApprovalPanel }),
   // The subagent an `agent` call started (spec/SUBAGENTS.md §7): its row, with Stop and Inspect.
   stepActions.register({ id: "agent.subagent", order: 20, component: SubagentPanel }),

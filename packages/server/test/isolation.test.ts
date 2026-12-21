@@ -1901,6 +1901,26 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         "NotFound"
       )
   },
+  SubmitWorkshopInput: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.SubmitWorkshopInput({
+          chatId: owner.chat.chatId,
+          versionId: owner.chat.versionId,
+          input: { kind: "steer", forkId: owner.chat.forkId, draftId: "foreign", session: 0 },
+          text: "foreign"
+        }),
+        "NotFound"
+      )
+  },
+  PendingWorkshopInputs: {
+    probe: (actor, owner) =>
+      refused(actor.api.PendingWorkshopInputs({ chatId: owner.chat.chatId, forkId: owner.chat.forkId }), "NotFound")
+  },
+  DismissWorkshopInput: {
+    probe: (actor, owner) =>
+      refused(actor.api.DismissWorkshopInput({ chatId: owner.chat.chatId, id: "foreign" }), "NotFound")
+  },
   AnswerToolApproval: {
     probe: (actor, owner) =>
       refused(
@@ -6261,6 +6281,32 @@ const storage: Record<
         viewers: [owner.cardId],
         ordinaryOnly: true
       }),
+      "NotFound"
+    ),
+  SubmitWorkshopInput: (_reader, actor, owner, writer) =>
+    refused(
+      writer.SubmitWorkshopInput({
+        userId: actor.user.id,
+        chatId: owner.chat.chatId,
+        versionId: owner.chat.versionId,
+        input: { kind: "answer", id: "foreign" },
+        text: "foreign"
+      }),
+      "NotFound"
+    ),
+  PendingWorkshopInputs: (reader, actor, owner) =>
+    refused(
+      reader.PendingWorkshopInputs({
+        userId: actor.user.id,
+        chatId: owner.chat.chatId,
+        versionId: owner.chat.versionId,
+        answerIds: ["foreign"]
+      }),
+      "NotFound"
+    ),
+  DismissWorkshopInput: (_reader, actor, owner, writer) =>
+    refused(
+      writer.DismissWorkshopInput({ userId: actor.user.id, chatId: owner.chat.chatId, id: "foreign" }),
       "NotFound"
     ),
   WorkshopGrants: (reader, actor, owner) =>

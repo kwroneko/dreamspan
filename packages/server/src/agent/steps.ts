@@ -135,7 +135,8 @@ export const placedSteps = (
   // plain turn is the message, nudged or not (one stopped or failed before any nudge too), but the
   // answer to the cap's "write now".
   const sendOnly = (messages.find((m) => m.role === "rpRequest") as { contract?: string } | undefined)?.contract
-  const writeNowAnswer = messages[plain - 1]?.role === "rpApp" && !isNudge(messages[plain - 1])
+  const before = messages[plain - 1]
+  const writeNowAnswer = before?.role === "rpApp" && !before.humanInput && !isNudge(before)
   const lastStageBeforePlain =
     plain >= 0
       ? (messages.slice(0, plain).findLast((m) => (m as { readonly role?: unknown }).role === "rpStage") as
@@ -164,6 +165,15 @@ export const placedSteps = (
   const lastPlain = showLastPlain || hasFollowup || sent > plain || noFinalText || stray ? -1 : plain
   const steps: Array<PlacedStep> = []
   messages.forEach((m, index) => {
+    if (m.role === "rpApp" && m.humanInput) {
+      if (!bounds || (index > bounds.after && index <= bounds.through))
+        steps.push({
+          step: { kind: "text", humanInput: m.humanInput.kind, text: m.content.slice(m.content.indexOf("\n") + 1) },
+          message: index,
+          part: 0
+        })
+      return
+    }
     if (m.role === "rpRefusalBranch") {
       if (bounds && (index <= bounds.after || index > bounds.through)) return
       steps.push({ step: m.branch, message: index, part: 0 })

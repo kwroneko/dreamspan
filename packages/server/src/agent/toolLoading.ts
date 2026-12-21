@@ -218,6 +218,7 @@ export const builtinToolLoadingProfiles: ReadonlyArray<ToolLoadingProfile> = [
       "agent",
       "message_agent",
       ...SUBAGENT_CONTROLS,
+      "ask_user",
       "search_story",
       "read_story",
       "open_story_summary",

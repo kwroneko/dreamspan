@@ -54,6 +54,7 @@ export const workshopMode: OrchestrationMode = {
       // Messages to its subagents, running or finished (§4).
       "message_agent",
       ...SUBAGENT_CONTROLS,
+      "ask_user",
       // The conversation's own history (spec/WORKSHOP-CONTEXT.md §3.3).
       ...WORKSHOP_HISTORY_TOOLS,
       ...(state.workshopAttached === undefined ? PLUGIN_TOOLS : []),

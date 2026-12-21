@@ -1,3 +1,4 @@
+import { waitingQuestion } from "../agent/workshopInputs.ts"
 import { Notices } from "../chat/Notices.ts"
 import { AppConfig } from "../config.ts"
 import { MediaHolds } from "../importer/MediaHolds.ts"
@@ -10,7 +11,7 @@ import { FILES_TOP } from "@dreamspan/shared/files.ts"
 import { FILE_UNDO_ON_HOST, groupCreationUndos } from "../db/workshopEffects.ts"
 import { changedUnits, docOfUnits } from "@dreamspan/shared/changeReversal.ts"
 import type { User } from "@dreamspan/shared/domain.ts"
-import { EffectUndoRefused, HostFolderRefused } from "@dreamspan/shared/workshopApi.ts"
+import { ApprovalRefused, EffectUndoRefused, HostFolderRefused } from "@dreamspan/shared/workshopApi.ts"
 import { CurrentUser } from "@dreamspan/shared/api.ts"
 import type { ChatId, ForkId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
@@ -502,6 +503,27 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
         yield* files.recheckCommands([userId])
         return yield* capabilitiesOf(userId, chatId)
       }).pipe(internal("SetWorkshopGrant")),
+    SubmitWorkshopInput: (payload) =>
+      Effect.gen(function* () {
+        const userId = (yield* CurrentUser).id
+        const { input, versionId } = payload
+        const wake = input.kind === "answer" ? waitingQuestion(input.id, userId, versionId) : undefined
+        if (input.kind === "answer" && !wake)
+          return yield* new ApprovalRefused({ message: "This question is no longer waiting for an answer." })
+        // An HTTP disconnect after commit must still release the waiting tool.
+        return yield* writer.SubmitWorkshopInput({ ...payload, userId }).pipe(
+          Effect.tap(() => Effect.sync(() => wake?.())),
+          Effect.uninterruptible
+        )
+      }).pipe(internal("SubmitWorkshopInput")),
+    PendingWorkshopInputs: (payload) =>
+      Effect.flatMap(CurrentUser, (user) =>
+        reader.PendingWorkshopInputs({ chatId: payload.chatId, forkId: payload.forkId, userId: user.id })
+      ).pipe(internal("PendingWorkshopInputs")),
+    DismissWorkshopInput: (payload) =>
+      Effect.flatMap(CurrentUser, (user) => writer.DismissWorkshopInput({ ...payload, userId: user.id })).pipe(
+        internal("DismissWorkshopInput")
+      ),
     AnswerToolApproval: ({ rolloutId, toolCallId, digest, answer, note }) =>
       Effect.gen(function* () {
         const userId = (yield* CurrentUser).id

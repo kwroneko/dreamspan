@@ -191,7 +191,7 @@ describe("1. Unified router wire dispatch & OpenRouter Anthropic Messages", () =
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const pre0053 = Object.fromEntries(
-        Object.entries(migrationDefinitions).filter(([key]) => !key.startsWith("0053_"))
+        Object.entries(migrationDefinitions).filter(([key]) => key < "0053_")
       )
       yield* migrate(pre0053)
       const now = Date.now()

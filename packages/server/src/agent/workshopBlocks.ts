@@ -41,11 +41,13 @@ export const workshopBlocks = (
   const trace = (end: number) => {
     if (end <= start) return
     const first = steps[start]!
+    const userInputs = steps.slice(start, end).filter(({ step }) => step.kind === "text" && step.humanInput).length
     blocks.push({
       kind: "trace",
       id: `trace:${first.message}:${first.part}`,
       start,
       end,
+      ...(userInputs ? { userInputs } : {}),
       count: counted(steps.slice(start, end).map(({ step }) => step))
     })
   }

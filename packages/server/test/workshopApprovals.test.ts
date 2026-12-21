@@ -6,6 +6,7 @@ import { TOOL_DATA_NOTICE, toolData } from "../src/agent/toolData.ts"
 // loopback provider only.
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { ServerResponse } from "node:http"
+import { vi } from "vitest"
 import { assert, describe, it } from "@effect/vitest"
 import { Type } from "@earendil-works/pi-ai"
 import { Effect, Stream } from "effect"
@@ -16,7 +17,7 @@ import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { argsDigest } from "../src/agent/approvals.ts"
 import { type RolloutTool, toolWriter, USER_ONLY_WRITES } from "../src/agent/tools.ts"
-import { client, outcome, posted, serverLayer, testConfig } from "./support/config.ts"
+import { client, outcome, posted, serverLayer, testConfig, takenFrom, typeInto } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { completionChunks, type Recorded, sse, startMockProvider } from "./support/mockProvider.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
@@ -177,6 +178,364 @@ const toolMessages = (requests: ReadonlyArray<Recorded>) =>
   requests
     .filter((r) => r.path === "/v1/chat/completions")
     .flatMap((r) => (r.body as unknown as Body).messages.filter((m) => m.role === "tool"))
+
+const questionFor = (events: ReadonlyArray<ChatEvent>, versionId: string) =>
+  lastSteps(events, versionId)
+    .flatMap((step) => (step.kind === "tool" && step.clarification ? [step.clarification] : []))
+    .at(-1)
+
+const questionBatch = (first: string, second: Step) => (request: Recorded, res: ServerResponse) => {
+  const messages = (request.body as unknown as Body).messages
+  if (!JSON.stringify(messages).includes(TRIGGER) || messages.some((m) => m.role === "tool"))
+    return sse(res, completionChunks(["Done."], {}))
+  const chunks = call("ask_user", { question: "First?" }, first)
+  const delta = chunks[0]!.choices[0]!.delta
+  if (!("tool_calls" in delta)) throw new Error("Missing first question")
+  delta.tool_calls.push({
+    index: 1,
+    id: second.id,
+    type: "function",
+    function: { name: second.name, arguments: JSON.stringify(second.args) }
+  })
+  return sse(res, chunks)
+}
+
+describe("workshop input", () => {
+  it.live("saves delivery IDs again if the first transcript write fails", () =>
+    Effect.gen(function* () {
+      const script = scripted([{ name: "ask_user", args: { question: "Which?" }, id: "q" }])
+      const { api, chat, events } = yield* workshop(script.handler)
+      const versionId = yield* task(api, chat, "delivery")
+      yield* eventually(() => !!questionFor(events, versionId))
+      const chatId = chat.id,
+        forkId = chat.currentForkId!
+      const text = "One steer"
+      const draft = yield* typeInto(api, chatId, forkId, text)
+      yield* api.SubmitWorkshopInput({ chatId, versionId, input: { kind: "steer", forkId, ...takenFrom(draft) }, text })
+      const writer = yield* Writer
+      const save = writer.SaveRolloutTranscript
+      let failed = false
+      const hook = vi.spyOn(writer, "SaveRolloutTranscript").mockImplementation((input) => {
+        if (!failed && input.deliveredInputs?.length) {
+          failed = true
+          return Effect.die("Synthetic delivery failure")
+        }
+        return save(input)
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(() => hook.mockRestore()))
+      yield* api.SubmitWorkshopInput({
+        chatId,
+        versionId,
+        input: { kind: "answer", id: questionFor(events, versionId)!.id },
+        text: "One answer"
+      })
+      yield* eventually(() => !!finished(events, versionId))
+      assert.isTrue(failed)
+      assert.isEmpty(yield* api.PendingWorkshopInputs({ chatId, forkId }))
+      const steps = yield* api.GetRolloutSteps({ versionId })
+      assert.deepStrictEqual(
+        steps.flatMap((s) => (s.kind === "text" && s.humanInput ? [s.text] : [])),
+        [text, "One answer"]
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+  it.live("blocks a terminal sibling both live and on dangling Resume, even with an unrelated receipt", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const { api, chat, events, mock } = yield* workshop(
+        questionBatch("question", { name: "send_message", id: "send", args: { message: "Too early" } })
+      )
+      const registry = yield* ExecutionRegistry
+      const mode = registry.orchestrationModes.get("workshop")!
+      yield* registry.orchestrationModes.register({
+        ...mode,
+        plan: (input) => ({ ...mode.plan(input), contract: "both" })
+      })
+      const userId = (yield* api.Whoami()).id
+      const versionId = yield* task(api, chat, "direction")
+      const wait = (id: VersionId) => eventually(() => !!questionFor(events, id) || !!finished(events, id))
+      const respond = (id: VersionId, text: string) =>
+        api.SubmitWorkshopInput({
+          chatId: chat.id,
+          versionId: id,
+          input: { kind: "answer", id: questionFor(events, id)!.id },
+          text
+        })
+      yield* wait(versionId)
+      yield* api.StopGeneration({ versionId })
+      yield* eventually(() => !!finished(events, versionId))
+      const reader = yield* Reader
+      const material = yield* reader.RolloutMaterial({ userId, versionId })
+      yield* fixtureSql(config.dataDir, [
+        {
+          sql: "INSERT INTO rollout_receipts(rollout_id,tool_call_id,result_json,created_at) VALUES (?, ?, ?, 1)",
+          params: [material.rolloutId, "question", JSON.stringify("Unrelated old receipt")]
+        }
+      ])
+      const slot = yield* reader.GetSlot({ userId, slotId: finished(events, versionId)!.slotId })
+      const resumed = yield* api.ResumeVersion({ versionId, expectedRowVersion: slot.entry.rowVersion })
+      yield* wait(resumed.version.id)
+      yield* respond(resumed.version.id, "Go west")
+      yield* eventually(() => !!finished(events, resumed.version.id))
+      const check = () => {
+        const messages = (
+          mock
+            .requests()
+            .filter((r) => r.path === "/v1/chat/completions")
+            .at(-1)!.body as unknown as Body
+        ).messages
+        assert.include(JSON.stringify(messages.at(-1)), "Go west")
+        assert.strictEqual(
+          messages.find((m) => m.tool_call_id === "send")?.content,
+          toolData("Wait for the user's answer before ending the reply.")
+        )
+      }
+      check()
+      const fresh = yield* api.CreateWorkshop({ grants: OPEN_LIBRARY })
+      const live = yield* watch(api, fresh)
+      const next = yield* task(api, fresh, "live")
+      yield* eventually(() => !!questionFor(live, next) || !!finished(live, next))
+      yield* api.SubmitWorkshopInput({
+        chatId: fresh.id,
+        versionId: next,
+        input: { kind: "answer", id: questionFor(live, next)!.id },
+        text: "Go west"
+      })
+      yield* eventually(() => !!finished(live, next))
+      check()
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+  it.live("rejects ambiguous duplicate question call IDs before opening either prompt", () =>
+    Effect.gen(function* () {
+      const { api, chat, events, mock } = yield* workshop(
+        questionBatch("dup", { name: "ask_user", id: "dup", args: { question: "Second?" } })
+      )
+      const versionId = yield* task(api, chat, "duplicates")
+      yield* eventually(() => !!questionFor(events, versionId) || !!finished(events, versionId))
+      assert.isUndefined(questionFor(events, versionId))
+      assert.include(JSON.stringify(finished(events, versionId)?.error), "reused a tool call ID")
+      assert.deepEqual(toolMessages(mock.requests()), [])
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+  it.live("keeps steers and answers after the result group, across reconnect and into the next reply", () =>
+    Effect.gen(function* () {
+      const script = scripted([
+        { name: "ask_user", args: { question: "Choose a color", choices: ["Red", "Green"] }, id: "q1" }
+      ])
+      const { api, chat, events, mock } = yield* workshop(script.handler)
+      const versionId = yield* task(api, chat, "color")
+      yield* eventually(() => !!questionFor(events, versionId) || !!finished(events, versionId))
+      const q = questionFor(events, versionId)!
+      assert.deepStrictEqual(q?.choices, ["Red", "Green"])
+      const second = yield* watch(api, chat)
+      const hello = second.find((e) => e._tag === "Hello")
+      assert.isTrue(
+        hello?.live.some(
+          (l) =>
+            l.versionId === versionId &&
+            l.steps?.some((step) => step.kind === "tool" && !step.approval && step.clarification?.id === q.id)
+        )
+      )
+      const chatId = chat.id,
+        forkId = chat.currentForkId!
+      const text = "Keep the original title."
+      const draft = yield* typeInto(api, chatId, forkId, text)
+      const steer = { chatId, versionId, input: { kind: "steer" as const, forkId, ...takenFrom(draft) }, text }
+      const saved = yield* api.SubmitWorkshopInput(steer)
+      assert.notStrictEqual(saved.draft?.session, draft.session)
+      assert.strictEqual((yield* api.SubmitWorkshopInput(steer)).draft?.session, saved.draft?.session)
+      assert.strictEqual(yield* outcome(api.SubmitWorkshopInput({ ...steer, text: "Changed" })), "ApprovalRefused")
+      assert.deepStrictEqual(
+        (yield* api.PendingWorkshopInputs({ chatId, forkId })).map((i) => i.text),
+        [text]
+      )
+      const answer = { chatId, versionId, input: { kind: "answer" as const, id: q.id }, text: "Indigo instead" }
+      yield* api.SubmitWorkshopInput(answer)
+      assert.strictEqual(yield* outcome(api.SubmitWorkshopInput(answer)), "ApprovalRefused")
+      yield* eventually(() => !!finished(events, versionId))
+      assert.strictEqual(
+        finished(events, versionId)?.status,
+        "complete",
+        JSON.stringify(finished(events, versionId)?.error)
+      )
+      assert.isEmpty(yield* api.PendingWorkshopInputs({ chatId, forkId }))
+      // Lost acknowledgement after delivery and completion, with another draft already started.
+      const newer = yield* typeInto(api, chatId, forkId, "Next draft")
+      assert.strictEqual((yield* api.SubmitWorkshopInput(steer)).draft?.session, newer.session)
+      assert.strictEqual((yield* api.OpenComposer({ chatId, forkId })).content, "Next draft")
+      assert.isEmpty(yield* api.PendingWorkshopInputs({ chatId, forkId }))
+      const messages = () =>
+        (
+          mock
+            .requests()
+            .filter((r) => r.path === "/v1/chat/completions")
+            .at(-1)!.body as unknown as Body
+        ).messages
+      const result = messages().findIndex((m) => m.tool_call_id === "q1")
+      assert.isAtLeast(result, 0)
+      const delivered = messages().slice(result + 1)
+      assert.isTrue(delivered.every((m) => m.role === "user"))
+      assert.include(JSON.stringify(delivered), text)
+      assert.include(JSON.stringify(delivered), answer.text)
+      const steps = yield* api.GetRolloutSteps({ versionId })
+      assert.deepStrictEqual(
+        steps.flatMap((s) => (s.kind === "text" && s.humanInput ? [s.text] : [])),
+        [text, answer.text]
+      )
+      const next = yield* task(api, chat, "carry on")
+      yield* eventually(() => !!questionFor(events, next) || !!finished(events, next))
+      assert.strictEqual(JSON.stringify(messages()).split(answer.text).length, 2)
+      if (questionFor(events, next)) yield* api.StopGeneration({ versionId: next })
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+  it.live("resumes a stopped batch without asking twice or splitting its two tool results", () =>
+    Effect.gen(function* () {
+      const { api, chat, events, mock } = yield* workshop(
+        questionBatch("a", { name: "ask_user", id: "b", args: { question: "Second?" } })
+      )
+      const chatId = chat.id
+      const versionId = yield* task(api, chat, "both")
+      const wait = (version: VersionId, question: string) =>
+        eventually(() => questionFor(events, version)?.question === question || !!finished(events, version))
+      const answer = (versionId: VersionId, text: string) =>
+        api.SubmitWorkshopInput({
+          chatId,
+          versionId,
+          input: { kind: "answer", id: questionFor(events, versionId)!.id },
+          text
+        })
+      yield* wait(versionId, "First?")
+      yield* answer(versionId, "North")
+      yield* wait(versionId, "Second?")
+      yield* api.StopGeneration({ versionId })
+      yield* eventually(() => !!finished(events, versionId))
+      const slot = yield* (yield* Reader).GetSlot({
+        userId: (yield* api.Whoami()).id,
+        slotId: finished(events, versionId)!.slotId
+      })
+      const resumed = yield* api.ResumeVersion({ versionId, expectedRowVersion: slot.entry.rowVersion })
+      yield* wait(resumed.version.id, "Second?")
+      const secondId = questionFor(events, resumed.version.id)!.id
+      yield* answer(resumed.version.id, "South")
+      yield* eventually(() => !!finished(events, resumed.version.id))
+      const messages = (
+        mock
+          .requests()
+          .filter((r) => r.path === "/v1/chat/completions")
+          .at(-1)!.body as unknown as Body
+      ).messages
+      const group = messages.slice(messages.findIndex((m) => m.tool_call_id === "a"))
+      assert.deepStrictEqual(
+        group.slice(0, 2).map((m) => m.tool_call_id),
+        ["a", "b"]
+      )
+      assert.isTrue(group.slice(2).every((m) => m.role === "user"))
+      for (const text of ["North", "South"]) assert.lengthOf(JSON.stringify(group.slice(2)).split(text), 2)
+      assert.isEmpty(yield* api.PendingWorkshopInputs({ chatId, forkId: chat.currentForkId! }))
+      // Rewind to the first result. Only the second question should be asked again.
+      const current = yield* (yield* Reader).GetSlot({ userId: (yield* api.Whoami()).id, slotId: slot.entry.slotId })
+      const rewind = yield* api.ResumeFromStep({
+        versionId: resumed.version.id,
+        step: 0,
+        expectedRowVersion: current.entry.rowVersion
+      })
+      yield* wait(rewind.version.id, "Second?")
+      assert.notStrictEqual(questionFor(events, rewind.version.id)?.id, secondId)
+      yield* answer(rewind.version.id, "West")
+      yield* eventually(() => !!finished(events, rewind.version.id))
+      const replay = JSON.stringify(
+        (
+          mock
+            .requests()
+            .filter((r) => r.path === "/v1/chat/completions")
+            .at(-1)!.body as unknown as Body
+        ).messages
+      )
+      for (const text of ["North", "West"]) assert.lengthOf(replay.split(text), 2)
+      assert.notInclude(replay, "South")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+  it.live("keeps a steer that races a final response and erases it on permanent deletion", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const script = scripted([])
+      script.hold(0)
+      const { api, chat, events } = yield* workshop(script.handler)
+      const chatId = chat.id,
+        forkId = chat.currentForkId!
+      const versionId = yield* task(api, chat, "finish")
+      yield* eventually(script.isHeld)
+      const steer = (text: string) =>
+        Effect.gen(function* () {
+          const draft = yield* typeInto(api, chatId, forkId, text)
+          return yield* api.SubmitWorkshopInput({
+            chatId,
+            versionId,
+            input: { kind: "steer", forkId, ...takenFrom(draft) },
+            text
+          })
+        })
+      yield* steer("Too late for this turn")
+      script.release()
+      yield* eventually(() => !!finished(events, versionId))
+      assert.strictEqual(yield* outcome(steer("Already finished")), "ApprovalRefused")
+      assert.strictEqual((yield* api.OpenComposer({ chatId, forkId })).content, "Already finished")
+      const pending = yield* api.PendingWorkshopInputs({ chatId, forkId })
+      assert.deepStrictEqual(
+        pending.map((i) => [i.active, i.text]),
+        [[false, "Too late for this turn"]]
+      )
+      const writer = yield* Writer
+      const userId = (yield* api.Whoami()).id
+      const item = yield* writer.DeleteMessage({ userId, slotId: finished(events, versionId)!.slotId })
+      yield* writer.PurgeBinItem({ userId, itemId: item.id })
+      assert.isEmpty(yield* api.PendingWorkshopInputs({ chatId, forkId }))
+      const [rows] = yield* fixtureSql(config.dataDir, [
+        { sql: "SELECT id FROM workshop_inputs WHERE version_id = ?", params: [versionId] }
+      ])
+      assert.isEmpty(rows)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+  it.live("Stop releases a question and leaves a missed steer recoverable on its own branch", () =>
+    Effect.gen(function* () {
+      const script = scripted([{ name: "ask_user", args: { question: "Where?" }, id: "q2" }])
+      const { api, chat, events, mock } = yield* workshop(script.handler)
+      const chatId = chat.id,
+        forkId = chat.currentForkId!
+      const versionId = yield* task(api, chat, "location")
+      yield* eventually(() => !!questionFor(events, versionId) || !!finished(events, versionId))
+      const q = questionFor(events, versionId)!
+      assert.deepStrictEqual(q?.choices, [])
+      const text = "Leave this pending"
+      const draft = yield* typeInto(api, chatId, forkId, text)
+      yield* api.SubmitWorkshopInput({ chatId, versionId, input: { kind: "steer", forkId, ...takenFrom(draft) }, text })
+      yield* api.StopGeneration({ versionId })
+      yield* eventually(() => !!finished(events, versionId))
+      const pending = yield* api.PendingWorkshopInputs({ chatId, forkId })
+      assert.deepStrictEqual(
+        pending.map((i) => [i.active, i.text]),
+        [[false, text]]
+      )
+      const slot = yield* (yield* Reader).GetSlot({
+        userId: (yield* api.Whoami()).id,
+        slotId: finished(events, versionId)!.slotId
+      })
+      const resumed = yield* api.ResumeVersion({ versionId, expectedRowVersion: slot.entry.rowVersion })
+      yield* eventually(() => !!questionFor(events, resumed.version.id) || !!finished(events, resumed.version.id))
+      const again = questionFor(events, resumed.version.id)!
+      assert.notStrictEqual(again?.id, q.id)
+      const send = (id: string) =>
+        api.SubmitWorkshopInput({ chatId, versionId: resumed.version.id, input: { kind: "answer", id }, text: "North" })
+      assert.strictEqual(yield* outcome(send(q.id)), "ApprovalRefused")
+      yield* send(again.id)
+      yield* eventually(() => !!finished(events, resumed.version.id))
+      assert.strictEqual(finished(events, resumed.version.id)?.status, "complete")
+      assert.notInclude(JSON.stringify(mock.requests()), text)
+      yield* api.DismissWorkshopInput({ chatId, id: pending[0]!.id })
+      assert.isEmpty(yield* api.PendingWorkshopInputs({ chatId, forkId }))
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+})
 
 describe("workshop approvals", () => {
   it.live("independent file reads ask one at a time and recheck a grant changed during the group", () => {
