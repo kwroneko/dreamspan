@@ -1,5 +1,4 @@
-import { agentToken } from "@dreamspan/shared/agentAudience.ts"
-import { ownedBy, stageScope } from "./lcmStage.ts"
+import { ownedBy } from "./lcmStage.ts"
 import { requireSummaries } from "./chatKindPolicy.ts"
 import { eventApplies, forkAt } from "./forkState.ts"
 import { stateOfKeys } from "./stateRead.ts"
@@ -39,6 +38,7 @@ import {
   BACKFILL_KIND,
   type BackfillPayload,
   backfillOf,
+  backfillTokenAt,
   capFor,
   expectedPerRequest,
   spentSince
@@ -121,10 +121,20 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
       sql`UPDATE jobs SET payload_json = ${JSON.stringify(payload)}, updated_at = ${Date.now()} WHERE id = ${id}`
 
     return {
-      StageLcmEnable: ({ userId, chatId, leafSlotId, forkId, choice, approved, imported, runId }) =>
+      StageLcmEnable: ({ userId, chatId, leafSlotId, forkId, stageId, choice, approved, imported, runId }) =>
         Effect.gen(function* () {
           yield* ownedChat(userId, chatId, leafSlotId)
           yield* requireSummaries(sql, chatId)
+          const token = yield* backfillTokenAt(sql, userId, chatId, leafSlotId, stageId)
+          if (approved.stageToken !== undefined && approved.stageToken !== (token ?? null))
+            return yield* reject("StageLcmEnable", "The workflow agent changed.")
+          // Only the ordinary story prepares an imported range. A private history needs no
+          // staging rows or visibility override. Its token pins the choice until publication.
+          if (token) {
+            if (choice !== "scratch" || imported || (runId && runId !== token))
+              return yield* reject("StageLcmEnable", "An agent cannot adopt a chat import.")
+            return { runId: token, ready: true }
+          }
           if (!runId) {
             if (choice === "adopt" && !imported)
               return yield* reject("StageLcmEnable", "This chat has no imported summary to adopt.")
@@ -307,9 +317,15 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
         Effect.gen(function* () {
           yield* ownedChat(userId, chatId, leafSlotId)
           yield* requireSummaries(sql, chatId)
+          const token = yield* backfillTokenAt(sql, userId, chatId, leafSlotId, stageId)
+          if (approved.stageToken !== undefined && approved.stageToken !== (token ?? null))
+            return yield* reject("EnableLcm", "The workflow agent changed.")
           let unhidden = 0
           let summaryId: string | null = null
-          if (runId) {
+          if (token) {
+            if (choice !== "scratch" || (runId && runId !== token))
+              return yield* reject("EnableLcm", "The enable choice changed.")
+          } else if (runId) {
             const [run] = yield* sql<{ payload_json: string; phase: string }>`SELECT * FROM lcm_enable_runs
               WHERE id = ${runId} AND chat_id = ${chatId} AND published = 0`
             if (!run || run.phase !== "ready")
@@ -367,8 +383,7 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
               forkId ?? (yield* forkAt(sql, chatId, leafSlotId))
             )
           // The imported summary note goes off with it, visibly: an ordinary switch at the leaf (DESIGN §8 [P]).
-          // Not for an agent: the note is the whole chat's.
-          for (const note of stageId ? [] : (switchOff ?? []))
+          for (const note of token ? [] : (switchOff ?? []))
             yield* graph.insertStateEvent(
               userId,
               chatId,
@@ -381,13 +396,15 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
               },
               forkId ?? null
             )
-          // A previous backfill of this chat is over once the user chooses again.
+          // A previous backfill of this history is over once the user chooses again.
           yield* sql`UPDATE jobs SET status = 'complete', updated_at = ${now}
             WHERE kind = ${BACKFILL_KIND} AND status = 'processing' AND json_extract(payload_json, '$.chatId') = ${chatId}
+              AND json_extract(payload_json,'$.stageToken') IS ${token ?? null}
               AND coalesce(json_extract(payload_json,'$.forkId'),(SELECT current_fork_id FROM chats WHERE id=${chatId})) IS ${yield* viewAt(sql, chatId, leafSlotId)}`
           if (approved.jobs > 0) {
             const payload: BackfillPayload = {
               chatId,
+              ...(token ? { stageToken: token } : {}),
               forkId: yield* viewAt(sql, chatId, leafSlotId),
               leafSlotId,
               choice,
@@ -417,8 +434,6 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
         }).pipe(inFork(sql, chatId, forkId, leafSlotId), transaction(sql, "EnableLcm")),
 
       // Reset summaries (DESIGN §8): this fork's view only. Rows stay for the forks that select them.
-      // One history's alone (spec/PERSISTENT-AGENTS.md §4): an agent's reset retires its own
-      // summaries, its copies among them, and leaves it the chat's; the chat's leaves the agents'.
       ResetSummaries: ({ userId, chatId, leafSlotId, forkId, stageId, approved }) =>
         Effect.gen(function* () {
           yield* ownedChat(userId, chatId, leafSlotId)
@@ -427,8 +442,9 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           const [tip] = yield* sql<{ tip: string | null }>`SELECT tip_slot_id AS tip FROM forks WHERE id = ${fork}`
           // The whole branch: its tip's path, else the leaf's, with the slots it shows inserted.
           const leaf = tip?.tip ?? leafSlotId
-          const token = agentToken((yield* stageScope(sql, userId, chatId, leaf, stageId))?.identities)
-          if (stageId && token === undefined) return yield* new NotFound({ entity: "workflow agent", id: stageId })
+          const token = yield* backfillTokenAt(sql, userId, chatId, leaf, stageId)
+          if (approved.stageToken !== undefined && approved.stageToken !== (token ?? null))
+            return yield* reject("ResetSummaries", "The workflow agent changed.")
           const shown = yield* pathView(sql, chatId, leaf)
           const summaries = yield* sql<{ id: string; first_slot_id: string }>`${pathSegments(sql, chatId, leaf, null)},
             path(id) AS MATERIALIZED (
@@ -488,15 +504,15 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           yield* sql`UPDATE summarization_jobs AS j SET status = 'complete', rollout_id = NULL, result_summary_id = NULL, updated_at = ${now}
             WHERE chat_id = ${chatId} AND fork_id = ${fork} AND status IN ('pending', 'processing', 'failed')
               AND ${ownedBy(sql, "j", token)}`
-          // The branch's backfill is the chat's. An agent's work after a reset is ordinary planning.
-          if (token !== undefined) return { retired: summaries.length, stopped: running.map((j) => j.id) }
           yield* sql`UPDATE jobs SET status = 'complete', updated_at = ${now}
             WHERE kind = ${BACKFILL_KIND} AND status = 'processing' AND json_extract(payload_json, '$.chatId') = ${chatId}
+              AND json_extract(payload_json,'$.stageToken') IS ${token ?? null}
               AND coalesce(json_extract(payload_json,'$.forkId'),(SELECT current_fork_id FROM chats WHERE id=${chatId})) IS ${fork}`
           // As enabling from scratch and then Summarize now: begun and driven at once.
           if (approved.jobs > 0) {
             const payload: BackfillPayload = {
               chatId,
+              ...(token ? { stageToken: token } : {}),
               forkId: fork,
               leafSlotId,
               choice: "scratch",
@@ -525,10 +541,16 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           return { retired: summaries.length, stopped: running.map((j) => j.id) }
         }).pipe(inFork(sql, chatId, forkId, leafSlotId), transaction(sql, "ResetSummaries")),
 
-      SetBackfill: ({ userId, chatId, forkId, action, approved }) =>
+      SetBackfill: ({ userId, chatId, forkId, stageId, backfillToken, action, approved }) =>
         Effect.gen(function* () {
           yield* ownedChat(userId, chatId, null)
-          const row = yield* backfillOf(sql, chatId)
+          const token =
+            (action === "begin" || action === "finish") && backfillToken !== undefined
+              ? (backfillToken ?? undefined)
+              : yield* backfillTokenAt(sql, userId, chatId, null, stageId)
+          if (approved?.stageToken !== undefined && approved.stageToken !== (token ?? null))
+            return yield* reject("SetBackfill", "The workflow agent changed.")
+          const row = yield* backfillOf(sql, chatId, forkId, token)
           if (!row || row.ownerUserId !== userId) return yield* new NotFound({ entity: "backfill", id: chatId })
           if (row.status === "complete") return
           const { id, ownerUserId: _owner, status: _status, ...payload } = row
@@ -543,7 +565,7 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           } else {
             // Continue: a new cap of 150% of what is left, counted from what has been spent.
             if (!approved) return yield* reject("SetBackfill", "Continuing needs the estimate of what is left.")
-            const spent = yield* spentSince(sql, chatId, row.startedAt, row.forkId)
+            const spent = yield* spentSince(sql, chatId, row.startedAt, row.forkId, token)
             yield* save(id, {
               ...payload,
               paused: false,

@@ -88,6 +88,7 @@ const lcmShared = Effect.gen(function* () {
     })
   const validateApproval = (seen: BackfillEstimate | undefined, current: BackfillEstimate) =>
     !seen ||
+    seen.stageToken !== current.stageToken ||
     billed(current) > billed(seen) ||
     (current.cost !== null &&
       (seen.cost === null || current.cost.currency !== seen.cost.currency || current.cost.amount > seen.cost.amount))
@@ -103,6 +104,7 @@ const lcmShared = Effect.gen(function* () {
    * the server's own estimate (`current`), so a request later priced dearer counts as dearer.
    */
   const approval = (e: BackfillEstimate, rates: BoundRates | null) => ({
+    stageToken: e.stageToken ?? null,
     jobs: e.l1Jobs + e.condensations,
     tokens: billed(e),
     cost: e.cost?.amount ?? null,
@@ -333,7 +335,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
         // "Summarize now" and Continue are the clicks that plan; the pool runs what they make.
         if (action !== "pause")
           yield* summarizer.planNow(
-            { userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}), ...stageParam(stageId) },
+            { userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}), stageId:stageId??"" },
             "completion"
           )
         yield* changed(chatId, id)
@@ -556,7 +558,7 @@ export const makeResetSummariesHandlers = Effect.gen(function* () {
         yield* summarizer.stop(done.stopped)
         if (approved!.l1Jobs + approved!.condensations > 0)
           yield* summarizer.planNow(
-            { userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}), ...stageParam(stageId) },
+            { userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}), stageId:stageId??"" },
             "completion"
           )
         hub.publish(chatId, { _tag: "State" })

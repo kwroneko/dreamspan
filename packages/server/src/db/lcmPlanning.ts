@@ -226,10 +226,10 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         // With only persistent consumers the ordinary layer is a reusable prefix. No redundant prose jobs.
         if (!token && contexts.length > 0 && contexts.every((c) => c.stage.continuity === "persistent")) return empty
         // The chat's backfill (spec/LCM.md §2.11): begun by a reply, held at its cap.
-        const row = yield* backfillOf(sql, chatId)
+        const row = yield* backfillOf(sql, chatId, fork, token)
         const live = row?.status === "processing" ? row : null
         const stopped = live
-          ? live.paused || live.capped || overCap(live, yield* spentSince(sql, chatId, live.startedAt, live.forkId))
+          ? live.paused || live.capped || overCap(live, yield* spentSince(sql, chatId, live.startedAt, live.forkId, token))
           : false
         const progress = live ? { armed: live.armed, held: stopped, drive: live.drive } : null
         // Enabling waits for the next reply; startup and a finished job's pass do not begin it.

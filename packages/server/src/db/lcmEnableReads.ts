@@ -1,3 +1,10 @@
+import { agentToken } from "@dreamspan/shared/agentAudience.ts"
+import { stateWorkflowRef } from "@dreamspan/shared/stageLcm.ts"
+import { compactionScopeForModel, selectActiveCompaction } from "../providers/compaction.ts"
+import { workshopMessageCost } from "../agent/workshopHistory.ts"
+import { estimateImage } from "../assembler/imageTokens.ts"
+import { stageContexts } from "./stageAudience.ts"
+import { ownedBy } from "./lcmStage.ts"
 import { backlogChunk, planningContext, summaryChunkBudget } from "./lcmModelBudget.ts"
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
 import { WORKSHOP_AFTER_REPLY_TRIGGER } from "@dreamspan/shared/workshopLcm.ts"
@@ -23,8 +30,8 @@ import { AssemblyFailed } from "../assembler/types.ts"
 import { estimateTokens, tokensOf } from "../assembler/st.ts"
 import { backfillSeconds, estimateBackfill, layerTokens } from "../lcm/backfill.ts"
 import { expectedThinking } from "../lcm/request.ts"
-import { sqlSources } from "./assemblySources.ts"
-import { backfillOf, overCap, spentSince } from "./lcmBackfill.ts"
+import { readImageTokenFacts, sqlSources } from "./assemblySources.ts"
+import { backfillOf, backfillTokenAt, overCap, spentSince } from "./lcmBackfill.ts"
 import { importedSummary, importedSummaryNotes } from "./lcmImported.ts"
 import { displaySlots } from "./displayPath.ts"
 import { pathView } from "./lcmDisplay.ts"
@@ -157,7 +164,8 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
         // has none to resolve.
         const workflow = chatState.workflowBinding ? yield* resolveStateWorkflow(sql, userId, chatState) : null
         const agents = workflow ? persistentAgents(workflow.doc) : []
-        const agent = agents.find((stage) => stage.id === stageId)
+        const context = (yield* stageContexts(sql, userId, chatState)).find(c=>c.stageId===stageId && c.stage.continuity==="persistent")
+        const agent = context?.stage
         if (stageId !== MAIN_STAGE && !agent) return yield* new NotFound({ entity: "workflow agent", id: stageId })
         const agentModel = agent ? (workflow!.resolvedSlots.models[agent.modelSlot]?.models[0] ?? null) : null
         const agentPreset = agent ? (workflow!.resolvedSlots.presets[agent.presetSlot]?.preset ?? null) : null
@@ -171,7 +179,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
                   ...at0,
                   persistentHistory: true,
                   stageId,
-                  stageKind: "stage",
+                  stageKind: agent.kind,
                   ...(agentPreset ? { presetOverride: agentPreset } : {})
                 }).layer
               )
@@ -190,6 +198,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
             : event({ key: "model.unbind", value: {} }, scope)
         const forced: ReadonlyArray<PositionedEvent> = [
           event({ key: "lcm.settings", value: { ...state.lcm, enabled: true } }),
+          ...(stageId ? [event({key:"lcm.stage_settings",value:{workflow:stateWorkflowRef(chatState),stageId,enabled:true}} as FoldableEvent["data"])] : []),
           ...(agent
             ? [
                 model(null, state.modelBindings[""]),
@@ -223,7 +232,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           ?.thinkingPreservation
         const thinking = !stageThinking || stageThinking === "inherit" ? chatThinking.mode : stageThinking
         const snapshot = yield* assembler
-          .assemble({ now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random, noteAgent: WRITER_AGENT })
+          .assemble({ now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random, noteAgent: context?.noteAgent ?? WRITER_AGENT, ...(context ? {agent: context.agent} : {}) })
           .pipe(
             Effect.provide(layer),
             Effect.catchTag("AssemblyFailed", () => Effect.succeed(null))
@@ -339,22 +348,25 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
         inFork(sql, chatId, forkId, leafSlotId),
         query("LcmSettingsAt")
       ),
-    ReadLcmImported: ({ userId, chatId, leafSlotId, forkId }) =>
+    ReadLcmImported: ({ userId, chatId, leafSlotId, forkId, stageId }) =>
       Effect.gen(function* () {
         const [owned] = yield* sql`SELECT 1 FROM slots s JOIN chats c ON c.id = s.chat_id
         WHERE s.id = ${leafSlotId} AND c.id = ${chatId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
         if (!owned) return yield* new NotFound({ entity: "chat", id: chatId })
-        const [existing] = yield* sql`SELECT 1 FROM summaries WHERE chat_id = ${chatId} AND sealed = 1 LIMIT 1`
+        if (yield* backfillTokenAt(sql, userId, chatId, leafSlotId, stageId)) return null
+        const [existing] = yield* sql`SELECT 1 FROM summaries s WHERE chat_id = ${chatId} AND sealed = 1
+          AND ${ownedBy(sql, "s", undefined)} LIMIT 1`
         return existing ? null : yield* importedSummary(sql, userId, chatId, leafSlotId)
       }).pipe(inFork(sql, chatId, forkId, leafSlotId), query("ReadLcmImported")),
-    GetBackfill: ({ userId, chatId, forkId }) =>
+    GetBackfill: ({ userId, chatId, forkId, stageId }) =>
       Effect.gen(function* () {
         const [owned] =
           yield* sql`SELECT 1 FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!owned) return yield* new NotFound({ entity: "chat", id: chatId })
-        const row = yield* backfillOf(sql, chatId)
+        const token = yield* backfillTokenAt(sql, userId, chatId, null, stageId)
+        const row = yield* backfillOf(sql, chatId, forkId, token)
         if (!row) return null
-        const spent = yield* spentSince(sql, chatId, row.startedAt, row.forkId)
+        const spent = yield* spentSince(sql, chatId, row.startedAt, row.forkId, token)
         const state =
           row.status === "complete"
             ? ("done" as const)
@@ -381,24 +393,59 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
         }
       }).pipe(inFork(sql, chatId, forkId, null), query("GetBackfill")),
 
-    EstimateBackfill: ({ userId, chatId, leafSlotId, forkId, reset }) =>
+    EstimateBackfill: ({ userId, chatId, leafSlotId, forkId, stageId = "", reset }) =>
       Effect.gen(function* () {
         yield* lcmPath(sql, userId, chatId, leafSlotId, leafSlotId)
         yield* requireSummaries(sql, chatId)
-        const sources = sqlSources(sql, { userId, chatId, next: true, cut: leafSlotId })
-        const base = yield* Effect.map(AssemblySources, (s) => s).pipe(Effect.provide(sources.layer))
-        const events = yield* base.events(leafSlotId)
-        const state = foldState(events.map((e) => e.event))
-        // The assembler measures the window only for a chat with LCM on, so it is built as if it were.
-        const forced: PositionedEvent = {
-          depth: null,
-          event: { scope: null, data: { key: "lcm.settings", value: { ...state.lcm, enabled: true } } }
-        }
+        const position = { userId, chatId, next: true, cut: leafSlotId } as const
+        const ordinary = yield* Effect.map(AssemblySources, (s) => s).pipe(
+          Effect.provide(sqlSources(sql, position).layer)
+        )
+        const events = yield* ordinary.events(leafSlotId)
+        const main = foldState(events.map((e) => e.event))
+        const context = (yield* stageContexts(sql, userId, main)).find(
+          (c) => c.stageId === stageId && c.stage.continuity === "persistent"
+        )
+        if (stageId && !context) return yield* new NotFound({ entity: "workflow agent", id: stageId })
+        const token = context?.token
+        const defaults = yield* readDefaults(sql, userId)
+        const state = context?.state ?? main
+        const base = context
+          ? yield* Effect.map(AssemblySources, (s) => s).pipe(
+              Effect.provide(
+                sqlSources(sql, {
+                  ...position,
+                  stageKind: context.stage.kind,
+                  stageId,
+                  persistentHistory: true,
+                  ...(context.preset ? { presetOverride: context.preset } : {})
+                }).layer
+              )
+            )
+          : ordinary
+        // Measure with LCM on, even if an agent explicitly switched it off over Main.
+        const forced: PositionedEvent[] = [
+          { depth: null, event: { scope: null, data: { key: "lcm.settings", value: { ...state.lcm, enabled: true } } } }
+        ]
+        // The forced settings already contain the agent's fields. Prevent assembly from
+        // applying the disabled override a second time on top of them.
+        if (stageId)
+          forced.push({
+            depth: null,
+            event: {
+              scope: null,
+              data: {
+                key: "lcm.stage_settings",
+                value: { workflow: stateWorkflowRef(main), stageId, enabled: true }
+              }
+            }
+          })
         const layer = Layer.succeed(AssemblySources)({
           ...base,
-          events: (at) => Effect.map(base.events(at), (read) => [...read, forced])
+          events: (at) => Effect.map(base.events(at), (read) => [...read, ...forced]),
+          ...(context?.model ? { model: () => base.model(context.model!) } : {})
         })
-        const narrator = state.modelBindings["narrator"] ?? state.modelBindings[""] ?? null
+        const narrator = context?.model ?? state.modelBindings["narrator"] ?? state.modelBindings[""] ?? null
         const { model } = yield* resolveSummaryModel(base, state.modelBindings).pipe(
           Effect.catchTag("AssemblyFailed", () => Effect.succeed({ model: null }))
         )
@@ -406,6 +453,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           .model(narrator)
           .pipe(Effect.catchTag("AssemblyFailed", () => Effect.succeed(null)))
         const none = {
+          ...(token ? { stageToken: token } : {}),
           messages: 0,
           tokens: 0,
           l1Jobs: 0,
@@ -422,12 +470,35 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
         const enabled = state.lcm?.enabled === true
         // Enabling switches the imported summary off where it's on (DESIGN §8 [P]); the dialog says so.
         const switches = noteSwitches(events.map((e) => e.event))
-        const notesOn = (yield* importedSummaryNotes(sql, userId, chatId)).filter((id) => switches.get(id) === true)
+        const notesOn = token
+          ? []
+          : (yield* importedSummaryNotes(sql, userId, chatId)).filter((id) => switches.get(id) === true)
         const noted = notesOn.length ? { summaryNotesOn: notesOn as Array<EntityId> } : {}
-        // Reset summaries measures the work as if the fork had none, and offers no imported summary.
-        const empty = { summaries: [] as Array<Summary>, cursor: null, cursorDepth: -1 }
-        const summaries = reset ? empty : yield* selectSummaryLayer(sql, userId, chatId, leafSlotId)
-        const imported = reset ? null : yield* importedSummary(sql, userId, chatId, leafSlotId)
+        const scopeModel = narrating ?? model
+        const scope = scopeModel ? compactionScopeForModel(scopeModel) : undefined
+        // Reset retires only this history's own rows. A valid inherited prefix is still free.
+        const selected = (identities?: readonly string[]) =>
+          Effect.gen(function* () {
+            if (reset && !token) return { summaries: [] as Array<Summary>, cursorDepth: -1 }
+            const ids = token ? [...(identities ?? []), token] : identities
+            const current = yield* selectSummaryLayer(
+              sql,
+              userId,
+              chatId,
+              leafSlotId,
+              false,
+              ids ? { identities: ids } : undefined,
+              !!token,
+              token ? scope : undefined
+            )
+            if (!reset) return current
+            const own = current.summaries.findIndex((s) => agentToken(s.audience) !== undefined)
+            if (own < 0) return current
+            const inherited = current.summaries.slice(0, own)
+            return { summaries: inherited, cursorDepth: (inherited.at(-1)?.to ?? 0) - 1 }
+          })
+        const summaries = yield* selected()
+        const imported = reset || token ? null : yield* importedSummary(sql, userId, chatId, leafSlotId)
         const [lastRow] = imported
           ? yield* sql<{ depth: number }>`SELECT depth FROM slots WHERE id = ${imported.lastSlotId}`
           : []
@@ -444,7 +515,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           const blocked = { ...none, blocked: "no_model" as const }
           return { enabled, imported: offer, fromScratch: blocked, adopted: offer ? blocked : null, ...noted }
         }
-        const built = yield* planningContext(assembler, layer, model).pipe(
+        const built = yield* planningContext(assembler, layer, model, context?.agent).pipe(
           Effect.catchTag("AssemblyFailed", (error: AssemblyFailed) => Effect.succeed(error))
         )
         const info = {
@@ -458,7 +529,6 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           const blocked = blockedWith("runway")
           return { enabled, imported: offer, fromScratch: blocked, adopted: offer ? blocked : null, ...noted }
         }
-        const defaults = yield* readDefaults(sql, userId)
         const settings = resolveLcm(state.lcm, defaults.lcm)
         const recent = built.lcm?.recentBudget ?? { target: 0, maximum: 0 }
         const summaryBudget = yield* summaryChunkBudget({
@@ -515,9 +585,75 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
         const [priced] = yield* sql<{ write: number | null }>`
           SELECT json_extract(upstream_json, '$.price.cacheWrite') AS write FROM models WHERE id = ${model.modelId}`
         const sizes = summaries.summaries.map((s) => s.tokens)
+        let covered = summaries.cursorDepth
+        if (token && scope && base.providerCompactions) {
+          const native = yield* base.providerCompactions(leafSlotId, token)
+          const active = selectActiveCompaction(
+            native.compactions,
+            scope,
+            native.slotDepths,
+            covered,
+            40,
+            native.firstVisibleDepth
+          )
+          if (active) covered = Math.max(covered, native.slotDepths.get(active.lastSlotId) ?? -1)
+        }
+        // Match the planner's persistent transcript projection. Keep large payloads in bounded
+        // pages and only count versions visible in the selected character's view.
+        const stageTail = (after: number, identities?: readonly string[]) =>
+          Effect.gen(function* () {
+            const reply = narrating ?? model
+            const count = yield* prepareTextTokens(assembler.textCounters.list(), reply)
+            const path = yield* lcmPath(
+              sql,
+              userId,
+              chatId,
+              leafSlotId,
+              undefined,
+              Number.MAX_SAFE_INTEGER,
+              identities,
+              false
+            )
+            const slots = path.filter((s) => s.position > after && s.versionId !== null)
+            if (!slots.length) return { n: 0, tokens: 0 }
+            const visible = new Set<string | null>(slots.map((s) => s.versionId))
+            const images = slots.flatMap((s) => s.images ?? [])
+            const facts = yield* readImageTokenFacts(
+              sql,
+              userId,
+              { connectionId: reply.connectionId, kind: reply.kind, modelKey: reply.key },
+              [...new Set(images.flatMap((image) => (image.sha256 ? [image.sha256] : [])))]
+            )
+            const target = { kind: reply.kind, api: reply.api, model: reply.key }
+            let tokens = tokensOf({
+              content: "",
+              images: images.map((image) => ({
+                estimate: estimateImage(image, target, assembler.imageTokens.list(), facts)
+              }))
+            })
+            const stop = slots[0]!.previous ?? undefined
+            let leaf: string | null = leafSlotId
+            while (leaf && leaf !== stop) {
+              const at: string = leaf
+              const window = yield* base.history(at, 32, stop, scope, false)
+              for (const entry of window.entries) {
+                if (!visible.has(entry.versionId)) continue
+                tokens += entry.reminders?.reduce((n, r) => n + count(r.content) + 3, 0) ?? 0
+                const trace = entry.workshopHistory
+                tokens += trace?.length
+                  ? trace.reduce((n, m) => n + workshopMessageCost(m, count), 0) +
+                    (stageId ? count(entry.content) + 6 : 0)
+                  : count(entry.content) + 3
+              }
+              leaf = window.older
+            }
+            return { n: slots.length, tokens }
+          })
         const work = (after: number, shownThrough: number, layerBefore: number, identities?: ReadonlyArray<string>) =>
           Effect.gen(function* () {
-            const rest = yield* tail(chatId, leafSlotId, after, shownThrough, identities)
+            const rest = token
+              ? yield* stageTail(after, identities)
+              : yield* tail(chatId, leafSlotId, after, shownThrough, identities)
             const totals = estimateBackfill({
               tokens: rest.tokens,
               messages: rest.n,
@@ -538,6 +674,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
               thinking: thinking.tokens
             })
             return {
+              ...(token ? { stageToken: token } : {}),
               messages: rest.tokens > 0 ? Math.round((rest.n * totals.summarized) / rest.tokens) : 0,
               tokens: totals.summarized,
               plannedRequests: totals.plannedRequests,
@@ -567,7 +704,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           ),
           (view) =>
             Effect.gen(function* () {
-              const own = reset ? empty : yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, false, view)
+              const own = yield* selected(view.identities)
               const counts = yield* work(
                 Math.max(own.cursorDepth, view.unknownFrom - 1),
                 -1,
@@ -603,7 +740,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
         }
         // Without the imported summary, the run is shown and summarized with the rest.
         const fromScratch = withViews(
-          yield* work(summaries.cursorDepth, adoptable ? lastRow.depth : -1, layerTokens(sizes))
+          yield* work(covered, adoptable ? lastRow.depth : -1, layerTokens(sizes))
         )
         const adopted = adoptable
           ? withViews(

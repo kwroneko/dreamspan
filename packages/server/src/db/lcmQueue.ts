@@ -491,7 +491,7 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
       }).pipe(transaction(sql, "ReconcileSummaryJobs")),
     ClaimSummaryJob: ({ userId }) =>
       Effect.gen(function* () {
-        // A chat whose backfill is paused or has reached its cap (spec/LCM.md §2.11) starts nothing.
+        // A history whose backfill is paused or has reached its cap (spec/LCM.md §2.11) starts nothing.
         yield* enforceCaps(sql, userId)
         const idle = yield* sql<{ id: string; chat_id: string; prefix_json: string | null }>`
           SELECT j.id,j.chat_id,j.prefix_json FROM summarization_jobs j JOIN chats c ON c.id=j.chat_id
@@ -521,7 +521,7 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
             (SELECT coalesce(json_extract(value_json,'$.when'),
                 CASE json_extract(value_json,'$.spendAhead') WHEN 0 THEN 'next-reply' END)
               FROM settings WHERE scope = 'user' AND scope_id = ? AND key = 'generation.lcm'),
-            'after-reply') <> 'next-reply' OR ${drivenSql(`${job}.chat_id`, `${job}.fork_id`)})`
+            'after-reply') <> 'next-reply' OR ${drivenSql(job)})`
         // Depth orders structural paths. Insertions can put a deep slot before a shallow
         // one; resolve the handful of live L1 starts by display position in those forks only.
         const starts = yield* sql<{
@@ -556,7 +556,7 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
         JOIN slots start ON start.id = j.first_slot_id
         WHERE c.owner_user_id = ? AND ${listedSql("c")} AND j.status = 'pending'
         AND (j.fork_id IS NULL OR EXISTS(SELECT 1 FROM forks jf WHERE jf.id=j.fork_id AND jf.deleted_at IS NULL))
-        AND NOT ${heldSql("j.chat_id", "j.fork_id")}
+        AND NOT ${heldSql("j")}
         AND (j.request_class = 'interactive' OR j.explicit_requested = 1 OR ${spends("j")})
         AND (SELECT count(*) FROM summarization_jobs busy JOIN chats bc ON bc.id = busy.chat_id
           WHERE bc.owner_user_id = ? AND busy.status = 'processing') < 2

@@ -215,6 +215,8 @@ export type RerunTarget = typeof RerunTarget.Type
  * which only the main thread has (`BackfillEstimate`).
  */
 export const BackfillCounts = Schema.Struct({
+  /** Approval is specific to the measured workflow history. Ordinary stories omit this. */
+  stageToken: Schema.optionalKey(Schema.String),
   plannedRequests: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -417,6 +419,8 @@ export type BoundRates = typeof BoundRates.Type
 
 /** What the writer needs of an estimate to hold the work to it: its billed tokens and money, and its jobs. */
 export const BackfillApproval = Schema.Struct({
+  /** The server rechecks the estimate's history again in the publication transaction. */
+  stageToken: Schema.optionalKey(Schema.NullOr(Schema.String)),
   jobs: Schema.Int,
   tokens: Schema.Int,
   cost: Schema.NullOr(Schema.Number),

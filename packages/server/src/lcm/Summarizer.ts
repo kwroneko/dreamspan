@@ -1,3 +1,4 @@
+import { tokenStage } from "@dreamspan/shared/agentAudience.ts"
 import { AppConfig } from "../config.ts"
 import { hydrateMessageImages } from "../chat/messageImages.ts"
 import { executionRegistry } from "../execution.ts"
@@ -77,6 +78,7 @@ type Position = {
  * characters' views, with the agents named (`all`: every one). `agent`: that persistent stage alone.
  */
 type Targets =
+  | {readonly _tag: 'Selected'; readonly stageId:string}
   | { readonly _tag: "Story"; readonly agents: ReadonlySet<string> | "all" }
   | { readonly _tag: "Agent"; readonly token: string }
 
@@ -101,7 +103,7 @@ export class Summarizer extends Context.Service<
     /** Runs a job this caller claimed to its outcome: completed, retried, failed or released. */
     readonly runJob: (job: SummaryJob) => Effect.Effect<void>
     /** Plans and enqueues now, as after a reply; the jobs it made. */
-    readonly planNow: (position: Position, reason?: PlanReason) => Effect.Effect<ReadonlyArray<SummaryJob>>
+    readonly planNow: (position: Position & {stageId?:string}, reason?: PlanReason) => Effect.Effect<ReadonlyArray<SummaryJob>>
     /**
      * Enqueues the job answering a click's request (`AskSummaryNow`: › or Retry) now, for the pool to
      * claim first: `started`; `held` (the chat's summarizing is paused or at its cap); `no_model` or
@@ -568,23 +570,19 @@ export function makeSummarizer(pool: boolean) {
         users.add(position.userId)
         const when = reason ? { reason } : {}
         const p = yield* reader.PlanSummaries({ ...position, ...when })
-        // The chat's backfill (spec/LCM.md §2.11): a reply begins it, and it is over when nothing is left
-        // in any history it covers, so while one runs every pass looks at all of them.
-        const backfill = (action: "begin" | "finish") =>
-          writer
-            .SetBackfill({ userId: position.userId, chatId: position.chatId, forkId: position.forkId ?? null, action })
-            .pipe(
-              Effect.catch(() => Effect.void),
-              Effect.andThen(changed(position.chatId))
-            )
-        const everything = p.backfill !== null
-        const story = targets._tag === "Story" || everything
+        const backfill = (action: "begin" | "finish", token: string | null) =>
+          writer.SetBackfill({ userId: position.userId, chatId: position.chatId, forkId: position.forkId ?? null, action, backfillToken: token })
+            .pipe(Effect.catch(() => Effect.void), Effect.andThen(changed(position.chatId)))
+        const story = targets._tag === "Story" || (targets._tag==="Selected" && !targets.stageId && !p.views?.some(v=>isWriterToken(audienceAgent(v)??"")))
         if (story && p.enabled && p.maintenancePins && reason === "reply")
           yield* writer.SaveLcmMaintenance({ ...position, pins: p.maintenancePins })
-        if (p.backfill?.armed && reason === "reply") yield* backfill("begin")
-        if (p.backfill?.settled && !p.views?.length) yield* backfill("finish")
         if (!p.enabled) return p
         const held = p.backfill?.held === true
+        const progress = new Map<string|null,boolean>()
+        if (story && p.backfill) {
+          if (p.backfill.armed && reason === "reply") yield* backfill("begin",null)
+          progress.set(null,!held && p.backfill.settled)
+        }
 
         /** Enqueues what one history's plan has due: all of it, or only what was asked for. */
         const enqueue = (due: typeof p, ahead: boolean, audience?: string) =>
@@ -608,40 +606,36 @@ export function makeSummarizer(pool: boolean) {
         // per character that missed something, after the shared one, and per persistent stage with work
         // to plan for. A stage's settings, timing and backfill are its own plan's: the story's may be off.
         const planned = (token: string) =>
-          everything ||
-          (targets._tag === "Agent"
-            ? token === targets.token
-            : targets.agents === "all" || targets.agents.has(token) || isWriterToken(token))
+          targets._tag==="Selected" ? tokenStage(token)===targets.stageId :
+          targets._tag === "Agent" ? token === targets.token :
+            targets.agents === "all" || targets.agents.has(token) || isWriterToken(token)
         const viewJobs: Array<(typeof made)[number]> = []
-        let settled = p.backfill?.settled === true
-        const planView = (audience: string, agent: boolean) =>
-          Effect.gen(function* () {
+        const begun = new Set<string>()
+        for (const audience of p.views ?? []) {
+          const token = audienceAgent(audience) ?? null
+          if (token === null ? !story || held : !planned(token)) continue
+          yield* Effect.gen(function* () {
             const v = yield* reader.PlanSummaries({ ...position, ...when, audience })
-            if (!v.enabled || (agent && v.backfill?.held)) {
-              if (v.enabled) settled = false
-              return
+            if (!v.enabled) return
+            if (v.backfill) {
+              if (token && v.backfill.armed && reason === "reply" && !begun.has(token)) {
+                yield* backfill("begin", token)
+                begun.add(token)
+              }
+              progress.set(token, progress.get(token)!==false && !v.backfill.held && v.backfill.settled)
+              if (v.backfill.held) return
             }
-            // A stage outside the backfill has nothing of it left to do.
-            settled &&= agent && v.backfill === null ? true : v.backfill?.settled === true
             if (v.maintenancePins && reason === "reply")
               yield* writer.SaveLcmMaintenance({ ...position, pins: v.maintenancePins, audience })
-            const drive = (agent ? v : p).backfill?.drive === true
-            viewJobs.push(...(yield* enqueue(v, v.spendAhead || drive, audience)))
-          })
-        for (const audience of p.views ?? []) {
-          const token = audienceAgent(audience)
-          if (token === undefined) {
-            if (story && !held) yield* planView(audience, false)
-          } else if (planned(token))
-            // One stage's missing model or preset is its own problem: the others are still planned.
-            yield* planView(audience, true).pipe(
-              Effect.catchTag(["AssemblyFailed", "NotFound"], (error) => {
-                settled = false
-                return Effect.logWarning("LCM planning failed for a workflow stage", error)
-              })
-            )
+            const added = yield* enqueue(v, v.spendAhead || v.backfill?.drive===true, audience)
+            if (added.length) progress.set(token,false)
+            viewJobs.push(...added)
+          }).pipe(Effect.catchTag(["AssemblyFailed", "NotFound"], (error) => {
+            progress.set(token,false)
+            return Effect.logWarning("LCM planning failed for a workflow view", error)
+          }))
         }
-        if (p.views?.length && !held && settled && !viewJobs.length) yield* backfill("finish")
+        for(const [token,settled] of progress) if(settled && (token || !made.length)) yield* backfill("finish",token)
         const jobs = [...made, ...viewJobs]
         if (jobs.length) yield* changed(position.chatId)
         if (pool && jobs.some((j) => j.status === "complete")) schedule(position, "completion", targets)
@@ -818,7 +812,7 @@ export function makeSummarizer(pool: boolean) {
     return Summarizer.of({
       runJob: (job) => safe(run(job)),
       planNow: (position, reason = "reply") =>
-        plan(position, reason, { _tag: "Story", agents: "all" }).pipe(
+        plan(position, reason, position.stageId===undefined ? { _tag: "Story", agents: "all" } : {_tag:"Selected",stageId:position.stageId}).pipe(
           Effect.map((p) => p.jobs),
           Effect.orDie
         ),

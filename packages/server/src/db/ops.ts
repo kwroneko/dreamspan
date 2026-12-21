@@ -1685,6 +1685,8 @@ const WriteOpsChatOwn = RpcGroup.make(
       stageId: Schema.optionalKey(LcmStageId),
       userId: UserId,
       chatId: ChatId,
+      /** Internal begin/finish follow the planned audience, including null for ordinary prose. */
+      backfillToken: Schema.optionalKey(Schema.NullOr(Schema.String)),
       action: Schema.Literals(["pause", "continue", "begin", "drive", "finish"]),
       approved: Schema.optionalKey(BackfillApproval)
     },
