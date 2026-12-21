@@ -756,7 +756,10 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                   s.depth AS depth
                 FROM state_events e JOIN slots s ON s.id = e.slot_id
                 WHERE e.chat_id = ${chatId} AND ${owned}
-                  AND e.slot_id = ${settings.slotId} AND e.version_id = ${settings.versionId}
+                  AND e.slot_id = ${settings.slotId}
+                  -- A manual stage runs on this version, but audience edits apply across swipes.
+                  AND (e.version_id = ${settings.versionId} OR (e.version_id IS NULL AND e.key = 'note.audience'))
+                  AND NOT ${slotDeletedIn(sql, eventFork, "s")}
                   AND ${eventApplies(sql, eventFork, "e")}
                 ORDER BY e.seq ASC, e.id ASC`
             : []

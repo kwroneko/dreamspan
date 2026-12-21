@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { type SlotId, NewVersion, type VersionId } from "@dreamspan/shared/chat.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
+import { newChatNote } from "@dreamspan/shared/editing.ts"
 import type { ConnectionId } from "@dreamspan/shared/providers.ts"
 import { type ContextSnapshot, generationOf } from "../src/assembler/types.ts"
 import * as Database from "../src/db/Database.ts"
@@ -16,12 +17,12 @@ const database = () =>
   Database.layer({ dataDir: tempDir("lore-timing"), readers: 1, allowNetworkFs: false, ...testWorkers })
 
 describe("lorebook activation receipts in the selected history", () => {
-  it.live("persists admissions, shares sibling state, isolates forks and freezes inspector replay", () =>
+  const fixture = () =>
     Effect.gen(function* () {
       const writer = yield* Database.Writer
       const reader = yield* Database.Reader
       const userId = (yield* writer.EnsureUser({ handle: "timers", displayName: "Timers" })).id
-      const create = (kind: "card" | "lorebook" | "preset", label: string, doc: object) =>
+      const create = (kind: "card" | "lorebook" | "preset" | "note", label: string, doc: object) =>
         writer.CreateEntity({
           userId,
           kind,
@@ -97,13 +98,15 @@ describe("lorebook activation receipts in the selected history", () => {
           version: version(content, generating),
           commitDraft: null
         })
-      const build = (slotId: SlotId, versionId: VersionId) =>
+      const build = (slotId: SlotId, versionId: VersionId, noteAgent?: string, includeVersionState = false) =>
         reader
           .AssembleContext({
             userId,
             chatId: chat.id,
             slotId,
             versionId,
+            ...(noteAgent === undefined ? {} : { noteAgent }),
+            includeVersionState,
             now: 100000,
             timeZone: "UTC",
             model: { connection: connectionId, model: model.id },
@@ -134,6 +137,70 @@ describe("lorebook activation receipts in the selected history", () => {
           error: null
         })
       })
+      return { userId, reader, writer, chat, create, state, append, version, build, save }
+    })
+
+  it.live("keeps a note's sticky and cooldown receipts in its audience after the trigger stops", () =>
+    Effect.gen(function* () {
+      const { chat, create, state, append, build, save, writer, userId, reader } = yield* fixture()
+      const { entityId: note } = yield* create("note", "Cue", {
+        ...newChatNote(chat.id, "Cue"),
+        content: "cat {{setvar::private::HIDDEN}}",
+        scan_lore: true
+      })
+      const other = "crew/researcher"
+      yield* state({ key: "note.activate", value: { note } })
+      yield* state({ key: "note.audience", value: { note, agents: ["main"] } })
+      const root = yield* append(null, "dog")
+      const first = yield* append(root.slotId, "", true)
+      const initial = yield* build(first.slotId, first.version.id, "main")
+      assert.include(JSON.stringify(initial.request), "ACTIVE LORE")
+      yield* save(initial)
+      const at = { userId, chatId: chat.id, slotId: first.slotId, versionId: null, scope: null }
+      const events = yield* reader.StateEventsAt({ userId, chatId: chat.id, slotId: first.slotId })
+      assert.isFalse(events.some((e) => e.data.key === "var.set" && e.data.value.name === "private"))
+      yield* writer.AddStateEvent({ ...at, data: { key: "note.deactivate", value: { note } } })
+      const next = yield* append(first.slotId, "", true)
+      const replay = (agent?: string) => build(next.slotId, next.version.id, agent)
+      const writerView = yield* replay("main")
+      assert.include(JSON.stringify(writerView.request), "ACTIVE LORE")
+      assert.isTrue(writerView.sources!.loreStates![0]!.state.effects[0]!.sticky)
+      for (const agent of [other, undefined]) {
+        const view = yield* replay(agent)
+        assert.notInclude(JSON.stringify(view.request), "ACTIVE LORE")
+        assert.deepStrictEqual(view.sources!.loreStates![0]!.state.effects, [])
+      }
+      yield* save(writerView)
+      const sent = yield* append(next.slotId, "cat")
+      const last = yield* append(sent.slotId, "", true)
+      const cooled = yield* build(last.slotId, last.version.id, "main")
+      assert.isTrue(cooled.sources!.loreStates![0]!.state.effects[0]!.cooldown)
+      assert.notInclude(JSON.stringify(cooled.request), "ACTIVE LORE")
+      assert.include(JSON.stringify((yield* build(last.slotId, last.version.id, other)).request), "ACTIVE LORE")
+    }).pipe(Effect.provide(database()))
+  )
+
+  it.live("a manual rerun includes audience changes at the reply slot", () =>
+    Effect.gen(function* () {
+      const { chat, create, state, append, build, save, writer, userId } = yield* fixture()
+      const { entityId: note } = yield* create("note", "Plan", { ...newChatNote(chat.id, "Plan"), content: "SECRET_PLAN_42" })
+      yield* state({ key: "note.activate", value: { note } })
+      const root = yield* append(null, "dog")
+      const reply = yield* append(root.slotId, "", true)
+      yield* save(yield* build(reply.slotId, reply.version.id, "main"))
+      const at = { userId, chatId: chat.id, slotId: reply.slotId, versionId: null, scope: null }
+      const rerun = () => build(reply.slotId, reply.version.id, "crew/researcher", true)
+      assert.include(JSON.stringify((yield* rerun()).request), "SECRET_PLAN_42")
+      yield* writer.AddStateEvent({ ...at, data: { key: "note.audience", value: { note, agents: ["main"] } } })
+      assert.notInclude(JSON.stringify((yield* rerun()).request), "SECRET_PLAN_42")
+      yield* writer.AddStateEvent({ ...at, data: { key: "note.audience", value: { note, agents: null } } })
+      assert.include(JSON.stringify((yield* rerun()).request), "SECRET_PLAN_42")
+    }).pipe(Effect.provide(database()))
+  )
+
+  it.live("persists admissions, shares sibling state, isolates forks and freezes inspector replay", () =>
+    Effect.gen(function* () {
+      const { userId, reader, writer, append, version, build, save } = yield* fixture()
       const root = yield* append(null, "cat")
       const first = yield* append(root.slotId, "", true)
       const initial = yield* build(first.slotId, first.version.id)

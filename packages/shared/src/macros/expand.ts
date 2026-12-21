@@ -352,6 +352,7 @@ export type FrozenValues = Readonly<Record<string, string>>
 /** State shared by every evaluation in one expansion, nested ones included. */
 interface Run {
   readonly registry: MacroLookup
+  readonly onExpressionEnd?: () => void
   readonly onReplacement?: (macro: string, plugin: string) => void
   readonly onVolatileRead?: () => void
   readonly random: () => number
@@ -481,6 +482,7 @@ class Expansion {
       if (run.depth > run.limits.maxDepth) throw new LimitReached("depth")
       const out = node.kind === "macro" ? this.macro(text, node, base, block) : this.shorthand(text, node, base)
       charge(run, out.length)
+      if (run.depth === 1) run.onExpressionEnd?.()
       return out
     } catch (error) {
       if (error instanceof LimitReached) error.locate(this.scope, base + node.start)
@@ -711,7 +713,9 @@ export interface ExpandRequest {
   /** Cumulative work allowance across expansions; charged before allocation by handlers. */
   readonly sharedWork?: { remaining: number }
   /** Observes variable reads, including nested templates and shorthand operations. */
-  readonly onVariableRead?: () => void
+  readonly onVariableRead?: (scope: VarScope, name: string) => void
+  /** Writes of one top-level expression, including all its nested arguments and templates. */
+  readonly onExpressionEnd?: (writes: ReadonlyArray<VariableEffect>) => void
   /** Observes evaluated random/clock macros, including nested card templates. */
   readonly onReplacement?: (macro: string, plugin: string) => void
   readonly onVolatileRead?: () => void
@@ -776,12 +780,21 @@ const evaluate = (
       }
     } => {
   const effects: Array<VariableEffect> = []
+  let reported = 0
   const refusedWrites: Array<RefusedWrite> = []
   const { local, global } = options.context.variables ?? {}
   const vars = (initial: Readonly<Record<string, unknown>> | undefined, scope: VarScope) =>
     new VariableScope(initial, scope, effects, refusedWrites, (size) => charge(run, size), options.onVariableRead)
   const run: Run = {
     registry: options.registry,
+    ...(options.onExpressionEnd
+      ? {
+          onExpressionEnd: () => {
+            options.onExpressionEnd!(effects.slice(reported))
+            reported = effects.length
+          }
+        }
+      : {}),
     ...(options.onReplacement ? { onReplacement: options.onReplacement } : {}),
     ...(options.onVolatileRead ? { onVolatileRead: options.onVolatileRead } : {}),
     random: options.random,

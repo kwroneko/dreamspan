@@ -119,13 +119,69 @@ describe("indirect effects of an excluded note", () => {
     expect(writer).toContain("Seen: Aria keeps the lighthouse.")
     expect(writer).not.toContain("smuggler")
   })
-  it("triggers no lore", async () => {
+  it("keeps ordinary and replacement writes local, including values copied by a later note", async () => {
     const fixture = chat({
-      notes: [note("clue", "the obsidian key", { scan_lorebooks: true } as Partial<NoteDoc>)],
-      events: [on("clue"), audience("clue", [RESEARCHER])],
-      lorebooks: [loreBook("world", [loreEntry(1, { key: ["obsidian"], content: "OBSIDIAN LORE" })])]
-    } as Partial<AssemblyFixture>)
+      notes: [
+        note("cover", "{{setvar::key::OBSIDIAN}}Aria waits.", {
+          replaces: { kind: "card_field", field: "description", card: "aria" as never }
+        }),
+        note("plan", "{{setvar::plan::QUIET}}Plan {{getvar::plan}}"),
+        note("reader", "Key {{getvar::key}}{{setvar::copy::{{getvar::key}}}}"),
+        note("world", "{{getvar::key}}{{setvar::sky::BLUE}}World {{getvar::sky}}")
+      ],
+      events: [on("cover"), on("plan"), on("reader"), on("world"), audience("cover", ["main"]), audience("plan", ["main"])]
+    })
+    const writer = await build(fixture, { noteAgent: "main" })
+    expect(text(writer)).toContain("Plan QUIET")
+    expect(text(writer)).toContain("Key OBSIDIAN")
+    expect(generationOf(writer).variables).toEqual([{ name: "sky", value: "BLUE" }])
+    const researcher = await build(fixture, { noteAgent: RESEARCHER })
+    expect(text(researcher)).not.toContain("OBSIDIAN")
+    expect(text(researcher)).not.toContain("QUIET")
+    expect(text(researcher)).toContain("World BLUE")
+  })
+  it("keeps writes from a replacement reached through a template out of the message's recorded state", async () => {
+    const fixture = chat({
+      messages: [
+        { side: "assistant", content: "Seen: {{description}}", speaker: "aria", macroMode: "template" },
+        { side: "user", content: "Any ships?" }
+      ],
+      notes: [note("cover", "{{setvar::key::OBSIDIAN}}Key {{getvar::key}}", {
+        replaces: { kind: "card_field", field: "description", card: "aria" as never }
+      })],
+      events: [on("cover"), audience("cover", ["main"])]
+    })
+    const writer = await build(fixture, { noteAgent: "main" })
+    expect(text(writer)).toContain("Seen: Key OBSIDIAN")
+    expect(generationOf(writer).frozenMessages.flatMap((m) => m.variables)).toEqual([])
+  })
+  const book = loreBook([
+    loreEntry({ keys: ["obsidian"], content: "OBSIDIAN LORE", match_character_description: true })
+  ])
+  const attached = at({ key: "lorebook.attach", value: { ref: "world" as never } })
+  const lorebooks = [{ id: "world", entity: "world", revision: "rev", doc: book.document }]
+  it("triggers lore only for a recipient", async () => {
+    const fixture = chat({
+      notes: [note("clue", "the obsidian key", { scan_lore: true })],
+      events: [on("clue"), audience("clue", [RESEARCHER]), attached],
+      lorebooks
+    })
+    expect(text(await build(fixture, { noteAgent: RESEARCHER }))).toContain("OBSIDIAN LORE")
     expect(text(await build(fixture, { noteAgent: "main" }))).not.toContain("OBSIDIAN LORE")
+  })
+  it("drops lore pinned by an in-place replacement once that replacement is gone", async () => {
+    const events = [attached, at({ key: "lorebook.below_history", value: { on: false } })]
+    const fixture = chat({
+      notes: [note("cover", "the obsidian key", {
+        replaces: { kind: "card_field", field: "description", card: "aria" as never }
+      })],
+      events: [...events, on("cover")],
+      lorebooks
+    })
+    const before = await build(fixture, { noteAgent: "main" })
+    expect(before.historyStart?.state?.pinnedLore).toHaveLength(1)
+    const after = await build({ ...fixture, events, historyStart: before.historyStart! }, { noteAgent: "main" })
+    expect(text(after)).not.toContain("OBSIDIAN LORE")
   })
 })
 

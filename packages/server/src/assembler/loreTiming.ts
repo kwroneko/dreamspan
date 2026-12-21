@@ -4,9 +4,9 @@ import type { LorebookEntry } from "@dreamspan/shared/docs/lorebook.ts"
 export const loreEntryKey = (book: string, entry: Pick<LorebookEntry, "uid">) => JSON.stringify([book, entry.uid])
 
 /** The unresolved entry, as in ST's entry hash: an edit invalidates its old effects. */
-export const loreIdentity = (book: string, entry: LorebookEntry) =>
+export const loreIdentity = (book: string, entry: LorebookEntry, audience?: string) =>
   createHash("sha256")
-    .update(JSON.stringify([book, entry]))
+    .update(JSON.stringify(audience === undefined ? [book, entry] : [book, entry, audience]))
     .digest("hex")
 
 export interface LoreReceipt {

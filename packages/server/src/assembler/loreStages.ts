@@ -12,7 +12,7 @@ import { estimateTokens } from "./st.ts"
 import { cardFields } from "./macros.ts"
 import { projectedScript, withLibraryText, AssemblySources, type AssemblerStage, need } from "./pipeline.ts"
 import { characterNoteText, historyLeafOf, type LorebookInput, type LoreRecord, noteCard } from "./types.ts"
-import { configurationOf, previousStart } from "./cutState.ts"
+import { configurationOf, loreAudienceOf, previousStart } from "./cutState.ts"
 import { applyScripts, PLACEMENT } from "./regex.ts"
 import type { LorebookEntry } from "@dreamspan/shared/docs/lorebook.ts"
 
@@ -119,6 +119,8 @@ export const lorebooksStage: AssemblerStage = {
           : []
       )
       assembly.lorebooks = [...attached, ...embedded]
+      const audience = assembly.lorebooks.length ? loreAudienceOf(assembly) : undefined
+      if (audience) assembly.loreAudience = audience
       const target = need(assembly, "target")
       const timed = assembly.lorebooks.some((book) => book.doc.entries.some((entry) => entry.sticky || entry.cooldown))
       if (timed && sources.loreState)
@@ -127,7 +129,7 @@ export const lorebooksStage: AssemblerStage = {
           assembly.lorebooks.flatMap((book) =>
             book.doc.entries
               .filter((entry) => entry.sticky || entry.cooldown)
-              .map((entry) => loreIdentity(book.id, entry))
+              .map((entry) => loreIdentity(book.id, entry, audience))
           ),
           target.continues?.version
         )
@@ -167,7 +169,11 @@ export const loreActivationStage: AssemblerStage = {
               ? [
                   [
                     loreEntryKey(book.id, entry),
-                    { key: loreIdentity(book.id, entry), sticky: entry.sticky ?? 0, cooldown: entry.cooldown ?? 0 }
+                    {
+                      key: loreIdentity(book.id, entry, assembly.loreAudience),
+                      sticky: entry.sticky ?? 0,
+                      cooldown: entry.cooldown ?? 0
+                    }
                   ] as const
                 ]
               : []
@@ -286,7 +292,8 @@ export const loreActivationStage: AssemblerStage = {
             need(assembly, "projected")
               .slice(-6)
               .map((p) => p.entry.versionId),
-            recent
+            recent,
+            ...(assembly.loreAudience ? [assembly.loreAudience] : [])
           ])
         )
         .digest("hex")

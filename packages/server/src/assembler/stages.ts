@@ -1014,6 +1014,7 @@ interface Position {
   readonly cast: Cast
   readonly names: Names
   readonly card: CardFields
+  readonly restrictedCard?: boolean
 }
 
 /** What decides a position's cast, names and card: equal keys share them. */
@@ -1036,7 +1037,8 @@ const positionKey = (state: ChatState, events: ReadonlyArray<PositionedEvent>) =
 const positionOf = (
   state: ChatState,
   events: ReadonlyArray<PositionedEvent>,
-  received: (state: ChatState, note: NoteInput) => boolean
+  received: (state: ChatState, note: NoteInput) => boolean,
+  current: ChatState["noteAudiences"]
 ) =>
   Effect.gen(function* () {
     const sources = yield* AssemblySources
@@ -1044,7 +1046,14 @@ const positionOf = (
     const card = cast.characters[0]
     const all = card ? yield* sources.notes([card.entity], state.noteRevisions) : []
     const notes = activeNotes(switchesOf(events, all), all).filter((note) => received(state, note))
-    const position: Position = { cast, names: namesFor(state, cast), card: macroCard(cast, notes, events) }
+    const position: Position = {
+      cast,
+      names: namesFor(state, cast),
+      card: macroCard(cast, notes, events),
+      restrictedCard: notes.some(
+        (note) => !receivesNote(state.noteAudiences, note, undefined) || !receivesNote(current, note, undefined)
+      )
+    }
     return position
   })
 
@@ -1096,19 +1105,20 @@ const resolveStage: AssemblerStage = {
           const before = withWritten().filter((e) => e.depth === null || e.depth < entry.depth)
           const state = foldState(before.map((e) => e.event))
           const key = positionKey(state, before)
-          const position = positions.get(key) ?? (yield* positionOf(state, before, received))
+          const position = positions.get(key) ?? (yield* positionOf(state, before, received, current))
           positions.set(key, position)
           const speaker = speakerOf(entry, position.cast)
           const own = speaker && !position.cast.personas.includes(speaker) ? { char: modelName(speaker.doc) } : {}
           at = {
             names: { ...position.names, ...own },
             card: position.card,
+            ...(position.restrictedCard === undefined ? {} : { restrictedCard: position.restrictedCard }),
             variables: state.vars,
             ...(entry.macroMode === "template" && !entry.written
               ? {
-                  writes: (effects: ReadonlyArray<VariableEffect>) => {
+                  writes: (effects: ReadonlyArray<VariableEffect>, shared: ReadonlyArray<VariableEffect>) => {
                     if (effects.length === 0) return
-                    assembly.templateWrites.push({ version: entry.versionId, writes: effects })
+                    if (shared.length) assembly.templateWrites.push({ version: entry.versionId, writes: shared })
                     for (const { name, value } of effects) {
                       written.push({
                         depth: entry.depth,

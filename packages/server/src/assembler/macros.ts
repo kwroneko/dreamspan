@@ -6,6 +6,7 @@ import type { Assembly } from "./pipeline.ts"
 import { noteCard, type CardInput, type HistoryEntry, type Source, type NoteInput } from "./types.ts"
 import { readReplaceTarget, targetCard } from "@dreamspan/shared/docs/note.ts"
 import { modelName } from "@dreamspan/shared/cardNames.ts"
+import { receivesNote } from "@dreamspan/shared/noteAudience.ts"
 import { speakerLabel } from "./contextMarkup.ts"
 
 /** Macros that read this generation's speaker or direction (conservatively, by name). */
@@ -73,9 +74,10 @@ export interface MacroEnvironment {
 export interface MessagePosition {
   readonly names: Names
   readonly card: CardFields
+  readonly restrictedCard?: boolean
   readonly variables: Readonly<Record<string, unknown>>
   /** Takes the chat variables it writes; without it, they're dropped (already recorded). */
-  readonly writes?: (effects: ReadonlyArray<VariableEffect>) => void
+  readonly writes?: (effects: ReadonlyArray<VariableEffect>, shared: ReadonlyArray<VariableEffect>) => void
 }
 
 /** A card's fields as macros read them, stored text, unexpanded (ARCHITECTURE §10). */
@@ -159,6 +161,19 @@ export const makeMacroEnvironment = (
   }
 ): MacroEnvironment => {
   const { request } = assembly
+  // Capture before the replacement stage removes in-place notes from the placement lists.
+  const restricted = (assembly.notes ?? []).filter(
+    (note) => !receivesNote(assembly.state?.noteAudiences, note, undefined)
+  )
+  const restrictedIds = new Set(restricted.map((note) => note.entity))
+  const restrictedCard = restricted.some(
+    ({ doc }) =>
+      readReplaceTarget(doc.replaces)?.kind === "card_field" ||
+      (noteCard(doc) !== null && (doc.placement.mode === "depth" || doc.placement.mode === "tail"))
+  )
+  const restrictedSummary = restricted.some(({ doc }) => doc.kind === "imported_summary")
+  const privateVariables = { local: new Set<string>(), global: new Set<string>() }
+  const contextWrites: Array<VariableEffect> = []
   let local: Readonly<Record<string, unknown>> = setup.variables
   let global: Readonly<Record<string, unknown>> = {}
   let variableBarrier = false
@@ -199,20 +214,41 @@ export const makeMacroEnvironment = (
     origin: TextOrigin,
     context: MacroContext,
     /** Where its variable writes go: into the context's, or to the caller. */
-    effects: "context" | ((effects: ReadonlyArray<VariableEffect>) => void),
+    effects: "context" | "restricted" | MessagePosition["writes"],
     frozen?: Readonly<Record<string, string>>,
-    sharedWork?: { remaining: number }
+    sharedWork?: { remaining: number },
+    privateCard = restrictedCard
   ) => {
     if (sharedWork?.remaining === 0) return { text: "", readsVariables: false, readsVolatile: false }
     let readsVariables = false
     let readsVolatile = false
+    // A public note can read a private variable and independently write a public one.
+    // Keep only the dependent expression's writes local, including copies of those writes.
+    const observe =
+      effects !== undefined &&
+      effects !== "restricted" &&
+      (privateCard || restrictedSummary || privateVariables.local.size > 0 || privateVariables.global.size > 0)
+    const localWrites = observe ? new Set<VariableEffect>() : undefined
+    const changed = observe ? { local: new Map<string, boolean>(), global: new Map<string, boolean>() } : undefined
+    let localOnly = false
+    // A replacement may also expand from a field macro in a template or another prompt.
+    // Observe reads lazily so plain writes elsewhere remain shared.
+    const observed =
+      observe && (privateCard || restrictedSummary)
+        ? new Proxy(context, {
+            get(target, key, receiver): unknown {
+              if ((key === "card" && privateCard) || (key === "summary" && restrictedSummary)) localOnly = true
+              return Reflect.get(target, key, receiver)
+            }
+          })
+        : context
     const result = expand({
       text,
       ...(sharedWork ? { sharedWork } : {}),
       origin,
       purpose: "assembly",
       registry: request.macros,
-      context,
+      context: observed,
       frozen: { ...frozen, ...request.frozen[id] },
       random: request.random,
       onReplacement: (macro, plugin) => {
@@ -223,9 +259,21 @@ export const makeMacroEnvironment = (
       onVolatileRead: () => {
         readsVolatile = true
       },
-      onVariableRead: () => {
+      onVariableRead: (scope, name) => {
         readsVariables = true
-      }
+        if (changed?.[scope].get(name) ?? privateVariables[scope].has(name)) localOnly = true
+      },
+      ...(changed && localWrites
+        ? {
+            onExpressionEnd: (writes: ReadonlyArray<VariableEffect>) => {
+              for (const write of writes) {
+                if (localOnly) localWrites.add(write)
+                changed[write.scope].set(write.name, localOnly)
+              }
+              localOnly = false
+            }
+          }
+        : {})
     })
     if (result._tag === "LimitExceeded") {
       const where = result.scope === "" ? "" : ` in ${result.scope}`
@@ -236,12 +284,25 @@ export const makeMacroEnvironment = (
       return { text: "", readsVariables, readsVolatile }
     }
     if (Object.keys(result.frozen).length > 0) assembly.frozen[id] = result.frozen
-    if (effects === "context") {
-      local = result.variables.local
-      global = result.variables.global
-      assembly.effects.push(...result.effects)
-    } else {
-      effects(result.effects)
+    if (effects !== undefined) {
+      const writes = typeof effects === "function" ? result.effects.filter((e) => e.scope === "local") : result.effects
+      const shared = writes.filter((write) => {
+        const { scope, name } = write
+        if (effects === "restricted" || localWrites?.has(write)) {
+          privateVariables[scope].add(name)
+          return false
+        }
+        privateVariables[scope].delete(name)
+        return true
+      })
+      if (typeof effects === "function") effects(writes, shared)
+      else {
+        local = result.variables.local
+        global = result.variables.global
+        // Only assembly.effects becomes shared var.set events when the rollout starts.
+        contextWrites.push(...writes)
+        assembly.effects.push(...shared)
+      }
     }
     return { text: result.text, readsVariables, readsVolatile }
   }
@@ -260,7 +321,7 @@ export const makeMacroEnvironment = (
           names: { ...setup.names, ...options.names },
           variables: { local, global }
         },
-        () => {},
+        undefined,
         undefined,
         options.sharedWork
       ).text
@@ -275,7 +336,8 @@ export const makeMacroEnvironment = (
         variables: { local, global }
       }
       const origin: TextOrigin = { kind: source.kind === "preset" ? "preset" : "card" }
-      const expanded = run(id, text, origin, context, "context")
+      const privateNote = source.kind === "note" && restrictedIds.has(source.entity)
+      const expanded = run(id, text, origin, context, privateNote ? "restricted" : "context")
       const piece = record(id, source, expanded.text)
       if (expanded.readsVolatile) changingPieces.add(piece)
       if (variableBarrier && expanded.readsVariables) volatilePieces.add(piece)
@@ -311,8 +373,10 @@ export const makeMacroEnvironment = (
           entry.content,
           { kind: "message", macroMode: "template" },
           context,
-          (effects) => at?.writes?.(effects.filter((e) => e.scope === "local")),
-          entry.frozen ?? undefined
+          at?.writes,
+          entry.frozen ?? undefined,
+          undefined,
+          at?.restrictedCard
         ).text
       )
     },
@@ -333,7 +397,7 @@ export const makeMacroEnvironment = (
     },
     rebase: (variables) => {
       const next: Record<string, unknown> = { ...variables }
-      for (const effect of assembly.effects) {
+      for (const effect of contextWrites) {
         if (effect.scope !== "local") continue
         if (effect.value === null) delete next[effect.name]
         else next[effect.name] = effect.value

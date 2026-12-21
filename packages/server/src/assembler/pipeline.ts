@@ -394,6 +394,7 @@ export interface Assembly {
   loreFallback?: ContextSnapshot["loreFallback"]
   lorebooks?: ReadonlyArray<LorebookInput>
   loreScanDepth?: number
+  loreAudience?: string
   loreState?: LoreTimingState
   loreTiming?: ReadonlyArray<LoreReceipt>
   loreMessageCount?: number
