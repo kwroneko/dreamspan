@@ -143,6 +143,7 @@ export type GenerationChunk =
         readonly reject: (error: unknown) => void
       }
     }
+  | { readonly thinking: boolean }
   | { readonly reasoning: string }
   /**
    * A plain reply's reasoning as the provider sent it (`NativeReasoning` JSON, assembler/

@@ -73,6 +73,9 @@ import { useMountedTracking, useRenderCount } from "./perf.ts"
 import {
   type ChatSession,
   liveBlocks,
+  liveReasoning,
+  liveSections,
+  liveThinking,
   liveSteps,
   liveWaitingFor,
   liveText,
@@ -295,6 +298,22 @@ interface WorkshopEdit {
   readonly onCaretTaken: () => void
 }
 
+const hasText = (text: string | null) => !!text
+
+/** The thinking panel has its own live heading once there is text to show. */
+function Writing({ version }: { version: Version }) {
+  const waiting = useAtomValue(waitingCache(version.id))
+  const thinking = useAtomValue(liveThinking(version.id))
+  const reasoning = useAtomValue(liveReasoning(version.id), hasText)
+  const sections = useAtomValue(liveSections(version.id), hasText)
+  if (!waiting && (reasoning || sections)) return null
+  return (
+    <p className="text-sm text-muted" aria-live="polite">
+      {waiting ? "Waiting for the cache…" : thinking ? "Thinking…" : "Writing…"}
+    </p>
+  )
+}
+
 function VersionBody({
   version,
   session,
@@ -323,7 +342,6 @@ function VersionBody({
   onResume?: (() => void) | undefined
 }) {
   const live = useAtomValue(liveText(version.id))
-  const waiting = useAtomValue(waitingCache(version.id))
   const liveLayout = useAtomValue(liveBlocks(version.id))
   const steps = useAtomValue(liveSteps(version.id))
   const waitingFor = useAtomValue(liveWaitingFor(version.id))
@@ -416,13 +434,7 @@ function VersionBody({
           {generating && (text !== "" || !active) && (
             <>
               {!active && reasoning}
-              {text !== "" ? (
-                layer(text, true)
-              ) : blocks.length === 0 ? (
-                <p className="text-sm text-muted" aria-live="polite">
-                  {waiting ? "Waiting for the cache…" : "Writing…"}
-                </p>
-              ) : null}
+              {text !== "" ? layer(text, true) : blocks.length === 0 ? <Writing version={version} /> : null}
             </>
           )}
         </>
@@ -442,9 +454,7 @@ function VersionBody({
               hidden={editText !== null && shown}
             >
               {text === "" && generating ? (
-                <p className="text-sm text-muted" aria-live="polite">
-                  {waiting ? "Waiting for the cache…" : "Writing…"}
-                </p>
+                <Writing version={version} />
               ) : version.mark === "silent" && text === "" ? (
                 // A pass (spec/REPLY-CONTRACT.md §3.1): never invisible, and another version is a reply.
                 <p data-silent className="text-sm text-muted italic">

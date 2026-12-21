@@ -12,7 +12,6 @@ import { expect, test, type Page } from "@playwright/test"
 import { Effect } from "effect"
 import type { SlotId } from "@dreamspan/shared/chat.ts"
 import { AUTO_OPEN } from "../src/features/chat/autoOpen.ts"
-import { openPanel } from "./support/panel.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -279,9 +278,9 @@ test("disclosures open only after streaming a while and never flash", async ({ p
     expectOpenedOnceThenFolded(await reply("word13"), /^reasoning:reasoning$/)
 
     // Tool-written replies: the steps element and its thinking.
-    const settings = await openPanel(page, "This chat")
-    await settings.getByRole("switch", { name: "Tools", exact: true }).click()
-    await expect(settings.getByRole("switch", { name: "Tools", exact: true })).toBeChecked()
+    await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+      api.ChangeCast({ chatId: chat.id, slotId: null, change: { _tag: "Workflow", ref: "builtin:story-tools" } })
+    )
     mode = "fast"
     await ask("Third question?")
     const quick = await reply(AGENT_END)

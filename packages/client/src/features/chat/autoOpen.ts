@@ -15,13 +15,17 @@ export function useAutoOpen(
   streaming: boolean,
   live: boolean,
   enabled: boolean,
-  state?: readonly [boolean, (open: boolean) => void]
+  state?: readonly [boolean, (open: boolean) => void],
+  // Count time waiting for a provider summary toward the delay, but start the minimum
+  // visible time only once there is something to read.
+  ready = true
 ) {
   const own = useState(false)
   const [open, setOpen] = state ?? own
+  const startedAt = useRef<number | null>(null)
   const openedAt = useRef<number | null>(null)
-  const show = useEffectEvent(() => {
-    if (!live) return
+  const show = useEffectEvent((delayedSummary = false) => {
+    if (!live && !delayedSummary) return
     openedAt.current = Date.now()
     setOpen(true)
   })
@@ -32,12 +36,22 @@ export function useAutoOpen(
   useEffect(() => {
     if (streaming) {
       if (!enabled) {
+        startedAt.current = null
         fold()
         return undefined
       }
-      const timer = setTimeout(() => show(), AUTO_OPEN.afterMs)
+      startedAt.current ??= Date.now()
+      if (!ready) return undefined
+      const delay = startedAt.current + AUTO_OPEN.afterMs - Date.now()
+      if (delay <= 0) {
+        // The summary and the first body token can arrive in the same frame after a long wait.
+        show(true)
+        return undefined
+      }
+      const timer = setTimeout(() => show(), delay)
       return () => clearTimeout(timer)
     }
+    startedAt.current = null
     if (openedAt.current === null) {
       // Done, and never opened here (or opened by an element since gone): folded.
       fold()
@@ -46,6 +60,6 @@ export function useAutoOpen(
     const wait = Math.max(0, openedAt.current + AUTO_OPEN.minOpenMs - Date.now())
     const timer = setTimeout(() => fold(), wait)
     return () => clearTimeout(timer)
-  }, [streaming, enabled])
+  }, [streaming, enabled, ready])
   return open && (!streaming || enabled)
 }

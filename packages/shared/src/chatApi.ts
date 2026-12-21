@@ -393,6 +393,7 @@ export const ChatEvent = Schema.Union([
         /** The last text update included in this snapshot, across all three streams of a version. */
         sequence: LiveSequence,
         waitingCache: Schema.optionalKey(Schema.Boolean),
+        thinking: Schema.optionalKey(Schema.Boolean),
         /** The reasoning streamed so far, when there is any. */
         reasoning: Schema.optionalKey(Schema.String),
         /** The reply sections' panel text streamed so far, when there is any (spec/REPLY-SECTIONS.md). */
@@ -454,6 +455,8 @@ export const ChatEvent = Schema.Union([
   /** Reasoning appended to a generating version at `offset`, as `Delta` is for its text. */
   Schema.TaggedStruct("Reasoning", {
     versionId: VersionId,
+    /** A provider block can start before its first text. An empty delta changes only this state. */
+    thinking: Schema.optionalKey(Schema.Boolean),
     offset: Schema.Int,
     text: Schema.String,
     replace: LiveReplace,

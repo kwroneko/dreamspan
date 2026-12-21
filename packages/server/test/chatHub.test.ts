@@ -24,6 +24,19 @@ describe("ChatHub", () => {
     }).pipe(Effect.scoped, Effect.provide(ChatHub.layer))
   )
 
+  it.live("keeps the last thinking state when a whole block arrives in one frame", () =>
+    Effect.gen(function* () {
+      const hub = yield* ChatHub
+      const queue = yield* hub.subscribe(chatId, () => ({ _tag: "Hello", live: [] }))
+      yield* Queue.take(queue)
+      const block = { _tag: "Reasoning", versionId, offset: 0, text: "" } as const
+      hub.publish(chatId, { ...block, thinking: true, sequence: 1 })
+      hub.publish(chatId, { ...block, text: "Tide", sequence: 2 })
+      hub.publish(chatId, { ...block, offset: 4, thinking: false, sequence: 3 })
+      assert.deepStrictEqual(yield* Queue.take(queue), [{ ...block, text: "Tide", thinking: false, sequence: 3 }])
+    }).pipe(Effect.scoped, Effect.provide(ChatHub.layer))
+  )
+
   it.live("a subscriber a whole backlog behind gets a fresh Hello instead of the backlog", () =>
     Effect.gen(function* () {
       const hub = yield* ChatHub

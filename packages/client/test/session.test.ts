@@ -23,7 +23,7 @@ import type { AppClient } from "../src/rpc.ts"
 
 // rpc.ts reads the page's location when imported.
 vi.stubGlobal("location", { protocol: "http:", host: "127.0.0.1" })
-const { ChatSession, executedStages, liveSidecar, liveReasoning, liveSections, liveSteps, liveText } =
+const { ChatSession, executedStages, liveSidecar, liveReasoning, liveSections, liveSteps, liveText, liveThinking } =
   await import("../src/features/chat/session.ts")
 
 const chatId = "chat-1" as ChatId
@@ -672,6 +672,34 @@ describe("ChatSession", () => {
     receive({ ...base, assemblyError: null })
     expect(s.snapshot().history?.assemblyError).toBeNull()
     s.dispose()
+  })
+
+  it("keeps thinking progress ordered with the summary and clears empty blocks", () => {
+    vi.stubGlobal("requestAnimationFrame", () => 1)
+    vi.stubGlobal("cancelAnimationFrame", () => {})
+    const { s, registry, receive, flush } = session()
+    const versionId = reply.id
+    const block = { _tag: "Reasoning", versionId, offset: 0, text: "" } as const
+    try {
+      receive({ ...block, thinking: true, sequence: 1 })
+      flush()
+      expect(registry.get(liveThinking(versionId))).toBe(true)
+      expect(registry.get(liveReasoning(versionId))).toBe("")
+      receive({ ...block, thinking: false, sequence: 2 })
+      flush()
+      expect(registry.get(liveThinking(versionId))).toBe(false)
+      receive({ ...block, thinking: true, text: "Summary", sequence: 4 })
+      flush()
+      receive({ _tag: "Hello", live: [{ versionId, text: "", sequence: 3 }] })
+      expect(registry.get(liveThinking(versionId))).toBe(true)
+      expect(registry.get(liveReasoning(versionId))).toBe("Summary")
+      receive({ _tag: "Version", version: { ...reply, status: "complete", reasoning: "Summary" } as Version })
+      expect(registry.get(liveThinking(versionId))).toBe(false)
+      expect(registry.get(liveReasoning(versionId))).toBeNull()
+    } finally {
+      s.dispose()
+      registry.dispose()
+    }
   })
 
   it("appends reasoning to a continuation's saved reasoning independently of text", async () => {

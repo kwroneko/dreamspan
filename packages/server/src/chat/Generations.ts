@@ -92,6 +92,7 @@ interface Running {
   /** Ended: nothing more is sent as it streams. */
   closed: boolean
   waitingCache: boolean
+  thinking: boolean
   savedAt: number
   /** Text, reasoning or sections changed since the last save. */
   unsaved: boolean
@@ -117,6 +118,7 @@ export class Generations extends Context.Service<
       readonly text: string
       readonly sequence: number
       readonly waitingCache?: boolean
+      readonly thinking?: boolean
       readonly reasoning?: string
       readonly sections?: string
       readonly blocks?: ReadonlyArray<VersionBlock>
@@ -772,6 +774,22 @@ export class Generations extends Context.Service<
                   entry.silent = true
                   return Effect.void
                 }
+                if (typeof chunk === "object" && "thinking" in chunk) {
+                  if (entry.thinking !== chunk.thinking) {
+                    entry.thinking = chunk.thinking
+                    // Use the shown offset even when a rewrite is still running. No raw text or
+                    // signature crosses this boundary, and older clients see a harmless empty delta.
+                    hub.publish(entry.request.chatId, {
+                      _tag: "Reasoning",
+                      versionId: entry.request.versionId,
+                      offset: entry.shown.reasoning.length,
+                      text: "",
+                      sequence: ++entry.sequence,
+                      thinking: chunk.thinking
+                    })
+                  }
+                  return Effect.void
+                }
                 if (typeof chunk === "object" && "native" in chunk) {
                   entry.native = chunk.native
                   return Effect.void
@@ -1010,6 +1028,7 @@ export class Generations extends Context.Service<
             failures: 0,
             closed: false,
             waitingCache: false,
+            thinking: false,
             savedAt: Date.now(),
             unsaved: false,
             stopped: false,
@@ -1051,6 +1070,7 @@ export class Generations extends Context.Service<
               text: entry.shown.text,
               sequence: entry.sequence,
               waitingCache: entry.waitingCache,
+              ...(entry.thinking ? { thinking: true } : {}),
               ...(entry.shown.reasoning ? { reasoning: entry.shown.reasoning } : {}),
               ...(entry.shown.sections ? { sections: entry.shown.sections } : {}),
               ...(entry.steps ? { steps: entry.steps } : {}),

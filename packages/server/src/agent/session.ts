@@ -1328,6 +1328,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                       showSteps(false, partial)
                       emit({ restart: true })
                     }
+                  } else if (event.type === "thinking-block") {
+                    if (!isNonWriteSplit && !called) emit({ thinking: event.active })
                   } else if (event.type === "text" || event.type === "thinking") {
                     // Preserve the failed/aborted turn too; a stop must not replace its
                     // already visible text with an empty assistant in the transcript.

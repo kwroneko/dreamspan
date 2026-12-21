@@ -346,6 +346,7 @@ export type ProviderEvent =
   /** Waiting out a rate limit the provider asked for on this connection, before sending. */
   | { readonly type: "paused"; readonly delayMs: number }
   | { readonly type: "text"; readonly delta: string }
+  | { readonly type: "thinking-block"; readonly active: boolean }
   | { readonly type: "thinking"; readonly delta: string }
   | { readonly type: "toolcall"; readonly id: string; readonly name: string; readonly arguments: unknown }
   | {
@@ -3591,10 +3592,20 @@ export const layer = (options: ProvidersOptions = {}) =>
                 },
                 Math.min(1000, idleS * 250)
               )
+              // Anthropic can open a block well before the first readable summary delta.
+              // Block boundaries are progress only, never output for timing or retry decisions.
+              let thinking = false
               try {
                 for await (const event of events) {
                   heard()
                   if ("partial" in event) state.partial = event.partial
+                  if (
+                    prepared.api === "anthropic-messages" &&
+                    (event.type === "thinking_start" || event.type === "thinking_end")
+                  ) {
+                    thinking = event.type === "thinking_start"
+                    offer({ type: "thinking-block", active: thinking })
+                  }
                   // Plugins may expose only normalized events, without a raw-event callback.
                   if (
                     event.type !== "start" &&
@@ -3632,6 +3643,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                 return result
               } finally {
                 clearInterval(watch)
+                if (thinking) offer({ type: "thinking-block", active: false })
                 await recording
                 // For the request inspector only, as what the check above left out.
                 const rolloutId = request.attribution.rolloutId

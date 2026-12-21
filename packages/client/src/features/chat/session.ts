@@ -117,6 +117,8 @@ export const waitingCache = Atom.family((_id: VersionId) => Atom.make(false))
 /** The text so far of a version that's generating, by its id; null when it isn't. */
 export const liveText = Atom.family((_id: VersionId) => Atom.make<string | null>(null))
 
+/** A provider thinking block is open, even if its summary hasn't arrived yet. */
+export const liveThinking = Atom.family((_id: VersionId) => Atom.make(false))
 /** The reasoning streamed so far by a version that's generating (DESIGN §7.4); null when it isn't. */
 export const liveReasoning = Atom.family((_id: VersionId) => Atom.make<string | null>(null))
 /** A generating version's reply-section panel text so far (spec/REPLY-SECTIONS.md); null when not streaming. */
@@ -243,6 +245,7 @@ type LiveDelta = {
   readonly offset: number
   readonly text: string
   readonly replace?: boolean
+  readonly thinking?: boolean
   readonly sequence?: number
 }
 
@@ -1400,12 +1403,13 @@ export class ChatSession {
           const current = this.registry.get(atom)
           let text = current ?? stored(id)
           let sequence = this.sequences.get(atom) ?? -1
-          for (const { offset, text: added, replace, sequence: next } of deltas) {
+          for (const { offset, text: added, replace, thinking, sequence: next } of deltas) {
             if (next !== undefined && next <= sequence) continue
             if (offset > text.length) {
               if (PERF && stream === liveText) perf.gaps++
               continue
             }
+            if (thinking !== undefined) this.registry.set(liveThinking(id), thinking)
             if (replace || offset + added.length > text.length) text = text.slice(0, offset) + added
             if (next !== undefined) sequence = next
           }
@@ -1442,6 +1446,7 @@ export class ChatSession {
           text,
           sequence,
           waitingCache: waiting,
+          thinking,
           reasoning,
           sections,
           steps,
@@ -1452,7 +1457,8 @@ export class ChatSession {
           this.keepLive(versionId)
           this.registry.set(waitingCache(versionId), waiting ?? false)
           this.liveSnapshot(liveText(versionId), text, sequence)
-          this.liveSnapshot(liveReasoning(versionId), reasoning, sequence)
+          if (this.liveSnapshot(liveReasoning(versionId), reasoning, sequence))
+            this.registry.set(liveThinking(versionId), thinking ?? false)
           this.liveSnapshot(liveSections(versionId), sections, sequence)
           if (steps) this.setLiveSteps(versionId, steps)
           if (stages) this.registry.set(liveStages(versionId), stages)
@@ -1866,6 +1872,7 @@ export class ChatSession {
     liveOwners.set(this.registry, owners)
     owners.set(id, (owners.get(id) ?? 0) + 1)
     const text = this.registry.mount(liveText(id))
+    const thinking = this.registry.mount(liveThinking(id))
     const reasoning = this.registry.mount(liveReasoning(id))
     const sections = this.registry.mount(liveSections(id))
     const steps = this.registry.mount(liveSteps(id))
@@ -1879,6 +1886,7 @@ export class ChatSession {
         owners.delete(id)
         this.registry.set(waitingCache(id), false)
         this.registry.set(liveText(id), null)
+        this.registry.set(liveThinking(id), false)
         this.registry.set(liveReasoning(id), null)
         this.registry.set(liveSections(id), null)
         this.registry.set(liveSteps(id), null)
@@ -1886,6 +1894,7 @@ export class ChatSession {
         this.registry.set(liveWaitingFor(id), 0)
       }
       text()
+      thinking()
       reasoning()
       sections()
       steps()
@@ -1903,12 +1912,13 @@ export class ChatSession {
     const current = this.registry.get(atom)
     if (sequence === undefined) {
       if (text !== undefined && text.length >= (current ?? "").length) this.registry.set(atom, text)
-      return
+      return true
     }
     const seen = this.sequences.get(atom) ?? -1
-    if (sequence < seen || (sequence === seen && current !== null)) return
+    if (sequence < seen || (sequence === seen && current !== null)) return false
     this.sequences.set(atom, sequence)
     this.registry.set(atom, text ?? "")
+    return true
   }
 
   /** A loaded version's saved reasoning: where a continuation's streamed reasoning goes on from. */
@@ -1928,6 +1938,7 @@ export class ChatSession {
 
   private endLive(id: VersionId) {
     this.pending.delete(id)
+    this.registry.set(liveThinking(id), false)
     this.pendingReasoning.delete(id)
     this.pendingSections.delete(id)
     this.registry.set(waitingCache(id), false)

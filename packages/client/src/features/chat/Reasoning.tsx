@@ -25,7 +25,7 @@ import { SlotOutlet } from "../../slots.tsx"
 import { reasoningActions, reasoningPanels } from "./presentation.tsx"
 import { collapseCount, subscribeCollapses } from "./reasoningActions.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
-import { liveReasoning, liveSections, liveText, type ChatSession } from "./session.ts"
+import { liveReasoning, liveSections, liveText, liveThinking, type ChatSession } from "./session.ts"
 import { ThinkingEditor, thinkingPanel, useThinkingEditor } from "./editThinking.tsx"
 import { useAutoOpen } from "./autoOpen.ts"
 import type { MessageDraft } from "./messageDraft.ts"
@@ -75,13 +75,14 @@ interface PanelProps {
 /** The provider's reasoning field. */
 function Reasoning({ version, session, hiddenThinking, parentSlotId, depth }: PanelProps) {
   const live = useAtomValue(liveReasoning(version.id))
+  const pending = useAtomValue(liveThinking(version.id)) && version.status === "generating"
   const body = useAtomValue(liveText(version.id)) ?? version.content
   const editor = useThinkingEditor(session, version.id)
   const text = live ?? version.reasoning ?? ""
   // The thinking's editor shows here unless the reply's tagged thinking is what it edits; a
   // message without thinking shows it here once Add thinking opened it.
   const editing = editor !== undefined && version.status !== "generating" && thinkingPanel(version) === "reasoning"
-  if (text === "" && !editing) return null
+  if (text === "" && !editing && !pending) return null
   return (
     <ReasoningBlock
       key={version.id}
@@ -210,7 +211,9 @@ function ReasoningBlock({
   const changed = written.text !== text || written.body !== body
   const live = changed ? written.body === body : written.live
   if (changed) setWritten({ text, body, live })
-  const auto = useAutoOpen(streaming, live, preferred === "expanded")
+  const auto = useAutoOpen(streaming, live, preferred === "expanded", undefined, text !== "")
+  // Start the delay at block open. Until text arrives the message shows just its status.
+  if (streaming && kind === "reasoning" && text === "") return null
   const open = editor !== undefined || (chosen !== null && chosen.streaming === streaming ? chosen.open : auto)
 
   // What a click does, on hover and focus (DESIGN: every action explains itself).

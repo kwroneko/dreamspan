@@ -52,6 +52,8 @@ const replyDecoder = (prefix: string | null): ReturnType<ReplyOutputStrategy["cr
   return {
     ...(prefix !== null ? { replyTool: REPLY_TOOL } : {}),
     decode: (event) => {
+      if (event.type === "thinking-block")
+        return Effect.succeed(Result.succeed<GenerationChunk>({ thinking: event.active }))
       if (event.type === "thinking") return Effect.succeed(Result.succeed<GenerationChunk>({ reasoning: event.delta }))
       if (prefix !== null) {
         if (event.type === "toolcall" && event.name === REPLY_TOOL)
