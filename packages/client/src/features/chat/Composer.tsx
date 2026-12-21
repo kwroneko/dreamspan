@@ -38,7 +38,8 @@ import { composerKeyDown, composerSubmitHint, composerSubmitKey } from "./compos
 import { SlotOutlet } from "../../slots.tsx"
 import { loadMessageTextEditor } from "../../ui/messageTextLoader.ts"
 import { chatDebug, type Blocker, type SubmitTrace } from "./submitTrace.ts"
-import { buttonClass } from "../../ui/Button.tsx"
+import { WorkshopInputs } from "./WorkshopInputs.tsx"
+import { Button, buttonClass } from "../../ui/Button.tsx"
 import { Popover } from "../../ui/Popover.tsx"
 import { chatFontStyle } from "../../ui/appearance.ts"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
@@ -566,6 +567,25 @@ export function Composer({
     if (pickedReply !== null) void choices.consume(draftId, pickedReply).then(report)
   }
 
+  const [inputRevision, setInputRevision] = useState(0)
+  const steer = () => {
+    if (!leafGenerating || !leaf || !text.trim() || attachmentInput?.count || guidance) return
+    const versionId = leaf.version.id
+    return submit("Send", async (from) => {
+      if (!from.fork) return { sent: false }
+      const result = await session.call((client) =>
+        client("SubmitWorkshopInput", {
+          chatId: session.chatId,
+          versionId,
+          text: from.text,
+          input: { kind: "steer", forkId: from.fork!, draftId: from.draftId, session: from.session }
+        })
+      )
+      setInputRevision((n) => n + 1)
+      report(result)
+      return result.ok ? { sent: true, ...result.value } : { sent: false }
+    })
+  }
   const send = () => {
     if (text.trim() === "" && !attachmentInput?.count) return Promise.resolve()
     const captured = attachmentInput?.capture()
@@ -851,6 +871,16 @@ export function Composer({
     >
       {/* Sent while a reply is written, posting after it: between the messages and the box. */}
       <ComposerControls placement="queue" context={controls} />
+      {view.chat?.kind === "workshop" && view.forkId && (
+        <WorkshopInputs
+          key={view.forkId}
+          session={session}
+          forkId={view.forkId}
+          active={leafGenerating}
+          revision={inputRevision}
+          recover={controls.recoverQueued}
+        />
+      )}
       <ComposerBox
         guidance={guidance}
         header={
@@ -874,7 +904,26 @@ export function Composer({
             {attachmentInput?.action}
           </>
         }
-        end={<ComposerControls placement="actions" context={controls} />}
+        end={
+          <>
+            {view.chat?.kind === "workshop" && leafGenerating && !guidance && (
+              <Button
+                disabled={!ready || busy || hasAttachments || !text.trim() || text.length > 16000}
+                hint={
+                  hasAttachments
+                    ? "Queue attachments as a new message."
+                    : text.length > 16000
+                      ? "Steering is limited to 16,000 characters."
+                      : "Send this text to the current reply at its next model request. If it finishes first, you can recover the text here."
+                }
+                onClick={() => void steer()}
+              >
+                Steer now
+              </Button>
+            )}
+            <ComposerControls placement="actions" context={controls} />
+          </>
+        }
       >
         {/* The message editor's box (`message.text-editor`), named on itself: two frames can each
             show a composer. Guidance is plain; only the styling changes with it, nothing else. */}

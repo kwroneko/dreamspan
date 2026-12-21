@@ -69,6 +69,9 @@ import {
   LibraryUndoResult
 } from "@dreamspan/shared/libraryReplace.ts"
 import {
+  WorkshopInputFields,
+  WorkshopInputResult,
+  WorkshopInput,
   ApprovalAnswer,
   ApprovalRefused,
   CapabilityMode,
@@ -3764,6 +3767,16 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     success: LibraryGrants,
     error: StorageError
   }),
+  Rpc.make("SubmitWorkshopInput", {
+    payload: { userId: UserId, ...WorkshopInputFields },
+    success: WorkshopInputResult,
+    error: Schema.Union([NotFound, ApprovalRefused, StorageError])
+  }),
+  Rpc.make("DismissWorkshopInput", {
+    payload: { userId: UserId, chatId: ChatId, id: Schema.String },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, StorageError])
+  }),
   /** A tool call starts waiting for the user: its approval row, pending. */
   Rpc.make("RequestToolApproval", {
     payload: {
@@ -5102,6 +5115,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       rolloutId: Schema.String,
       transcript: Schema.String,
       steps: Schema.Int,
+      deliveredInputs: Schema.optionalKey(Schema.Array(Schema.String)),
       contract: Schema.optionalKey(Schema.Struct({ outcome: Schema.NullOr(ContractOutcome), nudges: Schema.Int }))
     },
     success: Schema.Void,
@@ -7509,6 +7523,17 @@ const ReadOpsOwn = RpcGroup.make(
       replyAllowed: Schema.Array(Schema.String),
       replyDeclined: Schema.Array(Schema.Struct({ capability: Schema.String, note: Schema.NullOr(Schema.String) }))
     }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("PendingWorkshopInputs", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.optionalKey(ForkId),
+      versionId: Schema.optionalKey(VersionId),
+      answerIds: Schema.optionalKey(Schema.Array(Schema.String))
+    },
+    success: Schema.Array(WorkshopInput),
     error: Schema.Union([NotFound, StorageError])
   }),
   /** A workshop's grants (workshopGrants.ts): capability → mode, expired ones left out. */

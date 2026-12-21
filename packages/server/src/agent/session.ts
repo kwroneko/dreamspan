@@ -55,7 +55,8 @@ import {
   sendNudgeText
 } from "@dreamspan/shared/agentInstructions.ts"
 import { danglingCalls } from "./resume.ts"
-import type { ApprovalPrompt, RolloutStep, SubagentRow } from "@dreamspan/shared/agent.ts"
+import { answersDue, humanMessage, questionOf, waitForAnswer, rememberQuestion } from "./workshopInputs.ts"
+import type { Clarification, ApprovalPrompt, RolloutStep, SubagentRow } from "@dreamspan/shared/agent.ts"
 import type { VersionStage } from "@dreamspan/shared/chat.ts"
 import type { PermitInput, PermitResult } from "./approvals.ts"
 import {
@@ -1400,6 +1401,33 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         if (sent !== full) result.details = { ...(result.details as object | null), sentText: sent }
         deliveredContent.add(result.content)
       }
+      const inputFor = (answerIds: string[]) =>
+        run.reader.PendingWorkshopInputs({
+          userId: request.userId,
+          chatId: request.chatId,
+          versionId: working.versionId,
+          answerIds
+        })
+      const clarify = (call: string, question: Omit<Clarification, "id">): Effect.Effect<ToolOutput> =>
+        Effect.gen(function* () {
+          const turn = agent.state.messages.findLast((m) => m.role === "assistant")
+          if (!turn || turn.role !== "assistant") return { text: "Question unavailable.", isError: true }
+          const previous = questionOf(turn, call)
+          if (previous && (yield* inputFor([previous])).some((row) => row.id === previous))
+            return { text: "The user answered. See their message after the tool results." }
+          const prompt = { ...question, id: uuidv7() }
+          // Keep the token on the original turn shared by the engine and its transcript.
+          // It never becomes a tool argument or a provider call id.
+          rememberQuestion(turn, call, prompt.id)
+          if (!(yield* Effect.promise(() => flush())))
+            return { text: "The question could not be saved.", isError: true }
+          yield* waitForAnswer(request.userId, working.versionId, prompt, (value) => {
+            if (value) clarifications.set(call, value)
+            else clarifications.delete(call)
+            showSteps(false)
+          })
+          return { text: "The user answered. See their message after the tool results." }
+        }).pipe(Effect.orElseSucceed(() => ({ text: "Could not check the saved answer.", isError: true })))
       const baseContext = (toolCallId: string) => ({
         ...(workshopData
           ? {
@@ -1507,6 +1535,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           cache.set(`snapshot:${hook.key}`, true)
         })
       /** Calls waiting for the user, with what each will do: shown in their steps. */
+      const clarifications = new Map<string, Clarification>()
       const waiting = new Map<string, ApprovalPrompt>()
       /** The subagents `agent` calls started, as they run: shown in their calls' steps. */
       const children = new Map<string, SubagentRow>()
@@ -1590,6 +1619,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           }
           // The capability's standing decides, asking the user first where it says so; without
           // a permit, a dangling call with outside effects may already have happened.
+          const executeContext = () => ({
+            ...context(toolCallId),
+            ...(workshop && tool.id === "ask_user"
+              ? { clarify: (question: Omit<Clarification, "id">) => clarify(toolCallId, question) }
+              : {})
+          })
           const permitted: Effect.Effect<ToolOutput> = run.permit
             ? run
                 .permit({
@@ -1614,7 +1649,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     permit.run
                       ? tool.execute(
                           {
-                            ...context(toolCallId),
+                            ...executeContext(),
                             ...(permit.approvalDigest ? { approvalDigest: permit.approvalDigest } : {})
                           },
                           params as never
@@ -1627,7 +1662,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 if (invalid) return Effect.succeed<ToolOutput>({ text: invalid, isError: true })
                 if (outsideEffect(tool.effect) && dangling)
                   return Effect.succeed<ToolOutput>({ text: UNCERTAIN_EFFECT, isError: true })
-                return tool.execute(context(toolCallId), params as never)
+                return tool.execute(executeContext(), params as never)
               })
           // A committed call's receipt takes precedence over validation against its own
           // changed state (a note may now exist, or its old passage may already be gone).
@@ -1891,6 +1926,20 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               ]
         },
         prepareRequest: async ({ context }, signal) => {
+          // No open call group here, including on the first request after a Resume.
+          // The same append goes to the live request, compactor and saved transcript.
+          if (workshop && run.kind === "workshop") {
+            const due = answersDue(context.messages.slice(historical))
+            const inputs = await runPromise(inputFor(due), { signal })
+            if (inputs.length && !signal?.aborted) {
+              const messages = [...context.messages, ...inputs.map(humanMessage)]
+              agent.state.messages = messages.slice()
+              context.messages = messages
+              const ids = inputs.map((input) => input.id)
+              if (!(await flush(false, ids))) throw new Error("Could not save your input.")
+              showSteps(false)
+            }
+          }
           const tools = declaredTools(
             countedTools(
               frozen,
@@ -2169,7 +2218,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               ]
             : [...ownMessages]
       }
-      const flush = (final = false) => {
+      const flush = (final = false, deliveredInputs?: string[]) => {
         if (stageRun?.role === "stage" && stageRun.deferTranscriptSave) return Promise.resolve(true)
         const ownMessages = agent.state.messages.slice()
         const messages = combineMessages(ownMessages)
@@ -2185,6 +2234,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 userId: request.userId,
                 rolloutId,
                 transcript: JSON.stringify(messages),
+                ...(deliveredInputs ? { deliveredInputs } : {}),
                 steps: countSteps(messages),
                 ...(record && outcome ? { contract: { outcome, nudges: record.nudges } } : {})
               })
@@ -2273,6 +2323,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               }
             : undefined
           const ownSteps = placed.map(({ step }) => {
+            const clarification =
+              step.kind === "tool" && step.status === "running" ? clarifications.get(step.id) : undefined
+            if (clarification && step.kind === "tool") return { ...step, status: "waiting" as const, clarification }
             const approval = step.kind === "tool" ? waiting.get(step.id) : undefined
             const child = step.kind === "tool" ? children.get(step.id) : undefined
             const progress = step.kind === "tool" && step.status === "running" ? progressOf.get(step.id) : undefined

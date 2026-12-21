@@ -54,7 +54,7 @@ export const workshopHistory = (
       }
     }
     const turn = transcript[i]!
-    if (turn.role === "rpApp" && i > after && turn.report) {
+    if (turn.role === "rpApp" && i > after && (turn.report || turn.humanInput)) {
       output.push({ role: "user", content: turn.content, timestamp: 0 })
       continue
     }

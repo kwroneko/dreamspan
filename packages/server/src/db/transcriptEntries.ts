@@ -89,6 +89,7 @@ export const transcriptEntries = (
       request = 0
       return [{ role: "app", text: m.message.content + (m.message.images?.length ? " [image]" : "") }]
     }
+    if (m.role === "rpApp" && m.humanInput) return [{ role: "app", text: m.content, humanInput: m.humanInput.kind }]
     const other = m as { readonly role: string; readonly content?: unknown }
     if (other.role === "rpApp" || other.role === "user") {
       const nudge = (m as { readonly nudge?: unknown }).nudge

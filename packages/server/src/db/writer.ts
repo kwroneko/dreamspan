@@ -6,6 +6,7 @@ import { makeFileShareWriteHandlers } from "./fileShares.ts"
 import { makeWorkingFolderWriteHandlers } from "./workingFolders.ts"
 import { makeWorkshopEffectHandlers } from "./workshopEffects.ts"
 import { makeChangeReversalWriteHandlers } from "./changeReversals.ts"
+import { makeWorkshopInputWrites } from "./workshopInputs.ts"
 import { makeWorkshopGrantWriteHandlers } from "./workshopGrants.ts"
 import { makeWorkshopSightWriteHandlers } from "./workshopSight.ts"
 import { makePersonaLockWriteHandlers } from "./personaLocks.ts"
@@ -157,6 +158,7 @@ const makeHandlers = (binLimits: BinLimits, draftClock: SharedArrayBuffer | null
                 ...reversals,
                 ...swipes,
                 ...(yield* makeWorkshopGrantWriteHandlers),
+                ...(yield* makeWorkshopInputWrites(bin.drafts)),
                 ...(yield* makeWorkshopSightWriteHandlers),
                 ...(yield* makePersonaLockWriteHandlers),
                 ...(yield* makeBlindChatWriteHandlers),

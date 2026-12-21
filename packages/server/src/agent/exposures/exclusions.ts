@@ -59,6 +59,9 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   AdoptRemoteCard:
     "Exposed as the sources.adopt command (adopt_remote_card): a receipted workshop creation with Undo that always asks.",
   AmendVersion: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
+  SubmitWorkshopInput: "Only the user may steer a reply or answer a question.",
+  PendingWorkshopInputs: "Only the user may review undelivered input.",
+  DismissWorkshopInput: "Only the user may dismiss undelivered input.",
   AnswerToolApproval: "User-only security, consent, account, credential or network configuration.",
   ApplyHistoryEdits: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   ApplyLibraryReplace: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",

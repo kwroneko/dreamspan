@@ -460,10 +460,14 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
         }
       }).pipe(transaction(sql, "RecordSentContext")),
 
-    SaveRolloutTranscript: ({ userId, rolloutId, transcript, steps, contract }) =>
+    SaveRolloutTranscript: ({ userId, rolloutId, transcript, steps, contract, deliveredInputs }) =>
       Effect.gen(function* () {
         yield* ownedRollout(userId, rolloutId)
         yield* sql`UPDATE rollout_payloads SET transcript_json = ${transcript} WHERE rollout_id = ${rolloutId}`
+        if (deliveredInputs?.length)
+          yield* sql`UPDATE workshop_inputs SET delivered_at = ${Date.now()}
+            WHERE chat_id = (SELECT chat_id FROM rollouts WHERE id = ${rolloutId})
+              AND id IN (SELECT value FROM json_each(${JSON.stringify(deliveredInputs)})) AND delivered_at IS NULL`
         const stageCounts = countTranscriptStageSteps(transcript)
         if (stageCounts !== null) {
           yield* sql`UPDATE rollout_payloads

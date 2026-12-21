@@ -100,7 +100,15 @@ export const StepStage = Schema.Struct({
 })
 export type StepStage = typeof StepStage.Type
 
+export const Clarification = Schema.Struct({
+  id: Schema.String,
+  question: Schema.String,
+  choices: Schema.Array(Schema.String)
+})
+export type Clarification = typeof Clarification.Type
+
 const ThoughtStep = Schema.Struct({
+  humanInput: Schema.optionalKey(Schema.Literals(["steer", "answer"])),
   kind: Schema.Literals(["thinking", "text"]),
   text: Schema.String,
   /**
@@ -126,6 +134,7 @@ const ToolStepFields = {
   status: Schema.Literals(["running", "waiting", "done", "error"]),
   result: Schema.optionalKey(Schema.String),
   approval: Schema.optionalKey(ApprovalPrompt),
+  clarification: Schema.optionalKey(Clarification),
   /** Existing steps render these three display classes. */
   effect: Schema.Literals(["read", "chat_state", "external"]),
   /** The refined execution class, when it differs from the display class. */
@@ -352,7 +361,12 @@ export const TranscriptEntry = Schema.Union([
    * A message the app sent the model (a nudge to send the reply, the turn cap's last word).
    * `nudge`: the run's nth ask to send the reply (spec/REPLY-CONTRACT.md §3.3).
    */
-  Schema.Struct({ role: Schema.Literal("app"), text: Schema.String, nudge: Schema.optionalKey(Schema.Int) })
+  Schema.Struct({
+    role: Schema.Literal("app"),
+    text: Schema.String,
+    nudge: Schema.optionalKey(Schema.Int),
+    humanInput: Schema.optionalKey(Schema.Literals(["steer", "answer"]))
+  })
 ])
 export type TranscriptEntry = typeof TranscriptEntry.Type
 

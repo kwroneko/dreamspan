@@ -156,6 +156,13 @@ export function StepRow({
   const [open, setOpen] = useState(false)
   const actions = useStepActions()
   const id = useId()
+  if (step.kind === "text" && step.humanInput)
+    return (
+      <li data-step="user-input" className="rounded-md border border-border p-2 text-sm">
+        <p className="font-medium">{step.humanInput === "steer" ? "You steered this reply" : "You answered"}</p>
+        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{step.text}</p>
+      </li>
+    )
   if (step.kind === "refusal_branch") {
     const canOpen = step.discardedSteps.length > 0
     const probText = step.probability !== undefined ? ` (${Math.round(step.probability * 100)}%)` : ""
@@ -870,6 +877,11 @@ export function StepPanel({
                 {spoilerSafe && !open ? " (hidden)" : ""}
               </span>
             )}
+            {trace?.userInputs && (
+              <span className="font-medium text-text">
+                · {trace.userInputs === 1 ? "Your input" : `${trace.userInputs} messages from you`}
+              </span>
+            )}
           </button>
         </Tooltip>
         {!open && <PublicDicePills rolls={publicDice} />}
@@ -901,7 +913,7 @@ export function StepPanel({
             <ol className="flex flex-col gap-1" aria-label="Steps of this reply">
               {steps.map((step, i) => (
                 <StepRow
-                  key={step.kind === "tool" ? step.id : `${step.kind}-${i}`}
+                  key={step.kind === "tool" ? `${i}:${step.id}` : `${step.kind}-${i}`}
                   step={step}
                   index={(trace?.start ?? 0) + i}
                   version={version}
@@ -1379,7 +1391,7 @@ export function StepsBadge({ entry, session }: { entry: PathEntry; session: Chat
         data-steps-badge=""
         onClick={(event) => {
           if (waiting) {
-            const asked = event.currentTarget.closest("article")?.querySelector("[data-approval]")
+            const asked = event.currentTarget.closest("article")?.querySelector("[data-approval], [data-clarification]")
             asked?.scrollIntoView({ block: "nearest" })
             return
           }

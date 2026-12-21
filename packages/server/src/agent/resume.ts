@@ -193,6 +193,8 @@ export const planStepResume = (
   if (messages === null) return new StepNotResumable("This reply has no steps to resume from.")
   const placed = placedSteps(messages, tools, true, versionId)[step]
   if (placed === undefined) return new StepNotResumable("That step isn't in this reply.")
+  if (placed.step.kind === "text" && placed.step.humanInput)
+    return new StepNotResumable("Resume from a step before or after this user input.")
   const at = placed.message
   const turn = messages[at] as AssistantMessage
   const part = turn.content[placed.part]!

@@ -1,6 +1,6 @@
 # Workshop agent sessions and shared agent execution
 
-**Status** Proposed implementation details, 2026-12-21. The owner approved the direction, requested parallel tool calls in RP as well, and wants configurable prompting. Each implemented section becomes obsolete as a proposal when recorded in ARCHITECTURE.md.
+**Status** Section E is implemented and obsolete as a proposal (see ARCHITECTURE.md, “User input during Workshop replies”). Proposed implementation details, 2026-12-21. The owner approved the direction, requested parallel tool calls in RP as well, and wants configurable prompting. Each implemented section becomes obsolete as a proposal when recorded in ARCHITECTURE.md.
 
 ## Goal
 
