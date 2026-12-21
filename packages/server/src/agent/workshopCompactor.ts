@@ -31,6 +31,7 @@ import { forTarget, rolloutRequest } from "./wire.ts"
 import type { FrozenTool } from "./tools.ts"
 
 interface RunCompactorInput {
+  readonly instructions?: string
   readonly reader: Reader["Service"]
   readonly providers: Providers["Service"]
   readonly request: GenerationRequest
@@ -69,7 +70,9 @@ export const workshopCompactor: RunCompactor = {
         reader.CountRolloutContext({
           model: JSON.stringify(model),
           request: JSON.stringify(req),
-          transcript: JSON.stringify(history),
+          transcript: JSON.stringify(
+            input.instructions ? [...history, { role: "rpApp", content: input.instructions, timestamp: 0 }] : history
+          ),
           tools: JSON.stringify(tools)
         })
       const count = (history: ReadonlyArray<AgentMessage>) => countWithPrefix(prefix, history)

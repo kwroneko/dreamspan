@@ -20,8 +20,23 @@ import { callsFrom } from "../agent/steps.ts"
 import { attributedEffects } from "./versionEffects.ts"
 import { capabilityDefaults, resolveMode, workshopCapabilities } from "../agent/capabilities.ts"
 import { writeClassGrant } from "./workshopSight.ts"
+import { INSTRUCTION_TRUST, readSetting, writeSetting } from "./settings.ts"
 
 type Sql = SqlClient.SqlClient
+
+// Trust belongs to the owner and workshop across branches. Never restore it by
+// replaying chat events or importing a card, and never store the file here.
+const instructionTrust = (sql: Sql, userId: string, chatId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* sql<{ role: string }>`SELECT u.role FROM users u JOIN chats c ON c.owner_user_id = u.id
+      WHERE u.id = ${userId} AND u.disabled_at IS NULL AND c.id = ${chatId} AND c.kind = 'workshop'
+        AND c.deleted_at IS NULL AND NOT EXISTS (
+          SELECT 1 FROM state_events WHERE chat_id = c.id AND key = 'workshop.attached')`
+    if (!row) return yield* new NotFound({ entity: "workshop", id: chatId })
+    const { value, revision } = yield* readSetting(sql, "user", userId, INSTRUCTION_TRUST)
+    const all = (value ?? {}) as Record<string, Record<string, string>>
+    return { admin: row.role === "admin", revision, trusted: all[chatId] ?? {}, all }
+  })
 
 /** A chat of the user's whose kind permits outside effects: a workshop. */
 const ownedWorkshop = (sql: Sql, userId: string, chatId: string) =>
@@ -141,6 +156,15 @@ export const makeWorkshopGrantWriteHandlers = Effect.gen(function* () {
         Effect.map((rows) => rows.length),
         transaction(sql, "ClearCapabilityGrants")
       ),
+    WriteInstructionTrust: ({ userId, chatId, path, digest, revision }) =>
+      Effect.gen(function* () {
+        const { all, trusted } = yield* instructionTrust(sql, userId, chatId)
+        if (digest === null) delete trusted[path]
+        else trusted[path] = digest
+        if (Object.keys(trusted).length) all[chatId] = trusted
+        else delete all[chatId]
+        yield* writeSetting(sql, "user", userId, INSTRUCTION_TRUST, all, revision)
+      }).pipe(transaction(sql, "WriteInstructionTrust")),
     SetWorkshopGrant: ({ userId, chatId, capability, mode, target, consent }) =>
       Effect.gen(function* () {
         yield* ownedWorkshop(sql, userId, chatId)
@@ -295,6 +319,11 @@ export const makeWorkshopGrantWriteHandlers = Effect.gen(function* () {
 export const makeWorkshopGrantReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return {
+    ReadInstructionTrust: ({ userId, chatId }) =>
+      instructionTrust(sql, userId, chatId).pipe(
+        Effect.map(({ admin, revision, trusted }) => ({ admin, revision, trusted })),
+        query("ReadInstructionTrust")
+      ),
     WorkshopGrants: ({ userId, chatId, now, target }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ id: string }>`SELECT id FROM chats

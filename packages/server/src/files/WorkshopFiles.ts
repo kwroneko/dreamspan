@@ -3,6 +3,7 @@
 // (default DATA_DIR/files), home folders for commands at DATA_DIR/env-home. It also owns the
 // Files quota and version retention (files/quota.ts), the commands' refused public addresses
 // (sandbox/network.ts) and the sandbox's start (stale run folders, which cgroup limiter).
+import { makeProjectInstructions } from "./projectInstructions.ts"
 import { join } from "node:path"
 import { Context, Duration, Effect, Layer, Option, Schedule } from "effect"
 import type { User, UserId } from "@dreamspan/shared/domain.ts"
@@ -62,6 +63,7 @@ export class WorkshopFiles extends Context.Service<
     readonly resetHome: (userId: string) => Effect.Effect<void, unknown>
     /** Bytes the account's commands moved over the internet since the server started. */
     readonly networkUse: (userId: string) => { readonly bytes: number; readonly since: number }
+    readonly projectInstructions: ReturnType<typeof makeProjectInstructions>
     /**
      * Where a stored working folder is now (workingFolder.ts `locateFolder`); null when it's gone.
      * A host folder (§3.7) is where it was, while it's still allowed and the same folder; never
@@ -323,6 +325,14 @@ export class WorkshopFiles extends Context.Service<
         Effect.forever,
         Effect.forkScoped
       )
+      const locateWorkingFolder: WorkshopFiles["Service"]["locateFolder"] = (userId, stored, admin = false) =>
+        stored.host
+          ? Effect.promise(async () => {
+              if (!admin) return null
+              const now = await hostFolders.check(stored.path).catch(() => null)
+              return now && (stored.inode === null || now.inode === stored.inode) ? now.path : null
+            })
+          : locate(userId, stored)
       return {
         undoEffect: files.undoEffect,
         inspectSwipeFiles: files.inspectSwipeFiles,
@@ -344,14 +354,13 @@ export class WorkshopFiles extends Context.Service<
         resetHome: (userId) =>
           files.resetHome(userId).pipe(Effect.tap(() => quota.measure(userId).pipe(Effect.asVoid))),
         networkUse: (userId) => ({ bytes: network.get(userId) ?? 0, since: networkSince }),
-        locateFolder: (userId, stored, admin = false) =>
-          stored.host
-            ? Effect.promise(async () => {
-                if (!admin) return null
-                const now = await hostFolders.check(stored.path).catch(() => null)
-                return now && (stored.inode === null || now.inode === stored.inode) ? now.path : null
-              })
-            : locate(userId, stored),
+        locateFolder: locateWorkingFolder,
+        projectInstructions: makeProjectInstructions(
+          reader,
+          execution,
+          (userId) => accountEnv(dirs, userId).filesRoot,
+          locateWorkingFolder
+        ),
         storyReferenceManifest: (userId, stored) => storyFiles.manifestFor(userId, stored),
         hostFolders,
         unsandboxedAllowed:

@@ -1,6 +1,6 @@
 # Workshop agent sessions and shared agent execution
 
-**Status** Proposed implementation details, 2026-12-21. The owner approved the direction, requested parallel tool calls in RP as well, and wants configurable prompting. Each implemented section becomes obsolete as a proposal when recorded in ARCHITECTURE.md.
+**Status** Proposed implementation details, 2026-12-21. The owner approved the direction, requested parallel tool calls in RP as well, and wants configurable prompting. Each implemented section becomes obsolete as a proposal when recorded in ARCHITECTURE.md. F2 is implemented and obsolete as a proposal (see ARCHITECTURE.md §18).
 
 ## Goal
 

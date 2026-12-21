@@ -70,6 +70,7 @@ import {
 } from "@dreamspan/shared/libraryReplace.ts"
 import {
   ApprovalAnswer,
+  InstructionTrustChange,
   ApprovalRefused,
   CapabilityMode,
   EffectKey,
@@ -3731,6 +3732,11 @@ const WriteOpsLibraryOwn = RpcGroup.make(
   }),
   // --- Workshop grants and approvals (workshopGrants.ts; spec/WORKSHOP.md §3.4). Never reached
   // by a tool: the session gives tools a writer without these (agent/tools.ts).
+  Rpc.make("WriteInstructionTrust", {
+    payload: { userId: UserId, chatId: ChatId, ...InstructionTrustChange },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, StaleWrite, StorageError])
+  }),
   /** The owner's choice for a capability in a workshop; null removes it (the default holds). */
   Rpc.make("SetWorkshopGrant", {
     payload: {
@@ -7508,6 +7514,15 @@ const ReadOpsOwn = RpcGroup.make(
       always: Schema.Record(Schema.String, Schema.Literal("allow")),
       replyAllowed: Schema.Array(Schema.String),
       replyDeclined: Schema.Array(Schema.Struct({ capability: Schema.String, note: Schema.NullOr(Schema.String) }))
+    }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("ReadInstructionTrust", {
+    payload: { userId: UserId, chatId: ChatId },
+    success: Schema.Struct({
+      admin: Schema.Boolean,
+      revision: Schema.Int,
+      trusted: Schema.Record(Schema.String, Schema.String)
     }),
     error: Schema.Union([NotFound, StorageError])
   }),

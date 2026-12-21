@@ -295,7 +295,43 @@ export const LibraryGrants = Schema.Struct({
 })
 export type LibraryGrants = typeof LibraryGrants.Type
 
+const instructionPosition = {
+  chatId: Chat.fields.id,
+  forkId: Schema.NullOr(ForkId),
+  slotId: Schema.NullOr(SlotId)
+}
+export const InstructionTrustChange = {
+  revision: Schema.Int,
+  path: Schema.String.check(Schema.isMaxLength(4096)),
+  /** Null revokes even if the source is missing or no longer in scope. */
+  digest: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)))
+}
+const ProjectInstruction = Schema.Struct({
+  path: Schema.String,
+  trustedDigest: Schema.NullOr(Schema.String),
+  current: Schema.NullOr(Schema.Struct({ digest: Schema.String, text: Schema.String })),
+  active: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String)
+})
+export type ProjectInstruction = typeof ProjectInstruction.Type
+const ProjectInstructions = Schema.Struct({
+  revision: Schema.Int,
+  reason: Schema.NullOr(Schema.String),
+  sources: Schema.Array(ProjectInstruction)
+})
+export type ProjectInstructions = typeof ProjectInstructions.Type
+
 export class WorkshopApi extends RpcGroup.make(
+  Rpc.make("ListProjectInstructions", {
+    payload: instructionPosition,
+    success: ProjectInstructions,
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  Rpc.make("SetProjectInstructionTrust", {
+    payload: { ...instructionPosition, ...InstructionTrustChange },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, GrantRefused, ServerError])
+  }),
   Rpc.make("ListLibraryGrants", {
     payload: {},
     success: LibraryGrants,
