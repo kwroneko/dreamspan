@@ -232,7 +232,7 @@ export const checkStateReferences = (
                   OR v.entity_id = (SELECT entity_id FROM entity_refs WHERE id = ${reference.ref ?? null}))`
               case "connection":
                 return sql<{ n: number }>`SELECT count(*) AS n FROM connections WHERE id = ${reference.id}
-              AND owner_user_id = ${userId} AND deleted_at IS NULL AND purged_at IS NULL`
+              AND owner_user_id = ${userId} AND (${live} = 0 OR deleted_at IS NULL) AND purged_at IS NULL`
               case "mcp_connection":
                 // A server the user can use (their own, or one an admin shared with them, spec/MCP.md
                 // §3: they have a use of it), not in the bin.
@@ -265,16 +265,29 @@ export const checkStateReferences = (
             if ((yield* count)[0]?.n === 1) return
             // Retain a purged summary choice already stored by this user. This lets existing
             // settings remain editable and new chats copy their default while using fallback.
-            if (data.key === "lcm.settings" && reference.table === "ref") {
+            if ((data.key === "lcm.settings" || data.key === "lcm.stage_settings") && reference.table === "ref") {
               const [retained] = yield* sql<{ ok: number }>`SELECT
             NOT EXISTS (SELECT 1 FROM entity_refs WHERE id=${reference.id}) AND (
               EXISTS (SELECT 1 FROM settings WHERE scope = 'user' AND scope_id = ${userId} AND key='generation.lcm'
                 AND json_extract(value_json, '$.preset')=${reference.id}) OR
               EXISTS (SELECT 1 FROM state_events e JOIN chats c ON c.id=e.chat_id
-                WHERE c.id=${chatId} AND c.owner_user_id=${userId} AND e.key='lcm.settings'
+                WHERE c.id=${chatId} AND c.owner_user_id=${userId} AND e.key IN ('lcm.settings', 'lcm.stage_settings')
                   AND json_extract(e.value_json, '$.preset')=${reference.id})
             ) AS ok`
               if (retained?.ok === 1) return
+            }
+            // An agent's summary model whose connection is gone stays its choice, falling back as the
+            // chat's does, so its other settings can still be changed.
+            if (
+              data.key === "lcm.stage_settings" &&
+              (reference.table === "connection" || reference.table === "model")
+            ) {
+              const [stored] = yield* sql<{ n: number }>`SELECT count(*) AS n FROM state_events e
+                JOIN chats c ON c.id = e.chat_id
+                WHERE c.id = ${chatId} AND c.owner_user_id = ${userId} AND e.key = 'lcm.stage_settings'
+                  AND json_extract(e.value_json, '$.connection') = ${data.value.connection ?? null}
+                  AND json_extract(e.value_json, '$.model') = ${data.value.model ?? null}`
+              if ((stored?.n ?? 0) > 0) return
             }
             return yield* new NotFound({ entity: reference.table, id: reference.id })
           })
@@ -363,7 +376,7 @@ export const withoutPurged = <E extends FoldableEvent>(
       if (scopeReferences(event.scope).some((reference) => gone.has(reference.id))) return []
       // Summary settings retain an unavailable preset for fallback and the settings warning;
       // dropping this event would also lose its switch, instruction and token bands.
-      if (event.data.key === "lcm.settings") return [event]
+      if (event.data.key === "lcm.settings" || event.data.key === "lcm.stage_settings") return [event]
       const refId = customRefId(event.data)
       if (refId !== null && gone.has(refId)) return []
       const wfEntityId = customSlotWorkflowEntityId(event.data)

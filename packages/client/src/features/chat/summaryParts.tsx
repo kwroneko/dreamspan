@@ -73,7 +73,7 @@ export function SummarySize({ summary }: { summary: Pick<LcmSummary, "level" | "
   )
 }
 
-type Row = Pick<LcmSummary, "status" | "fresh" | "origin"> & Partial<Pick<LcmSummary, "resolved">>
+type Row = Pick<LcmSummary, "status" | "fresh" | "origin"> & Partial<Pick<LcmSummary, "resolved" | "inherited">>
 
 /** A summary's state: only what differs from a fresh summary the model wrote. */
 export function SummaryBadges({ summary }: { summary: Row }) {
@@ -112,6 +112,11 @@ export function SummaryBadges({ summary }: { summary: Row }) {
         </HintBadge>
       )}
       {summary.origin === "changeset" && <HintBadge hint="Changed by an agent.">Changed by agent</HintBadge>}
+      {summary.inherited && (
+        <HintBadge hint="Written for the chat and read by this agent too. Editing it here changes this agent's copy only.">
+          Shared with chat
+        </HintBadge>
+      )}
       {summary.status === "truncated" && (
         <HintBadge hint="The model stopped before the summary was finished.">Cut short</HintBadge>
       )}

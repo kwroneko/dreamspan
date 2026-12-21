@@ -8,6 +8,7 @@ import { SlotOutlet } from "../../slots.tsx"
 import { useSyncExternalStore, useEffect, useMemo, useRef, useState } from "react"
 import type { SlotId } from "@dreamspan/shared/chat.ts"
 import type { LcmBackfill, LcmJob, LcmState, LcmSummary, RerunTarget } from "@dreamspan/shared/lcm.ts"
+import { MAIN_STAGE } from "@dreamspan/shared/stageLcm.ts"
 import type { ProviderCompactionView } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
@@ -16,7 +17,7 @@ import { Icon } from "../../ui/Icon.tsx"
 import { Menu, MenuItem } from "../../ui/Menu.tsx"
 import { Alert, Disclosure } from "../../ui/Surface.tsx"
 import { ToggleIconButton, Tooltip } from "../../ui/Tooltip.tsx"
-import { EstimateList, ResetSummariesDialog } from "./EnableLcmDialog.tsx"
+import { EnableLcmDialog, EstimateList, ResetSummariesDialog } from "./EnableLcmDialog.tsx"
 import { boundaryText, countText, failureText, healthOf, moneyText, rangeText, sameAudience, sameWork } from "./lcm.ts"
 import { SummarySwipes } from "./SummarySwipes.tsx"
 import { ClampedText, HintBadge, LevelBadge, SummaryBadges, SummarySize } from "./summaryParts.tsx"
@@ -27,6 +28,7 @@ import { Loading } from "../../ui/Spinner.tsx"
 import { useCoverageRail, useSummarySettingsView } from "./chatViewParams.ts"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { audienceName, SummaryViewer } from "./SummaryViewer.tsx"
+import { SummaryStageTabs, useSummaryStage } from "./SummaryStage.tsx"
 import { summaryPanelSections, summaryPreviews } from "./presentation.tsx"
 import { Problem, SummaryEditor } from "./SummaryEditor.tsx"
 import { useSummaryReveal } from "./summaryReveal.ts"
@@ -92,7 +94,11 @@ function SummaryRow({
   onJump: (slot: SlotId) => void
 }) {
   // Kept per summary, whichever of its swipes it shows.
-  const [mode, setMode] = usePlaceParam<Mode>(`summaryMode:${summary.groupId}`, "view", ["view", "edit", "children"])
+  const [mode, setMode] = usePlaceParam<Mode>(
+    `summaryMode:${summary.groupId}${session.snapshot().lcmShown && `:${session.snapshot().lcmShown}`}`,
+    "view",
+    ["view", "edit", "children"]
+  )
   const [error, setError] = useState<AppError | null>(null)
   const [loaded, setLoaded] = useState<string | null>(null)
   // Where the editor puts its Save and Revert: in the header, while editing.
@@ -109,7 +115,7 @@ function SummaryRow({
     if (summary.content !== null) return
     let live = true
     void session
-      .call((client) => client("GetSummary", { forkId: session.snapshot().forkId, summaryId: summary.id }))
+      .call((client) => client("GetSummary", { ...session.lcmTarget(), summaryId: summary.id }))
       .then((result) => {
         if (live && result.ok) setLoaded(result.value.content)
       })
@@ -273,7 +279,7 @@ function RetryButton({
     if (busy || blocked || !leafSlotId) return
     setStarting(true)
     const result = await session.call((client) =>
-      client("RetrySummary", { forkId: session.snapshot().forkId, chatId: session.id, leafSlotId, target })
+      client("RetrySummary", { ...session.lcmTarget(), chatId: session.id, leafSlotId, target })
     )
     setStarting(false)
     onError(result.ok ? null : result.error)
@@ -392,7 +398,7 @@ function Backfill({ session, lcm }: { session: ChatSession; lcm: LcmState }) {
       void session
         .call((client) =>
           client("GetLcmBackfill", {
-            forkId: session.snapshot().forkId,
+            ...session.lcmTarget(),
             chatId: session.id,
             leafSlotId: lcm.leafSlotId
           })
@@ -414,7 +420,7 @@ function Backfill({ session, lcm }: { session: ChatSession; lcm: LcmState }) {
     setPending(action)
     const result = await session.call((client) =>
       client("SetLcmBackfill", {
-        forkId: session.snapshot().forkId,
+        ...session.lcmTarget(),
         chatId: session.id,
         leafSlotId: lcm.leafSlotId,
         action,
@@ -430,7 +436,7 @@ function Backfill({ session, lcm }: { session: ChatSession; lcm: LcmState }) {
       if (result.error.tag === "LcmEstimateChanged") {
         const updated = await session.call((client) =>
           client("GetLcmBackfill", {
-            forkId: session.snapshot().forkId,
+            ...session.lcmTarget(),
             chatId: session.id,
             leafSlotId: lcm.leafSlotId
           })
@@ -542,8 +548,11 @@ export function SummariesTab({ session, view, focus, onJump, onEnable }: PanelPr
   const settings = hasSettings && open
   const [visited, setVisited] = useState(settings)
   if (settings && !visited) setVisited(true)
+  // TODO(persistent agents): `OpenAgentHistory` (features/chat/AgentHistory.tsx, props `session` and
+  // `stageId: view.lcmStage`) goes under the tabs while an agent is chosen, once it lands.
   return (
     <>
+      <SummaryStageTabs session={session} />
       {hasSettings && (
         <div className="shrink-0 px-4 pt-3 pb-2">
           <Segmented
@@ -579,10 +588,28 @@ export function SummariesTab({ session, view, focus, onJump, onEnable }: PanelPr
       )}
       <div hidden={settings} className="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-4">
         <div className="flex flex-col gap-4">
-          {view.lcm === null ? (
+          {view.lcmShown === view.lcmStage && view.lcmError ? (
+            <Alert
+              tone="danger"
+              actions={
+                <Button hint="Reads this agent's summaries again." onClick={() => void session.rereadLcm()}>
+                  Try again
+                </Button>
+              }
+            >
+              {view.lcmError.message}
+            </Alert>
+          ) : view.lcm === null || view.lcmShown !== view.lcmStage ? (
             <Loading label="Loading the summaries…" />
           ) : (
-            <SummaryPanel session={session} lcm={view.lcm} focus={focus} onJump={onJump} onEnable={onEnable} />
+            <SummaryPanel
+              key={view.lcmShown}
+              session={session}
+              lcm={view.lcm}
+              focus={focus}
+              onJump={onJump}
+              onEnable={onEnable}
+            />
           )}
           <SlotOutlet slot={summaryPanelSections} except={["summaries.settings"]} props={{ session }} />
         </div>
@@ -616,9 +643,20 @@ export function SummaryPanel({
   const [rail, setRail] = useCoverageRail()
   const [resetting, setResetting] = useState(false)
   const inUse = useMemo(() => new Set<string>(lcm.layer.map((s) => s.id)), [lcm.layer])
-  const { lcmVersion: version, leafSlotId, forkId } = useSyncExternalStore(session.subscribe, session.snapshot)
+  const {
+    lcmVersion: version,
+    leafSlotId,
+    forkId,
+    lcmShown: stageId
+  } = useSyncExternalStore(session.subscribe, session.snapshot)
+  const { agents } = useSummaryStage(session)
+  const agent = stageId === MAIN_STAGE ? undefined : (agents.find((a) => a.id === stageId)?.name ?? "This agent")
+  const [enabling, setEnabling] = useState(false)
   // Never show a previous branch's compactions while the current request loads.
-  const source = useMemo(() => ({ session, version, forkId, leafSlotId }), [session, version, forkId, leafSlotId])
+  const source = useMemo(
+    () => ({ session, version, forkId, leafSlotId, stageId }),
+    [session, version, forkId, leafSlotId, stageId]
+  )
   const [loaded, setLoaded] = useState<{ source: typeof source; rows: ReadonlyArray<ProviderCompactionView> } | null>(
     null
   )
@@ -633,7 +671,8 @@ export function SummaryPanel({
         client("ListProviderCompactions", {
           chatId: source.session.id,
           forkId: source.forkId,
-          leafSlotId: source.leafSlotId
+          leafSlotId: source.leafSlotId,
+          stageId: source.stageId
         })
       )
       .then((res) => {
@@ -671,9 +710,7 @@ export function SummaryPanel({
     if (wanted === null) return
     let live = true
     void session
-      .call((client) =>
-        client("GetSummary", { forkId: session.snapshot().forkId, summaryId: wanted as LcmSummary["id"] })
-      )
+      .call((client) => client("GetSummary", { ...session.lcmTarget(), summaryId: wanted as LcmSummary["id"] }))
       .then(async (result) => {
         if (!live) return
         if (!result.ok) {
@@ -736,7 +773,7 @@ export function SummaryPanel({
               </span>
             </Tooltip>
             <Button
-              hint="Delete this chat's summaries and write them again from the start."
+              hint={`Delete ${agent ? `${agent}'s` : "this chat's"} summaries and write them again from the start.`}
               onClick={() => setResetting(true)}
             >
               Reset summaries
@@ -751,7 +788,7 @@ export function SummaryPanel({
               >
                 <Button
                   variant="primary"
-                  onClick={onEnable}
+                  onClick={agent ? () => setEnabling(true) : onEnable}
                   disabled={isPendingChat(session.snapshot().chat)}
                   focusableWhenDisabled
                 >
@@ -760,12 +797,15 @@ export function SummaryPanel({
               </Tooltip>
             }
           >
-            Summaries are off for this chat.
+            Summaries are off for {agent ?? "this chat"}.
           </Alert>
         )}
         {viewer.error && <Problem error={viewer.error} />}
-        {lcm.enabled && <SummaryViewer session={session} />}
-        {resetting && <ResetSummariesDialog session={session} onOpenChange={setResetting} />}
+        {lcm.enabled && !agent && <SummaryViewer session={session} />}
+        {resetting && (
+          <ResetSummariesDialog session={session} stageId={stageId} agent={agent} onOpenChange={setResetting} />
+        )}
+        {enabling && <EnableLcmDialog session={session} stageId={stageId} agent={agent} onOpenChange={setEnabling} />}
       </div>
       {lcm.enabled && <Backfill session={session} lcm={lcm} />}
       {unfinished.length > 0 && (
@@ -819,7 +859,7 @@ export function SummaryPanel({
         <section aria-label="Provider compactions" className="flex flex-col gap-2">
           {heading(
             "Provider compactions",
-            "Signed or encrypted compactions written by the provider's native compaction API. Originals remain intact beneath them."
+            `Signed or encrypted compactions written by the provider's native compaction API${agent ? ` for ${agent}` : ""}. Originals remain intact beneath them.`
           )}
           <ul className="flex flex-col gap-2">
             {compactions.map((comp) => {
@@ -880,7 +920,7 @@ export function SummaryPanel({
                               </Button>
                             </div>
                           </div>
-                        ) : (
+                        ) : agent ? null : (
                           <Button
                             variant="ghost"
                             className="h-7 px-2 text-xs"

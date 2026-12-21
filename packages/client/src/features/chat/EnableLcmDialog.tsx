@@ -11,6 +11,7 @@ import { RadioGroup } from "../../ui/Choice.tsx"
 import { Dialog, DialogActions } from "../../ui/Dialog.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { Alert } from "../../ui/Surface.tsx"
+import { MAIN_STAGE, stageParam } from "@dreamspan/shared/stageLcm.ts"
 import { countText, durationText, moneyText, rangeText, tokensText } from "./lcm.ts"
 import type { ChatSession } from "./session.ts"
 import { audienceName } from "./SummaryViewer.tsx"
@@ -132,10 +133,15 @@ export function EstimateList({
  */
 export function ResetSummariesDialog({
   session,
-  onOpenChange
+  onOpenChange,
+  stageId = MAIN_STAGE,
+  agent
 }: {
   session: ChatSession
   onOpenChange: (open: boolean) => void
+  /** A persistent agent's summaries (spec/PERSISTENT-AGENTS.md §4) instead of the chat's, and its name. */
+  stageId?: string
+  agent?: string | undefined
 }) {
   const [offer, setOffer] = useState<LcmEnableOffer | null>(null)
   const [error, setError] = useState<AppError | null>(null)
@@ -148,7 +154,9 @@ export function ResetSummariesDialog({
     if (leafSlotId === null) return
     let live = true
     void session
-      .call((client) => client("GetLcmEnableOffer", { chatId: session.id, leafSlotId, forkId, reset: true }))
+      .call((client) =>
+        client("GetLcmEnableOffer", { chatId: session.id, leafSlotId, forkId, ...stageParam(stageId), reset: true })
+      )
       .then((result) => {
         if (!live) return
         if (result.ok) setOffer(result.value)
@@ -157,7 +165,7 @@ export function ResetSummariesDialog({
     return () => {
       live = false
     }
-  }, [session, leafSlotId, forkId])
+  }, [session, leafSlotId, forkId, stageId])
   const reset = async () => {
     if (offer === null) return
     setPending(true)
@@ -166,6 +174,7 @@ export function ResetSummariesDialog({
         chatId: session.id,
         leafSlotId: offer.leafSlotId,
         forkId,
+        ...stageParam(stageId),
         approved: offer.fromScratch
       })
     )
@@ -175,7 +184,13 @@ export function ResetSummariesDialog({
       setError(result.error)
       if (result.error.tag === "LcmEstimateChanged") {
         const updated = await session.call((client) =>
-          client("GetLcmEnableOffer", { chatId: session.id, leafSlotId: offer.leafSlotId, forkId, reset: true })
+          client("GetLcmEnableOffer", {
+            chatId: session.id,
+            leafSlotId: offer.leafSlotId,
+            forkId,
+            ...stageParam(stageId),
+            reset: true
+          })
         )
         if (updated.ok) setOffer(updated.value)
       }
@@ -185,8 +200,12 @@ export function ResetSummariesDialog({
     <Dialog
       open
       onOpenChange={onOpenChange}
-      title="Reset summaries"
-      description="This branch's summaries are deleted and written again from the first message, starting now. Other branches keep theirs."
+      title={agent ? `Reset ${agent}'s summaries` : "Reset summaries"}
+      description={
+        agent
+          ? `${agent}'s summaries on this branch are deleted and written again from the first message, starting now. The Writer and other branches keep theirs.`
+          : "This branch's summaries are deleted and written again from the first message, starting now. Other branches keep theirs."
+      }
     >
       {offer === null ? (
         error ? (
@@ -205,7 +224,7 @@ export function ResetSummariesDialog({
               Cancel
             </Button>
             <Button
-              hint="Deletes this branch's summaries and starts writing them again now."
+              hint="Deletes these summaries and starts writing them again now."
               variant="primary"
               pending={pending}
               onClick={() => void reset()}
@@ -221,10 +240,15 @@ export function ResetSummariesDialog({
 
 export function EnableLcmDialog({
   session,
-  onOpenChange
+  onOpenChange,
+  stageId = MAIN_STAGE,
+  agent
 }: {
   session: ChatSession
   onOpenChange: (open: boolean) => void
+  /** A persistent agent's summaries (spec/PERSISTENT-AGENTS.md §4) instead of the chat's, and its name. */
+  stageId?: string
+  agent?: string | undefined
 }) {
   const [offer, setOffer] = useState<LcmEnableOffer | null>(null)
   const [error, setError] = useState<AppError | null>(null)
@@ -238,7 +262,7 @@ export function EnableLcmDialog({
     if (leafSlotId === null) return
     let live = true
     void session
-      .call((client) => client("GetLcmEnableOffer", { chatId: session.id, leafSlotId, forkId }))
+      .call((client) => client("GetLcmEnableOffer", { chatId: session.id, leafSlotId, forkId, ...stageParam(stageId) }))
       .then((result) => {
         if (!live) return
         if (result.ok) {
@@ -249,7 +273,7 @@ export function EnableLcmDialog({
     return () => {
       live = false
     }
-  }, [session, leafSlotId, forkId])
+  }, [session, leafSlotId, forkId, stageId])
   const enable = async () => {
     if (offer === null) return
     setPending(true)
@@ -258,6 +282,7 @@ export function EnableLcmDialog({
         chatId: session.id,
         leafSlotId: offer.leafSlotId,
         forkId,
+        ...stageParam(stageId),
         choice,
         approved: choice === "adopt" ? offer.adopted! : offer.fromScratch
       })
@@ -268,7 +293,12 @@ export function EnableLcmDialog({
       setError(result.error)
       if (result.error.tag === "LcmEstimateChanged") {
         const updated = await session.call((client) =>
-          client("GetLcmEnableOffer", { chatId: session.id, leafSlotId: offer.leafSlotId, forkId })
+          client("GetLcmEnableOffer", {
+            chatId: session.id,
+            leafSlotId: offer.leafSlotId,
+            forkId,
+            ...stageParam(stageId)
+          })
         )
         if (updated.ok) {
           setOffer(updated.value)
@@ -282,7 +312,7 @@ export function EnableLcmDialog({
     <Dialog
       open
       onOpenChange={onOpenChange}
-      title="Summarize older messages"
+      title={agent ? `Summarize ${agent}'s older messages` : "Summarize older messages"}
       description="Keep the story in what the model reads: summaries stand in for older messages. They're written with your next reply, or at once with Summarize now."
     >
       {offer === null ? (

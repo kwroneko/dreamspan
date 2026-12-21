@@ -5,7 +5,7 @@ import { useEffect, useState } from "react"
 import type { AppError } from "../../errors.ts"
 import { Alert } from "../../ui/Surface.tsx"
 import { rangeText } from "./lcm.ts"
-import type { SummaryDraft, SummaryDraftHost, SummaryDraftView } from "./summaryDraft.ts"
+import { draftTarget, type SummaryDraft, type SummaryDraftHost, type SummaryDraftView } from "./summaryDraft.ts"
 
 type Range = Pick<LcmSummary, "from" | "to">
 
@@ -30,7 +30,7 @@ export function useSummaryBase(host: SummaryDraftHost, store: SummaryDraft) {
     if (baseId === summary.revisionId) return
     let live = true
     void host
-      .call((client) => client("ListSummaryRevisions", { forkId: host.snapshot().forkId, summaryId: summary.id }))
+      .call((client) => client("ListSummaryRevisions", { ...draftTarget(host), summaryId: summary.id }))
       .then((result) => {
         if (!live) return
         if (result.ok) {

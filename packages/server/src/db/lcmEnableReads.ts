@@ -10,10 +10,10 @@ import { contextExcludedIn } from "./lcmVisibility.ts"
 // imported summary that could stand in for its hidden run, and the work the planner would do
 // from the first message or after that summary. The counts are priced on the main thread, where
 // the cost formulas are.
-import { foldState, noteSwitches } from "@dreamspan/shared/state.ts"
+import { type FoldableEvent, foldState, noteSwitches } from "@dreamspan/shared/state.ts"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
 import { inFork, shownIn, shownVersionDeletedIn, slotDeletedIn, viewAt } from "./forkState.ts"
-import type { BackfillCounts, Summary } from "@dreamspan/shared/lcm.ts"
+import type { BackfillCounts, CompactionMethod, Summary } from "@dreamspan/shared/lcm.ts"
 import { Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import { WorkerAssembler } from "../assembler/assembler.ts"
@@ -34,7 +34,27 @@ import { lcmPath } from "./lcmPath.ts"
 import { NotFound, type ReadOps, StorageError } from "./ops.ts"
 import { query } from "./tx.ts"
 import { readDefaults } from "./generationSettings.ts"
-import { backlogLength, chunkSize, lcmMisfits, resolveLcm, summaryModelMisfit } from "@dreamspan/shared/lcmSettings.ts"
+import {
+  backlogLength,
+  chunkSize,
+  effectiveProviderCompaction,
+  lcmMisfits,
+  type ResolvedLcm,
+  resolveLcm,
+  summaryModelMisfit
+} from "@dreamspan/shared/lcmSettings.ts"
+import {
+  MAIN_STAGE,
+  persistentAgents,
+  resolveStageLcm,
+  stageLcmCustomized,
+  stageLcmFields,
+  stageSummarizer
+} from "@dreamspan/shared/stageLcm.ts"
+import { resolveThinkingPreservation, type ThinkingPreservationMode } from "@dreamspan/shared/thinkingPreservation.ts"
+import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import { nativeCompactionStrategy } from "../providers/compaction.ts"
+import { resolveStateWorkflow } from "./workflowReads.ts"
 import { endOfRequestText } from "@dreamspan/shared/endOfRequest.ts"
 
 /** The speed of the model's last requests, for how long the work takes; null without any. */
@@ -62,6 +82,24 @@ const measuredThinking = (sql: SqlClient.SqlClient, userId: string, modelId: str
         AND status = 'complete' AND reasoning IS NOT NULL ORDER BY started_at DESC LIMIT 30)`,
     ([row]) => row?.thinking ?? null
   )
+
+/**
+ * How the next compaction runs, and why (spec/PERSISTENT-AGENTS.md §4): the chosen way, the
+ * thinking kept, and whether the model compacts by itself.
+ */
+const compactionMethod = (
+  settings: ResolvedLcm,
+  thinking: ThinkingPreservationMode,
+  model: Parameters<typeof nativeCompactionStrategy>[0] | null
+): CompactionMethod => {
+  if (!settings.enabled) return { method: "off", reason: "disabled" }
+  if (settings.providerCompaction === "lcm") return { method: "lcm", reason: "chosen" }
+  if (!effectiveProviderCompaction(settings.providerCompaction, thinking))
+    return { method: "lcm", reason: "thinking_off" }
+  if (!model) return { method: "lcm", reason: "no_model" }
+  if (!nativeCompactionStrategy(model)) return { method: "lcm", reason: "unsupported" }
+  return { method: "native", reason: settings.providerCompaction === "native" ? "chosen" : "thinking_on" }
+}
 
 export const makeLcmEnableReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
@@ -100,26 +138,89 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
   return {
     // The settings panel (DESIGN §8): what the chat stores, what applies, and the fit, measured on
     // one assembly of the next context with LCM on, as the planner would see it.
-    LcmSettingsAt: ({ userId, chatId, leafSlotId, forkId }) =>
+    LcmSettingsAt: ({ userId, chatId, leafSlotId, forkId, stageId = MAIN_STAGE }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{
           kind: string
         }>`SELECT kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
-        const sources = sqlSources(sql, { userId, chatId, next: true, leafSlotId })
-        const base = yield* Effect.map(AssemblySources, (s) => s).pipe(Effect.provide(sources.layer))
-        const at = (yield* base.target).parentSlotId
-        const state = foldState((yield* base.events(at)).map((e) => e.event))
-        const account = (yield* readDefaults(sql, userId)).lcm ?? null
-        const resolved = resolveLcm(state.lcm, account)
-        const forced: PositionedEvent = {
+        const at0 = { userId, chatId, next: true, leafSlotId } as const
+        const chatSources = yield* Effect.map(AssemblySources, (s) => s).pipe(
+          Effect.provide(sqlSources(sql, at0).layer)
+        )
+        const at = (yield* chatSources.target).parentSlotId
+        const chatState = foldState((yield* chatSources.events(at)).map((e) => e.event))
+        const defaults = yield* readDefaults(sql, userId)
+        const account = defaults.lcm ?? null
+        // The branch's workflow, for its persistent agents and the thinking each keeps. A plain chat
+        // has none to resolve.
+        const workflow = chatState.workflowBinding ? yield* resolveStateWorkflow(sql, userId, chatState) : null
+        const agents = workflow ? persistentAgents(workflow.doc) : []
+        const agent = agents.find((stage) => stage.id === stageId)
+        if (stageId !== MAIN_STAGE && !agent) return yield* new NotFound({ entity: "workflow agent", id: stageId })
+        const agentModel = agent ? (workflow!.resolvedSlots.models[agent.modelSlot]?.models[0] ?? null) : null
+        const agentPreset = agent ? (workflow!.resolvedSlots.presets[agent.presetSlot]?.preset ?? null) : null
+        const of = resolveStageLcm(chatState, stageId, { model: agentModel, defaults: account })
+        const { state, resolved } = of
+        // The agent's own next context: its private history, prompt preset and model.
+        const base = agent
+          ? yield* Effect.map(AssemblySources, (s) => s).pipe(
+              Effect.provide(
+                sqlSources(sql, {
+                  ...at0,
+                  persistentHistory: true,
+                  stageId,
+                  stageKind: "stage",
+                  ...(agentPreset ? { presetOverride: agentPreset } : {})
+                }).layer
+              )
+            )
+          : chatSources
+        const event = (data: FoldableEvent["data"], scope: FoldableEvent["scope"] = null): PositionedEvent => ({
           depth: null,
-          event: { scope: null, data: { key: "lcm.settings", value: { ...state.lcm, enabled: true } } }
-        }
+          event: { scope, data }
+        })
+        const model = (
+          scope: FoldableEvent["scope"],
+          binding: { readonly connection: string; readonly model: string } | undefined
+        ) =>
+          binding
+            ? event({ key: "model.binding", value: binding } as FoldableEvent["data"], scope)
+            : event({ key: "model.unbind", value: {} }, scope)
+        const forced: ReadonlyArray<PositionedEvent> = [
+          event({ key: "lcm.settings", value: { ...state.lcm, enabled: true } }),
+          ...(agent
+            ? [
+                model(null, state.modelBindings[""]),
+                model("narrator", state.modelBindings["narrator"]),
+                model("summarizer", state.modelBindings["summarizer"])
+              ]
+            : [])
+        ]
         const layer = Layer.succeed(AssemblySources)({
           ...base,
-          events: (slot) => Effect.map(base.events(slot), (read) => [...read, forced])
+          events: (slot) => Effect.map(base.events(slot), (read) => [...read, ...forced]),
+          // The agent's preset is its replies'; a summary's own choice of preset still applies.
+          ...(agent
+            ? {
+                model: (binding: Parameters<typeof base.model>[0]) =>
+                  Effect.andThen(chatSources.model(binding), base.model(binding)),
+                preset: (chain: Parameters<typeof base.preset>[0]) =>
+                  chain.summary ? chatSources.preset(chain) : base.preset(chain)
+              }
+            : {})
         })
+        const replyModel = yield* base
+          .model(state.modelBindings["narrator"] ?? state.modelBindings[""] ?? null)
+          .pipe(Effect.catchTag("AssemblyFailed", () => Effect.succeed(null)))
+        const chatThinking = resolveThinkingPreservation(
+          Boolean(chatKinds.get(chat.kind)?.summaryTranscript),
+          chatState.thinkingSettings,
+          defaults.thinkingDefaults
+        )
+        const stageThinking = (agent ?? workflow?.doc.stages.find((s) => s.enabled && s.kind === "reply"))
+          ?.thinkingPreservation
+        const thinking = !stageThinking || stageThinking === "inherit" ? chatThinking.mode : stageThinking
         const snapshot = yield* assembler
           .assemble({ now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random })
           .pipe(
@@ -128,11 +229,12 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           )
         const built = snapshot?.lcm ?? null
         const measure = built?.measure
+        const summaryModel = resolveSummaryModel(base, state.modelBindings)
         // The summary model's fit, as planning measures it: whether the configured reply length
         // leaves it room for any messages, and the chunk for older history.
         const summaryFitOf = (chunk: number) =>
           Effect.gen(function* () {
-            const { model } = yield* resolveSummaryModel(base, state.modelBindings)
+            const { model } = yield* summaryModel
             if (!model || !snapshot) return null
             const input = {
               sql,
@@ -148,6 +250,9 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
             const wide = yield* backlogChunk({ ...input, leafInput: chunk, layerMax: built?.layerBudget?.maximum ?? 0 })
             return { wide, tooSmall }
           }).pipe(Effect.catchTag("AssemblyFailed", () => Effect.succeed(null)))
+        const chosenModel = agent
+          ? (yield* summaryModel.pipe(Effect.catchTag("AssemblyFailed", () => Effect.succeed({ model: null })))).model
+          : null
         const chunk = built?.recentBudget ? chunkSize(resolved.leafInput, built.recentBudget) : 0
         const summaryFit = built?.recentBudget && built.layerBudget && measure ? yield* summaryFitOf(chunk) : null
         const wide = summaryFit?.wide ?? null
@@ -198,7 +303,32 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           fit: [
             ...lcmMisfits(resolved, room, built?.recentBudget),
             ...(summaryFit?.tooSmall ? [summaryModelMisfit(summaryFit.tooSmall)] : [])
-          ]
+          ],
+          compaction: compactionMethod(resolved, thinking, replyModel),
+          ...(agents.length > 0
+            ? {
+                agents: agents.map((stage) => ({
+                  id: stage.id,
+                  name: stage.name,
+                  customized: stageLcmCustomized(stageLcmFields(chatState, stage.id))
+                }))
+              }
+            : {}),
+          ...(agent
+            ? {
+                stage: {
+                  id: agent.id,
+                  name: agent.name,
+                  customized: of.customized,
+                  main: { ...of.main },
+                  summarizer: stageSummarizer(of.own),
+                  model: agentModel,
+                  summaryModel: chosenModel
+                    ? { connection: chosenModel.connectionId as ConnectionId, model: chosenModel.modelId as ModelId }
+                    : null
+                }
+              }
+            : {})
         }
       }).pipe(
         // Only reading the leaf's state can fail this way: a leaf that isn't the chat's.

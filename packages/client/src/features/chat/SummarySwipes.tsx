@@ -70,7 +70,7 @@ export function SummarySwipes({
   const load = async () => {
     wanted.current = true
     const result = await session.call((client) =>
-      client("ListSummarySwipes", { forkId: session.snapshot().forkId, summaryId: summary.id })
+      client("ListSummarySwipes", { ...session.lcmTarget(), summaryId: summary.id })
     )
     if (result.ok) setSwipes(result.value)
     else onError(result.error)
@@ -84,7 +84,7 @@ export function SummarySwipes({
   const pick = async (swipe: SummarySwipe) => {
     const result = await session.call((client) =>
       client("SelectSummaryRevision", {
-        forkId: session.snapshot().forkId,
+        ...session.lcmTarget(),
         summaryId: summary.id,
         revisionId: swipe.swipeId,
         expectedRowVersion: summary.rowVersion
@@ -100,7 +100,7 @@ export function SummarySwipes({
     setStarting(true)
     const result = await session.call((client) =>
       client("GenerateSummarySwipe", {
-        forkId: session.snapshot().forkId,
+        ...session.lcmTarget(),
         chatId: session.id,
         leafSlotId,
         summaryId: summary.id

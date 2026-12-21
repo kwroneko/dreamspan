@@ -17,7 +17,7 @@ import { SlotOutlet } from "../../slots.tsx"
 import { positionOf } from "./position.ts"
 import { timelineSwitchers } from "./presentation.tsx"
 import type { ReadingPosition } from "./ChatPage.tsx"
-import { type Beside, SUMMARY_BAR_CLASS } from "./SummaryTabs.tsx"
+import { type Beside, SUMMARY_BAR_CLASS, type SummaryStages } from "./SummaryTabs.tsx"
 import type { TimelineRow } from "./timelineContributions.tsx"
 import { switchAnchor } from "./switchAnchor.ts"
 
@@ -135,13 +135,49 @@ export function placeFor(
     : keep
 }
 
+/**
+ * Where a list showing the summaries opens when another agent's (`next`) take their place
+ * (spec/PERSISTENT-AGENTS.md §5): what is being read stays where it is on screen, as the message
+ * itself or as the summary that stands in for it there. The Messages view needs none of this:
+ * its messages stay, and only the lines between them change.
+ */
+export function placeForStage(
+  list: HTMLElement,
+  bar: HTMLElement | null,
+  {
+    entries,
+    lcm,
+    next,
+    key
+  }: {
+    readonly entries: ReadonlyArray<PathEntry>
+    readonly lcm: Pick<LcmState, "layer"> | null
+    readonly next: Pick<LcmState, "layer" | "enabled"> | null
+    readonly key: string
+  }
+): Arrival | null {
+  const top = anchorIn(list, bar, "article[data-slot], [data-timeline-summary]")
+  if (!top) return null
+  const offset = top.getBoundingClientRect().top - list.getBoundingClientRect().top
+  const read = lcm?.layer.find((s) => s.id === top.dataset["timelineSummary"])
+  const slot = read?.firstSlotId ?? (top.dataset["slot"] as SlotId | undefined)
+  if (slot === undefined) return null
+  const entry = entries.find((e) => e.slotId === slot)
+  const at = read ? read.from - 1 : entry && positionOf(entry)
+  const over = next?.enabled && at !== undefined ? next.layer.find((s) => at >= s.from - 1 && at < s.to) : undefined
+  return over
+    ? { reading: { key, slot: over.lastSlotId, summary: over.id, offset }, flash: null, open: false }
+    : { reading: { key, slot, offset }, flash: null, open: entry === undefined }
+}
+
 /** The layer over the summarized rows (`top`, `height`) with the sticky bar in it. */
 export function SummaryBar({
   area,
   inset,
   bar,
   onSwitch,
-  beside
+  beside,
+  stages
 }: {
   area: { readonly top: number; readonly height: number }
   /** The rows' own left and width (beside the coverage rail). */
@@ -149,6 +185,7 @@ export function SummaryBar({
   bar: RefObject<HTMLDivElement | null>
   onSwitch: (summaries: boolean) => void
   beside: (summaries: boolean) => Beside | null
+  stages?: SummaryStages | undefined
 }) {
   return (
     <div
@@ -159,7 +196,7 @@ export function SummaryBar({
       style={{ top: area.top, height: area.height, ...inset }}
     >
       <div ref={bar} data-summary-bar="" className={`pointer-events-auto sticky top-0 ${SUMMARY_BAR_CLASS} bg-canvas`}>
-        <SlotOutlet slot={timelineSwitchers} props={{ onSwitch, beside }} />
+        <SlotOutlet slot={timelineSwitchers} props={{ onSwitch, beside, stages }} />
       </div>
     </div>
   )

@@ -37,6 +37,8 @@ export interface TimelineRow {
 export interface TimelineContext {
   readonly view: ChatView
   readonly lcm: LcmState | null
+  /** The agent whose summaries `lcm` holds, by name; absent: the Writer. */
+  readonly agent?: string
   readonly summaries: boolean
   readonly divider: number
   readonly historyDivider: number
@@ -292,7 +294,10 @@ const builtinTimelineBodies: ReadonlyArray<Parameters<typeof timelineBodies.regi
       return {
         ...fields,
         render: ({ onOpenSummaries }) => (
-          <SlotOutlet slot={timelineBoundaries} props={{ lcm, onOpen: () => onOpenSummaries(null) }} />
+          <SlotOutlet
+            slot={timelineBoundaries}
+            props={{ lcm, onOpen: () => onOpenSummaries(null), agent: context.agent }}
+          />
         )
       }
     }

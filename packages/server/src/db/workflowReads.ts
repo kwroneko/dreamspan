@@ -20,7 +20,7 @@ import type {
   ResolvedThinkingPreservation,
   ThinkingPreservationMode
 } from "@dreamspan/shared/thinkingPreservation.ts"
-import { foldState, FoldableEvent } from "@dreamspan/shared/state.ts"
+import { type ChatState, foldState, FoldableEvent } from "@dreamspan/shared/state.ts"
 import { CurrentProviderDefinitions } from "../providers/definitions.ts"
 import { eventApplies } from "./forkState.ts"
 import { activePathSlots } from "./thinkingPreservation.ts"
@@ -406,45 +406,45 @@ const resolveStoryWorkflow = (
     return { workflowRef, workflowKey, workflowLabel, explicit, doc, resolvedSlots }
   })
 
-export const workflowForState = (sql: SqlClient.SqlClient, userId: UserId, state: ReturnType<typeof foldState>) =>
-  Effect.gen(function* () {
-    const mainPresetBinding = state.presetBindings[""]
-    const mainModelBinding = state.modelBindings[""]
-    return yield* resolveStoryWorkflow(sql, {
-      userId,
-      ...(state.workflowBinding
-        ? {
-            workflowBinding: {
-              ref: state.workflowBinding.ref,
-              ...(state.workflowBinding.revision ? { revision: state.workflowBinding.revision as RevisionId } : {})
-            }
+/** What a chat's folded state says of its workflow and slots, resolved; null when the workflow is gone. */
+export const resolveStateWorkflow = (sql: SqlClient.SqlClient, userId: UserId, state: ChatState) => {
+  const mainPresetBinding = state.presetBindings[""]
+  return resolveStoryWorkflow(sql, {
+    userId,
+    ...(state.workflowBinding
+      ? {
+          workflowBinding: {
+            ref: state.workflowBinding.ref,
+            ...(state.workflowBinding.revision ? { revision: state.workflowBinding.revision as RevisionId } : {})
           }
-        : {}),
-      ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
-      ...(state.slotPresetBindings
+        }
+      : {}),
+    ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
+    ...(state.slotPresetBindings
+      ? {
+          slotPresetBindings: Object.fromEntries(
+            Object.entries(state.slotPresetBindings).map(([k, v]) => [
+              k,
+              { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
+            ])
+          )
+        }
+      : {}),
+    ...(state.slotToolBindings ? { slotToolBindings: state.slotToolBindings } : {}),
+    mainModelBinding: state.modelBindings[""] ?? null,
+    mainPresetBinding:
+      mainPresetBinding !== undefined
         ? {
-            slotPresetBindings: Object.fromEntries(
-              Object.entries(state.slotPresetBindings).map(([k, v]) => [
-                k,
-                { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
-              ])
-            )
+            ref: mainPresetBinding.ref ?? null,
+            ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
+            locked: true
           }
-        : {}),
-      ...(state.slotToolBindings ? { slotToolBindings: state.slotToolBindings } : {}),
-      mainModelBinding: mainModelBinding ?? null,
-      mainPresetBinding:
-        mainPresetBinding !== undefined
-          ? {
-              ref: mainPresetBinding.ref ?? null,
-              ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
-              locked: true
-            }
-          : null
-    }).pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
-  })
+        : null
+  }).pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+}
 
-const WORKFLOW_HEALTH_KEYS = [
+/** The keys `resolveStateWorkflow` reads. */
+export const WORKFLOW_STATE_KEYS = [
   "workflow.binding",
   "workflow.unbind",
   "slot.model.binding",
@@ -496,7 +496,7 @@ export const readWorkflowThinkingInfo = (
       FROM state_events e
       WHERE e.chat_id = ${chatId}
         AND (e.slot_id IS NULL ${pathSlotIds.length > 0 ? sql`OR e.slot_id IN ${sql.in(pathSlotIds)}` : sql``})
-        AND e.key IN ${sql.in(WORKFLOW_HEALTH_KEYS)}
+        AND e.key IN ${sql.in(WORKFLOW_STATE_KEYS)}
         AND ${eventApplies(sql, forkId, "e")}
       ORDER BY e.seq ASC, e.id ASC`
     const events: Array<FoldableEvent> = []
@@ -512,7 +512,7 @@ export const readWorkflowThinkingInfo = (
       }
     }
     const state = foldState(events)
-    const resolved = yield* workflowForState(sql, userId, state)
+    const resolved = yield* resolveStateWorkflow(sql, userId, state)
     if (!resolved) return undefined
     const enabledStages = resolved.doc.stages.filter((s) => s.enabled)
     const stageHasTools = (stage: (typeof enabledStages)[number]) =>

@@ -2,6 +2,13 @@ import { agentToken } from "@dreamspan/shared/agentAudience.ts"
 import { ownedBy, stageScope } from "./lcmStage.ts"
 import { requireSummaries } from "./chatKindPolicy.ts"
 import { eventApplies, forkAt } from "./forkState.ts"
+import { stateOfKeys } from "./stateRead.ts"
+import { resolveStateWorkflow, WORKFLOW_STATE_KEYS } from "./workflowReads.ts"
+import { readDefaults } from "./generationSettings.ts"
+import { resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
+import type { ContextLcmChange } from "@dreamspan/shared/lcmSettings.ts"
+import { persistentAgents, stageLcmFields, stateWorkflowRef } from "@dreamspan/shared/stageLcm.ts"
+import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 // Enabling LCM on a chat and holding its backfill to what the user approved (spec/LCM.md §2.7,
 // §2.11). Bounded preparation precedes one publication transaction: the imported summary becomes the first level over the run
 // it covers (or the run is just shown), the switch is written, and the backfill is recorded. It
@@ -70,6 +77,45 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
               WHERE s.id = ${leafSlotId} AND c.id = ${chatId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
           : yield* sql`SELECT 1 FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!row) return yield* new NotFound({ entity: "chat", id: chatId })
+      })
+    /**
+     * A persistent agent's own settings in the branch's workflow, Main's that it follows, and how to
+     * write them: the whole entry, as one chat-wide event of this branch. NotFound for a stage the
+     * workflow doesn't have, or that keeps no history.
+     */
+    const stageSettings = (
+      userId: UserId,
+      chatId: ChatId,
+      forkId: ForkId | string | null,
+      leafSlotId: SlotId | null,
+      stageId: string
+    ) =>
+      Effect.gen(function* () {
+        const state = yield* stateOfKeys(sql, chatId, leafSlotId, forkId, [
+          ...WORKFLOW_STATE_KEYS,
+          "lcm.settings",
+          "lcm.stage_settings"
+        ])
+        const workflow = yield* resolveStateWorkflow(sql, userId, state)
+        if (!workflow || !persistentAgents(workflow.doc).some((stage) => stage.id === stageId))
+          return yield* new NotFound({ entity: "workflow agent", id: stageId })
+        return {
+          own: (stageLcmFields(state, stageId) ?? {}) as Readonly<Record<string, unknown>>,
+          main: resolveLcm(state.lcm, (yield* readDefaults(sql, userId)).lcm),
+          write: (own: Readonly<Record<string, unknown>>) =>
+            graph.insertStateEvent(
+              userId,
+              chatId,
+              null,
+              null,
+              null,
+              {
+                key: "lcm.stage_settings",
+                value: { workflow: stateWorkflowRef(state), stageId, ...own } as never
+              },
+              forkId
+            )
+        }
       })
     const save = (id: string, payload: BackfillPayload) =>
       sql`UPDATE jobs SET payload_json = ${JSON.stringify(payload)}, updated_at = ${Date.now()} WHERE id = ${id}`
@@ -190,9 +236,46 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           return { runId, ready: updated!.phase === "ready" }
         }).pipe(inFork(sql, chatId, forkId, leafSlotId), transaction(sql, "StageLcmEnable")),
 
-      ChangeLcmSettings: ({ userId, chatId, change, forkId }) =>
+      ChangeLcmSettings: ({ userId, chatId, change, forkId, stageId }) =>
         Effect.gen(function* () {
           yield* ownedChat(userId, chatId, null)
+          if (stageId) {
+            const { own, main, write } = yield* stageSettings(userId, chatId, forkId ?? null, null, stageId)
+            const next: Record<string, unknown> = { ...own }
+            const { summarizer, ...fields } = change
+            for (const [key, value] of Object.entries(fields)) {
+              if (value === undefined) continue
+              if (value === null) delete next[key]
+              else next[key] = value
+            }
+            if (summarizer !== undefined) {
+              delete next["connection"]
+              delete next["model"]
+              delete next["agentModel"]
+              if (summarizer === "agent") next["agentModel"] = true
+              else if (summarizer !== null) Object.assign(next, summarizer)
+            }
+            // A pair set here is checked with the half that is Main's; one left inverted by a later
+            // change of Main is repaired where it is read (`stageLcmState`).
+            const set = (key: keyof ContextLcmChange) => change[key] !== undefined && change[key] !== null
+            const pairs = {
+              ...(set("recentTarget") || set("recentMax")
+                ? {
+                    recentTarget: next["recentTarget"] ?? main.recentTarget,
+                    recentMax: next["recentMax"] ?? main.recentMax
+                  }
+                : {}),
+              ...(set("layerTarget") || set("layerMax")
+                ? { layerTarget: next["layerTarget"] ?? main.layerTarget, layerMax: next["layerMax"] ?? main.layerMax }
+                : {})
+            }
+            const problem = orderProblem(pairs) ?? orderProblem(next)
+            if (problem) return yield* new LcmSettingsInvalid({ message: problem })
+            yield* write(next)
+            return
+          }
+          if (change.summarizer !== undefined || change.enabled === null)
+            return yield* new LcmSettingsInvalid({ message: "Only a workflow agent's settings can follow the chat's." })
           const [latest] = yield* sql<{ value_json: string }>`SELECT value_json FROM state_events e
             WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'lcm.settings' AND ${eventApplies(sql, forkId ?? (yield* forkAt(sql, chatId, null)), "e")}
             ORDER BY seq DESC LIMIT 1`
@@ -220,7 +303,7 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           )
         }).pipe(transaction(sql, "ChangeLcmSettings")),
 
-      EnableLcm: ({ userId, chatId, leafSlotId, forkId, choice, approved, runId, switchOff }) =>
+      EnableLcm: ({ userId, chatId, leafSlotId, forkId, stageId, choice, approved, runId, switchOff }) =>
         Effect.gen(function* () {
           yield* ownedChat(userId, chatId, leafSlotId)
           yield* requireSummaries(sql, chatId)
@@ -259,20 +342,33 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
             WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'lcm.settings' AND ${eventApplies(sql, forkId ?? (yield* forkAt(sql, chatId, leafSlotId)), "e")}
             ORDER BY seq DESC LIMIT 1`
           const settings = latest ? (JSON.parse(latest.value_json) as Record<string, unknown>) : {}
-          yield* graph.insertStateEvent(
-            userId,
-            chatId,
-            null,
-            null,
-            null,
-            {
-              key: "lcm.settings",
-              value: { ...settings, enabled: true } as never
-            },
-            forkId ?? (yield* forkAt(sql, chatId, leafSlotId))
-          )
+          if (stageId) {
+            // Following Main again is enough where Main is on; the agent's other settings stay.
+            const { own, main, write } = yield* stageSettings(
+              userId,
+              chatId,
+              forkId ?? (yield* forkAt(sql, chatId, leafSlotId)),
+              leafSlotId,
+              stageId
+            )
+            const { enabled: _enabled, ...kept } = own
+            yield* write(main.enabled && latest ? kept : { ...kept, enabled: true })
+          } else
+            yield* graph.insertStateEvent(
+              userId,
+              chatId,
+              null,
+              null,
+              null,
+              {
+                key: "lcm.settings",
+                value: { ...settings, enabled: true } as never
+              },
+              forkId ?? (yield* forkAt(sql, chatId, leafSlotId))
+            )
           // The imported summary note goes off with it, visibly: an ordinary switch at the leaf (DESIGN §8 [P]).
-          for (const note of switchOff ?? [])
+          // Not for an agent: the note is the whole chat's.
+          for (const note of stageId ? [] : (switchOff ?? []))
             yield* graph.insertStateEvent(
               userId,
               chatId,

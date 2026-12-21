@@ -8,10 +8,19 @@ import { ChatSettingRow, chatDetails, type ChatDetail } from "./ChatSettingRow.t
 import { contextChoices } from "./contextChoices.ts"
 import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import type { ForkId } from "@dreamspan/shared/chat.ts"
-import { BUILTIN_SUMMARY_INSTRUCTION, resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
+import { BUILTIN_SUMMARY_INSTRUCTION, type ContextLcmChange, resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
 import { WORKSHOP_SUMMARY_INSTRUCTION, workshopLcmSizes } from "@dreamspan/shared/workshopLcm.ts"
 import type { LcmSettingsView } from "@dreamspan/shared/lcm.ts"
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
+import { MAIN_STAGE, stageParam } from "@dreamspan/shared/stageLcm.ts"
+import {
+  type ComponentProps,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from "react"
 import { Select } from "../../ui/Select.tsx"
 import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
@@ -25,7 +34,8 @@ import { useOpenChoice } from "../editor/durable.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { useCast } from "./cast.ts"
 import { EnableLcmDialog } from "./EnableLcmDialog.tsx"
-import { type Write } from "./LcmFields.tsx"
+import { AgentSummarySettings, agentFields, CompactionLine } from "./AgentSummarySettings.tsx"
+import type { LcmFields, Owner, Write } from "./LcmFields.tsx"
 import { useShowPanel } from "./panels.tsx"
 import type { ChatSession } from "./session.ts"
 import { summarizes, useChatKindLook } from "./kindLooks.ts"
@@ -49,8 +59,11 @@ function Instruction({
   disabled,
   targetId,
   tab,
-  workshop = false
+  workshop = false,
+  agent = null
 }: {
+  /** A persistent agent's: its name and the Writer's instruction, which it follows. */
+  agent?: { readonly name: string; readonly tail: string | null } | null
   view: LcmSettingsView
   write: Write
   disabled: boolean
@@ -71,7 +84,8 @@ function Instruction({
   const save = async (tail: string | null) => {
     setPending(true)
     const message = await write({ tail })
-    if (message === null) setSaved(tail ?? resolveLcm(null, view.account).tail ?? BUILTIN_SUMMARY_INSTRUCTION)
+    if (message === null)
+      setSaved(tail ?? (agent ? agent.tail : resolveLcm(null, view.account).tail) ?? BUILTIN_SUMMARY_INSTRUCTION)
     setPending(false)
     setProblem(message)
     return message === null
@@ -79,7 +93,7 @@ function Instruction({
   return (
     <Fieldset legend="Instruction" about="{{words}} is the approximate word count calculated from Summary length.">
       <CodeEditor
-        label="This chat's summarization instruction"
+        label={agent ? `${agent.name}'s summarization instruction` : "This chat's summarization instruction"}
         value={text}
         base={saved}
         rows={5}
@@ -89,7 +103,9 @@ function Instruction({
       />
       <div className="flex flex-wrap items-center gap-2">
         <Button
-          hint="Saves this chat’s summarization instruction."
+          hint={
+            agent ? "Saves this agent’s summarization instruction." : "Saves this chat’s summarization instruction."
+          }
           disabled={disabled || text === saved || text.trim() === ""}
           pending={pending}
           onClick={() => void draft.commit(text, () => save(text))}
@@ -100,20 +116,30 @@ function Instruction({
           <Button
             variant="ghost"
             disabled={disabled || pending}
-            hint={workshop ? "Go back to the workshop default instruction." : "Go back to your default instruction."}
+            hint={
+              agent
+                ? "Go back to the Writer's instruction."
+                : workshop
+                  ? "Go back to the workshop default instruction."
+                  : "Go back to your default instruction."
+            }
             onClick={() => void draft.discard(() => save(workshop ? WORKSHOP_SUMMARY_INSTRUCTION : null))}
           >
-            {workshop ? "Use workshop default" : "Use account default"}
+            {agent ? "Use the Writer's" : workshop ? "Use workshop default" : "Use account default"}
           </Button>
         )}
         <span className="text-xs text-muted">
           {isWorkshopDefault
             ? "The workshop default."
             : own
-              ? "This chat's own."
-              : view.resolved.from.tail === "account"
-                ? "The account default."
-                : "The built-in instruction."}
+              ? agent
+                ? "This agent's own."
+                : "This chat's own."
+              : agent
+                ? "The Writer's instruction."
+                : view.resolved.from.tail === "account"
+                  ? "The account default."
+                  : "The built-in instruction."}
           {text !== saved && " Not saved yet."}
         </span>
       </div>
@@ -124,7 +150,7 @@ function Instruction({
 }
 
 /** This chat's summary settings, read again after each change and at each leaf shown. */
-function useLcmSettings(session: ChatSession) {
+function useLcmSettings(session: ChatSession, stageId = MAIN_STAGE) {
   const view = useSyncExternalStore(session.subscribe, session.snapshot)
   const [error, setError] = useState<AppError | null>(null)
   const [loaded, setLoaded] = useState<{ forkId: ForkId | null; settings: LcmSettingsView } | null>(null)
@@ -136,7 +162,12 @@ function useLcmSettings(session: ChatSession) {
     const afterWrites = writes.current
     void session
       .call((client) =>
-        client("GetLcmSettings", { chatId: session.id, forkId: view.forkId, leafSlotId: view.leafSlotId })
+        client("GetLcmSettings", {
+          chatId: session.id,
+          forkId: view.forkId,
+          leafSlotId: view.leafSlotId,
+          ...stageParam(stageId)
+        })
       )
       .then((result) => {
         if (!live || afterWrites !== writes.current) return
@@ -146,11 +177,11 @@ function useLcmSettings(session: ChatSession) {
     return () => {
       live = false
     }
-  }, [session, view.forkId, view.leafSlotId, view.lcmVersion, view.history, reads])
+  }, [session, stageId, view.forkId, view.leafSlotId, view.lcmVersion, view.history, reads])
   const reread = () => setReads((n) => n + 1)
-  const write: Write = async (change) => {
+  const write = async (change: ContextLcmChange) => {
     const result = await session.call((client) =>
-      client("ChangeLcmSettings", { chatId: session.id, forkId: view.forkId, change })
+      client("ChangeLcmSettings", { chatId: session.id, forkId: view.forkId, change, ...stageParam(stageId) })
     )
     if (result.ok) writes.current++
     reread()
@@ -184,7 +215,7 @@ function PanelLink({ panel, children }: { panel: string; children: ReactNode }) 
 export function SummariesSwitch({ session }: { session: ChatSession }) {
   const { view, settings, error, setError, reread } = useLcmSettings(session)
   const [enabling, setEnabling] = useState(false)
-  const enabled = settings?.resolved.enabled ?? view.lcm?.enabled ?? false
+  const enabled = settings?.resolved.enabled ?? view.mainLcm?.enabled ?? false
   if (!summarizes(view.chat)) return null
   return (
     <section aria-label="Summaries" className="flex flex-col gap-2 border-t border-border py-2">
@@ -263,9 +294,21 @@ function SummaryModel({ session, account }: { session: ChatSession; account: Lcm
   )
 }
 
-/** How this chat's summaries are written and sent, each the chat's own or the account default's. */
+/**
+ * How summaries are written and sent: the chat's (the Writer's), each its own or the account
+ * default's, or the chosen persistent agent's, each its own or the Writer's.
+ */
 export function SummarySettings({ session }: { session: ChatSession }) {
-  const { view, settings, error, write } = useLcmSettings(session)
+  const stageId = useSyncExternalStore(session.subscribe, () => session.snapshot().lcmStage)
+  return <SettingsOf key={stageId} session={session} stageId={stageId} />
+}
+
+const AGENT_OWNER: Owner = { own: "This agent's own", baseline: "Writer's setting" }
+
+function SettingsOf({ session, stageId }: { session: ChatSession; stageId: string }) {
+  const { view, settings, error, write } = useLcmSettings(session, stageId)
+  const stage = settings?.stage ?? null
+  const suffix = stageId === MAIN_STAGE ? "" : `:stage:${stageId}`
   const isWorkshop = chatKinds.get(view.chat?.kind ?? "")?.summaryTranscript === true
   const workshopFallback =
     isWorkshop && settings !== null
@@ -276,6 +319,33 @@ export function SummarySettings({ session }: { session: ChatSession }) {
           providerCompaction: "auto" as const
         }
       : null
+  const fields = (shown: LcmSettingsView, fallback: ComponentProps<typeof LcmFields>["fallback"]) => (
+    <SlotOutlet
+      slot={summarySettingFields}
+      props={{
+        place: `chat:${session.id}${suffix}`,
+        scope: "chat",
+        workshop: isWorkshop,
+        view: shown,
+        fallback,
+        write,
+        disabled: false,
+        ...(stage ? { owner: AGENT_OWNER } : {}),
+        instruction: (
+          <Instruction
+            key={view.forkId}
+            targetId={instructionTarget(session.id, view.forkId, stageId)}
+            tab={{ chatId: session.id, forkId: view.forkId, leafSlotId: view.leafSlotId, ...stageParam(stageId) }}
+            view={shown}
+            write={write}
+            disabled={false}
+            workshop={isWorkshop}
+            agent={stage && { name: stage.name, tail: (stage.main["tail"] as string | null | undefined) ?? null }}
+          />
+        )
+      }}
+    />
+  )
   return (
     <section aria-label="Summary settings" className="flex max-w-controls flex-col gap-4">
       {isWorkshop && (
@@ -287,35 +357,21 @@ export function SummarySettings({ session }: { session: ChatSession }) {
         </Tooltip>
       )}
       {settings === null ? (
-        <Loading />
+        !error && <Loading />
+      ) : stage ? (
+        <AgentSummarySettings session={session} settings={settings} stage={stage} write={write}>
+          {fields(agentFields(settings, stage), stage.main)}
+        </AgentSummarySettings>
       ) : (
         <>
           <SummaryModel session={session} account={settings.account} />
-          <SlotOutlet
-            slot={summarySettingFields}
-            props={{
-              place: `chat:${session.id}`,
-              scope: "chat",
-              workshop: isWorkshop,
-              view: settings,
-              fallback: workshopFallback
-                ? { ...resolveLcm(null, settings.account), ...workshopFallback }
-                : resolveLcm(null, settings.account),
-              write,
-              disabled: false,
-              instruction: (
-                <Instruction
-                  key={view.forkId}
-                  targetId={instructionTarget(session.id, view.forkId)}
-                  tab={{ chatId: session.id, forkId: view.forkId, leafSlotId: view.leafSlotId }}
-                  view={settings}
-                  write={write}
-                  disabled={false}
-                  workshop={isWorkshop}
-                />
-              )
-            }}
-          />
+          {(settings.agents?.length ?? 0) > 0 && <CompactionLine compaction={settings.compaction} />}
+          {fields(
+            settings,
+            workshopFallback
+              ? { ...resolveLcm(null, settings.account), ...workshopFallback }
+              : resolveLcm(null, settings.account)
+          )}
         </>
       )}
       <Problem error={error} />

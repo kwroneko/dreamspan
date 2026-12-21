@@ -19,8 +19,10 @@ import { useViewPrefs } from "../../ui/viewPrefs.ts"
 const TIMELINE_PARAM = "timeline"
 /** The coverage rail beside the messages: `rail=on` or `rail=off`. */
 const RAIL_PARAM = "rail"
-/** Both: a pane's own view, never a place to go (`viewParams`). */
-export const CHAT_VIEW_PARAMS = [TIMELINE_PARAM, RAIL_PARAM] as const
+/** Whose summaries: a persistent agent's `stage.id`; absent: the Writer's (SummaryStage.tsx). */
+export const SUMMARY_STAGE_PARAM = "summaryStage"
+/** All: a pane's own view, never a place to go (`viewParams`). */
+export const CHAT_VIEW_PARAMS = [TIMELINE_PARAM, RAIL_PARAM, SUMMARY_STAGE_PARAM] as const
 
 /**
  * What each pane (its router) last showed for a chat, so a navigation within the chat that

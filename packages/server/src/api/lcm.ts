@@ -1,7 +1,7 @@
 import type { ForkId } from "@dreamspan/shared/chat.ts"
 import { type AppApi, CurrentUser } from "@dreamspan/shared/api.ts"
 import { TextTooLong } from "@dreamspan/shared/composerApi.ts"
-import { DraftKey } from "@dreamspan/shared/drafts.ts"
+import { summaryDraftKey } from "@dreamspan/shared/drafts.ts"
 import {
   type BackfillCounts,
   type BackfillEstimate,
@@ -13,6 +13,7 @@ import {
 import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { RerunTarget } from "@dreamspan/shared/lcm.ts"
 import type { ModelChoice } from "@dreamspan/shared/lcmSettings.ts"
+import { stageParam } from "@dreamspan/shared/stageLcm.ts"
 import { NotFound, ServerError } from "@dreamspan/shared/errors.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect, Option } from "effect"
@@ -28,9 +29,6 @@ import { internal } from "./internal.ts"
 
 /** Tokens billed for an estimate's work: what is sent, read from cache or written to it, and returned. */
 const billed = (e: BackfillCounts) => e.uncachedInput + e.cachedInput + e.cacheWrite + e.output
-
-const summaryDraftKey = (summaryId: string, forkId?: ForkId | null) =>
-  new DraftKey({ targetKind: "summary_edit", targetId: summaryId, field: forkId ?? "" })
 
 /** Pricing, approval and the backfill as the UI shows it, shared by the LCM handler layers. */
 const lcmShared = Effect.gen(function* () {
@@ -116,9 +114,9 @@ const lcmShared = Effect.gen(function* () {
       ? Effect.succeed(null)
       : providers.boundRates(id, e.model.connection, e.model.model).pipe(Effect.catch(() => Effect.succeed(null)))
   /** The chat's backfill as the UI shows it, with what is left priced; null when it never had one. */
-  const backfillOf = (id: UserId, chatId: ChatId, leafSlotId: SlotId, forkId?: ForkId | null) =>
+  const backfillOf = (id: UserId, chatId: ChatId, leafSlotId: SlotId, forkId?: ForkId | null, stageId?: string) =>
     Effect.gen(function* () {
-      const status = yield* reader.GetBackfill({ userId: id, chatId, forkId: forkId ?? null })
+      const status = yield* reader.GetBackfill({ userId: id, chatId, forkId: forkId ?? null, ...stageParam(stageId) })
       if (status === null) return null
       const remaining =
         status.state === "done"
@@ -138,7 +136,13 @@ const lcmShared = Effect.gen(function* () {
             })
           : yield* priced(
               id,
-              (yield* reader.EstimateBackfill({ userId: id, chatId, leafSlotId, forkId: forkId ?? null })).fromScratch
+              (yield* reader.EstimateBackfill({
+                userId: id,
+                chatId,
+                leafSlotId,
+                forkId: forkId ?? null,
+                ...stageParam(stageId)
+              })).fromScratch
             )
       return new LcmBackfill({
         chatId,
@@ -200,7 +204,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
       Effect.flatMap(userId, (id) => reader.ListSummaryRevisions({ userId: id, ...params })).pipe(
         internal("ListSummaryRevisions")
       ),
-    GetLcmEnableOffer: ({ chatId, leafSlotId, forkId, reset }) =>
+    GetLcmEnableOffer: ({ chatId, leafSlotId, forkId, stageId, reset }) =>
       Effect.gen(function* () {
         const id = yield* userId
         const basis = yield* reader.EstimateBackfill({
@@ -208,6 +212,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
           chatId,
           leafSlotId,
           ...(forkId != null ? { forkId } : {}),
+          ...stageParam(stageId),
           ...(reset ? { reset } : {})
         })
         return new LcmEnableOffer({
@@ -220,7 +225,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
           ...(basis.summaryNotesOn?.length ? { summaryNoteOn: true } : {})
         })
       }).pipe(internal("GetLcmEnableOffer")),
-    EnableLcm: ({ chatId, leafSlotId, forkId, choice, approved }) =>
+    EnableLcm: ({ chatId, leafSlotId, forkId, stageId, choice, approved }) =>
       Effect.gen(function* () {
         const id = yield* userId
         // Revalidation never grants a higher allowance than the figures the caller saw.
@@ -228,7 +233,8 @@ export const makeLcmHandlers = Effect.gen(function* () {
           userId: id,
           chatId,
           leafSlotId,
-          ...(forkId != null ? { forkId } : {})
+          ...(forkId != null ? { forkId } : {}),
+          ...stageParam(stageId)
         })
         const counts = choice === "adopt" ? basis.adopted : basis.fromScratch
         if (counts === null) return yield* new NotFound({ entity: "imported summary", id: chatId })
@@ -238,13 +244,15 @@ export const makeLcmHandlers = Effect.gen(function* () {
           userId: id,
           chatId,
           leafSlotId,
-          ...(forkId != null ? { forkId } : {})
+          ...(forkId != null ? { forkId } : {}),
+          ...stageParam(stageId)
         })
         let staged = yield* writer.StageLcmEnable({
           userId: id,
           chatId,
           leafSlotId,
           ...(forkId != null ? { forkId } : {}),
+          ...stageParam(stageId),
           choice,
           approved: approval(approved!, null),
           imported
@@ -255,6 +263,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
             chatId,
             leafSlotId,
             ...(forkId != null ? { forkId } : {}),
+            ...stageParam(stageId),
             choice,
             approved: approval(approved!, null),
             imported,
@@ -265,7 +274,8 @@ export const makeLcmHandlers = Effect.gen(function* () {
           userId: id,
           chatId,
           leafSlotId,
-          ...(forkId != null ? { forkId } : {})
+          ...(forkId != null ? { forkId } : {}),
+          ...stageParam(stageId)
         })
         const finalCounts = choice === "adopt" ? refreshed.adopted : refreshed.fromScratch
         if (!finalCounts) return yield* new NotFound({ entity: "imported summary", id: chatId })
@@ -273,6 +283,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
         const rates = yield* ratesOf(id, finalCounts)
         const done = yield* writer.EnableLcm({
           forkId: forkId ?? null,
+          ...stageParam(stageId),
           runId: staged.runId,
           userId: id,
           chatId,
@@ -284,21 +295,30 @@ export const makeLcmHandlers = Effect.gen(function* () {
         // The run is shown again: open tabs read the chat anew.
         hub.publish(chatId, done.unhidden > 0 ? { _tag: "Reload" } : { _tag: "State" })
         yield* changed(chatId, id)
-        return yield* backfillOf(id, chatId, leafSlotId, forkId)
+        return yield* backfillOf(id, chatId, leafSlotId, forkId, stageId)
       }).pipe(internal("EnableLcm")),
-    GetLcmBackfill: ({ chatId, leafSlotId, forkId }) =>
-      Effect.flatMap(userId, (id) => backfillOf(id, chatId, leafSlotId, forkId)).pipe(internal("GetLcmBackfill")),
-    SetLcmBackfill: ({ chatId, leafSlotId, forkId, action, approved }) =>
+    GetLcmBackfill: ({ chatId, leafSlotId, forkId, stageId }) =>
+      Effect.flatMap(userId, (id) => backfillOf(id, chatId, leafSlotId, forkId, stageId)).pipe(
+        internal("GetLcmBackfill")
+      ),
+    SetLcmBackfill: ({ chatId, leafSlotId, forkId, stageId, action, approved }) =>
       Effect.gen(function* () {
         const id = yield* userId
         if (action === "continue") {
-          const basis = yield* reader.EstimateBackfill({ userId: id, chatId, leafSlotId, forkId: forkId ?? null })
+          const basis = yield* reader.EstimateBackfill({
+            userId: id,
+            chatId,
+            leafSlotId,
+            forkId: forkId ?? null,
+            ...stageParam(stageId)
+          })
           const current = yield* priced(id, basis.fromScratch)
           yield* validateApproval(approved, current)
           yield* writer.SetBackfill({
             userId: id,
             chatId,
             forkId: forkId ?? null,
+            ...stageParam(stageId),
             action,
             approved: approval(approved!, yield* ratesOf(id, basis.fromScratch))
           })
@@ -307,47 +327,58 @@ export const makeLcmHandlers = Effect.gen(function* () {
             userId: id,
             chatId,
             forkId: forkId ?? null,
+            ...stageParam(stageId),
             action: action === "pause" ? "pause" : "drive"
           })
         // "Summarize now" and Continue are the clicks that plan; the pool runs what they make.
         if (action !== "pause")
-          yield* summarizer.planNow({ userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}) }, "completion")
+          yield* summarizer.planNow(
+            { userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}), ...stageParam(stageId) },
+            "completion"
+          )
         yield* changed(chatId, id)
-        return yield* backfillOf(id, chatId, leafSlotId, forkId)
+        return yield* backfillOf(id, chatId, leafSlotId, forkId, stageId)
       }).pipe(internal("SetLcmBackfill")),
     // One write of the chat's settings, the others kept (DESIGN §8); nothing is planned by it.
-    ChangeLcmSettings: ({ chatId, change, forkId }) =>
+    ChangeLcmSettings: ({ chatId, change, forkId, stageId }) =>
       Effect.gen(function* () {
         const id = yield* userId
-        yield* writer.ChangeLcmSettings({ userId: id, chatId, change, forkId: forkId ?? null })
+        yield* writer.ChangeLcmSettings({ userId: id, chatId, change, forkId: forkId ?? null, ...stageParam(stageId) })
         hub.publish(chatId, { _tag: "State" })
         yield* changed(chatId, id)
       }).pipe(internal("ChangeLcmSettings")),
-    GetLcmSettings: ({ chatId, leafSlotId, forkId }) =>
+    GetLcmSettings: ({ chatId, leafSlotId, forkId, stageId }) =>
       Effect.flatMap(userId, (id) =>
-        reader.LcmSettingsAt({ userId: id, chatId, leafSlotId, forkId: forkId ?? null })
+        reader.LcmSettingsAt({ userId: id, chatId, leafSlotId, forkId: forkId ?? null, ...stageParam(stageId) })
       ).pipe(internal("GetLcmSettings")),
-    SetLcmEnabled: ({ chatId, enabled, forkId }) =>
+    SetLcmEnabled: ({ chatId, enabled, forkId, stageId }) =>
       Effect.gen(function* () {
         const id = yield* userId
         // The other settings stay as they are; only the switch moves.
         // The switch alone can't put a target above its maximum.
         yield* writer
-          .ChangeLcmSettings({ userId: id, chatId, forkId: forkId ?? null, change: { enabled } })
+          .ChangeLcmSettings({
+            userId: id,
+            chatId,
+            forkId: forkId ?? null,
+            ...stageParam(stageId),
+            change: { enabled }
+          })
           .pipe(Effect.catchTag("LcmSettingsInvalid", (error) => Effect.die(error)))
         hub.publish(chatId, { _tag: "State" })
         yield* changed(chatId, id)
       }).pipe(internal("SetLcmEnabled")),
-    GetSummaryDraft: ({ summaryId, forkId }) =>
+    GetSummaryDraft: ({ summaryId, forkId, stageId }) =>
       Effect.gen(function* () {
         const id = yield* userId
         // Drafts are the user's own already; the summary must be too, as for every other read.
-        yield* reader.GetSummary({ userId: id, summaryId, forkId: forkId ?? null })
-        return yield* reader.GetDraft({ userId: id, key: summaryDraftKey(summaryId, forkId) })
+        yield* reader.GetSummary({ userId: id, summaryId, forkId: forkId ?? null, ...stageParam(stageId) })
+        return yield* reader.GetDraft({ userId: id, key: summaryDraftKey(summaryId, forkId, stageId) })
       }).pipe(internal("GetSummaryDraft")),
     SaveSummaryDraft: ({
       summaryId,
       forkId,
+      stageId,
       draftId,
       content,
       expectedRowVersion,
@@ -358,7 +389,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
       Effect.flatMap(userId, (id) =>
         writer.SaveDraft({
           userId: id,
-          key: summaryDraftKey(summaryId, forkId),
+          key: summaryDraftKey(summaryId, forkId, stageId),
           draftId,
           ...(observedDeletion === undefined ? {} : { observedDeletion }),
           content,
@@ -373,24 +404,24 @@ export const makeLcmHandlers = Effect.gen(function* () {
         ),
         internal("SaveSummaryDraft")
       ),
-    SummaryDraftHistory: ({ summaryId, forkId, limit, before }) =>
+    SummaryDraftHistory: ({ summaryId, forkId, stageId, limit, before }) =>
       Effect.flatMap(userId, (id) =>
         reader.DraftHistory({
           userId: id,
-          key: summaryDraftKey(summaryId, forkId),
+          key: summaryDraftKey(summaryId, forkId, stageId),
           limit,
           ...(before === undefined ? {} : { before })
         })
       ).pipe(internal("SummaryDraftHistory")),
-    RestoreSummaryDraft: ({ summaryId, forkId, ...restore }) =>
+    RestoreSummaryDraft: ({ summaryId, forkId, stageId, ...restore }) =>
       Effect.flatMap(userId, (id) =>
-        writer.RestoreDraftState({ userId: id, key: summaryDraftKey(summaryId, forkId), ...restore })
+        writer.RestoreDraftState({ userId: id, key: summaryDraftKey(summaryId, forkId, stageId), ...restore })
       ).pipe(internal("RestoreSummaryDraft")),
-    DiscardSummaryDraft: ({ summaryId, forkId, draftId, expectedRowVersion }) =>
+    DiscardSummaryDraft: ({ summaryId, forkId, stageId, draftId, expectedRowVersion }) =>
       Effect.flatMap(userId, (id) =>
         writer.ClearDraft({
           userId: id,
-          key: summaryDraftKey(summaryId, forkId),
+          key: summaryDraftKey(summaryId, forkId, stageId),
           draftId,
           outcome: "discarded",
           expectedRowVersion
@@ -429,9 +460,9 @@ export const makeSummaryDraftStateHandlers = Effect.gen(function* () {
   const reader = yield* Reader
   const userId = Effect.map(CurrentUser, (user) => user.id)
   return {
-    SummaryDraftState: ({ summaryId, forkId, seq }) =>
+    SummaryDraftState: ({ summaryId, forkId, stageId, seq }) =>
       Effect.flatMap(userId, (id) =>
-        reader.GetDraftState({ userId: id, key: summaryDraftKey(summaryId, forkId), seq })
+        reader.GetDraftState({ userId: id, key: summaryDraftKey(summaryId, forkId, stageId), seq })
       ).pipe(
         Effect.map((state) => state.content),
         internal("SummaryDraftState")
@@ -462,12 +493,13 @@ export const makeSummarySwipesHandlers = Effect.gen(function* () {
     readonly forkId?: ForkId | null | undefined
     readonly leafSlotId: SlotId
     readonly target: RerunTarget
+    readonly stageId?: string | undefined
     readonly model?: typeof ModelChoice.Type | undefined
   }) =>
     Effect.gen(function* () {
       const { id } = yield* CurrentUser
       const { chatId, leafSlotId, target, model } = params
-      const fork = params.forkId == null ? {} : { forkId: params.forkId }
+      const fork = { ...(params.forkId == null ? {} : { forkId: params.forkId }), ...stageParam(params.stageId) }
       const request = yield* writer.AskSummaryNow({ userId: id, chatId, target, ...fork, ...(model ? { model } : {}) })
       if (request === null) return
       const started = yield* summarizer.startRequest({ userId: id, chatId, leafSlotId, ...fork }, request)
@@ -499,7 +531,7 @@ export const makeResetSummariesHandlers = Effect.gen(function* () {
   const userId = Effect.map(CurrentUser, (user) => user.id)
   const { priced, validateApproval, approval, ratesOf, backfillOf, changed } = yield* lcmShared
   return {
-    ResetSummaries: ({ chatId, leafSlotId, forkId, approved }) =>
+    ResetSummaries: ({ chatId, leafSlotId, forkId, stageId, approved }) =>
       Effect.gen(function* () {
         const id = yield* userId
         // The figures the user saw bound the allowance, as for enabling.
@@ -508,6 +540,7 @@ export const makeResetSummariesHandlers = Effect.gen(function* () {
           chatId,
           leafSlotId,
           ...(forkId != null ? { forkId } : {}),
+          ...stageParam(stageId),
           reset: true
         })
         yield* validateApproval(approved, yield* priced(id, basis.fromScratch))
@@ -516,15 +549,19 @@ export const makeResetSummariesHandlers = Effect.gen(function* () {
           chatId,
           leafSlotId,
           forkId: forkId ?? null,
+          ...stageParam(stageId),
           approved: approval(approved!, yield* ratesOf(id, basis.fromScratch))
         })
         // Work already sent stops; its jobs ended in the write, so nothing records it.
         yield* summarizer.stop(done.stopped)
         if (approved!.l1Jobs + approved!.condensations > 0)
-          yield* summarizer.planNow({ userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}) }, "completion")
+          yield* summarizer.planNow(
+            { userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}), ...stageParam(stageId) },
+            "completion"
+          )
         hub.publish(chatId, { _tag: "State" })
         yield* changed(chatId, id)
-        return yield* backfillOf(id, chatId, leafSlotId, forkId)
+        return yield* backfillOf(id, chatId, leafSlotId, forkId, stageId)
       }).pipe(internal("ResetSummaries"))
   } satisfies Partial<Parameters<typeof AppApi.of>[0]>
 })

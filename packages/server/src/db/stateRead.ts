@@ -1,6 +1,7 @@
 import { applyTaskEvent, taskSnapshot, type TaskEvent, type TaskEntry } from "@dreamspan/shared/workshopTasks.ts"
 import type { SqlClient } from "effect/sql"
 import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
+import { type ChatState, type FoldableEvent, foldState, type StateEventData } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import { pathEvents } from "./pathSegments.ts"
 import { displayEvents, displayThrough, type PathPiece } from "./displayPath.ts"
@@ -53,6 +54,41 @@ const displayIn = (sql: SqlClient.SqlClient, chatId: ChatId, slotId: SlotId | nu
       (yield* sql<{ id: string | null }>`SELECT current_fork_id AS id FROM chats WHERE id = ${chatId}`)[0]?.id ??
       null
     return (yield* displayThrough(sql, chatId, id, slotId))?.pieces ?? null
+  })
+
+/**
+ * The chat's state at `slotId` (null: the fork's end), folded from `keys` alone: enough for a write
+ * that depends on a few settings, inside its own transaction.
+ */
+export const stateOfKeys = (
+  sql: SqlClient.SqlClient,
+  chatId: ChatId,
+  slotId: SlotId | null,
+  fork: string | null,
+  keys: ReadonlyArray<StateEventData["key"]>
+) =>
+  Effect.gen(function* () {
+    const [tip] =
+      slotId !== null
+        ? [{ tip: slotId as string | null }]
+        : yield* sql<{ tip: string | null }>`SELECT tip_slot_id AS tip FROM forks
+            WHERE id = ${fork ?? sql`(SELECT current_fork_id FROM chats WHERE id = ${chatId})`}`
+    const at = (tip?.tip ?? null) as SlotId | null
+    const rows = yield* eventsOnPath<StateEventRow>(
+      sql,
+      chatId,
+      at,
+      fork,
+      "ev.key, ev.scope, ev.value_json",
+      yield* displayIn(sql, chatId, at, fork),
+      keys
+    )
+    return foldState(
+      rows.map((row) => ({
+        scope: row.scope,
+        data: { key: row.key, value: JSON.parse(row.value_json) }
+      })) as ReadonlyArray<FoldableEvent>
+    ) satisfies ChatState
   })
 
 /** The same branch projection as StateEventsAt, rechecked inside the writer transaction. */

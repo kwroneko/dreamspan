@@ -6,7 +6,16 @@ import { Badge } from "../../ui/Surface.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { boundaryText, countsOf, jobText } from "./lcm.ts"
 
-export function LcmBoundary({ lcm, onOpen }: { lcm: LcmState; onOpen: () => void }) {
+export function LcmBoundary({
+  lcm,
+  onOpen,
+  agent
+}: {
+  lcm: LcmState
+  onOpen: () => void
+  /** The agent whose summaries these are; absent: the Writer. */
+  agent?: string | undefined
+}) {
   const counts = countsOf(lcm)
   const running = counts.running[0]
   const states = [
@@ -18,7 +27,7 @@ export function LcmBoundary({ lcm, onOpen }: { lcm: LcmState; onOpen: () => void
   const hint = `${
     lcm.layer.length === 0
       ? "Nothing stands in for older messages yet."
-      : "Summaries stand in for the messages above in what the model is sent."
+      : `Summaries stand in for the messages above in what ${agent ?? "the model"} is sent.`
   }${states.length ? ` ${states.join("; ")}.` : ""} Opens them in the Summaries tab.`
   const button = (
     <Tooltip label={hint}>
@@ -29,7 +38,7 @@ export function LcmBoundary({ lcm, onOpen }: { lcm: LcmState; onOpen: () => void
         onClick={onOpen}
         className="flex max-w-full min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-md px-2 py-1.5 text-sm text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
       >
-        <span className="font-medium">{boundaryText(lcm)}</span>
+        <span className="font-medium">{agent ? `${agent}: ${boundaryText(lcm)}` : boundaryText(lcm)}</span>
         {counts.stale > 0 && <Badge tone="warning">{counts.stale} stale</Badge>}
         {counts.failed > 0 && <Badge tone="danger">{counts.failed} failed</Badge>}
         {running && <Badge tone="accent">{jobText(running)}</Badge>}

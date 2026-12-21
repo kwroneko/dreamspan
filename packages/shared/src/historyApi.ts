@@ -1,3 +1,4 @@
+import { LcmStageId } from "./lcmSettings.ts"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { ChatId, EntityId, ForkId } from "./chat.ts"
@@ -108,6 +109,8 @@ export const historyReadRpcs = [
        * (spec/CHARACTER-CONTEXT.md §2.3, unit C7). Absent: the shared summaries only.
        */
       viewer: Schema.optionalKey(EntityId),
+      /** A persistent agent whose summaries to search (`stage.id`); absent or "": the Writer's. */
+      stageId: Schema.optionalKey(LcmStageId),
       trackSummaries: Schema.optionalKey(Schema.Boolean)
     },
     success: HistoryPreview,

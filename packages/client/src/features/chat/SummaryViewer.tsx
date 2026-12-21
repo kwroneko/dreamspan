@@ -48,7 +48,7 @@ export const audienceName = (summary: Pick<LcmSummary, "audience">, cast: Cast |
  */
 export function useSummariesOfUrl(session: ChatSession) {
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
-  const lcm = useSyncExternalStore(session.subscribe, () => session.snapshot().lcm)
+  const lcm = useSyncExternalStore(session.subscribe, () => session.snapshot().mainLcm)
   const [raw, setRaw] = usePlaceParam(SUMMARIES_OF, "")
   // A shared context offers characters only once the summaries say a join made them views.
   const loaded = cast !== null && (cast.contextPerSpeaker === "separate" || lcm !== null)
@@ -77,7 +77,7 @@ export function SummaryViewer({
   about?: string
 }) {
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
-  const lcm = useSyncExternalStore(session.subscribe, () => session.snapshot().lcm)
+  const lcm = useSyncExternalStore(session.subscribe, () => session.snapshot().mainLcm)
   const viewer = useSyncExternalStore(session.subscribe, () => session.snapshot().lcmViewer)
   const [, setRaw] = usePlaceParam(SUMMARIES_OF, "")
   const viewers = summaryViewers(cast, lcm)

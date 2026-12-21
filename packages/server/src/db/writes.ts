@@ -593,7 +593,7 @@ export const makeWriteHandlers = (bin: Bin) =>
         Effect.gen(function* () {
           yield* ownedChat(userId, chatId)
           const at =
-            versionId === null && data.key !== "lcm.settings"
+            versionId === null && data.key !== "lcm.settings" && data.key !== "lcm.stage_settings"
               ? yield* statePosition(userId, chatId, slotId, forkId ?? null, displayEnd)
               : slotId
           // The slot written to must be live: a retained deleted tip (spec/MESSAGE-INSERT.md
@@ -624,7 +624,7 @@ export const makeWriteHandlers = (bin: Bin) =>
             yield* insertStateEvent(
               userId,
               chatId,
-              event.key === "lcm.settings" ? slotId : at,
+              event.key === "lcm.settings" || event.key === "lcm.stage_settings" ? slotId : at,
               null,
               null,
               event,

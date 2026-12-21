@@ -97,7 +97,7 @@ function useChatNotes(session: ChatSession, leafSlotId: SlotId | null) {
   // A relink changes what a note is: its editor starts again from the saved note.
   const [generations, setGenerations] = useState<ReadonlyMap<string, number>>(new Map())
   const summaryFill = view.history?.presetContext?.summary
-  const summarizing = view.lcm?.enabled === true
+  const summarizing = view.mainLcm?.enabled === true
   const position = { chatId, forkId: view.forkId, slotId: leafSlotId }
   const toggle = async (note: ChatNote, active: boolean) => {
     const outcome = await session.changeCast({ _tag: "Note", entityId: note.ref.entityId, active })

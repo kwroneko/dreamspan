@@ -65,6 +65,14 @@ const resetHint = (scope: "chat" | "account") =>
     ? "Drops this chat's own value: it follows the account default again."
     : "Drops your default: chats that follow it use the built-in value."
 
+/** Whose settings a chat's page edits when they aren't the chat's: a persistent agent's, which follow the Writer's. */
+export interface Owner {
+  /** Before a value of its own: "This agent's own". */
+  readonly own: string
+  /** What the others follow: "Writer's setting". */
+  readonly baseline: string
+}
+
 /** What a write answers: null when it was taken, else the reason to show under the field. */
 export type Write = (change: LcmSettingsChange) => Promise<string | null>
 
@@ -79,7 +87,8 @@ function Origin({
   fallback,
   onReset,
   disabled,
-  baseline
+  baseline,
+  owner
 }: {
   scope: "chat" | "account"
   from: Source
@@ -89,22 +98,24 @@ function Origin({
   onReset: () => void
   disabled: boolean
   baseline?: string | undefined
+  owner?: Owner | undefined
 }) {
   const own = scope === "chat" ? from === "chat" : from === "account"
-  const other = baseline ?? (scope === "chat" ? "account default" : "built-in")
+  const other = baseline ?? owner?.baseline ?? (scope === "chat" ? "account default" : "built-in")
   // On the account page the built-in is the natural state: only a value of the user's says where it's from.
   if (!own) return scope === "chat" ? <span className="text-xs text-muted">Follows the {other}.</span> : null
-  if (same) return <span className="text-xs text-muted">Same as the {other}.</span>
+  // An agent's own value stops following even when it matches, so its way back stays.
+  if (same && !owner) return <span className="text-xs text-muted">Same as the {other}.</span>
   return (
     <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
       <span>
-        {scope === "chat" ? "This chat's own" : "Your default"}; the {other} is {fallback}.
+        {owner?.own ?? (scope === "chat" ? "This chat's own" : "Your default")}; the {other} is {fallback}.
       </span>
       <Button
         variant="ghost"
         className="h-7 px-2 text-xs"
         disabled={disabled}
-        hint={baseline ? `Resets this field to the ${baseline}.` : resetHint(scope)}
+        hint={baseline || owner ? `Resets this field to the ${other}.` : resetHint(scope)}
         onClick={onReset}
       >
         Reset to {other}
@@ -215,7 +226,8 @@ function PairOrigin({
   fallback,
   disabled,
   onReset,
-  baseline
+  baseline,
+  owner
 }: {
   scope: "chat" | "account"
   resolved: Resolved
@@ -225,24 +237,25 @@ function PairOrigin({
   disabled: boolean
   onReset: () => Promise<unknown>
   baseline?: string | undefined
+  owner?: Owner | undefined
 }) {
   const ownSource = scope === "chat" ? "chat" : "account"
   const own = resolved.from[target] === ownSource || resolved.from[maximum] === ownSource
-  const other = baseline ?? (scope === "chat" ? "account default" : "built-in")
+  const other = baseline ?? owner?.baseline ?? (scope === "chat" ? "account default" : "built-in")
   if (!own) return scope === "chat" ? <span className="text-xs text-muted">Follows the {other}.</span> : null
-  if (resolved[target] === fallback[0] && resolved[maximum] === fallback[1])
+  if (!owner && resolved[target] === fallback[0] && resolved[maximum] === fallback[1])
     return <span className="text-xs text-muted">Same as the {other}.</span>
   return (
     <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
       <span>
-        {scope === "chat" ? "This chat's own" : "Your default"}; the {other} is {tokens(fallback[0])} and{" "}
-        {tokens(fallback[1])}.
+        {owner?.own ?? (scope === "chat" ? "This chat's own" : "Your default")}; the {other} is {tokens(fallback[0])}{" "}
+        and {tokens(fallback[1])}.
       </span>
       <Button
         variant="ghost"
         className="h-7 px-2 text-xs"
         disabled={disabled}
-        hint={baseline ? `Resets these limits to the ${baseline}.` : resetHint(scope)}
+        hint={baseline || owner ? `Resets these limits to the ${other}.` : resetHint(scope)}
         onClick={() => void onReset()}
       >
         Reset to {other}
@@ -267,8 +280,10 @@ function Pair({
   misfits,
   write,
   disabled,
-  workshop = false
+  workshop = false,
+  owner
 }: {
+  owner: Owner | undefined
   place: string
   legend: string
   about: string
@@ -372,6 +387,7 @@ function Pair({
         </p>
       )}
       <PairOrigin
+        owner={owner}
         scope={scope}
         resolved={resolved}
         target={target}
@@ -440,8 +456,11 @@ export function LcmFields({
   write,
   disabled,
   instruction,
-  workshop = false
+  workshop = false,
+  owner
 }: {
+  /** An agent's settings; absent: the chat's or the account's. */
+  owner?: Owner | undefined
   /** Whose settings ("chat:<id>", "account"): what's typed in its number fields is kept under it. */
   place: string
   scope: "chat" | "account"
@@ -545,6 +564,7 @@ export function LcmFields({
         ]}
       />
       <Origin
+        owner={owner}
         scope={scope}
         from={resolved.from.providerCompaction ?? "builtin"}
         same={resolved.providerCompaction === fallbackCompaction}
@@ -629,13 +649,16 @@ export function LcmFields({
         </p>
       )}
       <Origin
+        owner={owner}
         scope={scope}
         from={resolved.from.withPreset ?? "builtin"}
         same={resolved.withPreset === fallbackPreset && (!specific || resolved.preset === (fallback.preset ?? null))}
         fallback={presetLabel(fallbackPreset)}
         baseline={workshop ? "workshop default" : undefined}
         disabled={disabled}
-        onReset={() => void choose(workshop ? { withPreset: fallbackPreset, preset: null } : { withPreset: null, preset: null })}
+        onReset={() =>
+          void choose(workshop ? { withPreset: fallbackPreset, preset: null } : { withPreset: null, preset: null })
+        }
       />
       {errorFor("withPreset") && <p className="text-sm text-danger">{errorFor("withPreset")}</p>}
       {workshop && resolved.withPreset === "raw" ? (
@@ -652,6 +675,7 @@ export function LcmFields({
             Include notes in summary requests
           </Switch>
           <Origin
+            owner={owner}
             scope={scope}
             from={resolved.from.withNotes ?? "builtin"}
             same={resolved.withNotes === (fallback.withNotes ?? LCM_BUILTIN.withNotes)}
@@ -668,6 +692,7 @@ export function LcmFields({
   const limits = (
     <>
       <Pair
+        owner={owner}
         place={place}
         legend="Recent messages kept as written"
         about="Keep recent messages as written up to the maximum: past it, the oldest are summarized until the recent part is back at the target."
@@ -687,6 +712,7 @@ export function LcmFields({
         workshop={workshop}
       />
       <Pair
+        owner={owner}
         place={place}
         legend="Summary block"
         about="Keep the summaries within the maximum: past it, the oldest are condensed until the block is back at the target."
@@ -714,6 +740,7 @@ export function LcmFields({
         options={[...BUILTIN_STYLES, ...customStyles.map(styleOption)]}
       />
       <Origin
+        owner={owner}
         scope={scope}
         from={resolved.from.style ?? "builtin"}
         same={resolved.style === fallbackStyle}
@@ -747,6 +774,7 @@ export function LcmFields({
         ]}
       />
       <Origin
+        owner={owner}
         scope={scope}
         from={resolved.from.when ?? "builtin"}
         same={resolved.when === (fallback.when ?? LCM_BUILTIN.when)}
@@ -779,6 +807,7 @@ export function LcmFields({
         />
         {scope === "account" && <p className="text-sm text-muted">Chunk size now: {tokens(chunk)} tokens.</p>}
         <Origin
+          owner={owner}
           scope={scope}
           from={resolved.from.leafInput ?? "builtin"}
           same={resolved.leafInput === (fallback.leafInput ?? null)}
@@ -801,6 +830,7 @@ export function LcmFields({
         />
         {scope === "account" && backlogEstimate && <p className="text-sm text-muted">{backlogEstimate}</p>}
         <Origin
+          owner={owner}
           scope={scope}
           from={resolved.from.backlogInput ?? "builtin"}
           same={resolved.backlogInput === Number(fallback.backlogInput ?? LCM_BUILTIN.backlogInput)}
@@ -826,6 +856,7 @@ export function LcmFields({
           </p>
         )}
         <Origin
+          owner={owner}
           scope={scope}
           from={resolved.from.leafTarget ?? "builtin"}
           same={resolved.leafTarget === Number(fallback.leafTarget ?? LCM_BUILTIN.leafTarget)}

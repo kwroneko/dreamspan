@@ -8,10 +8,12 @@ import { ObservedDeletion, Draft, DraftHistoryPolicy, DraftRestore, DraftState }
 import { NotFound, ServerError, StaleWrite } from "./errors.ts"
 import { idSchema } from "./id.ts"
 import {
+  AgentSummarizer,
   CompactionMode,
+  ContextLcmChange,
   LcmDefaults,
   LcmSettings,
-  LcmSettingsChange,
+  LcmStageId,
   LcmWhen,
   ModelChoice,
   SummaryPreset
@@ -96,7 +98,12 @@ export const LcmSummary = Schema.Struct({
   /** The summaries this one condenses, in order; empty at level 1. */
   children: Schema.Array(SummaryId),
   /** A separate context's own summary: the identities of the character it was written for. Absent: shared. */
-  audience: Schema.optionalKey(Schema.Array(Schema.String))
+  audience: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * In a persistent agent's list: a summary the agent has from the chat (spec/PERSISTENT-AGENTS.md
+   * §3), its edits there the agent's only. Absent: the agent's own, or Main's list.
+   */
+  inherited: Schema.optionalKey(Schema.Boolean)
 })
 export type LcmSummary = typeof LcmSummary.Type
 
@@ -270,6 +277,22 @@ export class LcmEstimateChanged extends Schema.TaggedError<LcmEstimateChanged>()
 }) {}
 
 const Source = Schema.Literals(["chat", "account", "builtin"])
+
+/** How an agent's (or the Writer's) next compaction runs, and why when the setting asked for another way. */
+export const CompactionMethod = Schema.Struct({
+  method: Schema.Literals(["native", "lcm", "off"]),
+  reason: Schema.Literals(["disabled", "chosen", "thinking_on", "thinking_off", "unsupported", "no_model"])
+})
+export type CompactionMethod = typeof CompactionMethod.Type
+
+/** One persistent agent of the branch's workflow, and the settings it has of its own. */
+export const LcmAgent = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  /** The `LcmField`s (and `summarizer`) it sets over Main's; empty: it follows Main throughout. */
+  customized: Schema.Array(Schema.String)
+})
+export type LcmAgent = typeof LcmAgent.Type
 const Pair = Schema.Struct({ target: Schema.Int, maximum: Schema.Int, clamped: Schema.Boolean })
 
 /** A chat's summarization settings (DESIGN §8): what it stores, what applies, and how that fits the model. */
@@ -318,6 +341,25 @@ export const LcmSettingsView = Schema.Struct({
     Schema.Struct({
       field: Schema.Literals(["recentMax", "recentTarget", "layerMax", "layerTarget", "leafInput", "summaryModel"]),
       message: Schema.String
+    })
+  ),
+  /** The branch's persistent agents, in workflow order; absent: none, only the Writer has history. */
+  agents: Schema.optionalKey(Schema.Array(LcmAgent)),
+  /** How the next compaction runs here: the setting, the thinking kept and the model's support together. */
+  compaction: Schema.optionalKey(CompactionMethod),
+  /** For a persistent agent (`stageId`): `resolved` above is its own; this is Main's, which it follows. */
+  stage: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      customized: Schema.Array(Schema.String),
+      /** Main's resolved values, before anything of the agent's. */
+      main: Schema.Record(Schema.String, Schema.Unknown),
+      /** The agent's own choice of summary model; null: it follows Main's. */
+      summarizer: Schema.NullOr(AgentSummarizer),
+      /** The model the agent answers with, and the one its summaries are written with. */
+      model: Schema.NullOr(ModelChoice),
+      summaryModel: Schema.NullOr(ModelChoice)
     })
   )
 })
@@ -449,6 +491,7 @@ export const SummaryChange = Schema.Struct({ summary: Summary, recovered: Schema
  */
 export const SummaryDraftSave = Schema.Struct({
   forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+  stageId: Schema.optionalKey(LcmStageId),
   summaryId: SummaryId,
   observedDeletion: Schema.optionalKey(ObservedDeletion),
   draftId: Schema.NullOr(Schema.String),
@@ -550,13 +593,18 @@ export class LcmApi extends RpcGroup.make(
     error: Schema.Union([NotFound, ServerError])
   }),
   Rpc.make("GetSummary", {
-    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), summaryId: SummaryId },
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      summaryId: SummaryId
+    },
     success: Summary,
     error: Schema.Union([NotFound, ServerError])
   }),
   Rpc.make("EditSummary", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       summaryId: SummaryId,
       content: Schema.String,
       expectedRowVersion: Schema.Int,
@@ -568,6 +616,7 @@ export class LcmApi extends RpcGroup.make(
   Rpc.make("SelectSummaryRevision", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       summaryId: SummaryId,
       revisionId: SummaryRevisionId,
       expectedRowVersion: Schema.Int
@@ -579,6 +628,7 @@ export class LcmApi extends RpcGroup.make(
     payload: {
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       leafSlotId: SlotId,
       /** A character whose separate context to read: the shared summaries and its own (unit C7). */
       viewer: Schema.optionalKey(EntityId)
@@ -594,6 +644,7 @@ export class LcmApi extends RpcGroup.make(
   Rpc.make("GetLcmCoverage", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       chatId: ChatId,
       leafSlotId: SlotId,
       includeResolved: Schema.optionalKey(Schema.Boolean),
@@ -608,7 +659,11 @@ export class LcmApi extends RpcGroup.make(
     error: Schema.Union([NotFound, ServerError])
   }),
   Rpc.make("ListSummaryRevisions", {
-    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), summaryId: SummaryId },
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      summaryId: SummaryId
+    },
     success: Schema.Array(SummaryRevision),
     error: Schema.Union([NotFound, ServerError])
   }),
@@ -617,6 +672,7 @@ export class LcmApi extends RpcGroup.make(
     payload: {
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       leafSlotId: SlotId,
       /** For Reset summaries: the work of summarizing the branch again from its first message. */
       reset: Schema.optionalKey(Schema.Boolean)
@@ -634,6 +690,7 @@ export class LcmApi extends RpcGroup.make(
     payload: {
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       leafSlotId: SlotId,
       choice: EnableChoice,
       approved: Schema.optionalKey(BackfillEstimate)
@@ -644,7 +701,12 @@ export class LcmApi extends RpcGroup.make(
   }),
   /** The chat's backfill, if it has one: its state, spending and what is left. */
   Rpc.make("GetLcmBackfill", {
-    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), chatId: ChatId, leafSlotId: SlotId },
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      chatId: ChatId,
+      leafSlotId: SlotId
+    },
     success: Schema.NullOr(LcmBackfill),
     error: Schema.Union([NotFound, ServerError])
   }),
@@ -655,6 +717,7 @@ export class LcmApi extends RpcGroup.make(
   Rpc.make("SetLcmBackfill", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       chatId: ChatId,
       leafSlotId: SlotId,
       action: Schema.Literals(["pause", "continue", "summarizeNow"]),
@@ -665,28 +728,48 @@ export class LcmApi extends RpcGroup.make(
   }),
   /** The chat's summarization settings, at the leaf whose next context they are measured against. */
   Rpc.make("GetLcmSettings", {
-    payload: { chatId: ChatId, forkId: Schema.optionalKey(Schema.NullOr(ForkId)), leafSlotId: Schema.NullOr(SlotId) },
+    payload: {
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      leafSlotId: Schema.NullOr(SlotId)
+    },
     success: LcmSettingsView,
     error: Schema.Union([NotFound, ServerError])
   }),
   /**
    * Changes the chat's settings, the others kept; null makes a field follow the account default
-   * again. Turning summarizing on for a chat with messages goes through `EnableLcm`.
+   * again (with `stageId`, a persistent agent's follow Main's again). Turning summarizing on for a
+   * chat with messages goes through `EnableLcm`.
    */
   Rpc.make("ChangeLcmSettings", {
-    payload: { chatId: ChatId, forkId: Schema.optionalKey(Schema.NullOr(ForkId)), change: LcmSettingsChange },
+    payload: {
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      change: ContextLcmChange
+    },
     success: Schema.Void,
     error: Schema.Union([NotFound, ServerError, LcmSettingsInvalid])
   }),
   /** Turns LCM on or off for the whole chat; it keeps its other settings. `ChangeLcmSettings` with `enabled` only. */
   Rpc.make("SetLcmEnabled", {
-    payload: { chatId: ChatId, forkId: Schema.optionalKey(Schema.NullOr(ForkId)), enabled: Schema.Boolean },
+    payload: {
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      enabled: Schema.Boolean
+    },
     success: Schema.Void,
     error: Schema.Union([NotFound, ServerError])
   }),
   // --- The edit of a summary goes through a draft like any text field (ARCHITECTURE §3.10).
   Rpc.make("GetSummaryDraft", {
-    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), summaryId: SummaryId },
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      summaryId: SummaryId
+    },
     success: Schema.NullOr(Draft),
     error: Schema.Union([NotFound, ServerError])
   }),
@@ -698,6 +781,7 @@ export class LcmApi extends RpcGroup.make(
   Rpc.make("SummaryDraftHistory", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       summaryId: SummaryId,
       limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: DraftHistoryPolicy.maxEntries + 1 })),
       /** Pages on to the states before this seq: an edit's history outlives its saves (owner, 2026-11-02). */
@@ -709,6 +793,7 @@ export class LcmApi extends RpcGroup.make(
   Rpc.make("RestoreSummaryDraft", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       summaryId: SummaryId,
       draftId: Schema.String,
       ...DraftRestore
@@ -720,6 +805,7 @@ export class LcmApi extends RpcGroup.make(
   Rpc.make("DiscardSummaryDraft", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       summaryId: SummaryId,
       draftId: Schema.String,
       expectedRowVersion: Schema.Int
@@ -733,7 +819,11 @@ export class LcmApi extends RpcGroup.make(
 export class SummarySwipesApi extends RpcGroup.make(
   /** A shown summary's swipes in the fork, in the order written, each with the text the fork shows for it. */
   Rpc.make("ListSummarySwipes", {
-    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), summaryId: SummaryId },
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      summaryId: SummaryId
+    },
     success: Schema.Array(SummarySwipe),
     error: Schema.Union([NotFound, ServerError])
   }),
@@ -745,6 +835,7 @@ export class SummarySwipesApi extends RpcGroup.make(
   Rpc.make("GenerateSummarySwipe", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       chatId: ChatId,
       leafSlotId: SlotId,
       summaryId: SummaryId
@@ -760,6 +851,7 @@ export class SummarySwipesApi extends RpcGroup.make(
   Rpc.make("RetrySummary", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       chatId: ChatId,
       leafSlotId: SlotId,
       target: RerunTarget,
@@ -775,7 +867,12 @@ export class SummarySwipesApi extends RpcGroup.make(
 export class SummaryDraftStateApi extends RpcGroup.make(
   /** For the edit history to show (`ui/EditHistory`), as `EditorDraftState` for a note's field. */
   Rpc.make("SummaryDraftState", {
-    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), summaryId: SummaryId, seq: Schema.Int },
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      summaryId: SummaryId,
+      seq: Schema.Int
+    },
     success: Schema.String,
     error: Schema.Union([NotFound, ServerError])
   })
@@ -793,6 +890,7 @@ export class ResetSummariesApi extends RpcGroup.make(
     payload: {
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       leafSlotId: SlotId,
       approved: Schema.optionalKey(BackfillEstimate)
     },

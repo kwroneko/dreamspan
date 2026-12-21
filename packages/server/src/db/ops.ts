@@ -129,7 +129,7 @@ import {
   ShellForksView,
   ShellLibrary
 } from "@dreamspan/shared/chatSetupApi.ts"
-import { LcmSettingsChange, ModelChoice } from "@dreamspan/shared/lcmSettings.ts"
+import { ContextLcmChange, LcmStageId, ModelChoice } from "@dreamspan/shared/lcmSettings.ts"
 import {
   LcmCoverage,
   LcmState,
@@ -1570,6 +1570,7 @@ const WriteOpsChatOwn = RpcGroup.make(
   Rpc.make("EditSummary", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       userId: UserId,
       summaryId: SummaryId,
       content: Schema.String,
@@ -1582,6 +1583,7 @@ const WriteOpsChatOwn = RpcGroup.make(
   Rpc.make("SelectSummaryRevision", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       userId: UserId,
       summaryId: SummaryId,
       revisionId: SummaryRevisionId,
@@ -1599,6 +1601,7 @@ const WriteOpsChatOwn = RpcGroup.make(
   Rpc.make("SetSummaryRerun", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       userId: UserId,
       chatId: ChatId,
       target: RerunTarget,
@@ -1615,6 +1618,7 @@ const WriteOpsChatOwn = RpcGroup.make(
   Rpc.make("AskSummaryNow", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       userId: UserId,
       chatId: ChatId,
       target: RerunTarget,
@@ -1634,6 +1638,7 @@ const WriteOpsChatOwn = RpcGroup.make(
       chatId: ChatId,
       leafSlotId: SlotId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       choice: EnableChoice,
       approved: BackfillApproval,
       imported: Schema.NullOr(ImportedLcmSummary),
@@ -1647,6 +1652,7 @@ const WriteOpsChatOwn = RpcGroup.make(
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       leafSlotId: SlotId,
       choice: EnableChoice,
       approved: BackfillApproval,
@@ -1665,6 +1671,7 @@ const WriteOpsChatOwn = RpcGroup.make(
   Rpc.make("SetBackfill", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       userId: UserId,
       chatId: ChatId,
       action: Schema.Literals(["pause", "continue", "begin", "drive", "finish"]),
@@ -1683,6 +1690,7 @@ const WriteOpsChatOwn = RpcGroup.make(
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       leafSlotId: SlotId,
       approved: BackfillApproval
     },
@@ -5364,14 +5372,16 @@ const WriteOpsLibraryOwn = RpcGroup.make(
   }),
   /**
    * A chat's summarization settings changed field by field (DESIGN §8): read and written as a
-   * new chat-wide `lcm.settings` event in one transaction; null removes a field.
+   * new chat-wide `lcm.settings` event in one transaction; null removes a field. With `stageId`,
+   * a persistent agent's own settings instead (`lcm.stage_settings`), null following Main again.
    */
   Rpc.make("ChangeLcmSettings", {
     payload: {
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
-      change: LcmSettingsChange
+      stageId: Schema.optionalKey(LcmStageId),
+      change: ContextLcmChange
     },
     success: Schema.Void,
     error: Schema.Union([NotFound, StorageError, LcmSettingsInvalid])
@@ -5876,7 +5886,12 @@ const ReadOpsOwn = RpcGroup.make(
     error: Schema.Union([StorageError, NotFound])
   }),
   Rpc.make("GetSummary", {
-    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), userId: UserId, summaryId: SummaryId },
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      userId: UserId,
+      summaryId: SummaryId
+    },
     success: Summary,
     error: Schema.Union([StorageError, NotFound])
   }),
@@ -5886,6 +5901,7 @@ const ReadOpsOwn = RpcGroup.make(
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       leafSlotId: SlotId,
       /** A character whose separate context to read: the shared summaries and its own (unit C7). */
       viewer: Schema.optionalKey(EntityId)
@@ -5897,6 +5913,7 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("GetLcmCoverage", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       userId: UserId,
       chatId: ChatId,
       leafSlotId: SlotId,
@@ -5912,19 +5929,35 @@ const ReadOpsOwn = RpcGroup.make(
     error: Schema.Union([StorageError, NotFound])
   }),
   Rpc.make("ListSummaryRevisions", {
-    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), userId: UserId, summaryId: SummaryId },
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      userId: UserId,
+      summaryId: SummaryId
+    },
     success: Schema.Array(SummaryRevision),
     error: Schema.Union([StorageError, NotFound])
   }),
   /** A shown summary's swipes in the fork (spec/LCM-SWIPES.md §4.1). */
   Rpc.make("ListSummarySwipes", {
-    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), userId: UserId, summaryId: SummaryId },
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      userId: UserId,
+      summaryId: SummaryId
+    },
     success: Schema.Array(SummarySwipe),
     error: Schema.Union([StorageError, NotFound])
   }),
   /** The imported summary a chat could adopt and the work enabling LCM would do, measured (priced by the caller). */
   Rpc.make("ReadLcmImported", {
-    payload: { userId: UserId, chatId: ChatId, forkId: Schema.optionalKey(Schema.NullOr(ForkId)), leafSlotId: SlotId },
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      leafSlotId: SlotId
+    },
     success: Schema.NullOr(ImportedLcmSummary),
     error: Schema.Union([StorageError, NotFound])
   }),
@@ -5933,6 +5966,7 @@ const ReadOpsOwn = RpcGroup.make(
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       leafSlotId: SlotId,
       /** Measured as if the fork had no summaries: what Reset summaries would summarize again. */
       reset: Schema.optionalKey(Schema.Boolean)
@@ -5942,7 +5976,12 @@ const ReadOpsOwn = RpcGroup.make(
   }),
   /** The chat's newest backfill and what the ledger shows spent against it; null when it never had one. */
   Rpc.make("GetBackfill", {
-    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), userId: UserId, chatId: ChatId },
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
+      userId: UserId,
+      chatId: ChatId
+    },
     success: Schema.NullOr(BackfillStatus),
     error: Schema.Union([StorageError, NotFound])
   }),
@@ -7027,6 +7066,7 @@ const ReadOpsOwn = RpcGroup.make(
       leafSlotId: SlotId,
       /** The fork it plans in (absent or null: the fork through the leaf, the current one first). */
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       /** Without one, only new chunks are planned. A reply may start re-summarizing; a finished job only continues it. */
       reason: Schema.optionalKey(Schema.Literals(["reply", "completion"])),
       /** A separate context's view (db/lcmAudience.ts): its audience key. Absent: the shared summaries. */
@@ -8102,6 +8142,7 @@ const ReadOpsOwn = RpcGroup.make(
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(LcmStageId),
       leafSlotId: Schema.NullOr(SlotId)
     },
     success: LcmSettingsView,

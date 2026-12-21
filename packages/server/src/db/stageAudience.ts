@@ -8,11 +8,12 @@ import { planWorkflowStages } from "@dreamspan/shared/workflowResolution.ts"
 import { stageLcmState } from "@dreamspan/shared/stageLcm.ts"
 import type { AgentAssembly } from "../assembler/types.ts"
 import { NotFound } from "./ops.ts"
+import { readDefaults } from "./generationSettings.ts"
 import { viewAt } from "./forkState.ts"
 import type { LayerView } from "./lcmLayer.ts"
 import { stateEventsThrough } from "./stateRead.ts"
 import { activePathSlots } from "./thinkingPreservation.ts"
-import { workflowForState } from "./workflowReads.ts"
+import { resolveStateWorkflow } from "./workflowReads.ts"
 import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 
 export const stageStateAt = (sql: SqlClient.SqlClient, chatId: string, leaf: string | null) =>
@@ -31,17 +32,18 @@ export const stageStateAt = (sql: SqlClient.SqlClient, chatId: string, leaf: str
 export const stageContexts = (sql: SqlClient.SqlClient, userId: UserId, state: ChatState) =>
   Effect.gen(function* () {
     if (!state.workflowBinding) return []
-    const workflow = yield* workflowForState(sql, userId, state)
+    const workflow = yield* resolveStateWorkflow(sql, userId, state)
     if (!workflow) return []
     const { doc, resolvedSlots, workflowRef } = workflow
     const plan = planWorkflowStages(doc)
+    const defaults=(yield* readDefaults(sql,userId)).lcm
     return doc.stages
       .filter((s) => s.enabled)
       .map((stage) => {
         const stageId = stage.kind === "reply" ? "" : stage.id
         const token = stageToken(workflowRef, stageId)
-        const current = stageLcmState(state, stageId)
         const model = resolvedSlots.models[stage.modelSlot]?.models[0]
+        const current = stageLcmState(state, stageId, {model, defaults})
         const preset = resolvedSlots.presets[stage.presetSlot]?.preset
         const bg = plan.backgroundStages.find((p) => p.stage.id === stage.id)
         const agent: AgentAssembly = {

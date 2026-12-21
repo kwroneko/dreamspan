@@ -296,14 +296,14 @@ export function TimelineSummary({
       setError(null)
       if (summary.level > 1) {
         const result = await session.call((client) =>
-          client("GetSummary", { forkId: session.snapshot().forkId, summaryId: summary.id })
+          client("GetSummary", { ...session.lcmTarget(), summaryId: summary.id })
         )
         if (!live) return
         if (!result.ok) return setError(result.error.message)
         const results = await Promise.all(
           result.value.children.map(async (child) => {
             const current = await session.call((client) =>
-              client("GetSummary", { forkId: session.snapshot().forkId, summaryId: child.summaryId })
+              client("GetSummary", { ...session.lcmTarget(), summaryId: child.summaryId })
             )
             if (!current.ok) return current
             if (current.value.revisionId === child.revisionId)
@@ -311,7 +311,7 @@ export function TimelineSummary({
             // Condensation pins its inputs. An edit of a child must not rewrite what
             // this parent actually condensed when the user expands its provenance.
             const revisions = await session.call((client) =>
-              client("ListSummaryRevisions", { forkId: session.snapshot().forkId, summaryId: child.summaryId })
+              client("ListSummaryRevisions", { ...session.lcmTarget(), summaryId: child.summaryId })
             )
             if (!revisions.ok) return revisions
             const pinned = revisions.value.find((revision) => revision.id === child.revisionId)

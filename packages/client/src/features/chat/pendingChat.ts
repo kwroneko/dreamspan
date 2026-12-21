@@ -252,6 +252,10 @@ const pendingView = (characters: ReadonlyArray<CastCard>, playing: CastCard | nu
     history: null,
     contextRevision: 0,
     lcm: null,
+    lcmStage: "",
+    lcmShown: "",
+    lcmError: null,
+    mainLcm: null,
     lcmVersion: 0,
     lcmViewer: null,
     highlight: null

@@ -95,7 +95,7 @@ export function ActivityPanel({ session, view, active, onJump }: PanelProps) {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   // Read again when the summaries change or the tab is shown.
-  const lcm = view.lcm
+  const lcm = view.mainLcm
   useEffect(() => {
     if (!active) return
     let current = true

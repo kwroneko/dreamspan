@@ -9,6 +9,7 @@
 // copy, which opening the edit again replays, with the base it was typed on.
 import { type Draft, DraftHistoryPolicy, observeDeletion } from "@dreamspan/shared/drafts.ts"
 import type { LcmSummary } from "@dreamspan/shared/lcm.ts"
+import { stageParam } from "@dreamspan/shared/stageLcm.ts"
 import type { AppError } from "../../errors.ts"
 import { copiesOf } from "../editor/backup.ts"
 import { type DraftBase, draftBaseOf, notSavedError, ProtectedDraftCore } from "../editor/protectedDraftCore.ts"
@@ -17,8 +18,19 @@ import type { ChatSession, Outcome } from "./session.ts"
 
 /** What a draft needs of its chat: the server, and the branch it's read on. A chat's session is one. */
 export type SummaryDraftHost = Pick<ChatSession, "call"> & {
-  readonly snapshot: () => { readonly forkId: ReturnType<ChatSession["snapshot"]>["forkId"] }
+  readonly snapshot: () => {
+    readonly forkId: ReturnType<ChatSession["snapshot"]>["forkId"]
+    /** Whose summaries it shows: "" or absent the Writer's, else a persistent agent's. */
+    readonly lcmShown?: string
+  }
 }
+/** The branch and the agent a draft is of: an agent's edit of a shared summary is its own. */
+export const draftTarget = (host: SummaryDraftHost) => {
+  const { forkId, lcmShown } = host.snapshot()
+  return { forkId, ...stageParam(lcmShown) }
+}
+const targetKey = ({ forkId, stageId }: ReturnType<typeof draftTarget>) =>
+  stageId === undefined ? (forkId ?? "") : `${forkId ?? ""}:${stageId}`
 /** What a draft needs of its summary. */
 export type SummaryDraftSubject = Pick<LcmSummary, "id" | "revisionId" | "content" | "rowVersion">
 
@@ -60,7 +72,7 @@ export class SummaryDraft {
   private summary: SummaryDraftSubject
   private disposed = false
   private readonly session: SummaryDraftHost
-  private readonly forkId: ReturnType<ChatSession["snapshot"]>["forkId"]
+  private readonly target: ReturnType<typeof draftTarget>
   private readonly backupId: string
   private readonly userId: string
 
@@ -68,8 +80,8 @@ export class SummaryDraft {
   readonly snapshot: () => SummaryDraftView
 
   constructor(session: SummaryDraftHost, userId: string, summary: SummaryDraftSubject) {
-    this.forkId = session.snapshot().forkId
-    this.backupId = `${summary.id}:${this.forkId ?? ""}`
+    this.target = draftTarget(session)
+    this.backupId = `${summary.id}:${targetKey(this.target)}`
     this.session = session
     this.userId = userId
     this.summary = summary
@@ -132,7 +144,7 @@ export class SummaryDraft {
     const edits = this.core.edits
     const hadLocal = this.core.local !== null
     const result = await this.session.call((client) =>
-      client("GetSummaryDraft", { forkId: this.forkId, summaryId: this.summary.id })
+      client("GetSummaryDraft", { ...this.target, summaryId: this.summary.id })
     )
     if (this.disposed) return
     if (result.ok) {
@@ -173,7 +185,7 @@ export class SummaryDraft {
   private payload(content: string) {
     const base = this.core.base
     return {
-      forkId: this.forkId,
+      ...this.target,
       summaryId: this.summary.id,
       ...(this.core.observedDeletion === null ? {} : { observedDeletion: this.core.observedDeletion }),
       draftId: base.draftId,
@@ -233,7 +245,7 @@ export class SummaryDraft {
     if (this.core.draft === null) {
       // The edit's draft rests between saves: its states from before them are listed too.
       const read = await this.session.call((client) =>
-        client("GetSummaryDraft", { forkId: this.forkId, summaryId: this.summary.id })
+        client("GetSummaryDraft", { ...this.target, summaryId: this.summary.id })
       )
       if (!read.ok) return read
       this.core.draft ??= read.value
@@ -241,7 +253,7 @@ export class SummaryDraft {
     }
     return this.session.call((client) =>
       client("SummaryDraftHistory", {
-        forkId: this.forkId,
+        ...this.target,
         summaryId: this.summary.id,
         limit,
         ...(before === undefined ? {} : { before })
@@ -252,7 +264,7 @@ export class SummaryDraft {
   /** One state's whole text, for the edit history to show. */
   stateText(seq: number) {
     return this.session.call((client) =>
-      client("SummaryDraftState", { forkId: this.forkId, summaryId: this.summary.id, seq })
+      client("SummaryDraftState", { ...this.target, summaryId: this.summary.id, seq })
     )
   }
 
@@ -263,7 +275,7 @@ export class SummaryDraft {
       if (this.core.local !== null || this.core.draft === null || this.core.view.text !== picked) return false
       const result = await this.session.call((client) =>
         client("RestoreSummaryDraft", {
-          forkId: this.forkId,
+          ...this.target,
           summaryId: this.summary.id,
           draftId: this.core.draft!.id,
           seq,
@@ -294,7 +306,7 @@ export class SummaryDraft {
     const content = this.shown()
     const result = await this.session.call((client) =>
       client("EditSummary", {
-        forkId: this.forkId,
+        ...this.target,
         summaryId: this.summary.id,
         content,
         expectedRowVersion: this.summary.rowVersion,
@@ -339,7 +351,7 @@ export class SummaryDraft {
   private rebase() {
     return this.core.serial(async () => {
       const read = await this.session.call((client) =>
-        client("GetSummaryDraft", { forkId: this.forkId, summaryId: this.summary.id })
+        client("GetSummaryDraft", { ...this.target, summaryId: this.summary.id })
       )
       if (this.disposed || !read.ok || this.core.draft !== null) return
       this.core.draft = read.value
@@ -369,7 +381,7 @@ export class SummaryDraft {
     }
     const result = await this.session.call((client) =>
       client("DiscardSummaryDraft", {
-        forkId: this.forkId,
+        ...this.target,
         summaryId: this.summary.id,
         draftId: draft.id,
         expectedRowVersion: draft.rowVersion
@@ -436,7 +448,7 @@ const sweep = (key: string) =>
   }, 1000)
 
 export function useSharedSummaryDraft(host: SummaryDraftHost, userId: string, summary: SummaryDraftSubject) {
-  const key = `${userId}\n${summary.id}\n${host.snapshot().forkId ?? ""}`
+  const key = `${userId}\n${summary.id}\n${targetKey(draftTarget(host))}`
   const [draft] = useState(() => {
     const found = shared.get(key)
     if (found) return found.draft

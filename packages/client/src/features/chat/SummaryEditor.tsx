@@ -90,7 +90,7 @@ export function SummaryEditor({
   const tab = useFieldTabLink(
     summaryTabHref({
       chatId: session.id,
-      forkId: session.snapshot().forkId,
+      ...session.lcmTarget(),
       summaryId: summary.id,
       label: summaryTabLabel(summary)
     })

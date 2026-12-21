@@ -1,6 +1,6 @@
 # Persistent workflow agents, independent summaries and the agent history browser
 
-**Status** — Design draft, 2026-12-21. Partly implemented: scheduling, waiting and provider-native compaction per persistent stage (§4 Planning and execution) are described in ARCHITECTURE.md, "Per persistent stage". This is the follow-up to [Thinking preservation §8.2](THINKING-PRESERVATION.md#82-phase-3--multi-stage-persistent-workflow-agents-dedicated-follow-up-design-p--o) and [Workflows](WORKFLOWS.md). It covers story workflows. [ARCHITECTURE.md](../ARCHITECTURE.md) records the current implementation.
+**Status** — Implementation in progress. See [ARCHITECTURE.md](../ARCHITECTURE.md) for completed milestones.
 
 **[D] Decided** records what the owner stated or confirmed on 2026-12-21. **[P] Proposed** covers implementation and interaction details. A heading's status applies to its section unless a paragraph has its own marker.
 

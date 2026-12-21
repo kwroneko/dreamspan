@@ -139,6 +139,40 @@ export type LcmField =
   | "leafTarget"
   | "providerCompaction"
 
+/**
+ * Whose summaries a request is about: a persistent workflow agent's raw `stage.id`, or `""` (and
+ * absent) for the Writer, which is Main (spec/PERSISTENT-AGENTS.md §4).
+ */
+export const LcmStageId = Schema.String.check(Schema.isMaxLength(200))
+
+/** The model an agent's own summaries use: a chosen one, or `"agent"`, the agent's own model. */
+export const AgentSummarizer = Schema.Union([ModelChoice, Schema.Literal("agent")])
+export type AgentSummarizer = typeof AgentSummarizer.Type
+
+/**
+ * What a persistent agent sets for itself over Main's settings, every field optional: what is
+ * absent follows Main. Flat, so the ids in it are checked like any state value's.
+ */
+export const StageLcmFields = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  ...sizes,
+  /** The agent's own summary model, both or neither. */
+  connection: Schema.optionalKey(ConnectionId),
+  model: Schema.optionalKey(ModelId),
+  /** Write its summaries with the agent's own model, whatever summary model Main has. */
+  agentModel: Schema.optionalKey(Schema.Literal(true))
+}).check(ordered)
+export type StageLcmFields = typeof StageLcmFields.Type
+
+/** The `lcm.stage_settings` event: one agent's settings of one workflow, whole; none set means it follows Main. */
+export const StageLcmSettings = Schema.Struct({
+  /** The workflow the stage is of: its Library ref or `builtin:<id>`. Stage ids repeat between workflows. */
+  workflow: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  stageId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  ...StageLcmFields.fields
+}).check(ordered)
+export type StageLcmSettings = typeof StageLcmSettings.Type
+
 /** A change to a chat's settings: a field set, or null to follow the account default again. */
 export const LcmSettingsChange = Schema.Struct({
   enabled: Schema.optionalKey(Schema.Boolean),
@@ -158,6 +192,18 @@ export const LcmSettingsChange = Schema.Struct({
   providerCompaction: Schema.optionalKey(Schema.NullOr(StoredCompactionMode))
 })
 export type LcmSettingsChange = typeof LcmSettingsChange.Type
+
+/**
+ * A change to the summary settings of a chat's context: Main's, or with a `stageId` a persistent
+ * agent's, where null follows Main again. Only an agent's `enabled` may be null and only an agent
+ * has a `summarizer` here (Main's summary model is the chat's `model.binding`).
+ */
+export const ContextLcmChange = Schema.Struct({
+  ...LcmSettingsChange.fields,
+  enabled: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  summarizer: Schema.optionalKey(Schema.NullOr(AgentSummarizer))
+})
+export type ContextLcmChange = typeof ContextLcmChange.Type
 
 /**
  * The built-in values (DESIGN §8). Recent messages 12,000/20,000 and the summaries 14,000/18,000

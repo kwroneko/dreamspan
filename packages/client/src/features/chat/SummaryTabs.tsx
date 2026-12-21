@@ -14,6 +14,7 @@ import { openBeside, useCanOpenBeside } from "../workbench/OpenBeside.tsx"
 import type { HistoryState } from "../workbench/store.ts"
 import { useWorkbenchTab } from "../workbench/tab.tsx"
 import { useSummariesInChat } from "./chatViewParams.ts"
+import { SummaryStageSelect } from "./SummaryStage.tsx"
 
 /** The bar's height, and the room the timeline keeps for it where the summarized part starts. */
 export const SUMMARY_BAR_CLASS = "h-9"
@@ -41,7 +42,8 @@ const TABS = [
  * while the focus is nowhere (never one the reader has put somewhere else), only in the pane
  * chosen in, once, and not after a press anywhere since.
  */
-let refocus: { pane: object; until: number } | null = null
+let refocus: { pane: object; until: number; selector: string } | null = null
+const TAB = '[role="tab"][aria-selected="true"]'
 /** A press anywhere after the choice: the reader moved on, nothing takes the focus back. */
 const forget = () => {
   refocus = null
@@ -54,14 +56,24 @@ export interface Beside {
   readonly state: HistoryState
 }
 
+/** The workflow's agents with summaries of their own, and whose are shown (SummaryStage.tsx). */
+export interface SummaryStages {
+  readonly agents: ReadonlyArray<{ readonly id: string; readonly name: string }>
+  readonly stage: string
+  readonly onChoose: (stageId: string) => void
+}
+
 export function SummaryTabs({
   onSwitch,
-  beside
+  beside,
+  stages
 }: {
   /** Just before the switch to `summaries` (or back): notes where the list should land. */
   onSwitch?: ((summaries: boolean) => void) | undefined
   /** This chat showing `summaries` (or not) in the frame beside; null: none. */
   beside?: ((summaries: boolean) => Beside | null) | undefined
+  /** Whose summaries, to choose at the bar's end; absent or no agents: only the Writer's exist. */
+  stages?: SummaryStages | undefined
 }) {
   const viewer = useViewPrefs()
   const [on, setOn] = useSummariesInChat()
@@ -79,7 +91,7 @@ export function SummaryTabs({
       requestAnimationFrame(() => {
         const lost = !document.activeElement || document.activeElement === document.body
         if (refocus?.pane !== pane || refocus.until < Date.now() || !lost || !root.current?.isConnected) return
-        root.current.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
+        root.current.querySelector<HTMLElement>(refocus.selector)?.focus({ preventScroll: true })
         forget()
       })
     )
@@ -88,7 +100,7 @@ export function SummaryTabs({
   const choose = (value: View) => {
     if ((value === "summaries") === on) return
     if (root.current?.contains(document.activeElement)) {
-      refocus = { pane, until: Date.now() + 2000 }
+      refocus = { pane, until: Date.now() + 2000, selector: TAB }
       // After this event's own press, if it was one.
       setTimeout(() => document.addEventListener("pointerdown", forget, true), 0)
     }
@@ -102,15 +114,21 @@ export function SummaryTabs({
     if (tab) tab.store.openNextTo(tab.store.frameOf(tab.tabId), place.href, place.state)
     else openBeside(place.href)
   }
+  const chooseStage = (stageId: string) => {
+    // Another agent's summaries make the list again, as a switch of views does.
+    refocus = { pane, until: Date.now() + 2000, selector: "[data-summary-stage] button" }
+    setTimeout(() => document.addEventListener("pointerdown", forget, true), 0)
+    stages?.onChoose(stageId)
+  }
   // Only where frames fit side by side (a phone has one), and where the chat can say its URL.
   const side = wide && beside !== undefined
   return (
-    <div ref={root} data-testid="summary-tabs" className="relative w-full text-sm">
+    <div ref={root} data-testid="summary-tabs" className="relative flex w-full text-sm">
       <TabRow
         label="Show in chat"
         hang="up"
         align="center"
-        className="w-full"
+        className="min-w-0 flex-1"
         tabs={TABS.map((t) => ({
           value: t.value,
           label: t.label,
@@ -133,6 +151,11 @@ export function SummaryTabs({
         value={on ? "summaries" : "messages"}
         onValueChange={choose}
       />
+      {stages !== undefined && stages.agents.length > 0 && (
+        <div className="flex shrink-0 items-center border-t border-border pr-1">
+          <SummaryStageSelect agents={stages.agents} stage={stages.stage} onChoose={chooseStage} />
+        </div>
+      )}
       {viewer.error && (
         // Under the bar, over what scrolls there: the bar keeps its height.
         <p role="alert" className="absolute inset-x-0 top-full rounded-md bg-canvas px-2 py-1 text-center text-danger">

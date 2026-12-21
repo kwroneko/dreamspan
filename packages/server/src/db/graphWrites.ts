@@ -288,10 +288,17 @@ export const makeGraphWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts"],
       // (spec/WORKSHOP-BRANCHES.md §2): creation, the story-fork hook and the version insert own them.
       if ((data.key === "workshop.paired" && !creatingWorkshop) || data.key === "workshop.story_at")
         return yield* new NotFound({ entity: "workshop pairing", id: chatId })
-      if (data.key === "lcm.settings" && (slotId !== null || versionId !== null || scope !== null))
+      if (
+        (data.key === "lcm.settings" || data.key === "lcm.stage_settings") &&
+        (slotId !== null || versionId !== null || scope !== null)
+      )
         return yield* new NotFound({ entity: "chat-wide settings", id: chatId })
       // A pending chat keeps the settings it will start with (DESIGN §2.1): only its kind is checked here.
-      if (data.key === "lcm.settings" && data.value.enabled && !(yield* kindAllows(sql, chatId, "allowsSummaries")))
+      if (
+        (data.key === "lcm.settings" || data.key === "lcm.stage_settings") &&
+        data.value.enabled &&
+        !(yield* kindAllows(sql, chatId, "allowsSummaries"))
+      )
         return yield* new NotFound({ entity: "summarizable chat", id: chatId })
       const fork = forkId ?? (yield* forkAt(sql, chatId, slotId))
       if (fork === null) return yield* new NotFound({ entity: "fork", id: chatId })

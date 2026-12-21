@@ -510,6 +510,12 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
         // is its old name). With the next reply, nothing runs ahead but a driven backfill's work.
         const spends = (job: string) =>
           `(coalesce((SELECT json_extract(e.value_json,'$.when') FROM state_events e
+              WHERE e.chat_id = ${job}.chat_id AND e.slot_id IS NULL AND e.scope IS NULL AND e.key='lcm.stage_settings'
+              AND ${eventAppliesSql(`${job}.fork_id`, "e")}
+              AND '@agent:'||json_array(e.value_json->>'$.workflow',e.value_json->>'$.stageId')
+                IN (SELECT value FROM json_each(${job}.audience_json))
+              ORDER BY e.seq DESC LIMIT 1),
+            (SELECT json_extract(e.value_json,'$.when') FROM state_events e
               WHERE e.chat_id = ${job}.chat_id AND e.slot_id IS NULL AND e.scope IS NULL AND e.key = 'lcm.settings' AND ${eventAppliesSql(`${job}.fork_id`, "e")}
               ORDER BY e.seq DESC LIMIT 1),
             (SELECT coalesce(json_extract(value_json,'$.when'),
@@ -680,6 +686,8 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
           FROM chats c JOIN forks f ON f.chat_id=c.id WHERE ${listed(sql, "c")} AND f.deleted_at IS NULL
           AND f.tip_slot_id IS NOT NULL AND (EXISTS(SELECT 1 FROM summarization_jobs j
             WHERE j.chat_id=c.id AND j.fork_id=f.id AND j.status='pending') OR
+            EXISTS(SELECT 1 FROM state_events e WHERE e.chat_id=c.id AND e.key='lcm.stage_settings'
+              AND ${sql.literal(eventAppliesSql("f.id", "e"))} AND e.slot_id IS NULL AND json_extract(e.value_json,'$.enabled')=1) OR
             json_extract((SELECT value_json FROM state_events e WHERE e.chat_id=c.id AND e.key='lcm.settings'
               AND ${sql.literal(eventAppliesSql("f.id", "e"))} AND e.slot_id IS NULL ORDER BY e.seq DESC LIMIT 1),'$.enabled')=1)`
       }).pipe(transaction(sql, "ResetSummaryJobs")),

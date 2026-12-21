@@ -48,6 +48,18 @@ interface Expected {
 
 const oracle: { readonly [K in StateEventData["key"]]?: Expected } = {
   "lcm.settings": { value: (t) => ({ enabled: true, withPreset: "specific", preset: t.preset.ref }), removes: true },
+  "lcm.stage_settings": {
+    value: (t) => ({
+      workflow: "builtin:plain",
+      stageId: "research",
+      withPreset: "specific",
+      preset: t.preset.ref,
+      connection: t.connection,
+      model: t.model
+    }),
+    removes: true,
+    belongs: ["model"]
+  },
   "participant.join": { value: (t) => ({ entity: t.card.entity }) },
   "participant.leave": { value: (t) => ({ entity: t.card.entity }), removes: true },
   "presence.set": { value: (t) => ({ entity: t.card.entity, present: false }), removes: true },

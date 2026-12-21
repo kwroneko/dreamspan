@@ -1,5 +1,5 @@
 import { SceneBackground } from "./chatBackgrounds.ts"
-import { LcmSettings } from "./lcmSettings.ts"
+import { LcmSettings, StageLcmSettings, type StageLcmFields } from "./lcmSettings.ts"
 import { ThinkingPreservationSettings } from "./thinkingPreservation.ts"
 import type { RefusalRetryKindConfig } from "./refusalRetry.ts"
 // Chat state on the graph (DESIGN §3.4, DATA-MODEL §5). Every change to chat state is
@@ -125,6 +125,8 @@ export const StateEventData = Schema.Union([
   event("chat.asset", StoryAsset),
   event("chat.asset_remove", Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)) })),
   event("lcm.settings", LcmSettings),
+  /** A persistent workflow agent's own summary settings over the chat's (spec/PERSISTENT-AGENTS.md §4). */
+  event("lcm.stage_settings", StageLcmSettings),
   event("thinking.settings", ThinkingPreservationSettings),
   event("card.swap", Schema.Struct({ entity: EntityId, replaces: EntityId })),
   event("participant.join", Schema.Struct({ entity: EntityId })),
@@ -527,6 +529,14 @@ type ValueOf<K extends StateEventData["key"]> = Extract<StateEventData, { readon
 /** Every core key's id fields; a new key doesn't compile until it's listed. */
 export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<ValueOf<K>> } = {
   "lcm.settings": { ids: { preset: { table: "ref", kind: "preset" } }, removes: true },
+  "lcm.stage_settings": {
+    ids: {
+      preset: { table: "ref", kind: "preset" },
+      connection: { table: "connection" },
+      model: { table: "model", connection: "connection" }
+    },
+    removes: true
+  },
   "thinking.settings": { ids: {} },
   "participant.join": { ids: { entity: { table: "entity", kind: "card" } } },
   "participant.leave": { ids: { entity: { table: "entity", kind: "card" } }, removes: true },
@@ -806,6 +816,8 @@ interface Binding {
 export interface ChatState {
   readonly background: SceneBackground | null
   readonly lcm: typeof LcmSettings.Type | null
+  /** `lcm.stage_settings`: persistent agents' own settings by `stageLcmKey`; read through `stageLcm.ts`. */
+  readonly stageLcm?: Readonly<Record<string, StageLcmFields>>
   readonly thinkingSettings: ThinkingPreservationSettings | null
   /** In join order. */
   readonly participants: ReadonlyArray<string>
@@ -995,6 +1007,9 @@ const listLorebook = (state: ChatState, ref: string, on: boolean): ChatState =>
       : [...state.listedLorebooks, { ref, on }]
   )
 
+/** Where an agent's settings sit in `ChatState.stageLcm`: a stage id means something only in its workflow. */
+export const stageLcmKey = (workflow: string, stageId: string) => JSON.stringify([workflow, stageId])
+
 const applyCore = (
   state: ChatState,
   { data, scope }: { readonly data: StateEventData; readonly scope: string | null }
@@ -1003,6 +1018,13 @@ const applyCore = (
   switch (data.key) {
     case "lcm.settings":
       return { ...state, lcm: data.value }
+    case "lcm.stage_settings": {
+      const { workflow, stageId, ...own } = data.value
+      const { [stageLcmKey(workflow, stageId)]: _gone, ...kept } = state.stageLcm ?? {}
+      const next = Object.keys(own).length > 0 ? { ...kept, [stageLcmKey(workflow, stageId)]: own } : kept
+      const { stageLcm: _old, ...rest } = state
+      return Object.keys(next).length > 0 ? { ...rest, stageLcm: next } : rest
+    }
     case "thinking.settings":
       return { ...state, thinkingSettings: data.value }
     case "participant.join":

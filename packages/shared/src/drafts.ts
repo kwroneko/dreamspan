@@ -39,7 +39,7 @@ export class DraftKey extends Schema.Class<DraftKey>("DraftKey")({
   /**
    * Composer and snippet: the fork it's typed in (the recovered text of one whose fork isn't known has
    * it empty). Entity fields: a JSON path into the document. Insert: the fork and the anchor
-   * (`insertDraftKey`). Otherwise empty.
+   * (`insertDraftKey`). Summary: the fork, and the agent (`summaryDraftKey`). Otherwise empty.
    */
   field: Schema.String
 }) {}
@@ -74,6 +74,17 @@ export const composerKey = (chatId: string, forkId: string | null) =>
  */
 export const insertDraftKey = (chatId: string, forkId: string, anchor: string | null) =>
   new DraftKey({ targetKind: "insert", targetId: chatId, field: `${forkId}:${anchor ?? ""}` })
+
+/**
+ * The unsaved edit of a summary: one per branch, and per persistent agent whose copy of the text
+ * it is (`stageId`; the Writer's has none), as each saves its own.
+ */
+export const summaryDraftKey = (summaryId: string, forkId?: string | null, stageId?: string) =>
+  new DraftKey({
+    targetKind: "summary_edit",
+    targetId: summaryId,
+    field: stageId ? `${forkId ?? ""}:${stageId}` : (forkId ?? "")
+  })
 
 /**
  * The unsaved edit of a text file of the user's Files (spec/FILES-AND-ENVIRONMENT.md §8.2): one

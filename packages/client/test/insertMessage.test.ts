@@ -318,7 +318,7 @@ describe("the insertion editor's lines and speaker", () => {
       leafSlotId: "c",
       cache: null,
       history: null,
-      lcm: null,
+      mainLcm: null,
       ...change
     }) as never
 
@@ -342,17 +342,17 @@ describe("the insertion editor's lines and speaker", () => {
       layer: [{ from: 1, to: 2 }],
       cursorDepth: 1
     }
-    expect(summarizedLine({ view: view({ lcm }), anchor: b, position: 2, now })).toBe(
+    expect(summarizedLine({ view: view({ mainLcm: lcm }), anchor: b, position: 2, now })).toBe(
       "Inside summarized history: the summary is rewritten on the next reply."
     )
     // Summarized, it isn't lost before the history start: the rewritten summary carries it.
     const summarized = {
-      view: view({ lcm, history: { leafSlotId: "c", historyStart: { slotId: "c", depth: 2 } } }),
+      view: view({ mainLcm: lcm, history: { leafSlotId: "c", historyStart: { slotId: "c", depth: 2 } } }),
       now
     }
     expect(historyStartLine({ ...summarized, anchor: a, position: 1 })).toBeNull()
     expect(cacheLine({ ...summarized, anchor: a, position: 1 })).not.toBeNull()
-    expect(summarizedLine({ view: view({ lcm }), anchor: c, position: 3, now })).toBeNull()
+    expect(summarizedLine({ view: view({ mainLcm: lcm }), anchor: c, position: 3, now })).toBeNull()
   })
 
   it("speaks as the composer's speaker below a character, else as the character before", () => {

@@ -35,24 +35,27 @@ export function useCoverage(
   version: number,
   on: boolean
 ) {
-  const [coverage, setCoverage] = useState<{ leaf: string; rows: ReadonlyArray<LcmSummary> } | null>(null)
+  const [coverage, setCoverage] = useState<{ leaf: string; stage: string; rows: ReadonlyArray<LcmSummary> } | null>(
+    null
+  )
   const first = entries[0] && positionOf(entries[0])
   const last = entries.at(-1) && positionOf(entries.at(-1)!)
   const leaf = lcm?.leafSlotId
+  const stage = session.snapshot().lcmShown
   useEffect(() => {
     if (!on || first === undefined || last === undefined || leaf === undefined) return
     let live = true
     const timer = setTimeout(() => {
       void session.coverage(first, last).then((result) => {
-        if (live && result) setCoverage({ leaf, rows: result.summaries })
+        if (live && result) setCoverage({ leaf, stage, rows: result.summaries })
       })
     }, 150)
     return () => {
       live = false
       clearTimeout(timer)
     }
-  }, [session, on, first, last, leaf, version])
-  return coverage !== null && coverage.leaf === leaf ? coverage.rows : NO_COVERAGE
+  }, [session, on, first, last, leaf, stage, version])
+  return coverage !== null && coverage.leaf === leaf && coverage.stage === stage ? coverage.rows : NO_COVERAGE
 }
 
 interface Bar {

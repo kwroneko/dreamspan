@@ -36,7 +36,7 @@ const historyStartOf = (view: ChatView) =>
  * summarized reaches the model through its summary, which the next reply rewrites (spec §3.4).
  */
 const summarizedThrough = (view: ChatView) => {
-  const lcm = view.lcm
+  const lcm = view.mainLcm
   if (lcm !== null && lcm.enabled && lcm.leafSlotId === view.leafSlotId) return lcmCursor(lcm)
   return view.history?.leafSlotId === view.leafSlotId ? (view.history?.summarizedThrough ?? -1) : -1
 }
@@ -85,7 +85,7 @@ export const historyStartLine = (context: InsertEstimateContext): string | null 
 
 /** Whether a summary in use covers the anchor (spec §3.4): it's rewritten on the next reply. */
 export const summarizedLine = ({ view, anchor }: InsertEstimateContext): string | null => {
-  const lcm = view.lcm
+  const lcm = view.mainLcm
   if (anchor === null || lcm === null || !lcm.enabled || lcm.leafSlotId !== view.leafSlotId) return null
   const at = positionOf(anchor)
   // Summaries' ranges are one-based positions.

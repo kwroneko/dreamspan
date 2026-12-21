@@ -119,11 +119,20 @@ export const fieldTabTarget = (url: URL): FieldTabTarget | null => {
   return { refId: refId as RefId, field, path, label, chatNote }
 }
 
+const stageOf = (url: URL) => {
+  const stageId = url.searchParams.get("stage")
+  return stageId ? { stageId } : {}
+}
+const stageKey = (target: { readonly stageId?: string | undefined }) =>
+  target.stageId ? `:stage:${target.stageId}` : ""
+
 /** A summary's text in its own tab: the chat, the branch it's read on, the summary. */
 export interface SummaryTabTarget {
   readonly chatId: string
   readonly forkId: string | null
   readonly summaryId: string
+  /** The persistent agent whose copy of it this is; absent: the Writer's. */
+  readonly stageId?: string | undefined
   /** What the summary covers, as its box names it: "Summary of messages 1–20". */
   readonly label: string
 }
@@ -131,6 +140,7 @@ export interface SummaryTabTarget {
 export const summaryTabHref = (target: SummaryTabTarget) => {
   const params = new URLSearchParams()
   if (target.forkId) params.set("fork", target.forkId)
+  if (target.stageId) params.set("stage", target.stageId)
   params.set("label", target.label)
   return `/chats/${encodeURIComponent(target.chatId)}/summaries/${encodeURIComponent(target.summaryId)}/text?${params.toString()}`
 }
@@ -144,6 +154,7 @@ export const summaryTabTarget = (url: URL): SummaryTabTarget | null => {
     chatId,
     forkId: url.searchParams.get("fork") || null,
     summaryId,
+    ...stageOf(url),
     label: url.searchParams.get("label")?.trim() || "Summary"
   }
 }
@@ -153,6 +164,8 @@ export interface InstructionTabTarget {
   readonly chatId: string
   readonly forkId: string | null
   readonly leafSlotId: string | null
+  /** The persistent agent whose instruction it is; absent: the chat's. */
+  readonly stageId?: string | undefined
 }
 
 export const INSTRUCTION_LABEL = "Summarization instruction"
@@ -161,6 +174,7 @@ export const instructionTabHref = (target: InstructionTabTarget) => {
   const params = new URLSearchParams()
   if (target.forkId) params.set("fork", target.forkId)
   if (target.leafSlotId) params.set("leaf", target.leafSlotId)
+  if (target.stageId) params.set("stage", target.stageId)
   const query = params.toString()
   return `/chats/${encodeURIComponent(target.chatId)}/instruction${query ? `?${query}` : ""}`
 }
@@ -171,7 +185,8 @@ export const instructionTabTarget = (url: URL): InstructionTabTarget | null => {
   return {
     chatId,
     forkId: url.searchParams.get("fork") || null,
-    leafSlotId: url.searchParams.get("leaf") || null
+    leafSlotId: url.searchParams.get("leaf") || null,
+    ...stageOf(url)
   }
 }
 
@@ -187,9 +202,9 @@ export const fieldTabKey = (url: URL) => {
     return `${target.refId}\n${JSON.stringify(target.path)}${at}`
   }
   const summary = summaryTabTarget(url)
-  if (summary) return `summary:${summary.chatId}:${summary.forkId ?? ""}:${summary.summaryId}`
+  if (summary) return `summary:${summary.chatId}:${summary.forkId ?? ""}:${summary.summaryId}${stageKey(summary)}`
   const instruction = instructionTabTarget(url)
-  if (instruction) return `instruction:${instruction.chatId}:${instruction.forkId ?? ""}`
+  if (instruction) return `instruction:${instruction.chatId}:${instruction.forkId ?? ""}${stageKey(instruction)}`
   return null
 }
 

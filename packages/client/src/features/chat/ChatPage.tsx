@@ -1,7 +1,7 @@
 import { WorkflowTurnProvider } from "./workflowTurn.tsx"
 import { SlowSubmit } from "./SlowSubmit.tsx"
 import { ChatBackdrop } from "./ChatBackdrop.tsx"
-import { useCoverageRail, useSummariesInChat, useSummarySettingsView } from "./chatViewParams.ts"
+import { SUMMARY_STAGE_PARAM, useCoverageRail, useSummariesInChat, useSummarySettingsView } from "./chatViewParams.ts"
 import { usePlaceParam, usePlaceNotice } from "../../usePlaceParam.ts"
 import { useSummariesOfUrl } from "./SummaryViewer.tsx"
 import { useTransformedRows, useTimelineInputs, useTimelineTransforms } from "./timelineContributions.tsx"
@@ -81,7 +81,8 @@ import { droppedReason, historyLines } from "./historyLines.ts"
 import { atNativeEnd, NATIVE_END_PX, trackScrollInput } from "./followScroll.ts"
 import { computeChatKeyScroll, shouldHandleChatKey } from "./chatKeyboardNav.ts"
 import { arrivalSelector, flashMatchWhenShown, flashWhenShown } from "./jumpFlash.ts"
-import { type Arrival, placeFor, SummaryBar, summarizedRows } from "./SummaryBar.tsx"
+import { type Arrival, placeFor, placeForStage, SummaryBar, summarizedRows } from "./SummaryBar.tsx"
+import { StageOfUrl, useSummaryStage } from "./SummaryStage.tsx"
 import { flashItem } from "../../ui/reveal.ts"
 import { kindRootProps, summarizes, useChatKindLook } from "./kindLooks.ts"
 import { composerChoice } from "./speaker.ts"
@@ -231,7 +232,10 @@ export function MessageList({
   const summaries = summariesInChat && summarySlots.entries.length > 0
   useRenderCount("listRenders")
   const lcm = view.lcm?.enabled === true && view.lcm.leafSlotId === view.leafSlotId ? view.lcm : null
-  const history = view.history?.leafSlotId === view.leafSlotId ? view.history : null
+  // The next reply's context is the Writer's: with an agent's summaries shown it says nothing here.
+  const agentShown = view.lcmShown !== ""
+  const history = !agentShown && view.history?.leafSlotId === view.leafSlotId ? view.history : null
+  const stages = useSummaryStage(session)
   // The summary cursor and the history start are positions on the fork's display path.
   const cursor = lcm === null ? null : (lcm.cursorPosition ?? lcm.cursorDepth)
   const through = cursor === null ? (history?.summarizedThrough ?? null) : cursor < 0 ? null : cursor
@@ -289,7 +293,10 @@ export function MessageList({
   }, [spacing, revealed])
   // The size line under the last message the budget left out, and the hidden line above the
   // first message sent after a hidden run (historyLines.ts).
-  const { size: historyDivider, hidden: hiddenDivider } = historyLines(view, through)
+  const { size: historyDivider, hidden: hiddenDivider } = historyLines(
+    agentShown ? { ...view, history: null } : view,
+    through
+  )
   // The divider is a row of its own, before the entry at `divider` (-1: none).
   const divider =
     boundarySlots.entries.length === 0
@@ -308,9 +315,19 @@ export function MessageList({
     () => (groupsOn && layer ? summaryGroups(railRows, layer) : undefined),
     [groupsOn, layer, railRows]
   )
+  const agent = agentShown ? stages.agents.find((a) => a.id === view.lcmShown)?.name : undefined
   const timelineContext = useMemo(
-    () => ({ view, lcm, summaries, divider, historyDivider, hiddenDivider, ...(groups ? { groups } : {}) }),
-    [view, lcm, summaries, divider, historyDivider, hiddenDivider, groups]
+    () => ({
+      view,
+      lcm,
+      summaries,
+      divider,
+      historyDivider,
+      hiddenDivider,
+      ...(groups ? { groups } : {}),
+      ...(agent === undefined ? {} : { agent })
+    }),
+    [view, lcm, summaries, divider, historyDivider, hiddenDivider, groups, agent]
   )
   const rows = useTransformedRows(entries, transforms.entries, timelineContext, inputs)
   const rowCount = rows.length
@@ -993,11 +1010,41 @@ export function MessageList({
   const beside = (to: boolean) => {
     if (view.forkId === null) return null
     const params = new URLSearchParams({ fork: view.forkId, timeline: to ? "summaries" : "originals" })
+    if (agentShown) params.set(SUMMARY_STAGE_PARAM, view.lcmShown)
     const arrival = placeIn(to)
     return {
       href: `/chats/${session.id}?${params.toString()}`,
       state: arrival ? { chatReading: arrival.reading, chatOpensAt: true } : {}
     }
+  }
+
+  // Another agent's summaries take the place of those shown. In the Summaries view the list is
+  // made again (its key names the agent), opening where the reader is; at the end it stays there.
+  const chosenInBar = useRef(false)
+  useLayoutEffect(() => {
+    if (!onSwitch) return
+    return session.onLcmTransition((next, show) => {
+      const list = parent.current
+      const hidden = chosenInBar.current && !(next?.enabled && next.layer.length > 0)
+      chosenInBar.current = false
+      if (summariesInChat && list !== null) {
+        const key = `${userId}/${session.id}/${view.forkId ?? ""}`
+        const arrival: Arrival | null =
+          view.newer === null && atNativeEnd(list)
+            ? { reading: { key, slot: null, offset: 0 }, flash: null, open: false }
+            : placeForStage(list, bar.current, { entries, lcm, next, key })
+        flushSync(() => {
+          if (arrival) onSwitch(arrival)
+          show()
+        })
+      } else show()
+      // The bar goes with the summaries it was over: the Summaries tab then has the way back.
+      if (hidden) onOpenSummaries(null)
+    })
+  })
+  const chooseStage = (stageId: string) => {
+    chosenInBar.current = true
+    stages.choose(stageId)
   }
 
   const renderMessage = (entry: PathEntry) => (
@@ -1053,7 +1100,17 @@ export function MessageList({
                 </div>
               )
             })}
-            {partBox && <SummaryBar area={partBox} inset={rowInset} bar={bar} onSwitch={switchView} beside={beside} />}
+            {partBox && (
+              <SummaryBar
+                area={partBox}
+                inset={rowInset}
+                bar={bar}
+                onSwitch={switchView}
+                beside={beside}
+                // A chat shown inside another's panel has no URL of its own to keep the choice in.
+                stages={embedded ? undefined : { agents: stages.agents, stage: stages.stage, onChoose: chooseStage }}
+              />
+            )}
           </div>
         </div>
       </TooltipProvider>
@@ -1392,6 +1449,7 @@ function ChatSurface({
     <BlindChatContext value={blind.state}>
       <ChatSurfaceProviders session={session} cast={cast} view={view} wide={wide} onOpenPanel={show}>
         <WorkflowTurnProvider session={session}>
+          <StageOfUrl session={session} />
           <CastContext value={cast}>
             {/* The chat's kind marks everything in it: a workshop's accent (spec/WORKSHOP.md §2.5). */}
             <div
@@ -1421,10 +1479,10 @@ function ChatSurface({
                 />
                 {view.chat?.status === "pending" && rollId !== null && <CollectionRollBar sessionId={rollId} />}
                 {/* A chat that has outgrown its context with summaries off (spec/LCM.md §2.13): easy to turn on. */}
-                {view.lcm !== null &&
+                {view.mainLcm !== null &&
                   summariesAllowed &&
-                  !view.lcm.enabled &&
-                  view.lcm.leafSlotId === view.leafSlotId &&
+                  !view.mainLcm.enabled &&
+                  view.mainLcm.leafSlotId === view.leafSlotId &&
                   (view.history?.historyStart?.depth ?? 0) > 0 && (
                     // One line, not a block: it stays while the chat is read for hours.
                     <div
@@ -1465,7 +1523,7 @@ function ChatSurface({
                   <MessageList
                     // A replacement layer has different row coordinates. Give it fresh
                     // virtualizer measurements rather than inheriting the old pixel anchor.
-                    key={summariesInChat ? "summaries" : "originals"}
+                    key={summariesInChat ? `summaries:${view.lcmShown}` : "originals"}
                     session={session}
                     view={view}
                     anchor={reading ? readingAnchorOf(reading) : slot}

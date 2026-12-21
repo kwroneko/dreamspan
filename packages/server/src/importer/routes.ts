@@ -12,7 +12,7 @@ import { ImportIssue, ImportReport } from "@dreamspan/shared/importReport.ts"
 import { ExportFormat as ExportFormatSchema, ImportResult } from "@dreamspan/shared/libraryImport.ts"
 import { CardReplacePreview } from "@dreamspan/shared/cardReplace.ts"
 import { RefId } from "@dreamspan/shared/library.ts"
-import { DraftKey, entityDraftTarget, fileDraftKey } from "@dreamspan/shared/drafts.ts"
+import { DraftKey, entityDraftTarget, fileDraftKey, summaryDraftKey } from "@dreamspan/shared/drafts.ts"
 import { FILES_TOP } from "@dreamspan/shared/files.ts"
 import { FileDraftSave } from "@dreamspan/shared/filesApi.ts"
 import { NotFound } from "@dreamspan/shared/errors.ts"
@@ -285,7 +285,10 @@ export const layer = Layer.unwrap(
         }
         const sha256 = createHash("sha256").update(body).digest("hex")
         const media = { sha256, byteSize: body.byteLength, ...image }
-        const stored = holding([sha256], Effect.andThen(storeMedia(config.dataDir, sha256, body), options.record(media)))
+        const stored = holding(
+          [sha256],
+          Effect.andThen(storeMedia(config.dataDir, sha256, body), options.record(media))
+        )
         const value = yield* options.onRecordError
           ? stored.pipe(Effect.tapError(() => options.onRecordError!(sha256)))
           : stored
@@ -1167,7 +1170,7 @@ export const layer = Layer.unwrap(
       for (const summary of input.value.summaries ?? []) {
         entries.push({
           _tag: "draft",
-          key: new DraftKey({ targetKind: "summary_edit", targetId: summary.summaryId, field: summary.forkId ?? "" }),
+          key: summaryDraftKey(summary.summaryId, summary.forkId, summary.stageId),
           draftId: summary.draftId,
           ...(summary.observedDeletion === undefined ? {} : { observedDeletion: summary.observedDeletion }),
           content: summary.content,

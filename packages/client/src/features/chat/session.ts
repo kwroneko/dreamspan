@@ -43,6 +43,7 @@ import type {
 } from "@dreamspan/shared/chatApi.ts"
 import type { CacheWarmth, NextContext, RunContext } from "@dreamspan/shared/inspectorApi.ts"
 import type { LcmCoverage, LcmState } from "@dreamspan/shared/lcm.ts"
+import { MAIN_STAGE, stageParam } from "@dreamspan/shared/stageLcm.ts"
 import type { InsertBody, InsertedMessage, MovedMessage } from "@dreamspan/shared/messagesApi.ts"
 import { Cause, Context, Effect, Exit, Fiber, Schedule, Stream } from "effect"
 import { Atom, type AtomRegistry, AtomRegistry as Registry, Reactivity } from "effect/reactivity"
@@ -185,8 +186,19 @@ export interface ChatView {
   readonly history: Omit<NextContext, "warmth"> | null
   /** Bumped when the next context is assembled again, even if its estimate is identical. */
   readonly contextRevision: number
-  /** What stands in for older history on the path shown (DESIGN §8); null until read. */
+  /**
+   * What stands in for older history on the path shown (DESIGN §8); null until read. The Writer's,
+   * or a persistent agent's: `lcmShown` says whose.
+   */
   readonly lcm: LcmState | null
+  /** Whose summaries were asked for (`setLcmStage`): "" the Writer, else a persistent agent's `stage.id`. */
+  readonly lcmStage: string
+  /** Whose summaries `lcm` holds. Behind `lcmStage` until an agent's are read, so the two never mix. */
+  readonly lcmShown: string
+  /** Why the shown agent's summaries couldn't be read; `lcm` is then null. */
+  readonly lcmError: AppError | null
+  /** The Writer's summaries, whichever are shown: what the chat's next reply reads. */
+  readonly mainLcm: LcmState | null
   /** Bumped each time the summaries are read and differ, so a window of coverage reads again. */
   readonly lcmVersion: number
   /**
@@ -245,6 +257,9 @@ const seeds = new Map<ChatId, ChatSeed>()
 const viewsOf = new Map<ChatId, Set<ChatSession>>()
 export const seedChat = (chatId: ChatId, seed: ChatSeed) => void seeds.set(chatId, seed)
 
+/** Must call `show`, which puts the new summaries in the view. */
+export type LcmTransition = (next: LcmState | null, show: () => void) => void
+
 export class ChatSession {
   private view: ChatView = {
     chat: null,
@@ -265,6 +280,10 @@ export class ChatSession {
     history: null,
     contextRevision: 0,
     lcm: null,
+    lcmStage: MAIN_STAGE,
+    lcmShown: MAIN_STAGE,
+    lcmError: null,
+    mainLcm: null,
     lcmVersion: 0,
     lcmViewer: null,
     highlight: null
@@ -425,6 +444,8 @@ export class ChatSession {
   private lcmReads = 0
   /** The newest read applied: a slow read is never dropped for a newer one still in flight. */
   private lcmApplied = 0
+  /** The same for the agent shown, whose reads are apart from the Writer's. */
+  private stageApplied = 0
   private lcmTimer: ReturnType<typeof setTimeout> | null = null
   private readonly lcmListeners = new Set<() => void>()
 
@@ -447,30 +468,94 @@ export class ChatSession {
   }
 
   private async refreshLcm() {
+    const stage = this.view.lcmStage
+    await Promise.all([this.readLcm(MAIN_STAGE), ...(stage === MAIN_STAGE ? [] : [this.readLcm(stage)])])
+  }
+
+  /** The Writer's summaries are always read: the chat's own controls and estimates are about them. */
+  private async readLcm(stage: string) {
     const read = ++this.lcmReads
-    const forkId = this.view.forkId
-    const leafSlotId = this.view.leafSlotId
+    const main = stage === MAIN_STAGE
+    const { forkId, leafSlotId, lcmViewer: viewer } = this.view
     if (leafSlotId === null || this.disposed) return
-    const viewer = this.view.lcmViewer
     const result = await this.call((client) =>
-      client("GetLcmState", { chatId: this.chatId, forkId, leafSlotId, ...(viewer ? { viewer } : {}) })
+      client("GetLcmState", {
+        chatId: this.chatId,
+        forkId,
+        leafSlotId,
+        ...(main && viewer ? { viewer } : {}),
+        ...stageParam(stage)
+      })
     )
     if (
-      !result.ok ||
       this.disposed ||
-      read < this.lcmApplied ||
+      read < (main ? this.lcmApplied : this.stageApplied) ||
       forkId !== this.view.forkId ||
       leafSlotId !== this.view.leafSlotId ||
-      viewer !== this.view.lcmViewer
+      (main && viewer !== this.view.lcmViewer) ||
+      (!main && stage !== this.view.lcmStage)
     )
       return
-    this.lcmApplied = read
+    if (!result.ok) {
+      // A first read that fails says so; a later one leaves what was read, as the Writer's does.
+      if (stage === this.view.lcmStage && this.view.lcmShown !== stage)
+        this.showLcm(stage, main ? this.view.mainLcm : null, main ? null : result.error)
+      return
+    }
+    if (main) this.lcmApplied = read
+    else this.stageApplied = read
     for (const listener of this.lcmListeners) listener()
     // The same layer again (the leaf moved on, a reply streamed) changes nothing on screen.
-    this.update({
-      lcm: deepEqual(result.value, this.view.lcm) ? this.view.lcm : result.value,
-      lcmVersion: this.view.lcmVersion + 1
-    })
+    if (main) {
+      const mainLcm = deepEqual(result.value, this.view.mainLcm) ? this.view.mainLcm : result.value
+      if (this.view.lcmStage !== MAIN_STAGE) return this.update({ mainLcm })
+      if (this.view.lcmShown === MAIN_STAGE)
+        return this.update({ mainLcm, lcm: mainLcm, lcmVersion: this.view.lcmVersion + 1 })
+      this.update({ mainLcm })
+      return this.showLcm(MAIN_STAGE, mainLcm)
+    }
+    const lcm = deepEqual(result.value, this.view.lcm) ? this.view.lcm : result.value
+    if (this.view.lcmShown === stage) this.update({ lcm, lcmError: null, lcmVersion: this.view.lcmVersion + 1 })
+    else this.showLcm(stage, lcm)
+  }
+
+  private lcmTransition: LcmTransition | null = null
+  /**
+   * Calls `transition` with the summaries about to be shown in place of another agent's, and what
+   * shows them: the message list keeps the reader's place across the two (ChatPage.tsx).
+   */
+  readonly onLcmTransition = (transition: LcmTransition) => {
+    this.lcmTransition = transition
+    return () => {
+      if (this.lcmTransition === transition) this.lcmTransition = null
+    }
+  }
+
+  /** Whose summaries and the summaries themselves change in one step. */
+  private showLcm(stage: string, lcm: LcmState | null, error: AppError | null = null) {
+    const show = () => this.update({ lcm, lcmShown: stage, lcmError: error, lcmVersion: this.view.lcmVersion + 1 })
+    if (this.lcmTransition) this.lcmTransition(lcm, show)
+    else show()
+  }
+
+  /**
+   * Whose summaries to show: "" the Writer's, else a persistent agent's by its raw `stage.id`
+   * (spec/PERSISTENT-AGENTS.md §5). What is shown stays until the agent's own are read.
+   */
+  setLcmStage(stageId: string) {
+    if (stageId === this.view.lcmStage) return
+    this.update({ lcmStage: stageId })
+    void this.refreshLcm()
+  }
+
+  /** Reads them again at once: after a read that failed. */
+  rereadLcm() {
+    return this.refreshLcm()
+  }
+
+  /** The branch and the agent of the summaries shown, for a request about them. */
+  lcmTarget() {
+    return { forkId: this.view.forkId, ...stageParam(this.view.lcmShown) }
   }
 
   /** Whose summaries to show: a character's in separate contexts, or null for the shared ones. */
@@ -484,11 +569,13 @@ export class ChatSession {
   async coverage(fromPosition: number, toPosition: number, includeResolved = false): Promise<LcmCoverage | null> {
     const forkId = this.view.forkId
     const leafSlotId = this.view.leafSlotId
-    const viewer = this.view.lcmViewer
+    const stage = this.view.lcmShown
+    const viewer = stage === MAIN_STAGE ? this.view.lcmViewer : null
     if (leafSlotId === null) return null
     const result = await this.call((client) =>
       client("GetLcmCoverage", {
         ...(viewer ? { viewer } : {}),
+        ...stageParam(stage),
         forkId,
         chatId: this.chatId,
         leafSlotId,
@@ -503,7 +590,8 @@ export class ChatSession {
       !this.disposed &&
       forkId === this.view.forkId &&
       leafSlotId === this.view.leafSlotId &&
-      viewer === this.view.lcmViewer
+      stage === this.view.lcmShown &&
+      (stage !== MAIN_STAGE || viewer === this.view.lcmViewer)
       ? result.value
       : null
   }
