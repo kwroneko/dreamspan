@@ -830,21 +830,27 @@ describe("detached workshop work", () => {
           params: [row.rolloutId]
         }
       ])
+      const pages: string[] = []
       for (const prompt of ["first page", "second page", "no more"]) {
         const next = yield* task(api, chat, prompt)
         yield* eventually(() => finished(events, next.versionId)?.status === "complete")
-        const messages = JSON.stringify(parents(mock.requests()).at(-1)!.messages)
-        assert.include(messages, "1 pending")
-        assert.include(messages, "Synthetic &lt;error&gt;")
-        assert.lengthOf(messages.match(/First line/g) ?? [], 1)
-        if (prompt === "first page") {
-          assert.include(messages, "Report continues")
-          assert.notInclude(messages, "last line")
-        } else {
-          assert.lengthOf(messages.match(/last line/g) ?? [], 1)
-          assert.lengthOf(messages.match(/&lt;/g) ?? [], 4201)
+        // History replay can omit large prior turns. Check only new deliveries.
+        const fresh = sinceTask(parents(mock.requests()).at(-1)!.messages).map(text).join("\n")
+        if (prompt === "no more") {
+          assert.notInclude(fresh, "Detached task")
+          continue
         }
+        assert.include(fresh, "1 pending")
+        if (prompt === "first page") {
+          assert.include(fresh, "Report continues")
+          assert.notInclude(fresh, "last line")
+        } else assert.include(fresh, "Continued report")
+        pages.push(fresh.split("<tool_data>\n")[1]!.split("\n</tool_data>")[0]!)
       }
+      assert.strictEqual(
+        pages.join(""),
+        "Error: Synthetic &lt;error&gt;\n\nFirst line " + "&lt;".repeat(4200) + " last line"
+      )
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
