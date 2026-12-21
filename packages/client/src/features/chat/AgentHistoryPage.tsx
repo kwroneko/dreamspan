@@ -219,6 +219,9 @@ function Browser({
     [navigate]
   )
   const { agents, error } = useAgents(session, place.fork)
+  useEffect(() => {
+    session.setLcmStage(place.stageId)
+  }, [session, place.stageId])
   const agent = agents?.find((a) => a.stageId === place.stageId) ?? null
   const items = (agents ?? []).map((a) => ({
     // A picker's empty value means none is chosen, so Reply gets a name no stage can have.
@@ -406,7 +409,7 @@ function History({
       }),
     [view.turns, attempt, live, afterReply]
   )
-  const through = chat.lcm?.cursorPosition ?? chat.lcm?.cursorDepth ?? -1
+  const through = chat.lcmShown===stageId && chat.lcmStage===stageId ? chat.lcm?.cursorPosition ?? chat.lcm?.cursorDepth ?? -1 : -1
   const rows = useMemo(
     () =>
       historyRows(turns, {
@@ -936,9 +939,6 @@ function OtherEnd({
 function Summaries({ session, stageId, fork }: { session: ChatSession; stageId: string; fork: HistoryPlace["fork"] }) {
   const view = useSyncExternalStore(session.subscribe, session.snapshot)
   const { open } = useOpenBesideThis()
-  useEffect(() => {
-    session.setLcmStage(stageId)
-  }, [session, stageId])
   const lcm = view.lcmShown === stageId && view.lcmStage === stageId ? view.lcm : null
   const [native, setNative] = useState<{
     readonly stageId: string

@@ -297,13 +297,13 @@ function HistorySearchPair({
   const searched = useRef<typeof search | null>(null)
   const forkId = view.forkId ?? view.chat?.currentForkId
   const target = forkId ? { chatId: session.id, forkId } : null
-  // The Writer's summaries, also while an agent's are shown: a replacement changes those.
+  const stageId = view.lcmShown
   // With separate contexts, whose summaries are searched (the Summaries of choice above the searches).
   const viewer = view.lcmViewer
-  const searchKey = JSON.stringify([search, refresh, viewer])
+  const searchKey = JSON.stringify([search, refresh, viewer, stageId, forkId])
   // A replacement that covered the summaries keeps them in use, but with separate contexts one search
   // reaches one reader's summaries: the others over the same messages must be written again.
-  const separate = summaryViewers(view.cast, view.mainLcm).length > 0
+  const separate = summaryViewers(view.cast, view.lcm).length > 0
   const idle = search.pairs.some((p) => !p.find)
   useEffect(() => {
     const request = ++revision.current
@@ -328,6 +328,7 @@ function HistorySearchPair({
             chatId: session.id,
             forkId,
             search,
+            ...(stageId ? {stageId} : {}),
             ...(cursor ? { cursor } : {}),
             ...(viewer ? { viewer } : {}),
             ...(separate ? { trackSummaries: true } : {})
@@ -364,7 +365,7 @@ function HistorySearchPair({
       })
       setSummaryIds([...searchedSummaries])
       const raw = all.filter((h) => h.kind === "version_replace" && h.selected)
-      const summaries = view.mainLcm?.layer ?? []
+      const summaries = view.lcm?.layer ?? []
       const firstSummary = summaries.findIndex((s) =>
         all.some((h) => h.kind === "summary_revision" && h.targetId === s.id)
       )
@@ -389,7 +390,7 @@ function HistorySearchPair({
       clearTimeout(timer)
       if (revision.current === request) revision.current = request + 1
     }
-  }, [search, session, forkId, viewer, view.mainLcm, view.history, refresh, searchKey, separate])
+  }, [search, session, forkId, viewer, stageId, view.lcm, view.history, refresh, searchKey, separate])
   const included = useMemo(
     () =>
       hits
@@ -429,6 +430,7 @@ function HistorySearchPair({
         applications: [
           {
             ...target,
+            ...(stageId ? {stageId} : {}),
             summariesIncluded: !one && search.summaries && !skipped.targets.size && !skipped.matches.size,
             ...(separate ? { summaryIds } : {}),
             edits: edits.map(({ kind, targetId, beforeId, before, after }) => ({

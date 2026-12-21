@@ -323,6 +323,9 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           ? yield* stageCosts(sources, costedStory, replyModel ?? usable, !context.stageId)
           : costedStory
         const onPath = new Set(path.map((s) => s.id))
+        // Condensations and refreshes can be entirely before the raw window.
+        if (jobs.some(j=>!onPath.has(j.lastSlotId)))
+          for(const row of yield* activePathSlots(sql,chatId,leafSlotId)) onPath.add(row.slotId)
         const active = jobs.filter((j) => onPath.has(j.lastSlotId))
         const built = yield* planningContext(
           assembler,
@@ -471,9 +474,9 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         // them, so the stretch everyone knew is summarized once.
         if (own !== undefined && path.length > 0 && layer.cursorDepth + 1 < own.unknownFrom) {
           const [sharedLive] = yield* sql<{ n: number }>`SELECT count(*) AS n FROM summarization_jobs j
-            WHERE j.chat_id = ${chatId} AND (j.fork_id IS NULL OR j.fork_id = ${fork}) AND j.audience_json IS NULL
+            WHERE j.chat_id = ${chatId} AND (j.fork_id IS NULL OR j.fork_id = ${fork}) AND j.audience_json IS ${token ? audienceKey([token]) : null}
               AND j.status IN ('pending', 'processing') AND j.last_slot_id IN ${sql.in(path.map((s) => s.id))}`
-          if ((sharedLive?.n ?? 0) > 0) return { ...result, backfill: settled(result) }
+          if ((sharedLive?.n ?? 0) > 0) return { ...result, backfill: progress && {...progress,settled:false} }
         }
         const shown = (yield* pathView(sql, chatId, leafSlotId)) ?? undefined
         const held = yield* failedHold(sql, userId, chatId, path, shown, audience)

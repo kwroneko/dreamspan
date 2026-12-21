@@ -113,6 +113,8 @@ lcmTest("pausing, driving, resetting and finishing affect only one workflow hist
     yield* h.writer.ResetSummaries({ ...position, stageId: "research", approved: { ...approved, tokens: 200 } })
     assert.strictEqual((yield* status("research"))?.capTokens, 300)
     assert.isTrue((yield* status("research"))?.drive)
+    const restart = yield* h.writer.ResetSummaryJobs()
+    assert.deepEqual(restart.filter(r=>r.chatId===chatId && r.stageToken).map(r=>r.stageToken).sort(),[token("research"),token("")].sort())
     yield* h.writer.SetBackfill({ ...key, backfillToken: token("research"), action: "finish" })
     assert.strictEqual((yield* status("research"))?.state, "done")
     assert.strictEqual((yield* status(""))?.state, "running")

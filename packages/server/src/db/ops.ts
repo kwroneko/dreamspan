@@ -1557,7 +1557,7 @@ const WriteOpsChatOwn = RpcGroup.make(
   }),
   Rpc.make("ResetSummaryJobs", {
     success: Schema.Array(
-      Schema.Struct({ userId: UserId, chatId: ChatId, forkId: Schema.NullOr(ForkId), leafSlotId: SlotId })
+      Schema.Struct({ userId: UserId, chatId: ChatId, forkId: Schema.NullOr(ForkId), leafSlotId: SlotId, stageToken: Schema.optionalKey(Schema.NullOr(Schema.String)) })
     ),
     error: StorageError
   }),

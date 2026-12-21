@@ -671,7 +671,8 @@ export function makeSummarizer(pool: boolean) {
       users.add(p.userId)
       schedule(
         { userId: p.userId, chatId: p.chatId, leafSlotId: p.leafSlotId, ...(p.forkId ? { forkId: p.forkId } : {}) },
-        "completion"
+        "completion",
+        p.stageToken ? {_tag:"Agent",token:p.stageToken} : undefined
       )
     }
     if (pool)

@@ -682,14 +682,22 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
           forkId: SummaryJob["forkId"]
           leafSlotId: SummaryJob["leafSlotId"]
         }>`
-          SELECT c.owner_user_id AS userId,c.id AS chatId,f.id AS forkId,f.tip_slot_id AS leafSlotId
+          SELECT c.owner_user_id AS userId,c.id AS chatId,f.id AS forkId,f.tip_slot_id AS leafSlotId,NULL AS stageToken
           FROM chats c JOIN forks f ON f.chat_id=c.id WHERE ${listed(sql, "c")} AND f.deleted_at IS NULL
           AND f.tip_slot_id IS NOT NULL AND (EXISTS(SELECT 1 FROM summarization_jobs j
             WHERE j.chat_id=c.id AND j.fork_id=f.id AND j.status='pending') OR
             EXISTS(SELECT 1 FROM state_events e WHERE e.chat_id=c.id AND e.key='lcm.stage_settings'
               AND ${sql.literal(eventAppliesSql("f.id", "e"))} AND e.slot_id IS NULL AND json_extract(e.value_json,'$.enabled')=1) OR
             json_extract((SELECT value_json FROM state_events e WHERE e.chat_id=c.id AND e.key='lcm.settings'
-              AND ${sql.literal(eventAppliesSql("f.id", "e"))} AND e.slot_id IS NULL ORDER BY e.seq DESC LIMIT 1),'$.enabled')=1)`
+              AND ${sql.literal(eventAppliesSql("f.id", "e"))} AND e.slot_id IS NULL ORDER BY e.seq DESC LIMIT 1),'$.enabled')=1)
+          UNION ALL
+          SELECT c.owner_user_id,c.id,f.id,f.tip_slot_id,json_extract(b.payload_json,'$.stageToken')
+          FROM jobs b JOIN chats c ON c.id=json_extract(b.payload_json,'$.chatId')
+          JOIN forks f ON f.chat_id=c.id AND f.id=coalesce(json_extract(b.payload_json,'$.forkId'),c.current_fork_id)
+          WHERE b.kind='lcm-backfill' AND b.status='processing' AND ${listed(sql,"c")} AND f.deleted_at IS NULL
+          AND f.tip_slot_id IS NOT NULL AND json_extract(b.payload_json,'$.stageToken') IS NOT NULL
+          AND NOT json_extract(b.payload_json,'$.armed') AND NOT json_extract(b.payload_json,'$.paused')
+          AND NOT json_extract(b.payload_json,'$.capped')`
       }).pipe(transaction(sql, "ResetSummaryJobs")),
     EscalateSummaryJob: ({ userId, jobId }) =>
       Effect.gen(function* () {
