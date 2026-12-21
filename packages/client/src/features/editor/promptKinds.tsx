@@ -13,11 +13,12 @@ const slots: Record<string, readonly [string, string]> = {
   nsfw: ["Auxiliary", "Additional instructions alongside the main prompt."],
   workshopTurn: [
     "Workshop turn",
-    "Replaces the app's default workshop instructions. Sent in every workshop reply, even when switched off here; delete it to stop."
+    "Always sent in workshop replies when filled. Clear or delete it to remove the override."
   ],
   enhanceDefinitions: ["Enhance definitions", "Instructions for expanding the character definitions."]
 }
 const markers: Record<string, readonly [string, IconName, string]> = {
+  chatHistory: ["Chat history", "chat", "The messages of the chat"],
   agentInstructions: [
     "Workflow / stage instructions",
     "branch",
@@ -50,10 +51,16 @@ const markers: Record<string, readonly [string, IconName, string]> = {
   summaries: ["Summaries", "summary", "The chat's summaries of earlier messages"]
 }
 
+/** A tagged facts marker may have a suffix when the preferred identifier was already in use. */
+export function markerSource(prompt: PresetPrompt) {
+  if (prompt.dreamspan_workshop === "facts-v1") return "workshopFacts"
+  return prompt.identifier === "workshopFacts" ? "" : prompt.identifier
+}
+
 export function promptKind(prompt: PresetPrompt) {
   if (prompt.identifier === "chatHistory")
     return { label: "Chat history", icon: "chat" as const, hint: "The messages of the chat" }
-  const marker = markers[prompt.identifier]
+  const marker = markers[markerSource(prompt)]
   if (prompt.marker)
     return {
       label: marker?.[0] ?? prompt.name,
@@ -158,13 +165,13 @@ export function PlaceholderSource({
   source?: ReactNode
   about?: string
 }) {
-  const kind = promptKind({ identifier, marker: true } as PresetPrompt)
+  const marker = markers[identifier]
   return (
     <span className="mr-1 mb-1 flex min-w-0 items-start gap-1">
       <span data-placeholder-source className="min-w-0 text-xs leading-5 text-muted italic [overflow-wrap:anywhere]">
-        {source ?? kind?.hint}
+        {source ?? marker?.[2] ?? "No content source"}
       </span>
-      <AboutHint heading={`${heading ?? kind?.label ?? identifier} source`}>
+      <AboutHint heading={`${heading ?? marker?.[0] ?? identifier} source`}>
         {about ?? placeholderHelp(identifier, byDefinitions)}
       </AboutHint>
     </span>

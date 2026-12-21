@@ -608,10 +608,10 @@ describe("Unit 2: Story Workflow DAG Execution Engine", () => {
             ...builtinPreset,
             prompts: [
               ...builtinPreset.prompts.filter((p) => p.identifier !== agentInstructionsPrompt.identifier),
-              { ...agentInstructionsPrompt, content: "NEVER_USED_WHEN_DISABLED" },
-              // The Reply stage has instructions of its own, so the preset's guidance isn't sent.
-              { ...agentInstructionsPrompt, identifier: "toolGuidance", content: "PRESET_TOOL_GUIDANCE" }
+              { ...agentInstructionsPrompt, content: "NEVER_USED_WHEN_DISABLED" }
             ],
+            // The Reply stage has instructions of its own, so the preset's guidance isn't sent.
+            utility_prompts: { ...builtinPreset.utility_prompts, dreamspan_tool_guidance_v1: "PRESET_TOOL_GUIDANCE" },
             order: [
               ...builtinPreset.order.filter(
                 (e) =>

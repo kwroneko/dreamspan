@@ -9,7 +9,7 @@ import { WORKSHOP_HISTORY_TOOLS } from "./tools/runs.ts"
  * every turn, so carrying the run and the cache are unaffected.
  */
 const IN_VIEW =
-  "Cards, lorebooks and presets {{user}} attaches, and those you make here, are yours to read and change. To look at anything else in their library or their chats, use the tools anyway: the app asks {{user}} first, and they may decline."
+  "Cards, lorebooks and presets {{user}} attaches, and those you make here, are yours to read and change. For access to other library items or chats, the app asks {{user}} first. They may decline."
 
 /**
  * The default prose, for a preset without the workshop sections (shared/workshopPreset.ts) or a

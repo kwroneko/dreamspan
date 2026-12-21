@@ -164,11 +164,7 @@ describe("the Agent instructions prompt", () => {
   it.live("the preset's own tool guidance replaces the default, before the app's reply contract", () =>
     Effect.gen(function* () {
       const guidance = (content: string) => ({
-        prompts: [
-          ...stPreset.prompts,
-          { ...agentInstructionsPrompt, marker: false, identifier: TOOL_GUIDANCE_PROMPT.identifier, content }
-        ],
-        order: stPreset.order
+        utility_prompts: { ...stPreset.utility_prompts, [TOOL_GUIDANCE_PROMPT.field]: content }
       })
       const body = yield* firstRequest(guidance("Check {{char}}'s notes first."))
       const last = body.messages.at(-1)!.content

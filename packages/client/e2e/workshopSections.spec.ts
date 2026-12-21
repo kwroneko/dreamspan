@@ -31,7 +31,7 @@ const olderPreset = (replaced: boolean) => {
     role: "system",
     content,
     marker,
-    system_prompt: marker || identifier === "main"
+    system_prompt: marker || identifier === "main" || identifier === "workshopTurn"
   })
   const prompts = [
     prompt("main", "You help with the app."),
@@ -40,7 +40,7 @@ const olderPreset = (replaced: boolean) => {
     prompt("chatHistory", "", true),
     ...(replaced ? [prompt("workshopTurn", "My own instructions.")] : [])
   ]
-  const order = prompts.map(({ identifier }) => ({ identifier, enabled: true }))
+  const order = prompts.map(({ identifier }) => ({ identifier, enabled: identifier !== "workshopTurn" }))
   return { temperature: 1, prompts, prompt_order: [{ character_id: 100001, order }] }
 }
 
@@ -122,8 +122,27 @@ test("a story preset's tool guidance starts from the default and is kept", async
   await box.fill("Check the notes first.")
   await saveRevision(page)
   const doc = await docOf(refId)
-  expect(doc.prompts.find((p) => p.identifier === TOOL_GUIDANCE_PROMPT.identifier)?.content).toBe(
-    "Check the notes first."
-  )
-  expect(doc.order.some((e) => e.identifier === TOOL_GUIDANCE_PROMPT.identifier)).toBe(false)
+  expect(doc.utility_prompts[TOOL_GUIDANCE_PROMPT.field]).toBe("Check the notes first.")
+})
+
+test("a legacy system override has no switch and can be deleted from the oldest preset", async ({ page }) => {
+  const old = olderPreset(true)
+  const ref = await upload("Legacy override", {
+    ...old,
+    prompts: old.prompts.filter((p) => p.identifier !== "workspaceInstructions")
+  })
+  await page.goto(`${server().url}/library/${ref}`)
+  const override = page.locator('[data-prompt="workshopTurn"]')
+  await expect(override).toContainText("Always sent in workshops when filled")
+  await expect(override.getByRole("switch")).toHaveCount(0)
+  await expect(page.locator('[data-outline-item="workshopTurn"]').getByRole("switch")).toHaveCount(0)
+  await override.getByRole("button", { name: "Actions for workshopTurn" }).click()
+  await page.getByRole("menuitem", { name: "Delete the prompt", exact: true }).click()
+  await saveRevision(page)
+  expect((await docOf(ref)).prompts.some((p) => p.identifier === "workshopTurn")).toBe(false)
+  await page.reload()
+  await page.locator("[data-workshop-sections]").getByRole("button", { name: "Add sections" }).click()
+  await saveRevision(page)
+  const added = await docOf(ref)
+  for (const id of SECTIONS) expect(added.order.find((e) => e.identifier === id)?.enabled).toBe(true)
 })

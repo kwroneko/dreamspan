@@ -142,12 +142,15 @@ describe("workshop sections", () => {
       once(text, FACTS)
       assert.isBelow(text.indexOf(FACTS), text.indexOf("A question."))
       // With every section and the marker off, the facts are still sent, and no prose comes back.
+      const sections = new Set(shipped.prompts.filter((p) => p.dreamspan_workshop).map((p) => p.identifier))
       const off: PresetDoc = {
         ...shipped,
-        order: shipped.order.map((e) => (hasWorkshopSections([e]) ? { ...e, enabled: false } : e))
+        order: shipped.order.map((e) => (sections.has(e.identifier) ? { ...e, enabled: false } : e))
       }
       const bare = joined(yield* (yield* workshop(off)).turn("A question."))
       once(bare, FACTS)
+      assert.notInclude(bare, "use the tools anyway")
+      assert.notInclude(bare, "call them anyway")
       for (const part of [...Object.values(SECTION_TEXT), DEFAULT_PROSE]) assert.notInclude(bare, part)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
@@ -156,7 +159,8 @@ describe("workshop sections", () => {
     const config = testConfig()
     return Effect.gen(function* () {
       const { workshop } = yield* fixture
-      const older = without(workshopPreset(), (id) => hasWorkshopSections([{ identifier: id }]))
+      const shipped = workshopPreset()
+      const older = without(shipped, (id) => shipped.prompts.some((p) => p.identifier === id && !!p.dreamspan_workshop))
       const text = joined(yield* (yield* workshop(older)).turn("A question."))
       once(text, DEFAULT_PROSE)
       once(text, FACTS)

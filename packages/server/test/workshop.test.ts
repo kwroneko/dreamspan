@@ -7,7 +7,7 @@ import { FILE_TOOLS } from "../src/agent/tools/files.ts"
 import { WORKSHOP_HISTORY_TOOLS } from "../src/agent/tools/runs.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { mainPrompt } from "@dreamspan/shared/presetOrder.ts"
-import { hasWorkshopSections } from "@dreamspan/shared/workshopPreset.ts"
+import type { PresetDoc } from "@dreamspan/shared/docs/preset.ts"
 import { textField } from "@dreamspan/shared/editing.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Type } from "@earendil-works/pi-ai"
@@ -366,7 +366,8 @@ describe("workshop", () => {
         )
         assert.notStrictEqual(setup.chat.id, chat.id)
         const seedPreset = (yield* api.ListLibrary({ kind: "preset" })).find((r) => r.label === "Workshop")!
-        const doc = (yield* api.OpenEditor({ refId: seedPreset.id })).doc
+        const doc = (yield* api.OpenEditor({ refId: seedPreset.id })).doc as unknown as PresetDoc
+        const sections = new Set(doc.prompts.filter((p) => p.dreamspan_workshop).map((p) => p.identifier))
         const custom = yield* (yield* Writer).CreateEntity({
           userId: me.id,
           kind: "preset",
@@ -378,7 +379,7 @@ describe("workshop", () => {
           doc: {
             ...doc,
             prompts: [
-              ...(doc.prompts as Array<{ identifier: string }>).filter((p) => !hasWorkshopSections([p])),
+              ...doc.prompts.filter((p) => !sections.has(p.identifier)),
               {
                 ...mainPrompt,
                 identifier: "workshopTurn",
@@ -387,8 +388,8 @@ describe("workshop", () => {
               }
             ],
             order: [
-              ...(doc.order as Array<{ identifier: string }>).filter((e) => !hasWorkshopSections([e])),
-              { identifier: "workshopTurn", enabled: true }
+              ...doc.order.filter((e) => !sections.has(e.identifier)),
+              { identifier: "workshopTurn", enabled: false }
             ]
           }
         })

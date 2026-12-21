@@ -126,9 +126,28 @@ describe("workshop preset conversion", () => {
   it("offers the sections only to a preset that has none of them", () => {
     expect(hasWorkshopSections(story.prompts)).toBe(false)
     expect(workshopSectionsFor(story.prompts).map((s) => s.prompt.identifier)).toEqual([...SECTIONS, "workshopFacts"])
-    const one = [prompt("workshopTools", "Mine.")]
+    const one = [workshopSectionsFor(story.prompts)[0]!.prompt]
     expect(hasWorkshopSections(one)).toBe(true)
     expect(workshopSectionsFor(one)).toEqual([])
+  })
+
+  it("keeps ordinary names and switches when adding sections or converting", () => {
+    const ids = ["workshopTools", "workshopTools-2", "workshopFacts"]
+    const old = {
+      prompts: ids.map((id) => prompt(id, "User text")),
+      order: ids.map((identifier) => ({ identifier, enabled: false }))
+    }
+    expect(hasWorkshopSections(old.prompts)).toBe(false)
+    expect(conversionItems(old).map((i) => i.identifier)).toEqual(ids)
+    const added = workshopSectionsFor(old.prompts)
+    expect(added.map((s) => s.prompt.identifier)).toContain("workshopTools-3")
+    expect(added.at(-1)?.prompt).toMatchObject({ identifier: "workshopFacts-2", dreamspan_workshop: "facts-v1" })
+    const converted = convertToWorkshop(old, [])
+    expect(converted.order.slice(-3)).toEqual(old.order)
+    expect(converted.prompts.slice(0, 3)).toEqual(old.prompts)
+    expect(workshopSectionsFor(converted.prompts)).toEqual([])
+    expect(convertToWorkshop(converted, [])).toEqual(converted)
+    expect(workshopSectionsFor([prompt(WORKSHOP_TURN, "  ")]).every((s) => s.enabled)).toBe(true)
   })
 
   it("puts the sections after the card above the history, not after card markers an import appended below it", () => {

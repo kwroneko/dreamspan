@@ -2,6 +2,8 @@
 // reply that uses tools is told with the end of the request when its preset's prompt is empty or
 // missing. Shared so the preset editor shows the same text the server sends.
 
+import type { UtilityPrompts } from "./docs/preset.ts"
+
 /** How the reply is given (DESIGN §7.2). */
 export type ReplyContract = "final_text" | "send_message" | "both" | "several"
 
@@ -51,7 +53,7 @@ export const agentInstructions = (
  * where the stage instructions go. A preset without it, or with it empty, sends the default.
  */
 export const TOOL_GUIDANCE_PROMPT = {
-  identifier: "toolGuidance",
+  field: "dreamspan_tool_guidance_v1",
   label: "When a reply uses tools",
   hint: "How the model should use its tools before it writes. Sent when the workflow's Reply stage has no instructions of its own. Leave it empty for the default."
 } as const
@@ -66,10 +68,7 @@ export const TOOL_GUIDANCE_TEMPLATE = [
 ].join("\n")
 
 /** The preset's own tool guidance, or null when it has none or it's empty. */
-export const ownToolGuidance = (prompts: ReadonlyArray<{ readonly identifier: string; readonly content: string }>) => {
-  const own = prompts.find((p) => p.identifier === TOOL_GUIDANCE_PROMPT.identifier)?.content.trim() ?? ""
-  return own === "" ? null : own
-}
+export const ownToolGuidance = (utility: UtilityPrompts) => utility[TOOL_GUIDANCE_PROMPT.field]?.trim() || null
 
 /**
  * The preset prompt "When the reply wasn't sent" (spec/REPLY-CONTRACT.md §3.3): what the app tells

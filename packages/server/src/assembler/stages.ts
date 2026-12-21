@@ -13,7 +13,7 @@ import { mergeLayoutStage } from "./merges.ts"
 import { gapLinesStage } from "./gapLines.ts"
 import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
 import { FINISH_POST, FINISH_PREP, FINISH_SIDECAR, ownToolGuidance } from "@dreamspan/shared/agentInstructions.ts"
-import { hasWorkshopSections, WORKSHOP_TURN, workshopFactsPrompt } from "@dreamspan/shared/workshopPreset.ts"
+import { hasWorkshopSections, WORKSHOP_TURN, workshopOverride } from "@dreamspan/shared/workshopPreset.ts"
 import { reasoningSendBack, replySectionsOf, sectionsPrefix } from "@dreamspan/shared/replySections.ts"
 import { modelName } from "@dreamspan/shared/cardNames.ts"
 import { nameBlock, speakerLabel, speakerLabelOnce } from "./contextMarkup.ts"
@@ -1300,7 +1300,7 @@ const collectionOf = (assembly: Assembly): Array<StPrompt> => {
       continue
     // Pure placement markers appear in the order only when enabled before later non-tail prompts.
     if (prompt.identifier === agentInstructionsPrompt.identifier) {
-      if (instructionsPlace !== "order" || (persistentStage && afterHistory)) continue
+      if (!entry.enabled || instructionsPlace !== "order" || (persistentStage && afterHistory)) continue
       const text = agentInstructionsText(assembly)
       if (!text) continue
       collection.push({
@@ -1384,7 +1384,8 @@ const collectionOf = (assembly: Assembly): Array<StPrompt> => {
     if (text?.text.trim()) {
       const historyIdx = collection.findIndex((p) => p.identifier === "chatHistory")
       const entry: StPrompt = {
-        identifier: agentInstructionsPrompt.identifier,
+        generated: true,
+        identifier: "agent:instructions",
         role: "system",
         kind: "prefix",
         content: text.text,
@@ -1454,7 +1455,7 @@ const agentInstructionsText = (assembly: Assembly): Text | null => {
   const agent = assembly.request.agent
   if (!agent) return null
   // The default guidance is the preset's to word; a workflow's own text comes without any.
-  const own = agent.guidance === undefined ? null : ownToolGuidance(need(assembly, "preset").doc.prompts)
+  const own = agent.guidance === undefined ? null : ownToolGuidance(need(assembly, "preset").doc.utility_prompts)
   const base = [own ?? agent.guidance ?? "", agent.instructions.trim()].filter(Boolean).join(own ? "\n\n" : " ")
   const contract = agent.splitContract?.trim() ?? ""
   let raw = base
@@ -2713,13 +2714,14 @@ const composeStage = sync("compose", (assembly) => {
     })
     if (assembly.request.agent?.workshop) {
       const { instructions, facts } = assembly.request.agent
-      const override = doc.prompts.find((p) => p.identifier === WORKSHOP_TURN)
+      const override = workshopOverride(doc.prompts)
       const sections = facts !== undefined && hasWorkshopSections(doc.prompts)
       const insert = (at: number, identifier: string, what: string, raw: string) => {
         const piece = env.piece(identifier, { kind: "assembler", what }, raw)
         const content = env.text(piece)
         if (!content.trim()) return at
         collection.splice(at, 0, {
+          generated: true,
           identifier,
           role: "system",
           content,
@@ -2742,10 +2744,9 @@ const composeStage = sync("compose", (assembly) => {
       let at = insert(beforeHistory(), "workshop:instructions", "Workshop instructions", prose)
       // A preset with only `workshopTurn` replaces everything, as it did before the facts were apart.
       if (facts && (sections || !override)) {
-        const marker = collection.findIndex(
-          (p) => p.identifier === workshopFactsPrompt.identifier && p.system_prompt === true
-        )
-        if (marker >= 0 && !disabled(workshopFactsPrompt.identifier) && marker < beforeHistory()) at = marker + 1
+        const id = doc.prompts.find((p) => p.dreamspan_workshop === "facts-v1" && p.marker)?.identifier
+        const marker = collection.findIndex((p) => !p.generated && p.identifier === id)
+        if (marker >= 0 && marker < beforeHistory()) at = marker + 1
         at = insert(at, "workshop:facts", "Workshop capabilities", facts.capabilities)
         if (facts.sideChat) insert(at, "workshop:side-chat", "Side chat", facts.sideChat)
       }

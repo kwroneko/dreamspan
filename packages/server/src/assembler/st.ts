@@ -8,6 +8,8 @@ import { AssemblyFailed, type RequestImage, type Role } from "./types.ts"
 
 /** A prompt of the collection, as ST's PromptManager prepares it. */
 export interface StPrompt {
+  /** App-owned prefix entry, addressed by collection position only. Its label is never a preset key. */
+  readonly generated?: true
   readonly identifier: string
   readonly role: Role
   readonly content: string
@@ -305,17 +307,16 @@ export const compose = (input: {
 }): Composition => {
   const countMessage = (message: Parameters<typeof tokensOf>[0]) => tokensOf(message, input.countText)
   const { collection } = input
-  const index = (identifier: string) => collection.findIndex((p) => p.identifier === identifier)
+  const index = (identifier: string) => collection.findIndex((p) => !p.generated && p.identifier === identifier)
   const has = (identifier: string) => index(identifier) !== -1
   const slots = new Map<number, Array<StMessage>>()
   let budget = input.budget - 3
   const spend = (tokens: number) => (budget -= tokens)
 
-  const relative = (identifier: string) => {
-    const at = index(identifier)
+  const relativeAt = (at: number) => {
     if (at === -1 || slots.has(at)) return
-    if (input.disabled(identifier) && identifier !== "main") return
     const prompt = collection[at]!
+    if (!prompt.generated && prompt.identifier !== "main" && input.disabled(prompt.identifier)) return
     if (prompt.injection_position === "absolute") return
     const message: StMessage = {
       role: prompt.role,
@@ -326,6 +327,7 @@ export const compose = (input: {
     slots.set(at, [message])
     spend(countMessage(message))
   }
+  const relative = (identifier: string) => relativeAt(index(identifier))
   for (const id of [
     "worldInfoBefore",
     "main",
@@ -346,6 +348,7 @@ export const compose = (input: {
   const userRelative = collection
     .filter(
       (p) =>
+        !p.generated &&
         p.system_prompt === false &&
         p.injection_position !== "absolute" &&
         p.identifier !== "stageHandoffs" &&
@@ -357,7 +360,9 @@ export const compose = (input: {
   // Stage handoffs, Workflow / stage instructions, and Workshop static instructions markers.
   relative("stageHandoffs")
   relative("agentInstructions")
-  for (const id of ["workshop:instructions", "workshop:facts", "workshop:side-chat"]) relative(id)
+  collection.forEach((prompt, at) => {
+    if (prompt.generated) relativeAt(at)
+  })
   const main = slots.get(index("main"))
   for (const { message, at } of input.beside) {
     if (at === "start") main!.unshift(message)

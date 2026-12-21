@@ -1,15 +1,13 @@
 import type { PresetPrompt, PromptOrderEntry } from "./docs/preset.ts"
-import { SEND_NUDGE_PROMPT, TOOL_GUIDANCE_PROMPT } from "./agentInstructions.ts"
+import { SEND_NUDGE_PROMPT } from "./agentInstructions.ts"
 import { endOfRequestText } from "./endOfRequest.ts"
 
 /**
  * A prompt the app sends on its own, never from the order: the end-of-request texts (DESIGN
- * §2.2), the agent's "When the reply wasn't sent" (spec/REPLY-CONTRACT.md §3.3) and the tool guidance.
+ * §2.2) and the agent's "When the reply wasn't sent" (spec/REPLY-CONTRACT.md §3.3).
  */
 const outsideTheOrder = (identifier: string) =>
-  endOfRequestText(identifier) !== undefined ||
-  identifier === SEND_NUDGE_PROMPT.identifier ||
-  identifier === TOOL_GUIDANCE_PROMPT.identifier
+  endOfRequestText(identifier) !== undefined || identifier === SEND_NUDGE_PROMPT.identifier
 
 /** Main always has a slot, even in files and old revisions that left it out. */
 export const mainPrompt: PresetPrompt = {

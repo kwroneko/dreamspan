@@ -1,7 +1,8 @@
 import { expect, test } from "vitest"
+import { workshopFactsPrompt } from "@dreamspan/shared/workshopPreset.ts"
 import { mainPrompt } from "@dreamspan/shared/presetOrder.ts"
 import { presetSectionFor } from "../src/features/editor/presetPages.ts"
-import { placeholderHelp, promptKind, volatileMacros } from "../src/features/editor/promptKinds.tsx"
+import { markerSource, placeholderHelp, promptKind, volatileMacros } from "../src/features/editor/promptKinds.tsx"
 
 test("volatile warnings use the registry, parsed nested calls and actual aliases", () => {
   expect(volatileMacros("{{roll::1d6}} {{random::red::blue}} {{DATE}} {{idle_duration}} {{roll::1d6}}")).toEqual([
@@ -29,10 +30,7 @@ test.each([
   ["chatHistory", "The messages of the chat"],
   ["newestMessage", "The newest message of the chat"],
   ["summaries", "The chat's summaries of earlier messages"],
-  [
-    "workshopFacts",
-    "What is turned off, what asks you first and what can be undone. The app writes this for each reply."
-  ],
+  ["workshopFacts", "No content source"],
   ["unknownMarker", "No content source"]
 ])("%s names its placeholder source", (identifier, source) => {
   expect(promptKind({ ...mainPrompt, identifier, marker: true })?.hint).toBe(source)
@@ -68,7 +66,10 @@ test.each(["constructor", "toString", "__proto__"])("%s has no placeholder sourc
 })
 
 test("the workshop facts say they're always sent, and tool guidance opens on its own page", () => {
-  expect(placeholderHelp("workshopFacts")).toContain("Always sent before the chat history")
-  expect(presetSectionFor(["prompts", "identifier=toolGuidance", "content"])).toBe("tools")
+  const marker = { ...workshopFactsPrompt, identifier: "workshopFacts-2" }
+  expect(promptKind(marker)?.hint).toContain("what asks you first")
+  expect(placeholderHelp(markerSource(marker))).toContain("Always sent before the chat history")
+  expect(presetSectionFor(["utility_prompts", "dreamspan_tool_guidance_v1"])).toBe("tools")
+  expect(presetSectionFor(["prompts", "identifier=toolGuidance", "content"])).toBe("prompts")
   expect(presetSectionFor(["prompts", "identifier=workshopTools", "content"])).toBe("prompts")
 })

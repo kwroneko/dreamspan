@@ -189,7 +189,7 @@ export const rollDice: RolloutTool<{
   label: "Rolled dice",
   explanation: "Roll dice (standard tabletop notation, public or hidden)",
   effect: "read",
-  description: "Roll unbiased dice (e.g. '1d20+5', '2d20kh1+4', '4d6dl1'). Use instead of inventing numbers.",
+  description: "Roll unbiased dice (e.g. '1d20+5', '2d20kh1+4', '4d6dl1').",
   parameters: Type.Object({
     expression: Type.String({ description: "Dice formula (NdM, kh/kl/dh/dl, +/-)." }),
     reason: Type.Optional(Type.String({ description: "Short label for the roll." })),

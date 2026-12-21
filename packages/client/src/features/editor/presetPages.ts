@@ -47,11 +47,12 @@ export function presetSectionFor([key, field]: FieldPath): PresetSection {
     case "prompts": {
       const id = String(field).replace(/^identifier=/, "")
       if (endOfRequestText(id)) return "end"
-      if (id === TOOL_GUIDANCE_PROMPT.identifier) return "tools"
       return "prompts"
     }
     case "utility_prompts":
       switch (field) {
+        case TOOL_GUIDANCE_PROMPT.field:
+          return "tools"
         case "merge_section_prompt":
         case "merge_join_prompt":
         case "absent_gap_prompt":
