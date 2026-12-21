@@ -689,7 +689,7 @@ export function SummaryPanel({
     setConvertingId(compactionId)
     setCompactionError(null)
     const result = await session.call((client) =>
-      client("ConvertProviderCompaction", { chatId: session.id, forkId, leafSlotId, compactionId })
+      client("ConvertProviderCompaction", { chatId: session.id, forkId, leafSlotId, stageId, compactionId })
     )
     setConvertingId(null)
     setConfirmConvertId(null)
@@ -803,7 +803,7 @@ export function SummaryPanel({
           </Alert>
         )}
         {viewer.error && <Problem error={viewer.error} />}
-        {lcm.enabled && !agent && <SummaryViewer session={session} />}
+        {lcm.enabled && <SummaryViewer session={session} />}
         {resetting && (
           <ResetSummariesDialog session={session} stageId={stageId} agent={agent} onOpenChange={setResetting} />
         )}
@@ -930,7 +930,7 @@ export function SummaryPanel({
                               </Button>
                             </div>
                           </div>
-                        ) : agent ? null : (
+                        ) : (
                           <Button
                             variant="ghost"
                             className="h-7 px-2 text-xs"

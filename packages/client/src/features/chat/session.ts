@@ -483,7 +483,7 @@ export class ChatSession {
         chatId: this.chatId,
         forkId,
         leafSlotId,
-        ...(main && viewer ? { viewer } : {}),
+        ...(viewer ? { viewer } : {}),
         ...stageParam(stage)
       })
     )
@@ -492,7 +492,7 @@ export class ChatSession {
       read < (main ? this.lcmApplied : this.stageApplied) ||
       forkId !== this.view.forkId ||
       leafSlotId !== this.view.leafSlotId ||
-      (main && viewer !== this.view.lcmViewer) ||
+      viewer !== this.view.lcmViewer ||
       (!main && stage !== this.view.lcmStage)
     )
       return
@@ -570,7 +570,7 @@ export class ChatSession {
     const forkId = this.view.forkId
     const leafSlotId = this.view.leafSlotId
     const stage = this.view.lcmShown
-    const viewer = stage === MAIN_STAGE ? this.view.lcmViewer : null
+    const viewer = this.view.lcmViewer
     if (leafSlotId === null) return null
     const result = await this.call((client) =>
       client("GetLcmCoverage", {
@@ -591,7 +591,7 @@ export class ChatSession {
       forkId === this.view.forkId &&
       leafSlotId === this.view.leafSlotId &&
       stage === this.view.lcmShown &&
-      (stage !== MAIN_STAGE || viewer === this.view.lcmViewer)
+      viewer === this.view.lcmViewer
       ? result.value
       : null
   }

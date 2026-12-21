@@ -425,13 +425,17 @@ export function NotesTab({
       const rows = [...(root.current?.querySelectorAll<HTMLElement>("[data-note-row]") ?? [])]
       const at = rows.findIndex((row) => row.dataset["noteRow"] === id)
       const next = (rows[at + 1] ?? rows[at - 1])?.dataset["noteRow"]
-      requestAnimationFrame(() => {
+      // Move focus before removing the focused row, so a phone sheet's focus trap
+      // doesn't return it to the sheet header. The next render can replace the row.
+      const focusNext = () => {
         const row = next === undefined ? null : root.current?.querySelector(`[data-note-row="${CSS.escape(next)}"]`)
         const target =
           row?.querySelector<HTMLElement>("[data-note-toggle]") ??
           root.current?.querySelector<HTMLElement>("[data-note-tabs] [aria-pressed=true]")
         target?.focus()
-      })
+      }
+      focusNext()
+      requestAnimationFrame(focusNext)
     },
     setAll: (ids: ReadonlyArray<string>, open: boolean) => {
       // Expanding brings back no note that left the tab while it was collapsed.
