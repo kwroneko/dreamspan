@@ -647,7 +647,7 @@ export const toVersion = (row: VersionRow) =>
                 ? "done"
                 : item.status === "running" || item.status === "pending" || item.status === "created"
                   ? "running"
-                  : item.status === "stopped"
+                  : item.status === "stopped" || item.status === "stale"
                     ? "stopped"
                     : "failed"
             const after = Array.isArray(item.after)

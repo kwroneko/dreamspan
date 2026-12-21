@@ -192,8 +192,9 @@ const workflow = (stages: ReadonlyArray<WorkflowStage>): WorkflowDoc => ({
 })
 
 const DICE = "SYNTHETIC_DICE_STAGE"
-/** The dice stage's requests, one roll and one ending a turn; everything else writes the reply. */
-const setup = (doc: WorkflowDoc) =>
+const RECEIVER = "SYNTHETIC_BRIEF_RECEIVER"
+/** The dice stage rolls once and sends a brief. Its recipient can be held while the inputs change. */
+const setup = (doc: WorkflowDoc, receive?: (body: AnthropicBody) => Promise<void>) =>
   Effect.gen(function* () {
     const requests: Array<AnthropicBody> = []
     const control = { failAfterRoll: false, text: "Mira looks up." }
@@ -205,6 +206,8 @@ const setup = (doc: WorkflowDoc) =>
     }
     const fake = enforcingAnthropic({
       reply: (body) => {
+        if (receive && JSON.stringify(body).includes(RECEIVER))
+          return { thinking: "Read the brief.", call: { name: "finish_stage", input: {} } }
         if (!JSON.stringify(body).includes(DICE)) return { thinking: "Reply thought.", text: control.text }
         requests.push(body)
         if (rolledNow(body)) return { thinking: "Done.", call: { name: "finish_stage", input: { brief: "BRIEF." } } }
@@ -217,8 +220,9 @@ const setup = (doc: WorkflowDoc) =>
     })
     const mock = yield* Effect.acquireRelease(
       Effect.promise(() =>
-        startMockProvider((request, res) => {
+        startMockProvider(async (request, res) => {
           const body = request.body as unknown as AnthropicBody
+          if (receive && JSON.stringify(body).includes(RECEIVER)) await receive(body)
           if (control.failAfterRoll && JSON.stringify(body).includes(DICE) && rolledNow(body))
             return json(res, 400, {
               type: "error",
@@ -660,6 +664,108 @@ describe("persistent stage replay", () => {
       assert.notInclude(JSON.stringify((yield* next.assemble("unrelated")).sources!.history), "PROVEN_WRITER")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  for (const change of ["preceding input", "same-turn source"] as const)
+    it.live(`rejects a first background completion and its Resume after replacing its ${change}`, () =>
+      Effect.gen(function* () {
+        const held = Promise.withResolvers<void>()
+        const received: AnthropicBody[] = []
+        const { api, start, userId, writer, chainAt } = yield* setup(
+          workflow([
+            stage({ id: "reply", name: "Reply", kind: "reply" }),
+            stage({
+              id: "dice",
+              name: "Dice",
+              after: ["reply"],
+              blocking: false,
+              builtinTools: ["roll_dice"],
+              instructions: DICE,
+              handoffs: [{ to: "ledger", mode: "required" }]
+            }),
+            stage({
+              id: "ledger",
+              name: "Ledger",
+              after: ["dice"],
+              blocking: false,
+              trigger: "manual",
+              continuity: "persistent",
+              instructions: RECEIVER
+            })
+          ]),
+          (body) => {
+            received.push(body)
+            return held.promise
+          }
+        )
+        const first = yield* start()
+        const reader = yield* Reader
+        const { id: versionId, slotId } = first.version
+        const chatId = first.chat.id
+        const done = (stageId: string, count: number) =>
+          eventually(
+            () =>
+              first.events.filter(
+                (e) => e._tag === "Sidecar" && e.versionId === versionId && e.stageId === stageId && e.status === "done"
+              ).length === count
+          )
+        yield* done("dice", 1)
+        yield* api.RunSidecar({ versionId, stageId: "ledger" })
+        yield* eventually(() => received.length === 1)
+        assert.include(JSON.stringify(received[0]), "BRIEF.")
+        if (change === "preceding input") {
+          yield* writer.RecordTurnReminders({
+            userId,
+            chatId,
+            slotId: first.sent.slotId,
+            versionId: first.sent.version.id,
+            stageId: "ledger",
+            reminders: [{ kind: "lore", content: "Changed while reading the brief." }]
+          })
+        } else {
+          // Even identical brief text comes from a different selected attempt.
+          const [original] = yield* chainAt(chatId, slotId, "dice")
+          yield* api.RunSidecar({ versionId, stageId: "dice" })
+          yield* done("dice", 2)
+          // A launch still holding the old brief cannot supersede the in-flight claim either.
+          const pinned = yield* writer.PinStageRun({
+            userId,
+            chatId,
+            forkId: null,
+            slotId,
+            versionId,
+            leafSlotId: first.sent.slotId,
+            stageId: "ledger",
+            rolloutId: uuidv7(),
+            workflowKey: original!.workflowKey!,
+            continuity: "persistent",
+            sources: [{ stageId: "dice", rolloutId: original!.rolloutId }]
+          })
+          assert.isFalse(pinned)
+        }
+        held.resolve()
+        yield* eventually(() =>
+          first.events.some(
+            (e) => e._tag === "Sidecar" && e.versionId === versionId && e.stageId === "ledger" && e.status === "stopped"
+          )
+        )
+        const material = yield* reader.SplitSwipeMaterial({ userId, versionId })
+        const rejected = material.sidecars!.find((s) => s.stageId === "ledger")!
+        assert.include(rejected.transcript!, "finish_stage")
+        assert.strictEqual(rejected.status, "stale")
+        assert.isFalse(rejected.selected)
+        assert.deepEqual(yield* chainAt(chatId, slotId, "ledger"), [])
+        const { entry } = yield* reader.GetSlot({ userId, slotId })
+        const refused = yield* Effect.flip(api.ResumeVersion({ versionId, expectedRowVersion: entry.rowVersion }))
+        assert.strictEqual(refused._tag, "NotResumable")
+        assert.lengthOf(received, 1)
+        // A fresh run still claims the recipient and publishes the new selection.
+        yield* api.RunSidecar({ versionId, stageId: "ledger" })
+        yield* done("ledger", 1)
+        assert.lengthOf(received, 2)
+        const [fresh] = yield* chainAt(chatId, slotId, "ledger")
+        assert.notStrictEqual(fresh!.rolloutId, rejected.rolloutId)
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+    )
 
   it.live("carries on a failed background after the Writer finished, resolving a committed call from its receipt", () =>
     Effect.gen(function* () {

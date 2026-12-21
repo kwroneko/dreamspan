@@ -529,7 +529,7 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
               })}`
             yield* sql`UPDATE rollouts SET contract_outcome = NULL, contract_nudges = NULL WHERE id = ${source.rollout_id}`
           }
-          return added
+          return { ...added, sidecarRolloutIds: Object.fromEntries(sidecarRemap) }
         }).pipe(transaction(sql, "PrepareSplitSwipe"))
     } satisfies Partial<Handlers>
   })

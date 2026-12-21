@@ -318,7 +318,18 @@ const agentVersionResumer = Effect.gen(function* () {
       const keptBackground = new Set(keptSidecars.map((s) => s.stageId))
       // Attempts are oldest first. A failed manual rerun never replaces a completed result.
       const pending = new Map(sidecars.filter((s) => !keptBackground.has(s.stageId)).map((s) => [s.stageId, s]))
-      if (at.completed && !chosen && pending.size === 0) return yield* refuse("It finished. Run a stage again instead.")
+      // Decide from the latest attempt before excluding rejected results. Falling back to an
+      // older checkpoint could repeat its tools. Don't auto-launch these stages on a sibling's resume.
+      const staleBackground: string[] = []
+      for (const [id, attempt] of pending) {
+        if (attempt.status !== "stale") continue
+        staleBackground.push(id)
+        pending.delete(id)
+      }
+      if (at.completed && !chosen && pending.size === 0) {
+        if (staleBackground.length) return yield* refuse("The background inputs changed. Run the stage again.")
+        return yield* refuse("It finished. Run a stage again instead.")
+      }
       if (pending.size && !sidecarRunner) return yield* refuse("Background stages are unavailable on this server.")
       const backgrounds: Array<{
         stageId: string
@@ -456,11 +467,13 @@ const agentVersionResumer = Effect.gen(function* () {
           rolloutId,
           workflow: { key: current.workflowKey, stages },
           backgrounds,
+          staleBackground,
           keptStageIds: [...kept],
           keptMessages: messages,
           keptTools: tools,
           keptSteps: steps,
           keptBackground: keptSidecars.map((s) => ({
+            rolloutId: added.sidecarRolloutIds[s.rolloutId]!,
             stageId: s.stageId,
             stageName: s.stageName,
             messages: messagesOf(s.transcript)

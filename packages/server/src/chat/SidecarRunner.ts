@@ -61,7 +61,7 @@ import { ChatHub } from "./ChatHub.ts"
 import type { GenerationRequest } from "./Generator.ts"
 import { hydrateMessageImages } from "./messageImages.ts"
 import { Notices } from "./Notices.ts"
-import { type StageBrief, stageBriefs, stageResultRecord } from "./stageRuns.ts"
+import { backgroundSources, type StageBrief, stageBriefs, stageResultRecord } from "./stageRuns.ts"
 
 export interface SidecarLaunchInput {
   readonly userId: UserId
@@ -77,6 +77,7 @@ export interface SidecarLaunchInput {
   /** The stage's identity for note audiences (`noteAgentId`). */
   readonly noteAgent: string
   readonly plannedStage: PlannedStage
+  readonly sources: ReadonlyArray<{ readonly stageId: string; readonly rolloutId: string }>
   readonly startsBeforeReply: boolean
   readonly stageContinuity?: "per_turn" | "persistent"
   /** The workflow it runs under: with its stage id, which agent it is. */
@@ -305,6 +306,7 @@ export class SidecarRunner extends Context.Service<
               leafSlotId: input.leafSlotId,
               stageId: input.stageId,
               rolloutId: sidecarRolloutId,
+              sources: input.sources,
               workflowKey: input.workflowKey,
               continuity: input.stageContinuity ?? "per_turn"
             })
@@ -668,6 +670,7 @@ export class SidecarRunner extends Context.Service<
 
             if (!selected || active.get(key) !== entry) return yield* Effect.interrupt
             completedResult = {
+              sidecarRolloutId,
               stageId: input.stageId,
               stageName: input.stageName,
               stageKind: "stage",
@@ -940,6 +943,7 @@ export class SidecarRunner extends Context.Service<
               const scMsgs = JSON.parse(sc.transcript) as ReadonlyArray<AgentMessage>
               const planned = plan.byId[sc.stageId] ?? null
               completed.set(sc.stageId, {
+                sidecarRolloutId: sc.rolloutId,
                 stageId: sc.stageId,
                 stageName: planned?.stage.name ?? sc.stageName,
                 stageKind: "stage",
@@ -1034,6 +1038,7 @@ export class SidecarRunner extends Context.Service<
                   noteAgent: noteAgentId(workflowData.workflowRef, bg.stage),
                   workflowRef: workflowData.workflowRef,
                   plannedStage: bg,
+                  sources: backgroundSources(bg, completed),
                   startsBeforeReply: bg.startsBeforeReply,
                   stageContinuity: persistent ? "persistent" : "per_turn",
                   workflowKey: workflowData.workflowKey,

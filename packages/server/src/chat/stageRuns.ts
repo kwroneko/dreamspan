@@ -16,6 +16,16 @@ export interface StageBrief {
   readonly content: string
 }
 
+/** Capture the same attempts used for readiness and handoffs before launch can yield.
+ * Blocking stages (including the Writer) only change on a new version. */
+export const backgroundSources = (target: PlannedStage, results: ReadonlyMap<string, CompletedStageResult>) => {
+  const sources = new Set([...target.effectiveAfter, ...target.inboundHandoffs.map((h) => h.from)])
+  return [...sources].flatMap((stageId) => {
+    const rolloutId = results.get(stageId)?.sidecarRolloutId
+    return rolloutId ? [{ stageId, rolloutId }] : []
+  })
+}
+
 /** The briefs `target` got from the stages before it, one per stage that wrote one. */
 export const stageBriefs = (
   target: PlannedStage,

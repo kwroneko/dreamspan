@@ -1351,12 +1351,13 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
         const parseTranscript = (json: string | null): ReadonlyArray<AgentMessage> =>
           json ? (JSON.parse(json) as ReadonlyArray<AgentMessage>) : []
         /** The background results a swipe keeps, one per stage: a later failed attempt isn't one. */
-        const backgroundOf = (kept: typeof sidecarList) =>
-          kept.flatMap((sc) =>
-            sc.selected
-              ? [{ stageId: sc.stageId, stageName: sc.stageName, messages: parseTranscript(sc.transcript) }]
-              : []
-          )
+        const backgroundOf = (kept: typeof sidecarList, copies: Readonly<Record<string, string>>) =>
+          kept.filter((sc) => sc.selected).map((sc) => ({
+            rolloutId: copies[sc.rolloutId]!,
+            stageId: sc.stageId,
+            stageName: sc.stageName,
+            messages: parseTranscript(sc.transcript)
+          }))
         const filterImages = (droppedMediaIds: ReadonlySet<string>) => {
           if (source.images === undefined || droppedMediaIds.size === 0) return source.images
           return source.images.filter((img) => !droppedMediaIds.has(img.mediaId))
@@ -1621,7 +1622,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
               keptMessages,
               keptTools: snapshotTools,
               keptSteps: prepSteps,
-              keptBackground: backgroundOf(keptSidecars)
+              keptBackground: backgroundOf(keptSidecars, added.sidecarRolloutIds)
             }
           })
           return entry
@@ -1766,7 +1767,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
               keptMessages,
               keptTools: snapshotTools,
               keptSteps,
-              keptBackground: backgroundOf(keptSidecars)
+              keptBackground: backgroundOf(keptSidecars, added.sidecarRolloutIds)
             }
           })
           return entry
@@ -1974,7 +1975,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
               keptMessages,
               keptTools: snapshotTools,
               keptSteps: prepSteps,
-              keptBackground: backgroundOf(keptSidecars)
+              keptBackground: backgroundOf(keptSidecars, added.sidecarRolloutIds)
             }
           })
         }

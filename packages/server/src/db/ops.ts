@@ -5307,7 +5307,13 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       /** Preserved step duration in ms when `completed` is true (`delete_post_sync` / `delete_stage`). */
       completedDurationMs: Schema.optionalKey(Schema.NullOr(Schema.Number))
     },
-    success: Schema.Struct({ chatId: ChatId, forkId: ForkId, version: Version }),
+    success: Schema.Struct({
+      chatId: ChatId,
+      forkId: ForkId,
+      version: Version,
+      /** Original child id to the id of its copy on this swipe. */
+      sidecarRolloutIds: Schema.Record(Schema.String, Schema.String)
+    }),
     error: Schema.Union([NotFound, StaleWrite, StorageError])
   }),
   /** At startup: rollouts a previous process left running are interrupted. */
@@ -5777,6 +5783,8 @@ const ThinkingPreservationWriteOps = RpcGroup.make(
       leafSlotId: Schema.NullOr(SlotId),
       stageId: Schema.String,
       rolloutId: Schema.String,
+      /** Replaceable background attempts this stage used on the same turn. */
+      sources: Schema.optionalKey(Schema.Array(Schema.Struct({ stageId: Schema.String, rolloutId: Schema.String }))),
       workflowKey: Schema.String,
       continuity: Schema.Literals(["per_turn", "persistent"])
     },

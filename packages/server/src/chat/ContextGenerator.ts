@@ -59,7 +59,7 @@ import {
 import { withoutRunRequests } from "../agent/compaction.ts"
 import { matchesStageGraph, stageGraph } from "../agent/stageResume.ts"
 import { SidecarRunner } from "./SidecarRunner.ts"
-import { PLAIN_WORKFLOW_KEY, type StageBrief, stageBriefs, stageResultRecord } from "./stageRuns.ts"
+import { PLAIN_WORKFLOW_KEY, backgroundSources, type StageBrief, stageBriefs, stageResultRecord } from "./stageRuns.ts"
 import type { StageAssembly } from "../agent/session.ts"
 import type { PersistentStage } from "../agent/workshopCompactor.ts"
 import {
@@ -1986,7 +1986,7 @@ export const layer = Layer.effect(
           const chatStateMutex = yield* Semaphore.make(1)
           let accumulatedMessages: Array<AgentMessage> = []
           let accumulatedSteps: Array<RolloutStep> = []
-          const launchedBackground = new Set<string>()
+          const launchedBackground = new Set(request.splitSwipe?.staleBackground)
           const startedBeforeReply = new Set<string>()
           let replyCompleted = false
           let turnPassed = false
@@ -2042,6 +2042,7 @@ export const layer = Layer.effect(
               const planned = plan.byId[kept.stageId] ?? null
               const messages = kept.messages as ReadonlyArray<AgentMessage>
               const keptResult: CompletedStageResult = {
+                sidecarRolloutId: kept.rolloutId,
                 stageId: kept.stageId,
                 stageName: planned?.stage.name ?? kept.stageName,
                 stageKind: "stage",
@@ -2111,6 +2112,7 @@ export const layer = Layer.effect(
                   noteAgent: noteAgentId(wfData.workflowRef, bg.stage),
                   workflowRef: wfData.workflowRef,
                   plannedStage: bg,
+                  sources: backgroundSources(bg, completed),
                   startsBeforeReply: bg.startsBeforeReply,
                   stageContinuity: bgContinuity,
                   workflowKey,

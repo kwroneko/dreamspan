@@ -99,8 +99,11 @@ export interface GenerationRequest {
     readonly keptMessages: ReadonlyArray<unknown>
     readonly keptTools: ReadonlyArray<unknown>
     readonly keptSteps: ReadonlyArray<RolloutStep>
+    /** A sibling's resume must not replay a rejected stage's actions. */
+    readonly staleBackground?: ReadonlyArray<string>
     /** Background stages it keeps the finished runs of. */
     readonly keptBackground?: ReadonlyArray<{
+      readonly rolloutId: string
       readonly stageId: string
       readonly stageName: string
       readonly messages: ReadonlyArray<unknown>

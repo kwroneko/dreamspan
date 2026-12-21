@@ -494,9 +494,9 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           (stage !== undefined &&
             versionId !== null &&
             (yield* commitStageRun(sql, { userId, rolloutId, versionId, stage }, true)))
-        // A superseded attempt stays inspectable. It must never become the legacy fallback
-        // ("newest completed") if no prior attempt was selected.
-        const outcome = selected ? status : "stopped"
+        // A rejected result is neither a completed fallback nor a recoverable stop. Keep the
+        // distinction on the child itself so it survives restarts and split swipe copies.
+        const outcome = selected ? status : "stale"
         const [usage] = yield* sql<{
           requests: number
           input: number | null

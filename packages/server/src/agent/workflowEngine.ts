@@ -69,6 +69,8 @@ export interface StageHandoffPayload {
 }
 
 export interface CompletedStageResult {
+  /** Background attempts can be replaced independently on the same version. */
+  readonly sidecarRolloutId?: string
   readonly stageId: string
   readonly stageName: string
   readonly stageKind: "reply" | "stage"

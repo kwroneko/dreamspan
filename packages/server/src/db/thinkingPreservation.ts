@@ -511,6 +511,7 @@ interface StagePin {
   readonly leaf_slot_id: SlotId | null
   readonly stage_id: string
   readonly rollout_id: string
+  readonly sources_json: string | null
   readonly workflow_key: string
   readonly continuity: "persistent" | "per_turn"
 }
@@ -533,6 +534,20 @@ const stageSelection = (sql: SqlClient.SqlClient, pin: StagePin) =>
       WHERE v.id = ${versionId} AND s.id = ${slotId} AND s.chat_id = ${chatId}
         AND NOT ${slotDeletedIn(sql, fork, "s")} AND NOT ${shownVersionDeletedIn(sql, fork, "v")}`
     if (!target) return null
+    // Check the ids captured with the briefs both before assembly and when consuming the
+    // claim. As in SplitSwipeMaterial, older turns may have no recorded selection.
+    if (pin.sources_json !== null) {
+      const [replaced] = yield* sql`
+        SELECT 1 FROM json_each(${pin.sources_json}) src
+        LEFT JOIN stage_rollouts sr ON sr.version_id = ${versionId} AND sr.stage_id = src.value ->> 'stageId'
+        WHERE (src.value ->> 'rolloutId') IS NOT coalesce(sr.rollout_id, (
+          SELECT r.id FROM rollouts r
+          WHERE r.spawned_by_rollout_id = (SELECT rollout_id FROM versions WHERE id = ${versionId})
+            AND r.role = 'sidecar' AND r.status = 'completed' AND r.agent_handle = src.value ->> 'stageId'
+          ORDER BY r.created_at DESC, r.id DESC LIMIT 1
+        )) LIMIT 1`
+      if (replaced) return null
+    }
     const [parent] =
       leaf === null
         ? []
@@ -640,7 +655,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
     yield* sql`CREATE TEMP TABLE IF NOT EXISTS stage_attempts (
       user_id TEXT NOT NULL, chat_id TEXT NOT NULL, fork_id TEXT, slot_id TEXT NOT NULL,
       version_id TEXT NOT NULL, leaf_slot_id TEXT, stage_id TEXT NOT NULL, rollout_id TEXT NOT NULL,
-      workflow_key TEXT NOT NULL, continuity TEXT NOT NULL, stamp TEXT NOT NULL,
+      workflow_key TEXT NOT NULL, continuity TEXT NOT NULL, sources_json TEXT, stamp TEXT NOT NULL,
       PRIMARY KEY (version_id, stage_id)
     ) WITHOUT ROWID`
     return {
@@ -1133,6 +1148,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
         leafSlotId,
         stageId,
         rolloutId,
+        sources,
         workflowKey,
         continuity
       }) =>
@@ -1147,6 +1163,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             leaf_slot_id: leafSlotId,
             stage_id: stageId,
             rollout_id: rolloutId,
+            sources_json: sources?.length ? JSON.stringify(sources) : null,
             workflow_key: workflowKey,
             continuity
           }
