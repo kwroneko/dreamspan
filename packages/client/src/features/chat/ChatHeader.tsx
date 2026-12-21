@@ -484,14 +484,7 @@ export function PendingChatHeader({
             </Tooltip>
           ) : (
             <>
-              <Tooltip label="Not saved yet: sending the first message saves the chat.">
-                <span
-                  tabIndex={0}
-                  className="shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                >
-                  <Badge>new</Badge>
-                </span>
-              </Tooltip>
+              <NewBadge hint="Not saved yet: sending the first message saves the chat." />
               <RemoteSourceBadges cards={characters} />
             </>
           )}
@@ -511,7 +504,10 @@ export function NewBadge({
 }) {
   return (
     <Tooltip label={hint}>
-      <span tabIndex={0} className="shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus">
+      <span
+        tabIndex={0}
+        className="inline-flex shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-focus"
+      >
         <Badge>new</Badge>
       </span>
     </Tooltip>

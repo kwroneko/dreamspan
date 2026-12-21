@@ -187,8 +187,12 @@ test.describe("chats started from the Chats page", () => {
       const first = page.getByRole("article").first()
       await expect(first).toContainText(greeting)
       const header = page.locator("[data-center-header]").first()
-      await expect(header.getByText("new", { exact: true })).toBeVisible()
+      const newBadge = header.getByText("new", { exact: true })
+      const kindBadge = header.locator('[data-kind-badge="workshop"]')
+      await expect(newBadge).toBeVisible()
       await expect(header.getByText("Workshop", { exact: true })).toHaveCount(2)
+      const kindBox = await kindBadge.boundingBox()
+      expect(await newBadge.boundingBox()).toMatchObject({ y: kindBox!.y, height: kindBox!.height })
       // What needs a started chat stays in place, disabled, saying why.
       if (width > 640) await expect(header.getByRole("button", { name: "Pin this branch" })).toBeDisabled()
       const box = page.getByLabel("Message", { exact: true })
@@ -208,8 +212,14 @@ test.describe("chats started from the Chats page", () => {
           .locator('[aria-label="Next reply"]')
           .first()
           .getByRole("button")
-          .allInnerTexts()
-          .then((texts) => texts.map((text) => text.replace(/[0-9.]+k?/g, "#")))
+          // The first reply replaces "No cache yet" with a live estimate. Check its place in the row.
+          .evaluateAll((buttons) =>
+            buttons.map((button) =>
+              button.getAttribute("aria-label")?.startsWith("Cache:")
+                ? "Cache"
+                : (button as HTMLElement).innerText.replace(/[0-9.]+k?/g, "#")
+            )
+          )
       })
       await page.waitForTimeout(300)
       const pending = await places()
