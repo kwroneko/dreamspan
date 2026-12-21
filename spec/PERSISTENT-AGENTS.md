@@ -1,6 +1,6 @@
 # Persistent workflow agents, independent summaries and the agent history browser
 
-**Status** — Implementation in progress. See [ARCHITECTURE.md](../ARCHITECTURE.md) for completed milestones.
+**Status** — Implemented 2026-12-21. **Obsolete as an implementation requirement.** [ARCHITECTURE.md](../ARCHITECTURE.md) documents the implemented behavior and limits. Retained as the original design record.
 
 **[D] Decided** records what the owner stated or confirmed on 2026-12-21. **[P] Proposed** covers implementation and interaction details. A heading's status applies to its section unless a paragraph has its own marker.
 
@@ -149,7 +149,6 @@ Use the existing **Summaries / Settings** control under tabs for Main and each p
 
 ## 6. Agent history browser
 
-**Implementation note** — The page, paging, attempts, links, live updates and the stage card entry exist ([ARCHITECTURE.md](../ARCHITECTURE.md), "Agent history"). Still to come: an agent's own summaries in its Summaries view and expanding a summary into the agent events it covers, which need independent compaction (§4), and the entry on the Summaries tab.
 
 ### Purpose and entry [D]
 

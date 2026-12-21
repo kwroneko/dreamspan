@@ -1,6 +1,6 @@
 # Note audiences in story workflows
 
-**Status** — Built 2026-12-21; **obsolete as an implementation requirement**: what is built is in ARCHITECTURE §12 ("Who receives a note") and §15 ("Note audiences"), which also say what is left for the persistent-agent work. Kept as the design record. Supplements [Notes in the design record](DESIGN.md#41-card-modules-and-character-notes), [Notes that replace prompts](NOTE-OVERRIDES.md), [Workflows](WORKFLOWS.md) and [Persistent agents](PERSISTENT-AGENTS.md). [ARCHITECTURE.md](../ARCHITECTURE.md) describes the current implementation.
+**Status** — Implemented 2026-12-21. **Obsolete as an implementation requirement.** See ARCHITECTURE §12 ("Who receives a note"), §15 ("Note audiences") and §16 for summary provenance. Kept as the design record. Supplements [Notes in the design record](DESIGN.md#41-card-modules-and-character-notes), [Notes that replace prompts](NOTE-OVERRIDES.md), [Workflows](WORKFLOWS.md) and [Persistent agents](PERSISTENT-AGENTS.md). [ARCHITECTURE.md](../ARCHITECTURE.md) describes the current implementation.
 
 **[D] Decided** marks the behaviour the owner stated or confirmed on 2026-12-21. **[P] Proposed** marks implementation details and edge cases. A heading's status applies until the next marked heading.
 
