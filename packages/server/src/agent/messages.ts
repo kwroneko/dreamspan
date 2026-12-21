@@ -3,6 +3,13 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Message } from "@earendil-works/pi-ai"
 import { activeNativeRunCompaction, compactedTranscript, type RunSummary } from "./compaction.ts"
 
+/** Only a successful app-owned result establishes that an independent job exists. */
+export const detachedLaunch = (m: AgentMessage) => {
+  if (m.role !== "toolResult" || m.toolName !== "agent" || m.isError) return undefined
+  const child = (m.details as { subagent?: { detached?: boolean; rolloutId?: string } } | null)?.subagent
+  return child?.detached === true && typeof child.rolloutId === "string" ? child.rolloutId : undefined
+}
+
 declare module "@earendil-works/pi-agent-core" {
   interface CustomAgentMessages {
     rpCompaction: RunSummary

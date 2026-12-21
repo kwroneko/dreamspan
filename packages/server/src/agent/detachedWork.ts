@@ -47,7 +47,10 @@ export const detachedAllowed = (
   }).pipe(Effect.orElseSucceed(() => false))
 
 export const detachedStarted = (row: SubagentRow): ToolOutput => ({
-  text: `Detached task ${row.handle}. You can end this reply now. The report will reach a later reply on this branch. The user can stop it in Steps.`,
+  text:
+    row.status === "running" || row.status === "queued"
+      ? `Detached task ${row.handle} (${row.status}). You can end this reply now. The report will reach a later reply on this branch. The user can stop it in Steps.`
+      : `Detached task ${row.handle} (${row.status}). It has ended and was not restarted. Its report will reach a later reply on this branch.`,
   subagent: row
 })
 

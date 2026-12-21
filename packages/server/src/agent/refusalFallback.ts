@@ -10,6 +10,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { ChildStep, RefusalBranchStep } from "@dreamspan/shared/agent.ts"
+import { detachedLaunch } from "./messages.ts"
 import { SEND_MESSAGE, stepsOf } from "./steps.ts"
 import type { FrozenTool } from "./tools.ts"
 
@@ -65,7 +66,16 @@ export const findRefusalForkPoint = (
     const msg = messages[refusedAssistantIndex] as AssistantMessage
     const toolCalls = msg.content.filter((p) => p.type === "toolCall")
     const siblingCalls = toolCalls.filter((p) => p.id !== refusedToolCallId)
-    const hasIrreversibleSibling = siblingCalls.some((p) => isIrreversibleTool(p.name, tools))
+    const hasIrreversibleSibling =
+      siblingCalls.some((p) => isIrreversibleTool(p.name, tools)) ||
+      messages
+        .slice(refusedAssistantIndex + 1)
+        .some(
+          (m) =>
+            m.role === "toolResult" &&
+            detachedLaunch(m) &&
+            siblingCalls.some((p) => p.id === m.toolCallId && p.name === "agent")
+        )
     if (hasIrreversibleSibling) {
       const keptSiblingIds = new Set(siblingCalls.map((p) => p.id))
       // Keep the assistant message in edited form: only sibling tool calls, dropping refused call, text, and thinking.
@@ -98,6 +108,13 @@ export const findRefusalForkPoint = (
   let forkIndex = start
   for (let i = scanEnd - 1; i >= start; i--) {
     const m = messages[i]!
+    if (detachedLaunch(m)) {
+      // Keep the entire batch, including sibling results after the launch. Provider call
+      // IDs can repeat across turns, so never search for the launch by ID alone.
+      forkIndex = i + 1
+      while (forkIndex < scanEnd && messages[forkIndex]!.role !== "assistant") forkIndex++
+      break
+    }
     if (m.role === "rpPosted") {
       forkIndex = i + 1
       break

@@ -75,6 +75,24 @@ describe("Mikuswarm mid-rollout refusal fork point", () => {
     assert.strictEqual(postedFork.discarded.length, 3)
   })
 
+  it("keeps a successful detached launch, including beside a refused send, but rewinds denied launches", () => {
+    const offered = [...tools, { id: "agent", effect: "read" }]
+    const call = { type: "toolCall", id: "job", name: "agent", arguments: { detached: true } } as const
+    const result = {
+      ...toolResultMsg(call.id, call.name),
+      details: { subagent: { detached: true, rolloutId: "child" } }
+    }
+    const turn = assistantMsg([call])
+    const refusal = assistantMsg([{ type: "text", text: "No." }])
+    const retry = (r: ToolResultMessage) => findRefusalForkPoint([turn, r, refusal], 0, offered).keep
+    assert.deepStrictEqual(retry(result), [turn, result])
+    assert.lengthOf(retry({ ...result, isError: true }), 0)
+    assert.lengthOf(retry(toolResultMsg(call.id, call.name)), 0)
+    const send = { ...call, id: "send", name: SEND_MESSAGE }
+    const siblings = [assistantMsg([call, send]), result, toolResultMsg(send.id, send.name)]
+    assert.deepStrictEqual(findRefusalForkPoint(siblings, 0, offered, send.id).keep, [turn, result])
+  })
+
   it("preserves irreversible sibling tool calls on the refused assistant turn", () => {
     const messages: Array<AgentMessage> = [
       { role: "user", content: "Save and reply", timestamp: 0 },

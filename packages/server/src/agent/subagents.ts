@@ -716,6 +716,10 @@ const already = (
     // Only a call the resumed reply carried on (one its kept transcript holds) is the same call: a
     // new call that happens to reuse an id (some providers number them) is another call.
     const same = carried(host, ctx.toolCallId)
+    if (same && prior.value?.row.detached) {
+      host.show(prior.value.row)
+      return detachedStarted(prior.value.row)
+    }
     if (receipt.value !== null) {
       // This run already answered a call with this id: one id can't start two subagents here.
       if (!same) return refuse(REUSED)
@@ -729,7 +733,6 @@ const already = (
     if (prior.value === null) return null
     // A subagent another run started under this id (a cut call's): this call starts its own.
     if (!same) return prior.value.spawnedBy === ctx.rolloutId ? refuse(REUSED) : null
-    if (prior.value.row.detached) return detachedStarted(prior.value.row)
     if (background && host.background) {
       backgroundCarry(ctx, host, prior.value)
       return started(prior.value.row, true)
