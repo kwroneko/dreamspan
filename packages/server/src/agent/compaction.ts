@@ -288,7 +288,7 @@ export const readableRunSummary = (messages: ReadonlyArray<AgentMessage>, summar
     if (message.role === "assistant") turn = message
     if (!turn || message.role !== "toolResult" || loadedBy(message).length === 0) continue
     const content = turn.content.filter((part) => part.type === "toolCall" && part.id === message.toolCallId)
-    if (!content.length) continue
+    if (content.length !== 1 || content[0]?.type !== "toolCall" || content[0].name !== message.toolName) continue
     const { api, model, provider, usage, timestamp } = turn
     output.push(
       { role: "assistant", api, model, provider, usage, timestamp, stopReason: "toolUse", content },

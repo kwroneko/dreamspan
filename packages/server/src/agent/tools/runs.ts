@@ -163,6 +163,8 @@ const readRun: RolloutTool<{
         // All positioned results count, including casts, setup results and plugin readers.
         // Without a declaration, withhold rather than replaying an unpositioned story fact.
         const readsStory = (id: string) => {
+          // Saved history reads can contain verbatim copies of positioned results.
+          if (id === "read_run" || id === "expand_summary" || id === "search_summaries") return true
           const mode = context.storyReadOf?.(id)
           return mode === undefined || mode === "positioned"
         }
@@ -271,11 +273,11 @@ const readRun: RolloutTool<{
             }
             const { content, stamp } = original
             const frame = `<step n="${step.n}"${step.status === "error" ? ' failed="true"' : ""} offset="${offset}" total_characters="${content.length}" />`
-            const next = chosen[i + 1] ?? (cursor ? steps.find((s) => s.n > step.n) : undefined)
+            // A result reference addresses exactly one step. Continue the original
+            // selection by number instead, without echoing provider IDs or query text.
+            const next = chosen[i + 1]
             const moreSteps = (s: typeof step) =>
-              s.ref
-                ? `[More steps: read_run with message 0 and call "${s.ref}".]`
-                : `[More steps: read_run with message ${message} and from_step=${s.n}.]`
+              `[More steps: read_run with message ${message} and from_step=${s.n}${call ? "; keep call unchanged" : ""}${words.length ? "; keep query unchanged" : ""}.]`
             const following = next ? `\n${moreSteps(next)}` : ""
             const page = toolDataPage(content, {
               offset,
@@ -298,7 +300,6 @@ const readRun: RolloutTool<{
               if (following) shown.push(following.trimStart())
               break
             }
-            if (cursor && following) shown.push(following.trimStart())
           }
           return shown.join("\n")
         }

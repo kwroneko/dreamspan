@@ -21,6 +21,7 @@ import { GenerationUnavailable } from "@dreamspan/shared/chatApi.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect, Option } from "effect"
 import { planResume, planStepResume, type ResumePlan, StepNotResumable, withoutThinking } from "../agent/resume.ts"
+import { DUPLICATE_CALL, registerCalls } from "../agent/callIdentity.ts"
 import { countSteps } from "../agent/steps.ts"
 import { notesAt } from "../agent/tools/notes.ts"
 import { STORY_REF_TOOLS } from "../agent/tools/storyFiles.ts"
@@ -157,7 +158,8 @@ const agentVersionResumer = Effect.gen(function* () {
       frozen: Frozen,
       /** The model the run goes on with: the chat's now (spec/AGENTIC.md §12.3). */
       model: ModelInput,
-      requiresSignedToolThinking: boolean
+      requiresSignedToolThinking: boolean,
+      workshopRolloutId?: string
     ) => ResumePlan | StepNotResumable,
     reason: "resume" | "edit",
     options?: {
@@ -197,6 +199,8 @@ const agentVersionResumer = Effect.gen(function* () {
       const chat = yield* reader.GetChat({ userId, chatId })
       const frozen = JSON.parse(material.snapshot) as ContextSnapshot
       const frozenAgent = (frozen as Frozen).agent
+      const rolloutId = uuidv7()
+      const workshopRolloutId = execution.chatKinds.get(chat.kind)?.allowsOutside ? rolloutId : undefined
       let planned: ResumePlan | StepNotResumable
       let snapshot = material.snapshot
       let chosen: RetryModel | undefined
@@ -205,7 +209,7 @@ const agentVersionResumer = Effect.gen(function* () {
         // The stored request as it was, with its model and tools: only on the user's word.
         const model = frozen.inputs.model
         if (!model) return yield* refuse("Its saved request names no model.")
-        planned = plan(material, frozen as Frozen, model, requiresSignedToolThinking(model))
+        planned = plan(material, frozen as Frozen, model, requiresSignedToolThinking(model), workshopRolloutId)
       } else {
         // The chat's settings as they are now decide the model and the tools: the model "Retry
         // with…" names, or the one the composer shows under this reply, which takes a choice
@@ -258,7 +262,8 @@ const agentVersionResumer = Effect.gen(function* () {
           material,
           frozen as Frozen,
           model,
-          requiresSignedToolThinking(modelChanged ? model : frozen.inputs.model)
+          requiresSignedToolThinking(modelChanged ? model : frozen.inputs.model),
+          workshopRolloutId
         )
         if (planned instanceof StepNotResumable) return yield* refuse(planned.message)
         checkBudget = modelChanged
@@ -302,6 +307,8 @@ const agentVersionResumer = Effect.gen(function* () {
         if (modelChanged) chosen = { connection: model.connectionId as ConnectionId, model: model.modelId as ModelId }
       }
       if (planned instanceof StepNotResumable) return yield* refuse(planned.message)
+      if (!registerCalls(new Set(), planned.transcript.slice((frozen as Frozen).continuity?.historical ?? 0)))
+        return yield* refuse(DUPLICATE_CALL)
       // Only the user's thinking choices override a saved request. Its other pinned text,
       // settings and tool receipts remain as they were, including "send the saved request".
       const thinkingForkId = sourceSlot.entry.shownForkId
@@ -365,7 +372,6 @@ const agentVersionResumer = Effect.gen(function* () {
             "The saved run is too large for this model's context window. Choose a model with more room, then resume."
           )
       }
-      const rolloutId = uuidv7()
       const added = yield* writer.StartResumedVersion({
         userId,
         versionId,
@@ -449,7 +455,7 @@ export const makeAgentHandlers = Effect.gen(function* () {
         versionId,
         forkId ?? null,
         expectedRowVersion,
-        (material, frozen, _model, needsSignedToolThinking) =>
+        (material, frozen, _model, needsSignedToolThinking, workshopRolloutId) =>
           planStepResume(
             material.transcript,
             frozen.agent?.tools ?? [],
@@ -458,7 +464,8 @@ export const makeAgentHandlers = Effect.gen(function* () {
             uuidv7(),
             versionId,
             frozen.continuity?.historical ?? 0,
-            needsSignedToolThinking
+            needsSignedToolThinking,
+            workshopRolloutId
           ),
         "edit"
       ).pipe(internal("ResumeFromStep")),

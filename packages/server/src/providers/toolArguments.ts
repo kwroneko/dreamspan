@@ -6,6 +6,7 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 export const captureToolArguments = () => {
   const argumentsById: Record<string, string> = {}
   const chatIds = new Map<number, string>()
+  let duplicateChatCall = false
   const responseIds = new Map<number, string>()
   const anthropicIds = new Map<number, string>()
   const anthropicDeltas = new Set<number>()
@@ -19,6 +20,13 @@ export const captureToolArguments = () => {
   }
   return {
     argumentsById,
+    // pi-ai may merge Chat Completions calls by ID even when their stream
+    // indexes differ. Repeated deltas at a single index are still one call.
+    get duplicateCallIds() {
+      return (
+        duplicateChatCall || [chatIds, responseIds, anthropicIds].some((ids) => ids.size !== new Set(ids.values()).size)
+      )
+    },
     observe: (value: unknown) => {
       const event = record(value)
       if (!event) return
@@ -44,8 +52,15 @@ export const captureToolArguments = () => {
       if (Array.isArray(event.choices)) {
         const calls = record(record(event.choices[0])?.delta)?.tool_calls
         if (Array.isArray(calls)) {
+          const named = new Set<string>()
           for (const value of calls) {
             const call = record(value)
+            // Some compatible servers omit indexes. Two declarations in one
+            // packet still cannot share an ID, even if the adapter merges them.
+            if (typeof call?.id === "string" && record(call.function)?.name) {
+              if (named.has(call.id)) duplicateChatCall = true
+              named.add(call.id)
+            }
             if (typeof call?.index !== "number") continue
             if (typeof call.id === "string") chatIds.set(call.index, call.id)
             const id = chatIds.get(call.index)

@@ -1,6 +1,7 @@
 import { newResultRef, resultRecovery } from "./resultRecovery.ts"
 import { detachedReports } from "./detachedWork.ts"
 import { workshopBlocks } from "./workshopBlocks.ts"
+import { DUPLICATE_CALL, registerCalls } from "./callIdentity.ts"
 import { placedSteps } from "./steps.ts"
 import { toolData, toolDataPage, toolDataParts, TOOL_RESULT_CHARS } from "./toolData.ts"
 import { admitsEffect, outsideEffect, UNCERTAIN_EFFECT } from "./effects.ts"
@@ -105,7 +106,7 @@ import {
   missingTool,
   resolveDispatch
 } from "./dispatcher.ts"
-import { cutAnswersIn, liveSuffix, nudgesIn, runProjection, sendOnlyTranscript } from "./messages.ts"
+import { cutAnswersIn, forkStart, liveSuffix, nudgesIn, runProjection, sendOnlyTranscript } from "./messages.ts"
 import { prefixWithoutHistory } from "./compaction.ts"
 import { contractAttempts, runOutcome } from "./contract.ts"
 import { loadedSet, loadPoints, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
@@ -1026,6 +1027,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       /** The typed failure behind an `error` turn, for the version's failure class. */
       let failure: GenerationFailed | undefined
       const seed = run.resume?.transcript as ReadonlyArray<AgentMessage> | undefined
+      // Subagent historical counts include its own resumed calls for spend accounting.
+      // Only the parent prefix is outside that child's receipt namespace.
+      const callIds = new Set<string>()
+      if (seed && !registerCalls(callIds, seed.slice(run.subagent ? forkStart(seed) : historical)))
+        return yield* Queue.fail(queue, new GenerationFailed({ class: "contract", message: DUPLICATE_CALL }))
       const room = effectiveContextBudget({
         contextSetting: model.settings?.samplers?.openai_max_context,
         modelWindow: model.context,
@@ -1140,6 +1146,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           let done: AssistantMessage | undefined
           let requestId: string | undefined
           let rawArguments: Readonly<Record<string, string>> | undefined
+          let duplicateCallIds = false
           let partial: AssistantMessage = {
             ...emptyAssistant(piModel),
             content: carried === undefined ? [] : [{ type: "text", text: carried }]
@@ -1244,6 +1251,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     if (event.upstream) request.onUpstream?.(event.upstream)
                     done = { ...event.message, inspectionRequestId: event.requestId } as AssistantMessage
                     rawArguments = event.toolArguments
+                    duplicateCallIds = event.duplicateCallIds === true
                   } else if (event.type === "toolcall") {
                     const sending = sends && (event.name === SEND_MESSAGE || event.name === NO_REPLY) && !last
                     // Thinking before the message is the message's reasoning; text before any
@@ -1335,6 +1343,20 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             }
             if (Exit.isSuccess(exit) && done) {
               if (dispatch) done = resolveDispatch(done, frozen, rawArguments)
+              // pi-agent starts executing immediately after this event. Reject the
+              // whole batch before even its first call can commit an effect.
+              if (duplicateCallIds || !registerCalls(callIds, [done])) {
+                failure = new GenerationFailed({ class: "contract", message: DUPLICATE_CALL })
+                const error: AssistantMessage = {
+                  ...done,
+                  content: done.content.filter((part) => part.type !== "toolCall"),
+                  stopReason: "error",
+                  errorMessage: failure.message
+                }
+                events.push({ type: "error", reason: "error", error })
+                events.end(error)
+                return
+              }
               const reason = done.stopReason === "toolUse" || done.stopReason === "length" ? done.stopReason : "stop"
               events.push({ type: "done", reason, message: done })
               events.end(done)

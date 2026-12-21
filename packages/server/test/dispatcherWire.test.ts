@@ -158,3 +158,17 @@ it("preserves strict tool JSON across Chat, Responses and Anthropic raw events",
     assert.throws(() => JSON.parse(raw!))
   }
 })
+
+it("distinguishes streamed argument fragments from duplicate call declarations", () => {
+  const capture = captureToolArguments()
+  const declaration = { id: "x", function: { name: "read_card", arguments: "{" } }
+  const observe = (...calls: unknown[]) => capture.observe({ choices: [{ delta: { tool_calls: calls } }] })
+  observe({ ...declaration, index: 0 })
+  observe({ id: "x", index: 0, function: { arguments: "}" } })
+  assert.isFalse(capture.duplicateCallIds)
+  observe({ ...declaration, index: 1 })
+  assert.isTrue(capture.duplicateCallIds)
+  const unindexed = captureToolArguments()
+  unindexed.observe({ choices: [{ delta: { tool_calls: [declaration, declaration] } }] })
+  assert.isTrue(unindexed.duplicateCallIds)
+})

@@ -13,6 +13,9 @@ import { DatabaseSync } from "node:sqlite"
 import type { ServerResponse } from "node:http"
 import type { RunTranscript } from "@dreamspan/shared/agent.ts"
 import { liveSuffix } from "../src/agent/messages.ts"
+import { newResultRef, resultRefOf } from "../src/agent/resultRecovery.ts"
+import { placedSteps } from "../src/agent/steps.ts"
+import { workshopBlocks } from "../src/agent/workshopBlocks.ts"
 import { workshopHistory } from "../src/agent/workshopHistory.ts"
 import { planResume, planStepResume, StepNotResumable } from "../src/agent/resume.ts"
 import type { RolloutTool } from "../src/agent/tools.ts"
@@ -195,13 +198,15 @@ describe("resume policies", () => {
   })
 
   it("projects the edited result on Resume and later turns, retaining loader state", () => {
+    const oldRef = newResultRef("00000000-0000-0000-0000-000000000001")
+    const rollout = "00000000-0000-0000-0000-000000000002"
     const saved = json([
       kickoff,
       turn([call("c1")]),
-      result("c1", "Full", { sentText: "OLD PAGE", loaded: ["edit_card"] })
+      result("c1", "Full", { resultRef: oldRef, sentText: "OLD PAGE", loaded: ["edit_card"] })
     ])
     for (const text of ["USER EDIT", "USER EDIT".repeat(3000)]) {
-      const plan = planStepResume(saved, tools, 0, { kind: "result", text }, "new")
+      const plan = planStepResume(saved, tools, 0, { kind: "result", text }, "new", undefined, 0, false, rollout)
       if (plan instanceof StepNotResumable) return assert.fail(plan.message)
       const edited = plan.transcript[2]!
       if (edited.role !== "toolResult") return assert.fail("Expected the replacement result")
@@ -211,8 +216,50 @@ describe("resume policies", () => {
       assert.deepStrictEqual(workshopHistory(plan.transcript, "version").at(-1)?.content, live)
       assert.include(JSON.stringify(live), "USER EDIT")
       assert.notInclude(JSON.stringify(live), "OLD PAGE")
+      assert.notInclude(json(plan.transcript), oldRef)
+      const ref = resultRefOf(edited.details)
+      if (text.length > 16_000) {
+        assert.isTrue(ref?.startsWith(`result:${rollout}:`))
+        assert.include(JSON.stringify(live), ref!)
+      } else assert.isUndefined(ref)
       assert.isBelow(JSON.stringify(live).length, 16100)
     }
+  })
+
+  it("assigns the read between two sends to the second post only", () => {
+    const send = (id: string) => ({ ...call(id, { message: id }), name: "send_message" })
+    const post = (id: string) => ({ ...result(id, "Posted.", { versionId: id }), toolName: "send_message" })
+    const messages = [
+      kickoff,
+      turn([send("first"), call("read"), send("second")]),
+      post("first"),
+      result("read", "DETAIL"),
+      post("second")
+    ]
+    const first = workshopHistory(messages, "first")
+    assert.deepStrictEqual(
+      first.map((m) => m.content),
+      [[{ type: "text", text: "first" }]]
+    )
+    const second = workshopHistory(messages, "second")
+    assert.deepStrictEqual(
+      second.map((m) => m.content),
+      [[call("read"), { type: "text", text: "second" }], [{ type: "text", text: "DETAIL" }]]
+    )
+    const blocks = workshopBlocks(messages, [], true, "second")
+    assert.deepStrictEqual(
+      blocks.map((b) => b.kind),
+      ["trace", "text"]
+    )
+    assert.deepInclude(blocks[1], { text: "second" })
+    assert.isEmpty(placedSteps(messages, [], true, "first"))
+    assert.deepInclude(placedSteps(messages, [], true, "second")[0], { resultIndex: 3 })
+  })
+
+  it("rejects ambiguous legacy edits but scopes IDs to the resumed rollout", () => {
+    const messages = [kickoff, turn([call("x")]), result("x"), turn([call("x")]), result("x")]
+    assert.instanceOf(planStepResume(json(messages), tools, 1, undefined, "new"), StepNotResumable)
+    assert.notInstanceOf(planStepResume(json(messages), tools, 1, undefined, "new", undefined, 3), StepNotResumable)
   })
 
   it("only copies receipts and effects through the chosen result in a multi-call turn", () => {
@@ -314,6 +361,71 @@ const narrator = (toolIds: ReadonlyArray<string>, contract: "final_text" | "both
 const mode = [{ key: "agent.enabled" as const, value: { on: true } }]
 
 describe("resuming agent replies", () => {
+  for (const sameTurn of [true, false])
+    it.live(
+      `rejects duplicate IDs ${sameTurn ? "before dispatching either call" : "across turns and on legacy Resume"}`,
+      () => {
+        const config = testConfig()
+        return Effect.gen(function* () {
+          yield* narrator(["write_note"])
+          const mock = yield* Effect.acquireRelease(
+            Effect.promise(() =>
+              startMockProvider((request, res) => {
+                const done = tools(request.body as unknown as Body)
+                const chunks = toolCall("write_note", { title: done ? "Second" : "First", content: "Fiction." }, "x")
+                if (sameTurn) {
+                  const delta = chunks[0]!.choices[0]!.delta!
+                  if (!("tool_calls" in delta)) throw new Error("missing fixture calls")
+                  delta.tool_calls.push({
+                    index: 1,
+                    id: "x",
+                    type: "function",
+                    function: { name: "write_note", arguments: '{"title":"Second","content":"Fiction."}' }
+                  })
+                }
+                sse(res, chunks)
+              })
+            ),
+            (m) => Effect.promise(() => m.close())
+          )
+          const api = yield* client()
+          const { version, chat } = yield* generateReply(api, {
+            connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+            model: {},
+            state: mode
+          })
+          assert.strictEqual(version.status, "failed")
+          assert.include(JSON.stringify(version.error), "reused a tool call ID")
+          const notes = yield* api.ListChatNotes({ chatId: chat.id, slotId: version.slotId })
+          assert.deepStrictEqual(
+            notes.map((n) => n.doc.title),
+            sameTurn ? [] : ["First"]
+          )
+          if (sameTurn) return
+          // Model a legacy crash between a second call and its result, with the first receipt still present.
+          const me = yield* api.Whoami()
+          const reader = yield* Reader
+          const material = yield* reader.RolloutMaterial({ userId: me.id, versionId: version.id })
+          const messages = JSON.parse(material.transcript!) as AgentMessage[]
+          const dangling = turn([{ ...call("x", { title: "Second", content: "Fiction." }), name: "write_note" }])
+          const legacy = [...messages.slice(0, messages.findLastIndex((m) => m.role === "toolResult") + 1), dangling]
+          yield* fixtureSql(config.dataDir, [
+            {
+              sql: "UPDATE rollout_payloads SET transcript_json = ? WHERE rollout_id = (SELECT rollout_id FROM versions WHERE id = ?)",
+              params: [json(legacy), version.id]
+            }
+          ])
+          const slot = yield* reader.GetSlot({ userId: me.id, slotId: version.slotId })
+          const refused = yield* Effect.flip(
+            api.ResumeVersion({ versionId: version.id, expectedRowVersion: slot.entry.rowVersion })
+          )
+          assert.strictEqual(refused._tag, "NotResumable")
+          assert.include(refused.message, "reused a tool call ID")
+          assert.strictEqual(bodies(mock.requests()).length, 2)
+        }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+      }
+    )
+
   it.live("a crash after send_message's result restores the sent text without another model turn", () => {
     const config = testConfig()
     return Effect.gen(function* () {

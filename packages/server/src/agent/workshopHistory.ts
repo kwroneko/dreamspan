@@ -8,6 +8,7 @@ import {
   type NativeRunCompaction,
   type RunSummary
 } from "./compaction.ts"
+import { firstTurnAfter, turnResults } from "./callIdentity.ts"
 import { isNudge } from "./messages.ts"
 import { messageBounds, NO_REPLY, SEND_MESSAGE } from "./steps.ts"
 
@@ -45,7 +46,7 @@ export const workshopHistory = (
       } else if (part.role === "assistant" || part.role === "user") output.push(part)
     }
   }
-  for (let i = Math.max(0, after); i <= through && i < transcript.length; i++) {
+  for (let i = firstTurnAfter(transcript, after); i <= through && i < transcript.length; i++) {
     const compacted = summaryAt.get(i)
     if (compacted) {
       if (compacted.nativeCompaction) {
@@ -73,23 +74,23 @@ export const workshopHistory = (
       continue
     }
     if (turn.role !== "assistant" || isNudge(transcript[i + 1])) continue
-    const results = new Map<string, ToolResultMessage>()
-    for (let next = i + 1; next <= through && next < transcript.length; next++) {
-      const result = transcript[next]!
-      if (result.role !== "toolResult") break
-      if (next > after) results.set(result.toolCallId, result)
-    }
+    const { results, ambiguous } = turnResults(transcript, i)
+    let position = i
     const calls = new Set<string>()
     const content = turn.content.flatMap((part): AssistantMessage["content"] => {
       if (part.type === "thinking" && turn.api !== "openai-completions" && !part.thinkingSignature) return []
       if (part.type !== "toolCall") return i > after ? [part] : []
-      const result = results.get(part.id)
+      if (ambiguous.has(part.id)) return []
+      const match = results.get(part.id)
+      const at = match?.index ?? position
+      if (part.name === SEND_MESSAGE && match) position = match.index + 0.5
+      if (at <= after || at > through) return []
+      const result = match?.message
       if (part.name === SEND_MESSAGE || part.name === NO_REPLY) {
         if (part.name === SEND_MESSAGE && result && !result.isError && typeof part.arguments.message === "string")
           return [{ type: "text", text: part.arguments.message }]
         return []
       }
-      if (i <= after && !result) return []
       calls.add(part.id)
       return [part]
     })
@@ -108,7 +109,7 @@ export const workshopHistory = (
       ...(turn.providerThinkingLevel === undefined ? {} : { providerThinkingLevel: turn.providerThinkingLevel }),
       ...(recorded.thinkingRecord === undefined ? {} : { thinkingRecord: recorded.thinkingRecord })
     })
-    for (const result of results.values()) {
+    for (const { message: result } of results.values()) {
       if (!calls.has(result.toolCallId)) continue
       const { details: _details, ...message } = visibleToolResult(result)
       output.push({ ...message, timestamp: 0 })

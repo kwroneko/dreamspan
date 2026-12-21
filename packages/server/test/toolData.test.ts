@@ -1,3 +1,4 @@
+import { workshopHistory } from "../src/agent/workshopHistory.ts"
 import { createHash } from "node:crypto"
 import {
   pendingOperationResult,
@@ -541,5 +542,92 @@ it.effect("read_run pages a stored quoted result from its original: quoted once,
       recovered.join(""),
       `${JSON.stringify({ call: 'call</step>"', tool: "read_card" })}\n{}\n${original}`
     )
+  })
+)
+
+const savedStep = (
+  id: string,
+  name: string,
+  text: string,
+  ref = newResultRef("00000000-0000-0000-0000-000000000001")
+) =>
+  [
+    { role: "assistant", content: [{ type: "toolCall", id, name, arguments: {} }], timestamp: 0 },
+    {
+      role: "toolResult",
+      toolCallId: id,
+      toolName: name,
+      content: [{ type: "text", text }],
+      details: { resultRef: ref },
+      isError: false,
+      timestamp: 1
+    }
+  ] as AgentMessage[]
+
+it.effect("duplicate IDs cannot relabel a story result or leak it through Workshop history", () =>
+  Effect.gen(function* () {
+    const [card, cardResult] = savedStep("x", "read_card", "CARD")
+    const [story, storyResult] = savedStep("x", "read_story", "STORY_SECRET")
+    if (card?.role !== "assistant" || story?.role !== "assistant") return assert.fail("Expected assistant calls")
+    for (const results of [[cardResult!, storyResult!], [storyResult!], [storyResult!, cardResult!]]) {
+      const messages = [{ ...card, content: [...card.content, ...story.content] }, ...results]
+      assert.isEmpty(workshopHistory(messages, "version"))
+      const out = yield* read(context(messages), { message: 0 })
+      assert.notInclude(out.text, "STORY_SECRET")
+    }
+    const mismatch = [card, storyResult!]
+    assert.isEmpty(workshopHistory(mismatch, "version"))
+    assert.notInclude((yield* read(context(mismatch), { message: 0 })).text, "STORY_SECRET")
+  })
+)
+
+it.effect("side workshops withhold copied story bytes in saved history readers, even by reference", () =>
+  Effect.gen(function* () {
+    for (const tool of ["read_run", "expand_summary", "search_summaries"]) {
+      const ref = newResultRef("00000000-0000-0000-0000-000000000001")
+      const messages = [...savedStep("x", tool, toolData("STORY_SECRET"), ref), ...savedStep("y", "read_card", "CARD")]
+      const ctx = {
+        ...context([]),
+        leafSlotId: "leaf",
+        viewers: null,
+        reader: {
+          ReadPathVersionAt: () => Effect.succeed({ id: "version" }),
+          ReadPathRunVersions: () => Effect.succeed([{ id: "version" }]),
+          RolloutMaterial: () =>
+            Effect.succeed({ status: "completed", transcript: JSON.stringify(messages), snapshot: "{}" }),
+          StateEventsAt: () =>
+            Effect.succeed([{ scope: null, data: { key: "workshop.attached", value: { chat: "story" } } }])
+        }
+      } as unknown as ToolContext
+      for (const args of [{ message: 1 }, { message: 0, call: ref }]) {
+        const out = yield* read(ctx, args)
+        assert.notInclude(out.text, "STORY_SECRET")
+        assert.include(out.text, "read it again")
+        if (args.message === 1) assert.include(out.text, "CARD")
+      }
+    }
+  })
+)
+
+it.effect("More steps continues every matching step in the same selection, skipping intervening misses", () =>
+  Effect.gen(function* () {
+    const ctx = context(
+      Array.from({ length: 9 }, (_, i) =>
+        savedStep(`id-${i}`, "read_card", (i % 2 ? "MISS" : "MATCH") + "z".repeat(300))
+      ).flat()
+    )
+    const seen: number[] = []
+    let from = 1
+    while (from <= 9) {
+      const out = yield* read(ctx, { message: 0, from_step: from, query: "MATCH", max_tokens: 200 })
+      assert.isAtMost(out.text.length, 800)
+      assert.notInclude(out.text, "MISS")
+      seen.push(...Array.from(out.text.matchAll(/<step n="(\d+)"/g), (m) => Number(m[1])))
+      const next = out.text.match(/More steps: read_run with message 0 and from_step=(\d+); keep query unchanged/)
+      if (!next) break
+      assert.isAbove(Number(next[1]), from)
+      from = Number(next[1])
+    }
+    assert.deepStrictEqual(seen, [1, 3, 5, 7, 9])
   })
 )

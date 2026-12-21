@@ -13,6 +13,8 @@ import {
   type ToolResultMessage
 } from "@earendil-works/pi-ai"
 import { isDeepStrictEqual } from "node:util"
+import { DUPLICATE_CALL, registerCalls } from "./callIdentity.ts"
+import { newResultRef, resultRecovery } from "./resultRecovery.ts"
 import { isNudge } from "./messages.ts"
 import { TOOL_RESULT_CHARS, toolDataPage } from "./toolData.ts"
 import { placedSteps } from "./steps.ts"
@@ -47,13 +49,17 @@ export type StepEdit =
   | { readonly kind: "result"; readonly text: string }
 
 // A replacement invalidates the old projection, but not side effects such as loaded tools.
-const editedResult = (message: ToolResultMessage, text: string): ToolResultMessage => {
+const editedResult = (message: ToolResultMessage, text: string, workshopRolloutId?: string): ToolResultMessage => {
   const details = { ...(message.details as Record<string, JsonValue> | null) }
   delete details.sentText
-  if (text.length > TOOL_RESULT_CHARS)
+  delete details.resultRef
+  if (text.length > TOOL_RESULT_CHARS) {
+    const ref = workshopRolloutId ? newResultRef(workshopRolloutId) : undefined
+    if (ref) details.resultRef = ref
     details.sentText = toolDataPage(text, {
-      more: () => "[Edited result shortened. Full edit saved in the run transcript.]"
+      more: () => (ref ? resultRecovery(ref) : "[Edited result shortened. Full edit saved in the run transcript.]")
     }).text
+  }
   return {
     ...message,
     content: [{ type: "text", text }],
@@ -205,10 +211,12 @@ export const planStepResume = (
   newCallId: string,
   versionId?: string,
   historical = 0,
-  requiresSignedToolThinking = false
+  requiresSignedToolThinking = false,
+  workshopRolloutId?: string
 ): ResumePlan | StepNotResumable => {
   const messages = parse(json)
   if (messages === null) return new StepNotResumable("This reply has no steps to resume from.")
+  if (!registerCalls(new Set(), messages.slice(historical))) return new StepNotResumable(DUPLICATE_CALL)
   const placed = placedSteps(messages, tools, true, versionId)[step]
   if (placed === undefined) return new StepNotResumable("That step isn't in this reply.")
   const at = placed.message
@@ -272,7 +280,7 @@ export const planStepResume = (
       kept = [...messages.slice(0, at), { ...turn, content }, ...resultsAfter((id) => before.has(id))]
     } else if (edit === undefined || edit.kind === "result") {
       const results = resultsAfter((id) => before.has(id) || id === part.id).map((m) =>
-        m.toolCallId === part.id && edit !== undefined ? editedResult(m, edit.text) : m
+        m.toolCallId === part.id && edit !== undefined ? editedResult(m, edit.text, workshopRolloutId) : m
       )
       if (!results.some((m) => m.toolCallId === part.id))
         return new StepNotResumable("That tool call has no result to carry on from.")
@@ -299,6 +307,7 @@ export const planMessageResume = (
 ): ResumePlan | StepNotResumable => {
   const messages = parse(json)
   if (!messages) return new StepNotResumable("This message has no saved run to carry on.")
+  if (!registerCalls(new Set(), messages.slice(historical))) return new StepNotResumable(DUPLICATE_CALL)
   const resultIndex = messages.findIndex(
     (m) => m.role === "toolResult" && (m.details as { versionId?: string } | null)?.versionId === versionId
   )

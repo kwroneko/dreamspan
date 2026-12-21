@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { TextBlock, VersionBlock } from "@dreamspan/shared/chat.ts"
+import { firstTurnAfter, turnResults } from "./callIdentity.ts"
 import { counted, messageBounds, placedSteps, SEND_MESSAGE } from "./steps.ts"
 import type { FrozenTool } from "./tools.ts"
 
@@ -15,12 +16,13 @@ export const workshopBlocks = (
   const prose: Array<TextBlock> = []
   const add = (message: number, part: number, text: string) =>
     prose.push({ kind: "text", id: `text:${message}:${part}`, message, part, text })
-  for (let i = after + 1; i <= through && i < messages.length; i++) {
+  for (let i = firstTurnAfter(messages, after); i <= through && i < messages.length; i++) {
     const turn = messages[i]!
     if (turn.role !== "assistant") continue
+    const { results } = turnResults(messages, i)
     const placed = steps.some((step) => step.message === i)
     turn.content.forEach((part, at) => {
-      if (part.type === "text" && !sendOnly && (final || placed)) add(i, at, part.text)
+      if (i > after && part.type === "text" && !sendOnly && (final || placed)) add(i, at, part.text)
       if (
         !final ||
         part.type !== "toolCall" ||
@@ -28,13 +30,9 @@ export const workshopBlocks = (
         typeof part.arguments.message !== "string"
       )
         return
-      for (let next = i + 1; next <= through && messages[next]?.role === "toolResult"; next++) {
-        const result = messages[next]!
-        if (result.role === "toolResult" && result.toolCallId === part.id && !result.isError) {
-          add(i, at, part.arguments.message)
-          break
-        }
-      }
+      const match = results.get(part.id)
+      if (match && match.index > after && match.index <= through && !match.message.isError)
+        add(i, at, part.arguments.message)
     })
   }
   const blocks: Array<VersionBlock> = []

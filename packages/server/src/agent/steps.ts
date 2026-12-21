@@ -1,4 +1,5 @@
 import { FINISH_POST } from "@dreamspan/shared/agentInstructions.ts"
+import { turnResults } from "./callIdentity.ts"
 import { forkStart, isNudge } from "./messages.ts"
 // A transcript as the steps a version shows (spec/AGENTIC.md §5.1): the same projection live,
 // as the loop runs, and afterwards from the stored transcript.
@@ -123,41 +124,6 @@ export const placedSteps = (
   const messages = own === 0 ? all : all.map((m, i) => (i < own ? PARENT : m))
   const bounds = versionId === undefined ? null : messageBounds(messages, versionId, final)
   const meta = new Map(tools.map((t) => [t.name, t]))
-  // IDs may repeat in a later provider turn. A result answers its own assistant turn.
-  const results = new Map<
-    number,
-    Map<
-      string,
-      {
-        readonly text: string
-        readonly isError: boolean
-        readonly index: number
-        readonly presentation?: Presentation
-        readonly subagent?: SubagentRow
-      }
-    >
-  >()
-  let assistant = -1
-  messages.forEach((m, index) => {
-    if (m.role === "assistant") {
-      assistant = index
-      results.set(index, new Map())
-    } else if (m.role === "toolResult")
-      results.get(assistant)?.set(m.toolCallId, {
-        text: resultText(m.content),
-        isError: m.isError,
-        index,
-        ...((m.details as { presentation?: Presentation } | null)?.presentation
-          ? {
-              presentation: (m.details as { presentation: Presentation }).presentation
-            }
-          : {}),
-        // The subagent an `agent` call started, as it ended (spec/SUBAGENTS.md §7).
-        ...((m.details as { subagent?: SubagentRow } | null)?.subagent
-          ? { subagent: (m.details as { subagent: SubagentRow }).subagent }
-          : {})
-      })
-  })
   // A turn cut off in its text (a stop, an error) was the message being written: never a step.
   const plain = messages.findLastIndex((m) => m.role === "assistant" && !m.content.some((p) => p.type === "toolCall"))
   const sent = messages.findLastIndex(
@@ -211,12 +177,14 @@ export const placedSteps = (
     const first = m.content.find((p) => p.type === "toolCall")
     const reasoningOfMessage =
       first !== undefined && endsReply(first.name) && !m.content.some((p) => p.type === "text" && p.text.trim())
+    const { results, ambiguous } = turnResults(messages, index)
     m.content.forEach((part, at) => {
-      const result = part.type === "toolCall" ? results.get(index)?.get(part.id) : undefined
+      if (part.type === "toolCall" && ambiguous.has(part.id)) return
+      const result = part.type === "toolCall" ? results.get(part.id) : undefined
+      const details = result?.message.details as { presentation?: Presentation; subagent?: SubagentRow } | null
       const place = (step: RolloutStep) => {
         const sentBefore = m.content.slice(0, at).flatMap((p) => {
-          const posted =
-            p.type === "toolCall" && p.name === SEND_MESSAGE ? results.get(index)?.get(p.id)?.index : undefined
+          const posted = p.type === "toolCall" && p.name === SEND_MESSAGE ? results.get(p.id)?.index : undefined
           return posted === undefined ? [] : [posted + 0.5]
         })
         const position = part.type === "toolCall" ? (result?.index ?? Math.max(index, ...sentBefore)) : index
@@ -236,13 +204,13 @@ export const placedSteps = (
           tool: part.name,
           label: tool?.label ?? part.name,
           title: title(part.arguments, tool?.titleField),
-          ...result?.presentation,
+          ...details?.presentation,
           args: part.arguments,
-          status: result ? (result.isError ? "error" : "done") : final ? "error" : "running",
-          ...(result ? { result: result.text } : {}),
+          status: result ? (result.message.isError ? "error" : "done") : final ? "error" : "running",
+          ...(result ? { result: resultText(result.message.content) } : {}),
           effect: displayEffect,
           ...(effect === displayEffect ? {} : { effectClass: effect }),
-          ...(result?.subagent ? { subagent: result.subagent } : {})
+          ...(details?.subagent ? { subagent: details.subagent } : {})
         })
       }
     })
@@ -286,16 +254,13 @@ export const callsFrom = (
   const calls = new Map<string, string | null>()
   messages.forEach((m, index) => {
     if (m.role !== "assistant") return
-    const results = new Map<string, { readonly at: number; readonly text: string }>()
-    for (let next = index + 1; next < messages.length && messages[next]!.role !== "assistant"; next++) {
-      const r = messages[next]!
-      if (r.role === "toolResult") results.set(r.toolCallId, { at: next, text: resultText(r.content) })
-    }
+    const { results, ambiguous } = turnResults(messages, index)
     for (const part of m.content) {
       const result = part.type === "toolCall" ? results.get(part.id) : undefined
-      const at = result?.at ?? index
+      if (part.type === "toolCall" && ambiguous.has(part.id)) continue
+      const at = result?.index ?? index
       if (part.type === "toolCall" && !endsReply(part.name) && at > after && at <= through)
-        calls.set(part.id, result?.text ?? null)
+        calls.set(part.id, result ? resultText(result.message.content) : null)
     }
   })
   return calls
