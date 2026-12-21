@@ -7,7 +7,7 @@ import type { Summary } from "@dreamspan/shared/lcm.ts"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { readSummary, SummaryReads, primeSummaryReads } from "./lcmReads.ts"
-import { audienceScope, firstUnknownPosition, inputsKnown } from "./lcmAudience.ts"
+import { audienceKey, audienceScope, firstUnknownPosition, inputsKnown } from "./lcmAudience.ts"
 import { slotDeletedIn, viewAt } from "./forkState.ts"
 import { activePathSlots, validCompactionsOnPath } from "./thinkingPreservation.ts"
 
@@ -212,6 +212,8 @@ export interface LayerView {
   readonly identities: ReadonlyArray<string>
   /** A summary chunk uses its planning view even when the chunk ends before its join. */
   readonly unknownFrom?: number | null
+  /** Only a planner under pressure can advance an established shared prefix. */
+  readonly adoptShared?: boolean
 }
 
 const selectLayer = (
@@ -275,14 +277,29 @@ const selectLayer = (
           )
     const kept = yield* SummaryReads
     const fork = yield* viewAt(sql, chatId, leaf)
+    // Keep the last accepted common prefix until this context, independently, needs to compact.
+    // These are reference pins on the display path, not copies of summary text.
+    let inherited: Map<string, string> | undefined
+    if (token && view && !view.adoptShared && leaf && candidates.length) {
+      const [pin] = yield* sql<{ parts: string }>`${pathSegments(sql, chatId, leaf, null)},
+        path AS (SELECT p.id,p.depth FROM segments g CROSS JOIN slots p ON p.chain_id=g.chain_id AND p.depth BETWEEN g.lo AND g.hi)
+        SELECT json_extract(v.value,'$.inherited') AS parts FROM path
+        JOIN lcm_reply_maintenance m ON m.leaf_slot_id=path.id JOIN json_each(m.pins_json,'$.views') v
+        WHERE m.chat_id=${chatId} AND m.fork_id IS ${fork} AND v.key=${audienceKey(view.identities)}
+        AND json_type(v.value,'$.inherited')='array' ORDER BY path.depth DESC LIMIT 1`
+      if (pin) inherited = new Map(JSON.parse(pin.parts) as [string, string][])
+    }
     for (const candidate of candidates) {
       if (sharedEnds !== null && (sharedEnds.get(candidate.id) ?? -1) >= unknownFrom!) continue
       const checked = shown ? undefined : kept?.valid.get(candidate.id)
       if (!(checked ?? (yield* valid(candidate.id)))) continue
-      const summary =
-        kept?.projections.get(`${fork}\u0000${candidate.id}`) ??
-        (yield* readSummary(sql, userId, candidate.id, undefined, memo, shown ?? undefined))
+      const pinned = inherited?.get(candidate.id)
+      const summary = pinned
+        ? yield* readSummary(sql, userId, candidate.id, pinned, new Map(), shown ?? undefined)
+        : (kept?.projections.get(`${fork}\u0000${candidate.id}`) ??
+          (yield* readSummary(sql, userId, candidate.id, undefined, memo, shown ?? undefined)))
       if (token) {
+        if (inherited && !agentToken(summary.audience) && !pinned) continue
         // A shared summary cannot replace a private exchange, even when its story version is identical.
         if (!agentToken(summary.audience) && ((privateFrom !== null && summary.to > privateFrom) || !summary.fresh))
           continue
@@ -324,6 +341,7 @@ const selectLayer = (
       : Infinity
     const ending = new Map<number, Array<Summary>>()
     for (const summary of shown ? seamStale(found, shown.pieces, shown.end + 1, extend) : found) {
+      if (token && excludeDeletedInputs && !summary.fresh) continue
       if (token && !agentToken(summary.audience) && summary.to >= ownFrom) continue
       const options = ending.get(summary.to) ?? []
       options.push(summary)
@@ -418,7 +436,7 @@ const selectLayer = (
     }
     // Candidate projections omit L1 inputs; expose only complete summary DTOs to consumers.
     selected = yield* Effect.forEach(selected, (s) =>
-      Effect.map(readSummary(sql, userId, s.id, undefined, undefined, shown ?? undefined), (full) =>
+      Effect.map(readSummary(sql, userId, s.id, inherited?.get(s.id), undefined, shown ?? undefined), (full) =>
         s === full
           ? full
           : extend(full, {
@@ -439,14 +457,23 @@ const selectLayer = (
 export const selectSummaryLayer: typeof selectLayer = (...args) =>
   Effect.gen(function* () {
     const kept = yield* SummaryReads
-    const [, userId, chatId, leaf, partial = false, view, , compactionScope] = args
+    const [, userId, chatId, leaf, partial = false, view, excludeDeleted = false, compactionScope] = args
     const fork = yield* viewAt(args[0], chatId, leaf)
-    const key = JSON.stringify([userId, chatId, leaf, fork, partial, view ?? null, compactionScope ?? null])
+    const key = JSON.stringify([
+      userId,
+      chatId,
+      leaf,
+      fork,
+      partial,
+      view ?? null,
+      excludeDeleted,
+      compactionScope ?? null
+    ])
     const hit = kept?.layers.get(key)
     if (hit) return hit
     if (partial && kept?.facts.some((f) => f.fork === fork && [...f.rows.values()].every((r) => r.batch_id === null))) {
       const shared = kept.layers.get(
-        JSON.stringify([userId, chatId, leaf, fork, false, view ?? null, compactionScope ?? null])
+        JSON.stringify([userId, chatId, leaf, fork, false, view ?? null, excludeDeleted, compactionScope ?? null])
       )
       if (shared) return shared
     }

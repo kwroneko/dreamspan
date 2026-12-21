@@ -354,7 +354,8 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
             if (source.revisionId !== job.sourceRevisionId) continue
           }
           const children: Array<Summary> = []
-          for (const id of job.children) children.push(yield* readSummary(sql, userId, id))
+          for (const id of job.children)
+            children.push(inherited.find((s) => s.id === id) ?? (yield* readSummary(sql, userId, id)))
           const first = children[0],
             last = children.at(-1)
           if (!first || !last || children.length < 2)
@@ -391,6 +392,7 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
             const own = new Set(job.children as ReadonlyArray<string>)
             if (
               parent.chatId !== chatId ||
+              (parent.audience ? audienceKey(parent.audience) : null) !== audience ||
               parent.level !== job.level ||
               parent.children.some((c) => !own.has(c.summaryId))
             )

@@ -20,17 +20,16 @@ export const stageInputStamp = (sql: SqlClient.SqlClient, token: string, version
       .digest("hex")
   })
 
-export const stageInputsMatch = (
-  sql: SqlClient.SqlClient,
-  token: string,
-  summaryId: string,
-  versions: readonly string[]
-) =>
+export const stageDependencies = (sql: SqlClient.SqlClient, summaryId: string) =>
   Effect.gen(function* () {
     const [row] = yield* sql<{
-      stamp: string | null
-    }>`SELECT json_extract(${sql.literal(sqlSnapshotMeta("p"))},'$.summaryJob.stageInputs') AS stamp
+      meta: string | null
+    }>`SELECT json_extract(${sql.literal(sqlSnapshotMeta("p"))},'$.summaryJob') AS meta
       FROM summaries s JOIN rollout_payloads p ON p.rollout_id=s.rollout_id WHERE s.id=${summaryId}`
-    // Adopted, converted and manually authored summaries have no generation snapshot.
-    return !row?.stamp || row.stamp === (yield* stageInputStamp(sql, token, versions))
+    return row?.meta
+      ? (JSON.parse(row.meta) as Pick<
+          NonNullable<import("../assembler/types.ts").ContextSnapshot["summaryJob"]>,
+          "stageInputs" | "stagePrior"
+        >)
+      : undefined
   })

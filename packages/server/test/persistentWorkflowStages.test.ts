@@ -2,6 +2,8 @@
 // isolation, stage_rollouts chaining, persisted <stage_handoff> briefs for append-only targets,
 // deterministic targetEpochBriefs for per_turn upstream stages, pin_context producer/consumer
 // gating across mixed stages, and per-stage Thinking Health reporting in CacheWarmth.
+import { stageToken } from "@dreamspan/shared/agentAudience.ts"
+import { lcmServer } from "./support/lcmHarness.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { DEFAULT_PRESET_REF, getBuiltinPreset } from "@dreamspan/shared/builtins/presets.ts"
@@ -16,7 +18,9 @@ import { startMockProvider } from "./support/mockProvider.ts"
 
 const defaultPresetDoc = getBuiltinPreset(DEFAULT_PRESET_REF)!.doc
 
-const makeStage = (overrides: Partial<WorkflowStage> & { readonly id: string; readonly name: string }): WorkflowStage => ({
+const makeStage = (
+  overrides: Partial<WorkflowStage> & { readonly id: string; readonly name: string }
+): WorkflowStage => ({
   enabled: true,
   kind: "stage",
   after: [],
@@ -58,7 +62,9 @@ const allThinkingTexts = (body: AnthropicBody): Array<string> =>
 const allToolNamesCalled = (body: AnthropicBody): Array<string> =>
   body.messages.flatMap((m) =>
     m.role === "assistant" && Array.isArray(m.content)
-      ? (m.content as Array<{ type: string; name?: string }>).flatMap((b) => (b.type === "tool_use" && b.name ? [b.name] : []))
+      ? (m.content as Array<{ type: string; name?: string }>).flatMap((b) =>
+          b.type === "tool_use" && b.name ? [b.name] : []
+        )
       : []
   )
 
@@ -276,7 +282,47 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
         assert.isTrue(resHealth.healthy)
         assert.strictEqual(repHealth.continuity, "persistent")
         assert.isTrue(repHealth.healthy)
-      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+
+        // The two stages share a model. Each text compactor must see only its own replay.
+        const position = { userId: user.id, chatId, leafSlotId: r2.entry.slotId }
+        yield* writer.AddStateEvent({
+          userId: user.id,
+          chatId,
+          slotId: null,
+          versionId: null,
+          scope: null,
+          data: { key: "lcm.settings", value: { enabled: true, withPreset: "raw" } }
+        })
+        for (const stage of ["research", ""]) {
+          const audience = JSON.stringify([stageToken(wfRef.id, stage)])
+          yield* writer.EnqueueSummaries({
+            ...position,
+            requestClass: "interactive",
+            audience,
+            chunks: [
+              {
+                target: 200,
+                inputs: branch1.entries.map((row) => ({ slotId: row.slotId, versionId: row.version.id, amendCount: 0 }))
+              }
+            ]
+          })
+          const job = yield* writer.ClaimSummaryJob({ userId: user.id })
+          assert.isNotNull(job)
+          const assembled = yield* reader.AssembleSummary({ userId: user.id, jobId: job!.id, attempt: job!.epoch })
+          const sent = JSON.stringify(JSON.parse(assembled.snapshot).request.messages)
+          assert.include(sent, "Mira acts on turn 1.")
+          assert.notInclude(sent, "Mira acts on turn 2.")
+          if (stage) {
+            assert.include(sent, "roll_dice")
+            assert.include(sent, "1d20")
+            assert.include(sent, "toolResult")
+            assert.notInclude(sent, "Writer thought")
+          } else {
+            assert.notInclude(sent, "roll_dice")
+            assert.include(sent, "RESEARCH_BRIEF_TURN_1")
+          }
+        }
+      }).pipe(Effect.scoped, Effect.provide(lcmServer().layer))
   )
 
   it.live(
@@ -411,9 +457,7 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
         // Switch Scout to persistent too -> pin_context remains available!
         const allPersistentDoc: WorkflowDoc = {
           ...mixedDoc,
-          stages: mixedDoc.stages.map((s) =>
-            s.id === "scout" ? { ...s, continuity: "persistent" as const } : s
-          )
+          stages: mixedDoc.stages.map((s) => (s.id === "scout" ? { ...s, continuity: "persistent" as const } : s))
         }
         const allPersistentWf = yield* api.CreateWorkflow({ label: "All Persistent", doc: allPersistentDoc })
         const conns = yield* api.ListConnections()
@@ -582,13 +626,15 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
           fake.verdicts.every((v) => v.verdict.ok && !(v.verdict.dropped?.length ?? 0)),
           JSON.stringify(fake.verdicts.map((v) => v.verdict))
         )
-        const writerT3Thinking = writerBodies.at(-1)!.messages.flatMap((m) =>
-          m.role === "assistant" && Array.isArray(m.content)
-            ? (m.content as Array<{ type: string; thinking?: string }>).flatMap((b) =>
-                b.type === "thinking" ? [b.thinking ?? ""] : []
-              )
-            : []
-        )
+        const writerT3Thinking = writerBodies
+          .at(-1)!
+          .messages.flatMap((m) =>
+            m.role === "assistant" && Array.isArray(m.content)
+              ? (m.content as Array<{ type: string; thinking?: string }>).flatMap((b) =>
+                  b.type === "thinking" ? [b.thinking ?? ""] : []
+                )
+              : []
+          )
         assert.isAtLeast(writerT3Thinking.length, 2, "Writer kept Turn 1 + Turn 2 thinking across direction + handoff")
 
         // Now edit Writer's prose on Turn 1 -> Research on Turn 4 MUST still keep its own Turn 1 tool

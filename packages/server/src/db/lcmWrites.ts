@@ -9,7 +9,8 @@ import { tokensOf } from "../assembler/st.ts"
 import type { Bin } from "./bin.ts"
 import { readSummary } from "./lcmReads.ts"
 import { requestImages, shownImages } from "./lcmImages.ts"
-import { audienceIds } from "./lcmAudience.ts"
+import { stageInputStamp } from "./stageInputs.ts"
+import { agentToken, audienceIds } from "./lcmAudience.ts"
 import { lcmPath } from "./lcmPath.ts"
 import { followsInDisplay, lcmView, placesOf, positionIn } from "./lcmDisplay.ts"
 import type { Summary } from "@dreamspan/shared/lcm.ts"
@@ -92,6 +93,32 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
               JSON.stringify(frozen.children ?? []) !== JSON.stringify(children)
             )
               return yield* refused("Completion must use the inputs frozen for this job's active request")
+          }
+          const stageIds = job.audience_json ? audienceIds(job.audience_json) : undefined
+          const token = agentToken(stageIds)
+          if (token && request?.summaryJob?.stageInputs) {
+            const current = yield* lcmPath(
+              sql,
+              userId,
+              job.chat_id,
+              job.last_slot_id,
+              job.first_slot_id,
+              Number.MAX_SAFE_INTEGER,
+              stageIds,
+              false
+            )
+            const stamp = yield* stageInputStamp(
+              sql,
+              token,
+              current.flatMap((i) => (i.versionId ? [i.versionId] : []))
+            )
+            if (stamp !== request.summaryJob.stageInputs)
+              return yield* refused("The selected stage attempt changed during compaction")
+            for (const pin of request.summaryJob.stagePrior ?? []) {
+              const prior = yield* readSummary(sql, userId, pin.id)
+              if (!prior.fresh || prior.revisionId !== pin.revision || prior.status === "superseded")
+                return yield* refused("The preceding agent summaries changed during compaction")
+            }
           }
           // In a job's fork that shows inserted slots, its range is a stretch of the display path
           // (spec/MESSAGE-INSERT.md §3.4): inputs, or parts, follow one another there with only

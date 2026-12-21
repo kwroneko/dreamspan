@@ -13,7 +13,7 @@ import { type Candidate } from "../lcm/maintenance.ts"
 import type { ModelChoice } from "@dreamspan/shared/lcmSettings.ts"
 import { type PlannedJob } from "./lcmJobs.ts"
 import { lineageValidator } from "./lcmLayer.ts"
-import { audienceIds } from "./lcmAudience.ts"
+import { agentToken, audienceIds, audienceKey } from "./lcmAudience.ts"
 import { type LcmSlot, lcmPath, slotInput } from "./lcmPath.ts"
 import { completeSummaries, readSummary, SummaryReads } from "./lcmReads.ts"
 import { insertedOnPath, pathView, seamStale } from "./lcmDisplay.ts"
@@ -265,7 +265,7 @@ export const maintain = (
         .update(
           JSON.stringify([
             s.revisionId,
-            ...(audience?.includes("@agent:") ? [s.fresh] : []),
+            ...(agentToken(identities) ? [s.fresh] : []),
             choices.find((c) => c.summary_id === s.id)?.chosen_id ?? null,
             s.level === 1
               ? rangeOf(s)
@@ -344,9 +344,15 @@ export const maintain = (
     if (authorized)
       for (const s of candidates)
         if (s.fresh && s.origin === "generated" && previous?.signatures[s.id] === undefined) authorized.add(s.id)
+    // Selected common parts can participate in fanout and eager condensation. Keep them out of
+    // refresh, rerun and supersession bookkeeping, which belongs to their original audience.
+    const inherited = agentToken(identities)
+      ? layer.summaries.filter((s) => s.fresh && (!s.audience || audienceKey(s.audience) !== audience))
+      : []
+    for (const s of inherited) authorized?.add(s.id)
     const plan = options.planner.plan({
       ...(authorized ? { authorized } : {}),
-      summaries: candidates,
+      summaries: [...candidates, ...inherited.map((s) => ({ ...s, protected: true, batchLive: false }))],
       layer: layer.summaries,
       liveJobs: jobs.map((j) => ({
         level: j.level,
@@ -421,31 +427,34 @@ export const maintain = (
           rerunIds: [r.ask.id],
           ...(r.ask.model ? { model: r.ask.model } : {})
         })),
-      ...plan.condensations.map((c) => {
-        const ask = c.rerunOf ? forced.get(c.rerunOf) : undefined
-        return {
-          level: c.level,
-          children: c.children as PlannedJob["children"],
-          target: condenseTarget,
-          eager: c.eager,
-          explicitRequested: explicit.has(c.sourceOf ?? c.rerunOf ?? c.absorbedParentId ?? ""),
-          ...((c.sourceOf ?? c.rerunOf ?? c.absorbedParentId) &&
-          byId.get((c.sourceOf ?? c.rerunOf ?? c.absorbedParentId)!)
-            ? {
-                sourceSummaryId: byId.get((c.sourceOf ?? c.rerunOf ?? c.absorbedParentId)!)!.id,
-                sourceRevisionId: byId.get((c.sourceOf ?? c.rerunOf ?? c.absorbedParentId)!)!.revisionId
-              }
-            : {}),
-          ...(c.absorbedParentId ? { absorbedParentId: c.absorbedParentId as never } : {}),
-          ...(ask ? { rerunIds: [ask.id], ...(ask.model ? { model: ask.model } : {}) } : {})
-        }
-      })
+      ...plan.condensations
+        .filter((c) => !c.absorbedParentId || byId.has(c.absorbedParentId))
+        .map((c) => {
+          const ask = c.rerunOf ? forced.get(c.rerunOf) : undefined
+          return {
+            level: c.level,
+            children: c.children as PlannedJob["children"],
+            target: condenseTarget,
+            eager: c.eager,
+            explicitRequested: explicit.has(c.sourceOf ?? c.rerunOf ?? c.absorbedParentId ?? ""),
+            ...((c.sourceOf ?? c.rerunOf ?? c.absorbedParentId) &&
+            byId.get((c.sourceOf ?? c.rerunOf ?? c.absorbedParentId)!)
+              ? {
+                  sourceSummaryId: byId.get((c.sourceOf ?? c.rerunOf ?? c.absorbedParentId)!)!.id,
+                  sourceRevisionId: byId.get((c.sourceOf ?? c.rerunOf ?? c.absorbedParentId)!)!.revisionId
+                }
+              : {}),
+            ...(c.absorbedParentId ? { absorbedParentId: c.absorbedParentId as never } : {}),
+            ...(ask ? { rerunIds: [ask.id], ...(ask.model ? { model: ask.model } : {}) } : {})
+          }
+        })
     ]
     return {
       ...(options.reason === "reply"
         ? {
             maintenancePins: JSON.stringify({
               signatures,
+              ...(agentToken(identities) ? { inherited: inherited.map((s) => [s.id, s.revisionId]) } : {}),
               askModels,
               largeRequests: Object.fromEntries(
                 [...forced].filter(([id]) => {

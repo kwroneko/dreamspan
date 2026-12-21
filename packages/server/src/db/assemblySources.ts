@@ -771,7 +771,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         return kept.map(({ scope, data, depth }): PositionedEvent => ({ depth, event: { scope, data } }))
       }),
 
-    history: (leaf, limit, after, nativeScopeKey) =>
+    history: (leaf, limit, after, nativeScopeKey, recordPins = true) =>
       Effect.gen(function* () {
         const selected = yield* shown(leaf, "s")
         const fork = yield* viewAt(sql, chatId, leaf)
@@ -972,14 +972,15 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
             : window.first > window.floor
               ? yield* slotAtPosition(sql, onDisplay!.pieces, window.first - 1)
               : null
-        pins.history.push({
-          key: keyOf(leaf, limit, after ?? null),
-          older,
-          entries: read.map(({ content: _, replySections: _sections, library, ...pinned }) => ({
-            ...pinned,
-            ...(library ? { library: library.map(({ doc: _, ...item }) => item) } : {})
-          }))
-        })
+        if (recordPins)
+          pins.history.push({
+            key: keyOf(leaf, limit, after ?? null),
+            older,
+            entries: read.map(({ content: _, replySections: _sections, library, ...pinned }) => ({
+              ...pinned,
+              ...(library ? { library: library.map(({ doc: _, ...item }) => item) } : {})
+            }))
+          })
         return { entries: read.map(({ amends: _, ...entry }) => entry), older }
       }),
 

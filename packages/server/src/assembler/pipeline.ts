@@ -109,7 +109,8 @@ export class AssemblySources extends Context.Service<
       leaf: string,
       limit: number,
       after?: string,
-      nativeScopeKey?: string | null
+      nativeScopeKey?: string | null,
+      recordPins?: boolean
     ) => Effect.Effect<HistoryWindow, SourceError>
     /** Each card as a participant uses it: its binding, else this chat's override, else its upstream. */
     readonly cards: (

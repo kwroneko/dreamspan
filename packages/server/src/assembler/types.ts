@@ -535,6 +535,7 @@ export interface ContextSnapshot {
   }
   readonly summaryJob?: {
     readonly stageInputs?: string
+    readonly stagePrior?: ReadonlyArray<{ readonly id: string; readonly revision: string }>
     /** Literal, own-workshop material frozen for summary replay; no preset or other chat. */
     readonly workshopTranscript?: ReadonlyArray<RequestMessage>
     /** True when summarizing a workshop chat (selects the `"workshop"` policy even in live-prefix mode). */

@@ -22,7 +22,9 @@ import { query } from "./tx.ts"
 import { positionOf, showsMoves } from "./displayPath.ts"
 import { lcmView, type LcmView, placesOf, positionIn } from "./lcmDisplay.ts"
 import { imagesMatch } from "./lcmImages.ts"
-import { stageInputsMatch } from "./stageInputs.ts"
+import { lcmPath } from "./lcmPath.ts"
+import { firstStagePosition } from "./stageAudience.ts"
+import { stageDependencies, stageInputStamp } from "./stageInputs.ts"
 import { agentToken, audienceIds, knownVersions } from "./lcmAudience.ts"
 
 const summaryRows = (
@@ -833,20 +835,45 @@ export const readSummary = (
           (i.effective !== null && i.replaced_with_summaries === 1 && i.current_amends === 0)
       )
       const token = row.audience_json ? agentToken(audienceIds(row.audience_json)) : undefined
-      if (fresh && token && row.level === 1)
-        fresh = yield* stageInputsMatch(
-          sql,
-          token,
-          row.id,
-          inputs.flatMap((i) => (i.version_id ? [i.version_id] : []))
-        )
+      if (fresh && token) {
+        const dependency = yield* stageDependencies(sql, row.id)
+        if (dependency?.stageInputs) {
+          const versions =
+            row.level === 1
+              ? inputs.flatMap((i) => (i.version_id ? [i.version_id] : []))
+              : (yield* lcmPath(
+                  sql,
+                  userId,
+                  row.chat_id,
+                  row.last_slot_id,
+                  row.first_slot_id,
+                  Number.MAX_SAFE_INTEGER,
+                  audienceIds(row.audience_json!),
+                  false
+                )).flatMap((i) => (i.versionId ? [i.versionId] : []))
+          fresh = dependency.stageInputs === (yield* stageInputStamp(sql, token, versions))
+        }
+        let privateFrom: number | null | undefined
+        for (const pin of dependency?.stagePrior ?? []) {
+          if (!fresh) break
+          const prior = yield* read(pin.id).pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+          if (!prior?.fresh || prior.revisionId !== pin.revision || prior.status === "superseded") fresh = false
+          else if (!agentToken(prior.audience)) {
+            if (privateFrom === undefined)
+              privateFrom = yield* firstStagePosition(sql, row.chat_id, row.last_slot_id, token)
+            if (privateFrom !== null && prior.to > privateFrom) fresh = false
+          }
+        }
+      }
       // Written with other images than this fork sends for the same inputs: stale here, as after an edit.
       if (fresh && !(yield* imagesMatch(sql, row.chat_id, row.id, row.images_json, fork))) fresh = false
       // An explicit rerun establishes an active generated replacement. Old lineage remains
       // pinned for replay, while live generated ancestors must incorporate the replacement.
       if (row.retired || row.unpicked || row.choice || (row.replacement && row.origin === "generated")) fresh = false
       for (const child of children) {
-        const parent = yield* read(child.parent_id)
+        let parent = yield* read(child.parent_id)
+        if (token && !agentToken(parent.audience) && parent.revisionId !== child.parent_revision_id)
+          parent = yield* readSummary(sql, userId, child.parent_id, child.parent_revision_id, new Map(), shown)
         const [sameGroup] =
           row.origin === "changeset" && parent.origin === "changeset"
             ? yield* sql`SELECT 1

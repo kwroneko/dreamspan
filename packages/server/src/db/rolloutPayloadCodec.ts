@@ -253,12 +253,16 @@ export const extractSnapshotMeta = (parsed: unknown): string => {
   if (parsed.turnEvents !== undefined) meta.turnEvents = parsed.turnEvents
   if (parsed.agentLore !== undefined) meta.agentLore = parsed.agentLore
 
-  if (isRecord(parsed.agentAssembly) && parsed.agentAssembly.workshop !== undefined) {
-    meta.agentAssembly = { workshop: parsed.agentAssembly.workshop }
+  if (
+    isRecord(parsed.agentAssembly) &&
+    (parsed.agentAssembly.workshop !== undefined || parsed.agentAssembly.stageContinuity !== undefined)
+  ) {
+    const { workshop, stageContinuity, stageKind, stageId } = parsed.agentAssembly
+    meta.agentAssembly = { workshop, stageContinuity, stageKind, stageId }
   }
 
   if (isRecord(parsed.summaryJob) && typeof parsed.summaryJob.stageInputs === "string")
-    meta.summaryJob = { stageInputs: parsed.summaryJob.stageInputs }
+    meta.summaryJob = { stageInputs: parsed.summaryJob.stageInputs, stagePrior: parsed.summaryJob.stagePrior }
   if (isRecord(parsed.inputs)) {
     const inputs: Record<string, unknown> = {}
     if (parsed.inputs.model !== undefined) inputs.model = parsed.inputs.model

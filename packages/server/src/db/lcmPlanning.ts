@@ -1,6 +1,6 @@
 import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
 import { stageInputStamp } from "./stageInputs.ts"
-import { stageContexts, stageStateAt } from "./stageAudience.ts"
+import { firstStagePosition, stageContexts, stageStateAt } from "./stageAudience.ts"
 import { workshopMessageCost } from "../agent/workshopHistory.ts"
 import { backlogChunk, planningContext, summaryChunkBudget } from "./lcmModelBudget.ts"
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
@@ -131,7 +131,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
       while (leaf && leaf !== after) {
         const at: string = leaf
         const window = yield* Effect.flatMap(AssemblySources, (s) =>
-          s.history(at, 64, after, compactionScopeForModel(model))
+          s.history(at, 32, after, compactionScopeForModel(model), false)
         ).pipe(Effect.provide(sources.layer))
         for (const entry of window.entries) {
           const trace = entry.workshopHistory
@@ -376,6 +376,25 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             reason: "invalid_document",
             message: "Summary planning strategy is unavailable."
           })
+        if (
+          token &&
+          view &&
+          reason === "reply" &&
+          path.reduce((n, s) => n + (s.position > layer.cursorDepth ? slotCost(s) : 0), 0) >=
+            leafThresholds(recent.target, recent.maximum, leafInput).start
+        ) {
+          const reusable = yield* selectSummaryLayer(
+            sql,
+            userId,
+            chatId,
+            leafSlotId,
+            false,
+            { ...view, adoptShared: true },
+            true,
+            scope
+          )
+          if (reusable.cursorDepth > layer.cursorDepth) layer = reusable
+        }
         // A view maintains its own summaries; the shared ones in its layer are the shared plan's.
         const ownLayer =
           audience === null || token
@@ -412,7 +431,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const backlog = wide?.applies ? { leafInput: wide.chunk, target: wide.length } : undefined
         const partialBatch = total > windowMax
         const available = partialBatch ? yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, true, view) : layer
-        const remaining = path.filter((s) => s.position > available.cursorDepth)
+        const remaining = path.filter((s) => s.position > Math.max(available.cursorDepth, layer.cursorDepth))
         const settled = (r: {
           chunks: ReadonlyArray<unknown>
           refresh: ReadonlyArray<unknown>
@@ -572,9 +591,14 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         if (job.level > 1) {
           const [declared] = yield* sql<{ input_child_ids: string | null }>`
             SELECT input_child_ids FROM summarization_jobs WHERE id = ${jobId}`
+          const selected =
+            token && allIds
+              ? (yield* selectSummaryLayer(sql, userId, job.chatId, job.leafSlotId, true, { identities: allIds }))
+                  .summaries
+              : []
           for (const id of JSON.parse(declared?.input_child_ids ?? "[]") as Array<string>)
             children.push(
-              yield* readSummary(sql, userId, id).pipe(
+              yield* readSummary(sql, userId, id, selected.find((s) => s.id === id)?.revisionId).pipe(
                 Effect.catchTag("NotFound", () =>
                   Effect.fail(
                     new AssemblyFailed({ reason: "invalid_document", message: "A part of the condensation is gone." })
@@ -582,6 +606,16 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 )
               )
             )
+          if (token) {
+            const privateFrom = yield* firstStagePosition(sql, job.chatId, job.lastSlotId, token)
+            if (
+              children.some((s) => !s.fresh || (!agentToken(s.audience) && privateFrom !== null && s.to > privateFrom))
+            )
+              return yield* new AssemblyFailed({
+                reason: "invalid_document",
+                message: "This agent's summary inputs changed before condensation."
+              })
+          }
           // In a fork that shows inserted slots, parts may have only inserted slots between them: a
           // job claimed before such an insertion still condenses its parts (spec/MESSAGE-INSERT.md §3.4).
           const shown = (yield* pathView(sql, job.chatId, job.lastSlotId)) !== null
@@ -726,6 +760,42 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             }
           }
         }
+        if (context && liveCompactionPrefix) {
+          // A combined rollout snapshot contains the union of every stage's tools. Only the
+          // captured request for this selected stage is eligible for a live-prefix summary.
+          const versions = chain.flatMap((s) => (s.versionId ? [s.versionId] : []))
+          const [capture] = yield* sql<{ sent_context_json: string | null; sent_context_blob: Uint8Array | null }>`
+            SELECT p.sent_context_json,p.sent_context_blob FROM json_each(${JSON.stringify(versions)}) j
+            JOIN versions v ON v.id=j.value
+            LEFT JOIN stage_rollouts sr ON sr.version_id=v.id AND sr.stage_id=${context.stageId}
+            JOIN rollout_payloads p ON p.rollout_id=CASE WHEN ${context.stageId}='' THEN v.rollout_id ELSE sr.rollout_id END
+            ORDER BY j.key DESC LIMIT 1`
+          if (capture) {
+            const wire = yield* hydratePayloadValue<import("../assembler/types.ts").WireContext>(
+              sql,
+              capture.sent_context_json,
+              capture.sent_context_blob
+            ).pipe(Effect.orElseSucceed(() => null))
+            const declared = wire?.stages?.[context.stage.id]?.toolDeclarations
+            if (declared)
+              liveReplyTools = (declared.attempts[declared.latest] ?? []).flatMap((id) => {
+                const json = declared.definitions[id]
+                if (!json) return []
+                const tool = JSON.parse(json) as import("../providers/requestTools.ts").CapturedTool
+                return tool.parameters !== undefined && !tool.loadedBy
+                  ? [
+                      {
+                        name: tool.name,
+                        label: tool.name,
+                        effect: "read" as const,
+                        description: tool.description,
+                        parameters: tool.parameters
+                      }
+                    ]
+                  : []
+              })
+          }
+        }
         if (liveWorkshopPrefix || (liveReplyCompaction && !context)) {
           const rolloutKind = liveWorkshopPrefix ? "workshop" : "generation"
           const [latestRollout] = yield* sql<{
@@ -806,7 +876,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                     workflowBinding: state.workflowBinding!,
                     modelBindings: state.modelBindings,
                     lcm: state.lcm,
-                    ...(state.thinkingSettings ? { thinkingSettings: state.thinkingSettings } : {})
+                    thinkingSettings: state.thinkingSettings
                   }
                 }
               : {}),
@@ -828,7 +898,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             },
             summaryJob: {
               id: jobId,
-              ...(token && job.level === 1
+              ...(token
                 ? {
                     stageInputs: yield* stageInputStamp(
                       sql,
@@ -894,7 +964,21 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             reason: "budget",
             message: "The summary request cannot render its whole declared chunk."
           })
-        const snapshot: ContextSnapshot = { ...built, sources: sources.pins() }
+        // Prefix material is a real input too. Later corrections must invalidate dependent leaves.
+        const stagePrior = token
+          ? built.pieces.flatMap((p) =>
+              p.messages.length &&
+              p.source.kind === "summary" &&
+              !children.some((c) => c.id === (p.source as { id: string }).id)
+                ? [{ id: p.source.id, revision: p.source.revision }]
+                : []
+            )
+          : []
+        const snapshot: ContextSnapshot = {
+          ...built,
+          sources: sources.pins(),
+          ...(stagePrior.length && built.summaryJob ? { summaryJob: { ...built.summaryJob, stagePrior } } : {})
+        }
         const taken = yield* fitSummaryOutput(snapshot)
         const wire = taken.inputs.model ? wireContext(taken.request, taken.inputs.model) : undefined
         return {
