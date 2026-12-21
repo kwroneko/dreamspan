@@ -638,19 +638,28 @@ const modelsAt = (
     )
 
 /**
- * Whether a subagent's model is still one the chat's subagents may use now (§5.1, §5.2): unpicking
+ * The current entry authorizing the saved model (§5.1, §5.2): unpicking
  * a model withdraws the consent to send to it, so a subagent started on it is never sent to again,
  * whether carried on with its resumed reply or by a message. `same` is the reply's own model.
  */
-const stillAllowed = (at: SubagentModelsAt, host: Host, model: ModelInput) =>
-  at.entries.some((e) => {
+const allowedEntry = (at: SubagentModelsAt, host: Host, model: ModelInput) =>
+  at.entries.find((e) => {
     const allowed = e.model ?? host.input.generation.model
     return allowed != null && allowed.connectionId === model.connectionId && allowed.modelId === model.modelId
   })
 
 /** The refusal when it isn't: nothing was sent. */
-const modelGone = (handle: string) =>
-  `${handle}'s model is no longer allowed for subagents in this chat, so it wasn't carried on and nothing was sent to it. Start a new subagent with agent if you still need it.`
+const modelGone = (prior: Prior, host: Host, model: ModelInput | null | undefined) => {
+  const current = host.input.generation.model
+  if (
+    prior.row.alias === SAME &&
+    current &&
+    model &&
+    (current.connectionId !== model.connectionId || current.modelId !== model.modelId)
+  )
+    return `${prior.handle} started on ${model.key} using “same”. The chat switched models and “same” now points to ${current.key}. The original model is no longer allowed for subagents in this chat. Nothing was sent. Ask the user to allow the original model for subagents or switch back, then retry. To use the new model, start a new subagent with agent.`
+  return `${prior.handle}'s model is no longer allowed for subagents in this chat, so it wasn't carried on and nothing was sent to it. Start a new subagent with agent if you still need it.`
+}
 
 /** The step's subagent while it runs, from the child's own steps. */
 const liveRow = (row: SubagentRow, steps: ReadonlyArray<RolloutStep>): SubagentRow => {
@@ -1379,7 +1388,8 @@ const carryOn = (
       ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
     })
     if (at === null) return refuse("The app couldn't read which models subagents may use. Try again.")
-    if (!stillAllowed(at, host, model)) return refuse(modelGone(prior.handle))
+    const entry = allowedEntry(at, host, model)
+    if (!entry) return refuse(modelGone(prior, host, model))
     let plan = planResume(prior.transcript, { prefill: model.prefill === "assistant" })
     if (plan.policy === "fresh") {
       // Nothing of its run can be used. Starting over silently could repeat what it did: ask.
@@ -1449,7 +1459,7 @@ const carryOn = (
       prior.handle,
       plan.transcript
     )
-    const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at)
+    const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at, entry)
     if (!prepared.ok)
       return yield* answer(
         "not_resumed",
@@ -1523,6 +1533,7 @@ const preparePriorSubagent = (
   snapshot: ChildSnapshot,
   model: NonNullable<NonNullable<ChildSnapshot["inputs"]>["model"]>,
   at: NonNullable<Effect.Success<ReturnType<typeof modelsAt>>>,
+  entry: SubagentModelEntry,
   continuation?: SubagentType
 ) =>
   Effect.gen(function* () {
@@ -1549,7 +1560,9 @@ const preparePriorSubagent = (
     )
     const now = at.limits
     const kind = continuation ?? (yield* registeredType(snapshot.subagent?.type))
-    const caps = snapshot.subagent?.caps ?? capsFor(kind, now, undefined)
+    // A follow-up gets a new budget on the still-allowed model. Resume keeps
+    // the budget frozen when that particular run started (§8).
+    const caps = continuation || !snapshot.subagent?.caps ? capsFor(kind, now, entry.caps) : snapshot.subagent.caps
     return {
       ok: true as const,
       fork,
@@ -2394,6 +2407,9 @@ const undelivered = (
   })
 }
 
+const selectionChanged = (name: string) =>
+  `The selected conversation or latest run for ${name} changed before delivery. Nothing was sent. Check the subagent list and retry with the intended handle.`
+
 /**
  * `message_agent` (§4): to a running subagent, the message reaches it at its next request; to a
  * finished or stopped one, it carries it on as a continuation that remembers its run and reports
@@ -2428,18 +2444,19 @@ const messageSubagent = (ctx: ToolContext, args: MessageArgs): Effect.Effect<Too
         handle: name
       })
       .pipe(Effect.option)
+    const ambiguous = `More than one subagent matches ${name}. Nothing was sent. Check the subagent list and retry with a unique handle or name. If neither is unique, start a new subagent with agent.`
     let found = yield* find
     if (Option.isNone(found)) return refuse("The app couldn't look the subagent up. Try again.")
-    if (found.value === "ambiguous")
-      return refuse(`More than one subagent matches ${name}. Use a unique handle or name.`)
+    if (found.value === "ambiguous") return refuse(ambiguous)
     if (found.value === null) return refuse(`No subagent ${name} in this conversation.`)
     // Being carried on with the resumed reply: the message goes to the run that carries it on.
     const pending = carrying.get(found.value.rolloutId)
     if (pending) {
       yield* Deferred.await(pending)
       found = yield* find
-      if (Option.isNone(found) || found.value === null || found.value === "ambiguous")
-        return refuse("The app couldn't look the subagent up. Try again.")
+      if (Option.isNone(found)) return refuse("The app couldn't look the subagent up. Try again.")
+      if (found.value === "ambiguous") return refuse(ambiguous)
+      if (found.value === null) return refuse(selectionChanged(name))
     }
     if (found.value.row.detached) return refuse("Detached tasks cannot accept messages or follow-ups.")
     // A call carried on from before a stop may already have been delivered: it never is twice.
@@ -2453,13 +2470,15 @@ const messageSubagent = (ctx: ToolContext, args: MessageArgs): Effect.Effect<Too
         ...ctx,
         ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
       })
-      if (!model || !at || !stillAllowed(at, host, model)) return refuse(modelGone(found.value.handle))
+      if (!at) return refuse("The app couldn't read which models subagents may use. Try again.")
+      if (!model || !allowedEntry(at, host, model)) return refuse(modelGone(found.value, host, model))
       if (live.mailbox.post(fromParent(message))) return { text: `Delivered to ${found.value.handle}.` }
       // It was just finishing: once it has, the message carries it on instead.
       yield* Deferred.await(live.done)
       found = yield* find
-      if (Option.isNone(found) || found.value === null || found.value === "ambiguous")
-        return refuse("The app couldn't look the subagent up. Try again.")
+      if (Option.isNone(found)) return refuse("The app couldn't look the subagent up. Try again.")
+      if (found.value === "ambiguous") return refuse(ambiguous)
+      if (found.value === null) return refuse(selectionChanged(name))
     }
     return yield* continueChild(ctx, host, found.value, message, background, name)
   }).pipe(Effect.scoped)
@@ -2489,7 +2508,8 @@ const continueChild = (
       ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
     })
     if (at === null) return refuse("The app couldn't read which models subagents may use. Try again.")
-    if (!stillAllowed(at, host, model)) return refuse(modelGone(prior.handle))
+    const entry = allowedEntry(at, host, model)
+    if (!entry) return refuse(modelGone(prior, host, model))
     // A finished one goes on from its whole run; a stopped one from where it stopped, its
     // finished calls answered from their receipts (§8). One whose run can't be used and that had
     // done something isn't started over unasked: the parent starts a new one.
@@ -2515,7 +2535,7 @@ const continueChild = (
       (t) => t.id === snapshot.subagent?.type
     )
     if (!type) return refuse(`${prior.handle}'s type is no longer available in this chat.`)
-    const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at, type)
+    const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at, entry, type)
     if (!prepared.ok) return refuse(`${prior.handle} can't be carried on. ${prepared.error}`)
     const rolloutId = uuidv7()
     const continued = yield* writer
@@ -2532,6 +2552,7 @@ const continueChild = (
         keptCalls: danglingCalls(transcript).map((call) => call.id),
         background,
         target,
+        caps: prepared.limits.caps,
         perRun: prepared.now.perRun,
         runCost: prepared.limits.runCost,
         versionId: ctx.versionId
@@ -2551,7 +2572,7 @@ const continueChild = (
               ? `${prior.handle} is still running. Try again in a moment.`
               : continued.value.refused === "not_running"
                 ? "This reply has ended."
-                : `No subagent ${prior.handle} in this conversation.`
+                : selectionChanged(prior.handle)
       )
     if (continued.value.existing) return refuse(REUSED)
     const start: ChildStart = {

@@ -6404,6 +6404,7 @@ const storage: Record<
         callId: "call_1",
         sourceRolloutId: owner.chat.rolloutId,
         rolloutId: "foreign-continued-subagent",
+        caps: { requests: 2, tokens: 1000, cost: 0.1, minutes: 1 },
         transcript: "[]",
         steps: 0,
         keptCalls: [],

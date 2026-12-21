@@ -252,7 +252,7 @@ describe("persistent Workshop subagents", () => {
           stale ? { ...payload, sourceRolloutId: String(rows[1]!["id"]), target: "research-2" } : payload
         )) as typeof save
       yield* Effect.addFinalizer(() => Effect.sync(() => (writer.ContinueSubagent = save)))
-      assert.include((yield* turn(message("stale"))).results[0], "No subagent research-1")
+      assert.include((yield* turn(message("stale"))).results[0], "changed before delivery")
       stale = false
       assert.include((yield* turn(message("selected"))).results[0], "Original report.")
       assert.lengthOf(children(mock.requests()), 3)
@@ -290,6 +290,61 @@ describe("persistent Workshop subagents", () => {
       yield* api.ChangeSubagentSettings({ picks: ["same"] })
       assert.include((yield* turn(message("denied", "remote"))).results[0], "model is no longer allowed")
       assert.lengthOf(children(remote.requests()), 1)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("uses lowered account and model limits for a follow-up and saves them for Resume", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const { api, mock, turn, userId } = yield* setup((messages) =>
+        text(messages.at(-1)!).includes("look again")
+          ? { call: { id: "list", name: "list_library", args: { kind: "card" } } }
+          : "Original report."
+      )
+      yield* turn(spawn())
+      yield* api.ChangeSubagentSettings({
+        limits: { tokens: 1000, cost: 0.3 },
+        rows: { same: { alias: "same", note: "", caps: { requests: 2, minutes: 1 } } }
+      })
+      const follow = yield* turn(message("look again"))
+      assert.include(follow.results[0], "Stopped at its limit")
+      assert.lengthOf(children(mock.requests()), 2)
+      const [rows] = yield* fixtureSql(
+        config.dataDir,
+        [{ sql: "SELECT rollout_id FROM versions WHERE id = ?", params: [follow.versionId] }],
+        { readOnly: true }
+      )
+      const saved = yield* (yield* Reader).FindSubagent({
+        userId,
+        rolloutId: String(rows![0]!["rollout_id"]),
+        toolCallId: "1"
+      })
+      const snapshot = JSON.parse(saved!.snapshot!)
+      assert.deepStrictEqual(snapshot.subagent.caps, { requests: 2, tokens: 1000, cost: 0.3, minutes: 1 })
+      assert.strictEqual(snapshot.agent.turnCap, 2)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("explains a changed same model and recovers when the original is allowed explicitly", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const { api, mock, turn } = yield* setup()
+      const original = (yield* api.GetGenerationDefaults()).model!
+      yield* turn(spawn())
+      const other = yield* api.AddUserModel({
+        connectionId: original.connection,
+        key: "replacement-model",
+        overrides: {}
+      })
+      yield* api.ChangeGenerationDefaults({ change: { model: { connection: original.connection, model: other.id } } })
+      const denied = yield* turn(message("after switch"))
+      assert.include(denied.results[0], "switched models")
+      assert.include(denied.results[0], "allow the original model")
+      assert.lengthOf(children(mock.requests()), 1)
+      const pick = `${original.connection} ${original.model}`
+      yield* api.ChangeSubagentSettings({ picks: ["same", pick], rows: { [pick]: { alias: "original", note: "" } } })
+      assert.include((yield* turn(message("retry"))).results[0], "Original report.")
+      assert.lengthOf(children(mock.requests()), 2)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 

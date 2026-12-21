@@ -298,6 +298,7 @@ import {
 import { SubagentRun } from "@dreamspan/shared/agentApi.ts"
 import { SubagentRow } from "@dreamspan/shared/agent.ts"
 import {
+  SubagentCaps,
   SubagentLimits,
   SubagentModelRow,
   SubagentPick,
@@ -5073,7 +5074,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
   /**
    * A follow-up to a finished or stopped subagent (spec/SUBAGENTS.md §4), in one transaction: a new
    * child rollout of the running parent for its `message_agent` call, carried on from the source
-   * (same handle, snapshot and model; `parent_rollout_id` = the source), with the transcript given
+   * (same handle and model, current limits; `parent_rollout_id` = the source), with the transcript given
    * and any dangling call's receipt. Idempotent per (parent, call); counted toward the run's subagents.
    */
   Rpc.make("ContinueSubagent", {
@@ -5087,6 +5088,13 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       steps: Schema.Int,
       keptCalls: Schema.Array(Schema.String),
       background: Schema.Boolean,
+      /** Current account and model limits, frozen for Resume of this follow-up. */
+      caps: Schema.Struct({
+        requests: Schema.requiredKey(SubagentCaps.fields.requests),
+        tokens: Schema.requiredKey(SubagentCaps.fields.tokens),
+        cost: Schema.requiredKey(SubagentCaps.fields.cost),
+        minutes: Schema.requiredKey(SubagentCaps.fields.minutes)
+      }),
       target: Schema.optionalKey(Schema.String),
       perRun: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 }))),
       runCost: Schema.optionalKey(Schema.Number),
