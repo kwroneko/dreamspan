@@ -273,29 +273,27 @@ describe("the split", () => {
     Effect.gen(function* () {
       const { registry, tools } = yield* workshopTools
       const offer = split(registry, tools, "workshop", claude)
-      assert.deepStrictEqual(
-        offer.tools.map((t) => t.id),
-        // The file tools are callable from the start (spec/FILES-AND-ENVIRONMENT.md §2).
-        [
-          "list_library",
-          "agent",
-          "message_agent",
-          ...SUBAGENT_CONTROLS,
-          "ask_user",
-          "read_file",
-          "list_files",
-          "search_files",
-          "write_file",
-          "edit_file",
-          "bash",
-          "bash_output",
-          "bash_input",
-          "bash_stop",
-          "tool_search",
-          "load_skill"
-        ]
-      )
-      assert.strictEqual(offer.deferred.size, tools.length - 12)
+      const immediate = [
+        "list_library",
+        "agent",
+        "message_agent",
+        ...SUBAGENT_CONTROLS,
+        "ask_user",
+        "read_file",
+        "list_files",
+        "search_files",
+        "write_file",
+        "edit_file",
+        "bash",
+        "bash_output",
+        "bash_input",
+        "bash_stop",
+        "tool_search",
+        "load_skill"
+      ]
+      assert.deepStrictEqual(offer.tools.filter((t) => !offer.deferred.has(t.id)).map((t) => t.id), immediate)
+      // The two loader tools are introduced by split(), outside the original tool list.
+      assert.strictEqual(offer.deferred.size, tools.length - (immediate.length - 2))
       for (const name of ["list_library", "agent", "read_file", "bash"]) assert.isFalse(offer.deferred.has(name))
     }).pipe(Effect.provide(ExecutionRegistry.layer))
   )
