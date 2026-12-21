@@ -13,6 +13,7 @@ import { ID_TABLE, idSchema } from "./id.ts"
 import { type EntityKind, RefId, RevisionId } from "./library.ts"
 import { McpConnectionId } from "./mcp.ts"
 import { ConnectionId, ModelId } from "./providers.ts"
+import { applyTaskEvent, TaskEdit, TaskEntry, TaskEntryId } from "./workshopTasks.ts"
 import { makeRegistry, type Registry } from "./registry.ts"
 
 import {
@@ -469,6 +470,13 @@ export const StateEventData = Schema.Union([
       inode: Schema.NullOr(Schema.Number),
       host: Schema.optionalKey(Schema.Literal(true))
     })
+  ),
+  /** The workshop's task list (workshopTasks.ts): an entry added, one entry's fields changed, one or all removed. */
+  event("workshop.task", TaskEntry),
+  event("workshop.task_edit", TaskEdit),
+  event(
+    "workshop.task_remove",
+    Schema.Struct({ id: Schema.optionalKey(TaskEntryId), all: Schema.optionalKey(Schema.Literal(true)) })
   )
 ])
 export type StateEventData = typeof StateEventData.Type
@@ -613,7 +621,10 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
   "workshop.attached": { ids: { chat: { table: "chat" } } },
   "workshop.paired": { ids: { fork: { table: "storyFork" } } },
   "workshop.story_at": { ids: { leaf: { table: "storySlot" } } },
-  "workshop.folder": { ids: {} }
+  "workshop.folder": { ids: {} },
+  "workshop.task": { ids: {} },
+  "workshop.task_edit": { ids: {} },
+  "workshop.task_remove": { ids: {} }
 }
 
 /**
@@ -911,6 +922,8 @@ export interface ChatState {
     /** A folder on the server outside Files, by its real path (§3.7): an admin's only. */
     readonly host?: true
   }
+  /** `workshop.task*`: the branch's task list and notes; absent until it's first used, empty once cleared. */
+  readonly workshopTasks?: ReadonlyArray<TaskEntry>
   /** Plugin keys' values by key id (`<plugin>/<key>`); absent until a registered key has an event. */
   readonly plugin?: Readonly<Record<string, unknown>>
 }
@@ -1318,6 +1331,10 @@ const applyCore = (
       return state
     case "workshop.folder":
       return { ...state, workshopFolder: data.value }
+    case "workshop.task":
+    case "workshop.task_edit":
+    case "workshop.task_remove":
+      return { ...state, workshopTasks: applyTaskEvent(state.workshopTasks ?? [], data) }
   }
 }
 

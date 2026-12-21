@@ -6,6 +6,7 @@ import { LIBRARY_ATTACH } from "../chat/libraryAttachments.tsx"
 
 const WORKSHOP_KIND = "workshop"
 export const CAPABILITY_CHIP = "workshop.capabilities"
+export const TASK_CHIP = "workshop.tasks"
 
 export const workshopLook: ChatKindLook = {
   id: WORKSHOP_KIND,
@@ -23,8 +24,8 @@ export const workshopLook: ChatKindLook = {
     // A workshop's cast is its assistant, so there is no cast to start a story chat with.
     "chat.new-with-cast"
   ],
-  // The capability chip, the Changes tab and the step rows’ Undo and Open (§2.5, §3.6), and the
+  // The capability and task list chips, the Changes tab and the step rows’ Undo and Open (§2.5, §3.6), and the
   // Files tab and the working-folder chip (spec/FILES-AND-ENVIRONMENT.md §8.1, §2.2),
   // and cards, lorebooks and presets attached to a message (spec/WORKSHOP-CARDS.md §4).
-  shows: [CAPABILITY_CHIP, "workshop.changes", FILES_TAB, FOLDER_CHIP, LIBRARY_ATTACH]
+  shows: [CAPABILITY_CHIP, "workshop.changes", FILES_TAB, FOLDER_CHIP, TASK_CHIP, LIBRARY_ATTACH]
 }

@@ -30,6 +30,7 @@ import { EditRefused, InvalidDocument } from "./editorApi.ts"
 import { Doc, LibraryRef, RefId, RevisionId } from "./library.ts"
 import { ConnectionId, ModelId } from "./providers.ts"
 import { McpConnectionId } from "./mcp.ts"
+import { TaskEdit, TaskEntry, TaskEntryId, TaskEntryKind, TaskEntryText } from "./workshopTasks.ts"
 import { RegexScript } from "./docs/regexScript.ts"
 import { GlobalRegex, GlobalScripts } from "./regexScripts.ts"
 import { ModelSlotBindingValue, PresetSlotBindingValue, ToolSlotBindingValue } from "./workflowResolution.ts"
@@ -447,6 +448,8 @@ export class Cast extends Schema.Class<Cast>("Cast")({
       host: Schema.optionalKey(Schema.Literal(true))
     })
   ),
+  /** A workshop's task list and working notes on this branch (`workshop.task*`); absent: never used. */
+  workshopTasks: Schema.optionalKey(Schema.Array(TaskEntry)),
   /** The tools agent replies offer (`agent.tools`); absent: the default list. */
   agentTools: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Whether a reply's send tool says who is present (`agent.send_presence`); absent: it doesn't. */
@@ -680,6 +683,13 @@ export const CastChange = Schema.Union([
   }),
   /** Read-only `/files` reference folder attached to a story chat (`story.reference_folder`); null detaches. */
   Schema.TaggedStruct("StoryReferenceFolder", { path: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4096))) }),
+  /** A workshop's task list (`workshop.task*`): the user adds an entry, changes one's fields, or removes one or all. */
+  Schema.TaggedStruct("WorkshopTaskAdd", { kind: TaskEntryKind, text: TaskEntryText }),
+  Schema.TaggedStruct("WorkshopTaskEdit", TaskEdit.fields),
+  Schema.TaggedStruct("WorkshopTaskRemove", {
+    id: Schema.optionalKey(TaskEntryId),
+    all: Schema.optionalKey(Schema.Literal(true))
+  }),
   Schema.TaggedStruct("Note", { entityId: EntityId, active: Schema.Boolean })
 ])
 export type CastChange = typeof CastChange.Type

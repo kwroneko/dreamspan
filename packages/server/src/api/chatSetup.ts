@@ -41,6 +41,8 @@ import { WorkshopFiles } from "../files/WorkshopFiles.ts"
 import { remoteOf } from "@dreamspan/shared/cardSources.ts"
 import { NotFound, ServerError } from "@dreamspan/shared/errors.ts"
 import { CardSources } from "../sources/CardSources.ts"
+import { applyTaskEvent, type TaskEvent, taskListProblem } from "@dreamspan/shared/workshopTasks.ts"
+import { newTaskId } from "../agent/tools/tasks.ts"
 
 /** How long a branch list waits for the shared shell snapshot before it lists the rows stored so far. */
 export const PARTIAL_AFTER = "300 millis"
@@ -194,6 +196,19 @@ const toEvent = (change: Exclude<CastChange, { readonly _tag: "Persona" }>): Sta
       return { key: "agent.working_budget", value: { tokens: change.tokens } }
     case "StoryReferenceFolder":
       return { key: "story.reference_folder", value: { path: change.path, inode: null } }
+    case "WorkshopTaskAdd":
+      return {
+        key: "workshop.task",
+        value: { id: newTaskId(change.kind), kind: change.kind, text: change.text.trim() }
+      }
+    case "WorkshopTaskEdit": {
+      const { _tag, ...value } = change
+      return { key: "workshop.task_edit", value }
+    }
+    case "WorkshopTaskRemove": {
+      const { _tag, ...value } = change
+      return { key: "workshop.task_remove", value }
+    }
   }
 }
 
@@ -844,6 +859,7 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
       ...(state.cardsRotation === true ? { cardsRotation: true } : {}),
       ...(state.htmlDepth === null ? {} : { htmlDepth: state.htmlDepth }),
       ...(state.workshopFolder ? { workshopFolder: state.workshopFolder } : {}),
+      ...(state.workshopTasks ? { workshopTasks: state.workshopTasks } : {}),
       ...(state.agentTools ? { agentTools: state.agentTools } : {}),
       ...(state.sendPresence ? { sendPresence: state.sendPresence } : {}),
       ...(state.requestCap === undefined ? {} : { requestCap: state.requestCap }),
@@ -1359,6 +1375,34 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
             versionId: null,
             scope: null,
             data: { key: "story.reference_folder", value }
+          })
+        } else if (
+          change._tag === "WorkshopTaskAdd" ||
+          change._tag === "WorkshopTaskEdit" ||
+          change._tag === "WorkshopTaskRemove"
+        ) {
+          if (chat.kind !== "workshop") return yield* new NotFound({ entity: "workshop", id: chatId })
+          const list = (yield* castAt(id, chatId, slotId, forkId, displayEnd)).workshopTasks ?? []
+          // An entry the assistant removed meanwhile, or of another swipe.
+          if (change._tag !== "WorkshopTaskAdd" && change.id !== undefined && !list.some((e) => e.id === change.id))
+            return yield* new NotFound({ entity: "task", id: change.id })
+          const data = toEvent(change) as TaskEvent
+          const problem =
+            data.key === "workshop.task"
+              ? taskListProblem([...list, data.value])
+              : data.key === "workshop.task_edit"
+                ? taskListProblem(applyTaskEvent(list, data))
+                : null
+          if (problem !== null) return yield* new ServerError({ message: problem })
+          yield* writer.AddStateEvent({
+            userId: id,
+            chatId,
+            forkId: forkId ?? null,
+            slotId,
+            displayEnd,
+            versionId: null,
+            scope: null,
+            data
           })
         } else {
           yield* writer.AddStateEvent({

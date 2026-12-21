@@ -67,21 +67,20 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
           readonly origin_ref: string | null
           readonly slot_chain_id: string | null
           readonly slot_depth: number | null
+          readonly seq: number
         }>`
-          SELECT key, scope, value_json, origin, origin_ref, slot_chain_id, slot_depth
+          SELECT seq, key, scope, value_json, origin, origin_ref, slot_chain_id, slot_depth
           FROM state_events e WHERE e.version_id = ${input.sourceVersionId} AND ${eventApplies(sql, input.forkId, "e")} ORDER BY e.seq`
         const copied = events.filter((e) => input.keep(e.origin_ref))
         if (copied.length === 0) return
-        const [next] = yield* sql<{ n: number }>`
-          SELECT coalesce(max(seq), -1) + 1 AS n FROM state_events
-          WHERE chat_id = ${input.chatId} AND slot_id = ${input.slotId}`
-        for (const [i, e] of copied.entries()) {
+        for (const e of copied) {
           yield* sql`INSERT INTO state_events ${sql.insert({
             id: uuidv7(),
             chat_id: input.chatId,
             slot_id: input.slotId,
             version_id: input.targetVersionId,
-            seq: next!.n + i,
+            // Its place among the slot's other events, so a change the user made since still comes after it.
+            seq: e.seq,
             fork_id: input.forkId,
             fork_seq: yield* nextSeq(sql, input.chatId),
             key: e.key,
@@ -238,6 +237,12 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
               return !originRef?.startsWith(prefix) || kept.has(originRef)
             }
           })
+          // A workshop reply's own reminders were sent in the frozen request it carries on: the next
+          // turn repeats them before it. (A story's stages write theirs again as they run.)
+          for (const { id: _id, ...rem } of yield* sql<{ id: string } & Record<string, string | number | null>>`
+            SELECT m.* FROM turn_reminders m JOIN rollouts r ON r.id = ${source.rollout_id} AND r.kind = 'workshop'
+            WHERE m.version_id = ${versionId} AND m.stage_id = '' ORDER BY m.created_at, m.id`)
+            yield* sql`INSERT INTO turn_reminders ${sql.insert({ ...rem, id: uuidv7(), version_id: added.version.id })}`
           for (const id of keptCalls)
             yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
               SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts

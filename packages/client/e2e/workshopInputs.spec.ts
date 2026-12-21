@@ -77,7 +77,7 @@ test("steer, reconnect and answer an editable choice in a Workshop", async ({ pa
     await page.getByRole("button", { name: "Steer now" }).click()
     await expect.poll(() => lostAck).toBe(true)
     await expect(page.getByText("Waiting for the next model request")).toBeVisible({ timeout: 30000 })
-    await expect(composer).toHaveText("")
+    await expect(composer).toHaveAttribute("data-empty", "true")
     await page.reload()
     await expect(question).toBeVisible()
     await expect(page.getByText("Keep the moon", { exact: true })).toBeVisible()

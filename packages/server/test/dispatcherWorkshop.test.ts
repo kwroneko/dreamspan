@@ -152,6 +152,7 @@ it.live("dispatches through canonical approvals, receipts, step edits, capabilit
         "message_agent",
         ...SUBAGENT_CONTROLS,
         "ask_user",
+        "update_tasks",
         "read_file",
         "list_files",
         "search_files",

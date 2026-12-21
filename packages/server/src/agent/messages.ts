@@ -55,6 +55,8 @@ declare module "@earendil-works/pi-agent-core" {
       readonly report?: { readonly callId: string; readonly handle: string }
       /** A background subagent's progress note (§4), by its handle. */
       readonly progress?: string
+      /** The workshop's task list, back in view after a compaction or before a resumed run (taskNote.ts). */
+      readonly tasks?: true
       /** A message the parent sent this subagent (`message_agent`, §4). */
       readonly fromParent?: true
       readonly parentCall?: { readonly id: string; readonly turn: number }
@@ -157,6 +159,10 @@ export const sendOnlyTranscript = (messages: ReadonlyArray<AgentMessage>): Array
     i === at ? { ...(m as AgentMessage & { role: "rpRequest" }), contract: "send_message" } : m
   )
 }
+
+/** Whether `message` is the app asking for the reply in plain text: not a nudge, nor the task list. */
+export const asksForText = (message: AgentMessage | undefined) =>
+  message?.role === "rpApp" && !isNudge(message) && !message.humanInput && !message.tasks && !message.report
 
 /** Whether `message` is one of the app's asks to send the reply. */
 export const isNudge = (message: AgentMessage | undefined) =>

@@ -12,7 +12,7 @@ import {
   type ContractRecord
 } from "@dreamspan/shared/agent.ts"
 import { looksLikeContextMarkup } from "../assembler/contextMarkup.ts"
-import { isNudge } from "./messages.ts"
+import { asksForText, isNudge } from "./messages.ts"
 import { NO_REPLY, SEND_MESSAGE } from "./steps.ts"
 
 /** Tool-call markup from common chat templates and tool-call formats, written as text. */
@@ -118,8 +118,7 @@ const close = (
   // The answer to the cap's "write now" is the reply (§3.5): the app asked for text.
   const before = span[at - 1]?.m
   const text = textOf(ending)
-  if (calls.length === 0 && before?.role === "rpApp" && !before.humanInput && !isNudge(before) && text !== "")
-    return { ending: "written", failures: [] }
+  if (calls.length === 0 && asksForText(before) && text !== "") return { ending: "written", failures: [] }
   // The run went on after other tools (or a call has no result yet): no ending here.
   const contractCalls = calls.filter((c) => c.name === SEND_MESSAGE || c.name === NO_REPLY)
   if (calls.length > 0 && (contractCalls.length === 0 || contractCalls.some((c) => !results.has(c.id))))

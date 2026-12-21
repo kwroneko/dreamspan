@@ -306,6 +306,7 @@ describe("workshop", () => {
           "message_agent",
           ...SUBAGENT_CONTROLS,
           "ask_user",
+          "update_tasks",
           ...WORKSHOP_HISTORY_TOOLS,
           ...PLUGIN_TOOLS,
           // The account's files and commands (FILES §5), as far as registered.
@@ -613,6 +614,7 @@ describe("workshop", () => {
           "message_agent",
           ...SUBAGENT_CONTROLS,
           "ask_user",
+          "update_tasks",
           ...WORKSHOP_HISTORY_TOOLS,
           ...PLUGIN_TOOLS,
           // The account's files and commands (FILES §5), as far as registered.

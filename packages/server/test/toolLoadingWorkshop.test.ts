@@ -121,6 +121,7 @@ it.live("loads a deferred tool mid-run without changing the declared tools", () 
         "message_agent",
         ...SUBAGENT_CONTROLS,
         "ask_user",
+        "update_tasks",
         // A workshop works in a folder (FILES §2): the file and command tools are immediate.
         "read_file",
         "list_files",

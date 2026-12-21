@@ -116,6 +116,8 @@ import {
 } from "./dispatcher.ts"
 import { cutAnswersIn, detachedLaunch, forkStart, nudgesIn, runProjection, sendOnlyTranscript } from "./messages.ts"
 import { prefixWithoutHistory } from "./compaction.ts"
+import { taskListMessage, UPDATE_TASKS } from "./taskNote.ts"
+import { foldState } from "@dreamspan/shared/state.ts"
 import { contractAttempts, runOutcome } from "./contract.ts"
 import { loadedSet, loadPoints, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
 import { executionRegistry } from "../execution.ts"
@@ -1961,6 +1963,23 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               }
             : sendTool
         )
+      /** The task list as a message, when `messages` no longer show the model the list as it is now. */
+      const taskListNow = (messages: ReadonlyArray<AgentMessage>) =>
+        run.subagent || !frozen.some((t) => t.name === UPDATE_TASKS)
+          ? Effect.succeed(null)
+          : run.reader
+              .StateEventsAt({
+                userId: request.userId,
+                chatId: request.chatId,
+                forkId: request.forkId ?? null,
+                slotId: working.slotId
+              })
+              .pipe(
+                Effect.map((events) =>
+                  taskListMessage(foldState(events), messages, generation.request, compactionScopeForModel(activeModel))
+                ),
+                Effect.orElseSucceed(() => null)
+              )
       /** The asks to send so far: counted from the transcript, so a resumed run goes on with the count (§3.3). */
       let nudges = nudgesIn(seed?.slice(historical) ?? [])
       const terminalRefusal = () => {
@@ -2124,10 +2143,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             )
               throw new Error("Subagent budget exhausted.")
             if (JSON.stringify(compacted) !== JSON.stringify(context.messages)) {
-              agent.state.messages = [...compacted]
+              const tasks = await runPromise(taskListNow(compacted), { signal })
+              const next = tasks ? [...compacted, tasks] : [...compacted]
+              agent.state.messages = next
               if (!(await flush())) throw new Error("The summary could not be saved.")
               run.onState?.()
-              return { context: { ...context, messages: [...compacted] } }
+              return { context: { ...context, messages: [...next] } }
             }
           } catch (error) {
             failure =
@@ -2691,6 +2712,15 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         for (const message of yield* detachedReports(run.reader, request.userId, rolloutId)) mailbox.post(message)
       }
       if (deliver()) yield* Effect.promise(() => flush())
+      // The user may have changed the list while the run was stopped: said before its next request.
+      const resumeTail = agent.state.messages.at(-1)?.role
+      if (seed && continuation === undefined && resumeTail !== "assistant" && resumeTail !== "rpPosted") {
+        const tasks = yield* taskListNow(agent.state.messages)
+        if (tasks) {
+          agent.state.messages = [...agent.state.messages, tasks]
+          yield* Effect.promise(() => flush())
+        }
+      }
       // A run stopped while it waited for its subagents' reports (§3.2) waits again first.
       const tail = agent.state.messages.at(-1)
       let ended =
