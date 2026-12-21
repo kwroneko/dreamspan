@@ -14,7 +14,9 @@ interface Background extends Caller {
 }
 
 const background = new Map<string, Background>()
-export class FileTreeBusy extends FilePathRefused {}
+export class FileTreeBusy extends FilePathRefused {
+  readonly _tag = "FileTreeBusy"
+}
 
 const conflict = (userId: string, caller: Caller) => {
   const job = background.get(userId)

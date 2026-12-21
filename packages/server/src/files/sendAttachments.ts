@@ -140,7 +140,7 @@ const publications = Effect.gen(function* () {
           }).pipe(Effect.uninterruptible)
         ).pipe(
           Effect.catchIf(
-            (error) => error instanceof FileTreeBusy,
+            (error): error is FileTreeBusy => error instanceof FileTreeBusy,
             () => Effect.void
           )
         )
@@ -292,7 +292,7 @@ export const makeAttachmentSend = Effect.gen(function* () {
         }).pipe(Effect.uninterruptible)
       ).pipe(
         Effect.catchIf(
-          (error) => error instanceof FileTreeBusy,
+          (error): error is FileTreeBusy => error instanceof FileTreeBusy,
           (error) => Effect.fail(new ServerError({ message: error.message }))
         )
       )

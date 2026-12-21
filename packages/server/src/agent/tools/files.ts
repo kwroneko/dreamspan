@@ -1677,10 +1677,12 @@ export const makeFileTools = (deps: FileToolDeps) => {
       for (const [ownerId, owner] of owners) {
         const theirs = allChanges(owner.found, (place) => place.owner!.prefix)
         const paths = [...theirs.changed, ...theirs.created, ...theirs.deleted]
-        if (paths.length === 0 && !theirs.partial) continue
-        deps.onChanged?.(ownerId, paths, theirs.partial)
-        // The owner's versions aren't tied to this account's run: its run isn't theirs to open.
-        yield* keepCommandVersions(null, ownerId, owner.found, budget, userId)
+        if (paths.length || theirs.partial) {
+          deps.onChanged?.(ownerId, paths, theirs.partial)
+          // The owner's versions aren't tied to this account's run: its run isn't theirs to open.
+          yield* keepCommandVersions(null, ownerId, owner.found, budget, userId)
+        }
+        // Even a clean scan can omit writes under .git or node_modules.
         const over = deps.quota ? yield* deps.quota.afterCommand(ownerId).pipe(Effect.orElseSucceed(() => null)) : null
         if (over)
           notes.push(
