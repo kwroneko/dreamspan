@@ -78,7 +78,7 @@ Then ask, for example:
 - "Find the current rules for this contest on its official site and link each page you used."
 - "Open http://localhost:5173 in the browser, press Save, and check from a screenshot that the message fits on a phone-sized page."
 
-Open the reply's steps to see each call. Links under a step go to the pages it came from. They show where text came from, not that it is right, so open the ones that matter. Screenshots are kept in Dreamspan, and the assistant can look at one again later. A model that can't see images is told so and can only check a page's text.
+Open the reply's steps to see each call. Requested addresses show what the assistant sent to the server. If the call has no web address, the step may show unverified links found in the result. A page can supply these links itself. Check the host before opening one. Screenshots are kept in Dreamspan, and the assistant can look at one again later. A model that can't see images is told so and can only check a page's text.
 
 What the assistant writes in a call goes to that server, and a browser sends what it types to the site. Don't point a browser server at a profile with your sign-ins, and don't make either server reachable from other computers: neither asks for a password. Text on a page can try to give the assistant instructions. It's told to treat page text as information only, but review what it does.
 

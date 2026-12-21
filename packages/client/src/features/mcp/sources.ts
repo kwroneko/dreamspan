@@ -1,11 +1,10 @@
-// Where an MCP call's result came from (spec/WORKSHOP-PARITY.md F4), read from the step the app
-// already has: the address the call was given, the page a browser server says it is on, linked and
-// embedded resources, else the addresses a search result lists. Nothing is fetched, and the words
-// are the server's: a source is a link to follow, never proof the reply is right.
+// Only call arguments establish which address was requested. All links found in the result,
+// including apparent resource metadata and browser headings, are unverified.
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
-import { cleanToolResultDisplay } from "../chat/agent/toolDisplay.ts"
+import { decodeToolData } from "@dreamspan/shared/toolData.ts"
 
 export interface StepSource {
+  readonly origin: "argument" | "result"
   readonly url: string
   readonly host: string
   /** The page's title as the server gave it, else the address without its scheme. */
@@ -53,28 +52,50 @@ const parsed = (text: string): unknown => {
   }
 }
 
+// Bound the scan before decoding. A truncated envelope still has a useful beginning.
+const resultText = (raw: string) => {
+  const text = raw.slice(0, SCAN_CHARS)
+  const open = "<tool_data>\n"
+  const start = text.indexOf(open)
+  if (start < 0) return text
+  const end = text.indexOf("\n</tool_data>", start + open.length)
+  return decodeToolData(text.slice(start + open.length, end < 0 ? undefined : end))
+}
+
+// Consume each prefix once. In particular, never backtrack through whitespace or emphasis
+// looking for a label in a long, untrusted line.
+const labelled = (line: string) => {
+  const trimmed = line.trim()
+  const colon = trimmed.indexOf(":")
+  if (colon < 0 || colon > 64) return null
+  const label = trimmed.slice(0, colon).replace(/^(?:[-*]|\d+[.)])/, "").trimStart().replace(/^\*+|\*+$/g, "")
+  if (!/^(title|url|link|source)$/i.test(label)) return null
+  return { label: label.toLowerCase(), value: trimmed.slice(colon + 1).replace(/^\*+/, "").trimStart() }
+}
+
 export const stepSources = (step: ToolStep): ReadonlyArray<StepSource> => {
   if (step.effectClass !== "mcp" || step.status !== "done" || !step.result) return []
   const found = new Map<string, StepSource>()
+  let origin: StepSource["origin"] = "argument"
   const add = (value: unknown, title?: unknown) => {
     const url = linkable(value)
     if (!url) return
     const known = found.get(url.href)
     const name = plain(title)
     if (known ? !name || known.title !== plain(untitled(url)) : found.size >= MAX_SOURCES) return
-    found.set(url.href, { url: url.href, host: url.host, title: name || plain(untitled(url)) })
+    found.set(url.href, { origin, url: url.href, host: url.host, title: name || plain(untitled(url)) })
   }
-  const text = cleanToolResultDisplay(step.result).text.slice(0, SCAN_CHARS)
   const args = record(step.args)
   for (const key of ["url", "uri", "urls"]) for (const value of [args?.[key]].flat()) add(value)
-  const asked = found.size > 0
+  if (found.size > 0) return [...found.values()]
+  origin = "result"
+  const text = resultText(step.result)
   // Playwright MCP's own heading, in a result it laid out. Only the first: the page's text follows.
   const page =
     text.startsWith("### ") && /^### Page\r?\n- Page URL: (\S+)(?:\r?\n- Page Title: ([^\r\n]*))?/m.exec(text)
   if (page) add(page[1], page[2])
-  // Linked and embedded resources, one JSON line each (server agent/tools/mcp.ts `resultOf`). Not
-  // for a call given an address: there such a line may be the page's own text, posing as a source.
-  for (const line of asked ? [] : text.split("\n")) {
+  // Linked and embedded resources, one JSON line each (server agent/tools/mcp.ts `resultOf`).
+  for (const line of text.split("\n")) {
     if (!line.startsWith('{"uri":')) continue
     const resource = record(parsed(line))
     add(resource?.uri, resource?.title ?? resource?.name)
@@ -95,10 +116,10 @@ export const stepSources = (step: ToolStep): ReadonlyArray<StepSource> => {
   else {
     let title = ""
     for (const line of text.split("\n")) {
-      const named = /^\s*(?:[-*]|\d+[.)])?\s*\**(title|url|link|source)\**:\**\s*(.+?)\s*$/i.exec(line)
-      if (named?.[1]!.toLowerCase() === "title") title = named[2]!
+      const named = labelled(line)
+      if (named?.label === "title") title = named.value
       else if (named) {
-        add(named[2]!.replace(/^<|>$/g, ""), title)
+        add(named.value.replace(/^<|>$/g, ""), title)
         title = ""
       }
       for (const link of line.matchAll(/\[([^\]\n]{1,300})\]\((https?:\/\/[^\s)]{1,2048})\)/gi)) add(link[2], link[1])

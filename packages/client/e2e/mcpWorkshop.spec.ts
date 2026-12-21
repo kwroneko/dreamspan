@@ -138,9 +138,10 @@ for (const width of [1440, 390])
     await expect(reply.locator("[data-step-progress]")).toHaveCount(0)
     expect(mcp.methods()).toContain("tools/call")
     await expect(reply.locator("[data-approval]")).toHaveCount(0)
-    // The page the result came from is a link under the step, once the steps are open.
+    // Resource lines can also come from page text. They are explicitly unverified.
     const steps = reply.locator('button[aria-expanded="false"]').filter({ hasText: /\d+ steps?/ })
     if (await steps.count()) await steps.first().click()
+    await expect(reply.locator("[data-step-sources]")).toContainText("Unverified links in the result")
     const source = reply.locator("[data-step-sources]").getByRole("link", { name: "The lighthouse" })
     await expect(source).toHaveAttribute("href", "https://archive.example/lighthouse")
     await expect(source).toHaveAttribute("rel", "noopener noreferrer")
