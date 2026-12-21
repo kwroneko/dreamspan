@@ -88,14 +88,24 @@ export function ChipText({ children }: { children: ReactNode }) {
   )
 }
 
-/** A full-width row in a strip popover, for the action under the choices ("Model settings…"). */
-export function PopoverRow({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+/** A row action in a strip popover, under the choices ("Model settings…"). */
+export function PopoverRow({
+  children,
+  onClick,
+  hint = "Opens the related settings.",
+  className = "w-full"
+}: {
+  children: ReactNode
+  onClick: () => void
+  hint?: string
+  className?: string
+}) {
   return (
-    <Tooltip label="Opens the related settings.">
+    <Tooltip label={hint}>
       <button
         type="button"
         onClick={onClick}
-        className="flex w-full shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-accent outline-none hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-focus"
+        className={`flex shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-accent outline-none hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-focus ${className}`}
       >
         {children}
       </button>

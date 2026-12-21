@@ -109,19 +109,10 @@ export function ModelChip({
       {...(modelPanel || isSubagentsTab
         ? {
             footer: (close: () => void) => (
-              <>
-                {isSubagentsTab && (
-                  <PopoverRow
-                    onClick={() => {
-                      close()
-                      void navigate({ to: "/settings/assistant-tools" })
-                    }}
-                  >
-                    Subagent settings…
-                  </PopoverRow>
-                )}
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                 {modelPanel && (
                   <PopoverRow
+                    className={isSubagentsTab ? "w-auto" : "w-full"}
                     onClick={() => {
                       close()
                       onSettings("model")
@@ -130,7 +121,19 @@ export function ModelChip({
                     Model settings…
                   </PopoverRow>
                 )}
-              </>
+                {isSubagentsTab && (
+                  <PopoverRow
+                    className={modelPanel ? "w-auto" : "w-full"}
+                    hint="Open Settings → Assistant tools to edit subagent aliases, notes, limits and types; Back returns to this chat"
+                    onClick={() => {
+                      close()
+                      void navigate({ to: "/settings/assistant-tools" })
+                    }}
+                  >
+                    Subagent settings…
+                  </PopoverRow>
+                )}
+              </div>
             )
           }
         : {})}

@@ -109,15 +109,29 @@ for (const width of [1440, 390])
       await expect(page.getByRole("button", { name: /^Subagent models: / })).toHaveCount(0)
       await expect(modelChip(page)).toContainText("workshop-small")
       await modelChip(page).click()
+      const modelSettings = page.getByRole("button", { name: "Model settings…" })
+      await expect(modelSettings).toBeVisible()
+      const mainFooterBox = await modelSettings.boundingBox()
       await subagentsTab(page).click()
       const picker = page.locator("[data-subagent-model-picker]")
       await expect(picker).toBeVisible()
       await expect(picker.getByRole("checkbox", { name: "Same as this chat's model" })).toBeChecked()
       await expect(picker.getByRole("checkbox", { name: "This chat's summary model" })).not.toBeChecked()
+      const subagentSettings = page.getByRole("button", { name: "Subagent settings…" })
+      await expect(subagentSettings).toBeVisible()
+      const subModelSettingsBox = await modelSettings.boundingBox()
+      const subagentSettingsBox = await subagentSettings.boundingBox()
+      expect(mainFooterBox).not.toBeNull()
+      expect(subModelSettingsBox).not.toBeNull()
+      expect(subagentSettingsBox).not.toBeNull()
+      // Model settings… and Subagent settings… share one footer row so switching tabs adds no footer height.
+      expect(Math.abs(subModelSettingsBox!.y - subagentSettingsBox!.y)).toBeLessThan(2)
+      expect(Math.abs(subModelSettingsBox!.height - mainFooterBox!.height)).toBeLessThan(2)
+      expect(subagentSettingsBox!.x).toBeGreaterThan(subModelSettingsBox!.x + subModelSettingsBox!.width)
       const add = picker.locator(`[data-subagent-add="${extra}"]`)
       await expect(add).toContainText("lookup-tiny")
       await expectLayout(page, info, `subagent-models-picker-${width}-${scheme}`, {
-        scope: "[data-subagent-model-picker]"
+        scope: "[data-layout-overlay]"
       })
 
       // Unlocked: adding one changes the account's picks and marks the Model chip with +1.
