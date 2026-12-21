@@ -7888,14 +7888,23 @@ const ReadOpsOwn = RpcGroup.make(
       chatId: ChatId,
       forkId: Schema.NullOr(ForkId),
       leafSlotId: Schema.NullOr(SlotId),
-      picksOverride: Schema.optionalKey(Schema.Array(Schema.String))
+      picksOverride: Schema.optionalKey(Schema.Array(Schema.String)),
+      sameBinding: Schema.optionalKey(Schema.Struct({ connection: Schema.String, model: Schema.String }))
     },
     success: Schema.String,
     error: Schema.Union([NotFound, StorageError, AssemblyFailed])
   }),
   Rpc.make("DetachedPosition", {
-    payload: { userId: UserId, rolloutId: Schema.String, versionId: VersionId },
-    success: Schema.NullOr(Schema.Struct({ forkId: ForkId, leafSlotId: SlotId })),
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      versionId: VersionId,
+      childId: Schema.String,
+      verifiedVersion: Schema.NullOr(Schema.String)
+    },
+    success: Schema.NullOr(
+      Schema.Struct({ forkId: ForkId, leafSlotId: SlotId, verifiedVersion: Schema.NullOr(Schema.String) })
+    ),
     error: Schema.Union([NotFound, StorageError])
   }),
   Rpc.make("DetachedReports", {

@@ -284,7 +284,7 @@ export const workshopCapabilities = makeRegistry<CapabilityEntry>([
     order: 93,
     label: "Let subagents finish after the reply",
     explanation:
-      "When Start subagents is Allowed, separate tasks can keep using the selected model after the reply ends. They can only work from the supplied text and report progress. Stop them in Steps. Reports reach the next reply on this branch.",
+      "When Start subagents is Allowed, separate tasks can keep using the selected model after the reply ends. They can read, list and search files when Files is Allowed, and report progress. They cannot change files or run commands. Stop them in Steps. Reports reach the next reply on this branch.",
     modes: ["off", "allow"],
     alongside: "subagents"
   },

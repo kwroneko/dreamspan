@@ -6,6 +6,7 @@ import { TOOL_RESULT_CHARS } from "../agent/toolData.ts"
 import type { ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { detachedLaunch } from "../agent/messages.ts"
 import { messageBounds } from "../agent/steps.ts"
 import { inFork } from "./forkState.ts"
 import type { ReadOps } from "./ops.ts"
@@ -16,28 +17,53 @@ import { query } from "./tx.ts"
 export const makeDetachedReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return {
-    DetachedPosition: ({ userId, rolloutId, versionId }) =>
+    DetachedPosition: ({ userId, rolloutId, versionId, childId, verifiedVersion }) =>
       Effect.gen(function* () {
-        const [row] = yield* sql<{ chat_id: string; fork_id: ForkId; tip: SlotId; status: string }>`
-          SELECT c.id AS chat_id, f.id AS fork_id, f.tip_slot_id AS tip, v.status
+        const [row] = yield* sql<{
+          chat_id: string
+          fork_id: ForkId
+          tip: SlotId
+          slot_id: string
+          status: string
+          parent: string
+        }>`
+          SELECT c.id AS chat_id, f.id AS fork_id, f.tip_slot_id AS tip, v.slot_id, v.status, r.status AS parent
           FROM rollouts r JOIN chats c ON c.id = r.chat_id
           JOIN forks f ON f.id = r.fork_id AND f.chat_id = c.id
           JOIN versions v ON v.rollout_id = r.id AND v.id = ${versionId}
-          WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.kind = 'workshop'
+          JOIN rollouts child ON child.spawned_by_rollout_id = r.id AND child.id = ${childId}
+          JOIN connections conn ON conn.id = child.connection_id AND conn.owner_user_id = c.owner_user_id
+          JOIN models m ON m.connection_id = conn.id AND m.id = child.model_id
+          WHERE conn.deleted_at IS NULL AND conn.purged_at IS NULL AND r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.kind = 'workshop'
             AND c.deleted_at IS NULL AND f.deleted_at IS NULL AND f.tip_slot_id IS NOT NULL
             AND r.status IN ('running','completed') AND v.status IN ('generating','complete') AND v.deleted_at IS NULL`
         if (!row) return null
         const path = yield* activePathSlots(sql, row.chat_id, row.tip).pipe(
           inFork(sql, row.chat_id, row.fork_id, row.tip)
         )
-        return path.some(
-          (p) =>
-            p.shownVersionId === versionId &&
-            !p.amendCount &&
-            (row.status === "generating" || p.visibleVersionId === versionId)
-        )
-          ? { forkId: row.fork_id, leafSlotId: row.tip }
-          : null
+        const slot = path.find((p) => p.slotId === row.slot_id)
+        const position = { forkId: row.fork_id, leafSlotId: row.tip }
+        const shown = row.status === "generating" ? slot?.shownVersionId : slot?.visibleVersionId
+        if (!shown) return null
+        if (row.parent === "running" && row.status === "generating")
+          return shown === versionId ? { ...position, verifiedVersion: null } : null
+        // Text edits preserve the launch. Swiping to another generation does not.
+        // Completed transcripts have immutable tool results, so verify once per selection.
+        if (shown !== verifiedVersion) {
+          const [selected] = yield* sql<{ transcript_json: string }>`
+            WITH RECURSIVE edits(id) AS (
+              SELECT ${shown} UNION
+              SELECT v.source_version_id FROM edits e JOIN versions v ON v.id = e.id
+              WHERE v.slot_id = ${row.slot_id} AND v.origin = 'edited' AND v.source_version_id IS NOT NULL
+            )
+            SELECT p.transcript_json FROM versions v JOIN rollout_payloads p ON p.rollout_id = v.rollout_id
+            WHERE v.id = ${shown} AND EXISTS (SELECT 1 FROM edits WHERE id = ${versionId})`
+          if (!selected) return null
+          const messages = JSON.parse(selected.transcript_json) as AgentMessage[]
+          const { after, through } = messageBounds(messages, shown, true)
+          if (!messages.slice(after + 1, through + 1).some((m) => detachedLaunch(m) === childId)) return null
+        }
+        return { ...position, verifiedVersion: shown }
       }).pipe(query("DetachedPosition")),
 
     DetachedReports: ({ userId, rolloutId }) =>

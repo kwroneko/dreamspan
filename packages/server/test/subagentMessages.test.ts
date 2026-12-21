@@ -5,6 +5,9 @@
 // `report_progress`, causal handle lookup, and Resume carrying background subagents on.
 // Synthetic data and a scripted loopback provider only.
 import { OPEN_LIBRARY } from "./support/libraryGrants.ts"
+import { writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { WorkshopFiles } from "../src/files/WorkshopFiles.ts"
 import type { ServerResponse } from "node:http"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Stream } from "effect"
@@ -118,7 +121,10 @@ const workshop = (handler: (request: Recorded, res: ServerResponse) => void) =>
       (m) => Effect.promise(() => m.close())
     )
     const api = yield* client()
-    yield* generateReply(api, { connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` }, model: {} })
+    const { connection } = yield* generateReply(api, {
+      connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+      model: {}
+    })
     const chat = yield* api.CreateWorkshop({ grants: OPEN_LIBRARY })
     const events: Array<ChatEvent> = []
     yield* api.SubscribeChat({ chatId: chat.id }).pipe(
@@ -126,7 +132,7 @@ const workshop = (handler: (request: Recorded, res: ServerResponse) => void) =>
       Effect.forkScoped
     )
     yield* eventually(() => events.length > 0)
-    return { mock, api, chat, events }
+    return { mock, api, chat, events, connection }
   })
 
 const task = (api: Api, chat: Chat, content: string) =>
@@ -549,10 +555,12 @@ describe("detached workshop work", () => {
       yield* eventually(script.isHeld, 5000)
       assert.strictEqual(spawnRow(yield* api.GetRolloutSteps({ versionId }), "spawn")?.progress, "Drafting")
       const child = completions(mock.requests()).find(isChild)!
-      assert.deepStrictEqual(
-        child.tools?.map((t) => t.function.name),
-        ["report_progress"]
-      )
+      assert.deepStrictEqual(child.tools?.map((t) => t.function.name).sort(), [
+        "list_files",
+        "read_file",
+        "report_progress",
+        "search_files"
+      ])
       script.hold(null)
       const done = yield* terminal(api, versionId)
       assert.strictEqual(done.status, "done")
@@ -677,6 +685,44 @@ describe("detached workshop work", () => {
       assert.include(results[1]!, "Unknown subagent")
       script.hold(null)
       assert.equal((yield* terminal(api, versionId)).status, "done")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("file reads recheck Files without prompting and same stays pinned after a chat model switch", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const script = scripted({
+        parent,
+        child: (messages) => {
+          const count = toolTexts(messages).length
+          return count < 2
+            ? { call: { name: "read_file", args: { path: "/files/sample.txt" }, id: "read-" + count } }
+            : "Checked."
+        }
+      })
+      script.hold(1)
+      const { api, chat, events, mock, connection } = yield* workshop(script.handler)
+      const user = yield* api.Whoami()
+      yield* (yield* WorkshopFiles).folderAt(user.id, "/files")
+      yield* Effect.promise(() => writeFile(join(config.dataDir, "files", user.id, "sample.txt"), "Sample content"))
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: grant, mode: "allow" })
+      const { versionId, slotId } = yield* task(api, chat, "launch")
+      yield* eventually(() => finished(events, versionId)?.status === "complete" && script.isHeld(), 5000)
+      const next = yield* api.AddUserModel({ connectionId: connection.id, key: "other", overrides: {} })
+      yield* api.ChangeCast({
+        chatId: chat.id,
+        slotId,
+        change: { _tag: "Model", connection: connection.id, model: next.id }
+      })
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "files", mode: "ask" })
+      script.hold(null)
+      assert.strictEqual((yield* terminal(api, versionId)).status, "done")
+      const requests = completions(mock.requests()).filter(isChild)
+      const results = toolTexts(requests.at(-1)!.messages)
+      assert.include(results[0]!, "Sample content")
+      assert.include(results[1]!, "not allowed")
+      assert.notInclude(results[1]!, "Sample content")
+      assert.notInclude(JSON.stringify(requests.at(-1)), '"model":"other"')
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 

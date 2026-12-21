@@ -12,39 +12,67 @@ import { toolDataPage, TOOL_RESULT_CHARS } from "./toolData.ts"
 // not silently extend an earlier Allowed grant past the lifetime of the reply.
 export const detachedGrant = (
   { reader, userId, chatId }: Pick<OfferContext, "reader" | "userId" | "chatId">,
-  registries: CapabilityRegistries = { capabilityDefaults, workshopCapabilities }
+  registries: CapabilityRegistries = { capabilityDefaults, workshopCapabilities },
+  files = false
 ) =>
   reader.WorkshopGrants({ userId, chatId, now: Date.now() }).pipe(
     Effect.map((rows) => {
       const grants = new Map(rows.map((r) => [r.capability, r.mode]))
       return (
         grants.get("subagents.detached") === "allow" &&
+        (!files || resolveMode(registries, grants, "files", "read") === "allow") &&
         resolveMode(registries, grants, "subagents", "read") === "allow" &&
         resolveMode(registries, grants, "subagents.detached", "read") === "allow"
       )
     }),
-    Effect.orElseSucceed(() => false)
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Reading detached task permissions failed", cause).pipe(Effect.as(false))
+    )
   )
 
 export const detachedAllowed = (
   ctx: ToolContext,
+  childId: string,
   model: ModelInput,
-  typeAvailable: (types: SubagentModelsAt["types"]) => boolean,
+  typeAllowed: (at: SubagentModelsAt) => boolean,
   registries: CapabilityRegistries
-) =>
-  Effect.gen(function* () {
+) => {
+  let verifiedVersion: string | null = null
+  return Effect.gen(function* () {
     const { userId, chatId, rolloutId, versionId, reader } = ctx
-    const position = yield* reader.DetachedPosition({ userId, rolloutId, versionId })
+    const position = yield* reader.DetachedPosition({ userId, rolloutId, versionId, childId, verifiedVersion })
     if (!position || !(yield* detachedGrant(ctx, registries))) return false
-    const at = JSON.parse(yield* reader.SubagentModelsAt({ userId, chatId, ...position })) as SubagentModelsAt
+    verifiedVersion = position.verifiedVersion
+    const at = JSON.parse(
+      yield* reader.SubagentModelsAt({
+        userId,
+        chatId,
+        forkId: position.forkId,
+        leafSlotId: position.leafSlotId,
+        ...(ctx.subagentHost?.input.generation.model
+          ? {
+              sameBinding: {
+                connection: ctx.subagentHost.input.generation.model.connectionId,
+                model: ctx.subagentHost.input.generation.model.modelId
+              }
+            }
+          : {})
+      })
+    ) as SubagentModelsAt
     return (
-      typeAvailable(at.types) &&
+      typeAllowed(at) &&
       at.entries.some((e) => {
-        const allowed = e.model ?? at.same
+        // "same" refers to the launching reply, independent of later model switches.
+        const allowed = e.model ?? ctx.subagentHost?.input.generation.model
         return allowed?.modelId === model.modelId && allowed.connectionId === model.connectionId
       })
     )
-  }).pipe(Effect.orElseSucceed(() => false))
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Checking detached task authority failed", cause).pipe(Effect.as(false))
+    )
+  )
+}
 
 export const detachedStarted = (row: SubagentRow): ToolOutput => ({
   text:

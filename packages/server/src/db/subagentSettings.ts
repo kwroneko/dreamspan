@@ -62,7 +62,6 @@ export interface SubagentModelEntry {
 }
 
 export interface SubagentModelsAt {
-  readonly same?: { readonly connectionId: string; readonly modelId: string }
   readonly entries: ReadonlyArray<SubagentModelEntry>
   readonly limits: ResolvedLimits
   /** The user's subagent types and changes (§10), as stored. */
@@ -113,7 +112,7 @@ export const makeSubagentSettingReadHandlers = Effect.gen(function* () {
   return {
     SubagentSettings: ({ userId }) => stored(sql, userId).pipe(query("SubagentSettings")),
 
-    SubagentModelsAt: ({ userId, chatId, forkId, leafSlotId, picksOverride }) =>
+    SubagentModelsAt: ({ userId, chatId, forkId, leafSlotId, picksOverride, sameBinding }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ id: string }>`
           SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
@@ -125,7 +124,7 @@ export const makeSubagentSettingReadHandlers = Effect.gen(function* () {
         // Workflow stage subagentModelSlot override, else chat lock, else account picks.
         const picks = picksOverride ?? state.subagentModels ?? models.picks
         const rows = rowsFor(models, picks)
-        const chatModel = yield* modelOf(base, state.modelBindings[""] ?? null)
+        const chatModel = yield* modelOf(base, sameBinding ?? state.modelBindings[""] ?? null)
         const listed: Array<ModelInput> = picks.includes(SAME) && chatModel ? [chatModel] : []
         const entries: Array<SubagentModelEntry> = []
         const entry = (
@@ -170,7 +169,6 @@ export const makeSubagentSettingReadHandlers = Effect.gen(function* () {
           entries.push(entry(pick, rows.get(pick)!, model.key, yield* effortsOf(sql, model), model))
         }
         const at: SubagentModelsAt = {
-          ...(chatModel ? { same: { connectionId: chatModel.connectionId, modelId: chatModel.modelId } } : {}),
           entries,
           limits: resolveLimits(limits),
           types

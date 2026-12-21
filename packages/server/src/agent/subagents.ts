@@ -54,7 +54,7 @@ import { makeControlTools } from "./subagentControls.ts"
 import { detachedAllowed, detachedGrant, detachedStarted } from "./detachedWork.ts"
 import { Mailbox } from "./mailbox.ts"
 import { codeType, generalType, researchType } from "./subagentTypesPart.ts"
-import { FILE_TOOLS, type ApproveCopy, type SubagentWorkspaces } from "./tools/files.ts"
+import { detachedFileRead, FILE_TOOLS, type ApproveCopy, type SubagentWorkspaces } from "./tools/files.ts"
 import { forkStart } from "./messages.ts"
 import { danglingCalls, planResume } from "./resume.ts"
 import { runAgent, type AgentRun } from "./session.ts"
@@ -604,7 +604,7 @@ const parametersFor = (
           detached: Type.Optional(
             Type.Boolean({
               description:
-                "Explicitly let a self-contained task outlive this reply. Task text and report_progress only. No external actions, other tools, copies, forks or follow-ups. Its report arrives on a later reply. Omit for normal joined work."
+                "Explicitly let a self-contained task outlive this reply. Task text, report_progress and permitted file reads only. No writes, commands, copies, forks or follow-ups. Its report arrives on a later reply. Omit for normal joined work."
             })
           )
         }
@@ -949,7 +949,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
     if (!host) return refuse("A subagent can't start subagents of its own.")
     const { userId, chatId, reader, writer } = ctx
     // Only where the run can wait for its report (§3.2); elsewhere it runs as the call.
-    const background = args.detached !== true && args.background === true && host.background !== undefined
+    const background = !args.detached && args.background === true && host.background !== undefined
     const before = yield* already(ctx, host, background)
     if (before !== null) return before
     const kind = host.run.kind ?? ""
@@ -1025,12 +1025,13 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
             })
         : {}
     const helperHasMcp = Object.values(helperMcp).some(Boolean)
+    const detachedTools = [progressTool as RolloutTool<never>]
+    if (detached && type.isolation !== "copy" && (yield* detachedGrant(ctx, execution, true))) {
+      const offered = new Set(host.offered.map((t) => t.name))
+      detachedTools.push(...host.run.tools.filter((t) => offered.has(t.id) && detachedFileRead(t) && mayUse(type, t)))
+    }
     const { tools, frozen, skills } = detached
-      ? {
-          skills: [],
-          tools: [progressTool as RolloutTool<never>],
-          frozen: [frozenTool(progressTool as RolloutTool<never>)]
-        }
+      ? { skills: [], tools: detachedTools, frozen: detachedTools.map(frozenTool) }
       : yield* childTools(
           ctx,
           host,
@@ -1070,7 +1071,9 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
     // A fork's request is the reply's own, sent with the reply's tool definitions (§2.3).
     const instructions = detached
       ? type.instructions +
-        "\n\nThis task is detached. Work only from the supplied text. Your only tool is report_progress. Finish with a plain text report."
+        "\n\nThis task is detached. Use only the supplied text and the tools listed here: " +
+        tools.map((t) => t.id).join(", ") +
+        ". No writes or commands. Finish with a plain text report."
       : type.instructions
     const request: AssembledRequest = fork
       ? input.generation.request
@@ -1677,16 +1680,22 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       ...(input.request.forkId ? { forkId: input.request.forkId } : {}),
       ...(input.request.storyAt ? { storyAt: input.request.storyAt } : {})
     }
-    const authorize =
-      start.row.detached && generation.model
+    const authorize = start.row.detached
+      ? generation.model
         ? detachedAllowed(
             ctx,
+            rolloutId,
             generation.model,
-            (edits) =>
-              offeredTypes(execution.subagentTypes.list(), edits, "workshop").some((t) => t.id === start.row.type),
+            (at) => {
+              const type = offeredTypes(execution.subagentTypes.list(), at.types, "workshop").find(
+                (t) => t.id === start.row.type
+              )
+              return !!type && tools.every((t) => t.id === PROGRESS || (type.isolation !== "copy" && mayUse(type, t)))
+            },
             execution
           )
-        : undefined
+        : Effect.succeed(false)
+      : undefined
     const childRun: AgentRun = {
       plan: { strategy: "agent", tools: tools.map((t) => t.id), contract: "final_text", turnCap: caps.requests },
       mode: "subagent",
@@ -1711,7 +1720,22 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       ...(run.onLibraryChanged ? { onLibraryChanged: run.onLibraryChanged } : {}),
       ...(run.onChanged ? { onChanged: run.onChanged } : {}),
       ...(run.onState ? { onState: run.onState } : {}),
-      permit: (input) => permit({ ...input, onWaiting: paused(input.onWaiting) }),
+      // Never ask the absent parent for approval. Recheck both the launch and the
+      // Files grant here. Each file implementation also checks its live authorization.
+      permit: (input) =>
+        !authorize
+          ? permit({ ...input, onWaiting: paused(input.onWaiting) })
+          : Effect.gen(function* () {
+              const invalid = input.validate?.()
+              if (invalid) return { run: false, text: invalid } as const
+              if (
+                (yield* authorize) &&
+                (input.tool === progressTool ||
+                  (detachedFileRead(input.tool) && (yield* detachedGrant(ctx, execution, true))))
+              )
+                return { run: true } as const
+              return { run: false, text: "That tool is not allowed for this detached task." } as const
+            }),
       // Its library questions are the reply's (spec/WORKSHOP-CARDS.md §2.4): the reply's answers cover it.
       ...(run.sight ? { sight: (context, onWaiting) => sight(context, paused(onWaiting)) } : {}),
       subagent: {

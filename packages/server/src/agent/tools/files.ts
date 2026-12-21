@@ -147,6 +147,12 @@ export interface SubagentWorkspaces {
   readonly finishCopy: (userId: string, copy: SubagentCopyRecord) => Effect.Effect<boolean>
 }
 
+// Only these built-in implementations can run unattended. A plugin reusing a
+// file tool's name or declaring a read effect does not inherit that authority.
+const detachedReads = new WeakSet<RolloutTool<never>["execute"]>()
+export const detachedFileRead = (tool: RolloutTool<never>) =>
+  tool.effect === "read" && tool.capability === "files" && detachedReads.has(tool.execute)
+
 export const FILE_TOOLS = [
   "read_file",
   "list_files",
@@ -3355,6 +3361,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
       leave(userId)
     }
   }
+
+  for (const tool of [readTool, listTool, searchTool]) detachedReads.add(tool.execute)
 
   return {
     workspaces,
