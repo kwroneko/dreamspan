@@ -6416,8 +6416,7 @@ const storage: Record<
       reader.FindSubagentByHandle({
         userId: actor.user.id,
         rolloutId: owner.chat.rolloutId,
-        handle: "research-1",
-        calls: [{ id: "call_1", result: false, subagent: null }]
+        handle: "research-1"
       }),
       "NotFound"
     ),

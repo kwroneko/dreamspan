@@ -9,7 +9,7 @@ import type { UserId } from "@dreamspan/shared/domain.ts"
 import { ownedModel } from "./generationSettings.ts"
 import { NotFound, type WriteOps } from "./ops.ts"
 import { cloneRolloutPayload } from "./rolloutPayloadCodec.ts"
-import { chainOf, replySubagents, spendOf } from "./subagents.ts"
+import { chainOf, replySubagents, resolveSubagent, spendOf } from "./subagents.ts"
 import { transaction } from "./tx.ts"
 
 interface Source {
@@ -117,6 +117,7 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
       steps,
       keptCalls,
       background,
+      target,
       perRun,
       runCost,
       versionId
@@ -125,9 +126,11 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
         const [parent] = yield* sql<{
           readonly status: string
           readonly chat_id: string
+          readonly fork_id: string | null
+          readonly leaf_slot_id: string | null
           readonly spawned_by_rollout_id: string | null
         }>`
-          SELECT r.status, r.chat_id, r.spawned_by_rollout_id FROM rollouts r JOIN chats c ON c.id = r.chat_id
+          SELECT r.status, r.chat_id, r.fork_id, r.leaf_slot_id, r.spawned_by_rollout_id FROM rollouts r JOIN chats c ON c.id = r.chat_id
           WHERE r.id = ${parentRolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
         if (!parent) return yield* new NotFound({ entity: "rollout", id: parentRolloutId })
         const [existing] = yield* sql<{ id: string; agent_handle: string }>`
@@ -136,13 +139,15 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
         if (existing) return { rolloutId: existing.id, handle: existing.agent_handle, existing: true }
         if (parent.spawned_by_rollout_id !== null) return { refused: "not_found" as const }
         if (parent.status !== "running") return { refused: "not_running" as const }
-        // A subagent of this run or one it carries on from, and not one still running.
-        const chain = yield* chainOf(sql, parentRolloutId)
+        // A swipe, a new continuation or a changed selection between read and write
+        // invalidates the earlier lookup. Never trust a caller-supplied source id alone.
         const [source] = yield* sql<Source>`
           SELECT agent_handle, status, connection_id, model_id FROM rollouts
-          WHERE id = ${sourceRolloutId} AND chat_id = ${parent.chat_id}
-            AND spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(chain)}))`
+          WHERE id = ${sourceRolloutId} AND chat_id = ${parent.chat_id} AND role = 'subagent'`
         if (!source) return { refused: "not_found" as const }
+        const selected = yield* resolveSubagent(sql, userId, parentRolloutId, target ?? source.agent_handle)
+        if (!selected || selected === "ambiguous" || selected.id !== sourceRolloutId)
+          return { refused: "not_found" as const }
         if (source.status === "running" || source.status === "created") return { refused: "running" as const }
         yield* ownModel(sql, userId, source)
         // Counted like a new one (§6.2: continuations count), per reply across its Stops and
@@ -161,7 +166,7 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
         yield* sql`INSERT INTO rollouts (id, chat_id, fork_id, kind, status, slot_id, leaf_slot_id, parent_rollout_id,
             role, mode, connection_id, model_id, request_class, step_count, created_at, started_at, updated_at,
             spawned_by_rollout_id, spawned_by_call_id, agent_handle)
-          SELECT ${rolloutId}, chat_id, fork_id, kind, 'running', NULL, leaf_slot_id, id, role, mode, connection_id,
+          SELECT ${rolloutId}, chat_id, ${parent.fork_id}, kind, 'running', NULL, ${parent.leaf_slot_id}, id, role, mode, connection_id,
             model_id, request_class, ${steps}, ${now}, ${now}, ${now}, ${parentRolloutId}, ${callId}, agent_handle
           FROM rollouts WHERE id = ${sourceRolloutId}`
         yield* cloneRolloutPayload(sql, {
@@ -173,6 +178,7 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
             snap.subagent !== null && typeof snap.subagent === "object" && !Array.isArray(snap.subagent)
               ? {
                   ...snap,
+                  inputs: { ...(snap.inputs as Record<string, unknown>), leafSlotId: parent.leaf_slot_id },
                   subagent: {
                     ...(snap.subagent as Record<string, unknown>),
                     continued: true,
