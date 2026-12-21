@@ -178,7 +178,7 @@ describe("the workshop's task list", () => {
         .change({ _tag: "WorkshopTaskEdit", id: entry!.id, text: "Replace", expectedText: "Earlier" })
         .pipe(Effect.flip)
       assert.strictEqual(old._tag, "ServerError")
-      assert.deepStrictEqual(yield* s.tasks(), [entry])
+      assert.deepStrictEqual(yield* s.tasks(), [entry!])
       // A newer tool result must take precedence over a previously identical reminder.
       yield* s.turn([{ update: [{ id: entry!.id, status: "done" }] }])
       assert.strictEqual((yield* s.tasks())![0]!.status, "done")

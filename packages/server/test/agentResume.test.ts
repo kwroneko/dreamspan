@@ -969,6 +969,16 @@ describe("resuming agent replies", () => {
       assert.deepInclude(span!.entries[1], { text: "The lighthouse keeper is called Ansel.", toolCallId: "call_2" })
       assert.isUndefined((span!.entries[1] as { step?: number }).step, "a cut span's steps aren't the version's")
 
+      // A later presence choice from the user must still follow the copied tool effect.
+      yield* api.ChangeCast({
+        chatId: chat.id,
+        slotId: version.slotId,
+        change: { _tag: "Away", entityId: mira.entityId, away: false }
+      })
+      const keptAgain = yield* resumeFrom(1, { kind: "result", text: "The keeper is Brann." })
+      assert.strictEqual(keptAgain.status, "complete", JSON.stringify(keptAgain.error))
+      assert.deepStrictEqual(yield* absent, [], "the user's later choice wins on Resume")
+
       // New arguments for the first call: it runs again under a new id, and her going away goes.
       const rerun = yield* resumeFrom(0, { kind: "arguments", arguments: { character: "Mira", present: true } })
       assert.strictEqual(rerun.status, "complete", JSON.stringify(rerun.error))

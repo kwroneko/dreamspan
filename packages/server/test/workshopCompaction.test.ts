@@ -18,6 +18,7 @@ import { planResume, planStepResume, StepNotResumable } from "../src/agent/resum
 import { loadedSet } from "../src/agent/toolLoading.ts"
 import { DISPATCH_DEFINITIONS, dispatcherMessages } from "../src/agent/dispatcher.ts"
 import { stepsOf } from "../src/agent/steps.ts"
+import { taskNoteText } from "../src/agent/taskNote.ts"
 import { workshopCompactor } from "../src/agent/workshopCompactor.ts"
 import type { Reader } from "../src/db/Database.ts"
 import type { Providers } from "../src/providers/Providers.ts"
@@ -241,12 +242,13 @@ const compactionSetup = (summaryWindow: number) => {
       return Stream.succeed({ type: "text", delta: "Read keeper; no edits. read_run recovers originals." })
     }
   } as unknown as Providers["Service"]
-  const compact = (msgs = longTranscript, instructions?: string) =>
+  const compact = (msgs = longTranscript, instructions?: string, tasks?: string) =>
     workshopCompactor.compact({
       reader,
       providers,
       request: { userId: "synthetic", chatId: "workshop" } as never,
       ...(instructions ? { instructions } : {}),
+      ...(tasks ? { taskTail: (): AgentMessage => ({ role: "rpApp", content: tasks, tasks: true, timestamp: 0 }) } : {}),
       rolloutId: "synthetic-run",
       model: { context: 8192 } as never,
       prefix: { messages: [], samplers: {} } as never,
@@ -264,6 +266,18 @@ it.effect("refuses oversized fixed project instructions even with an empty live 
     const result = yield* compact(longTranscript.slice(0, 1), "x".repeat(30000)).pipe(Effect.result)
     assert.strictEqual(result._tag, "Failure")
     assert.lengthOf(sent, 0)
+  })
+)
+
+it.effect("counts the rendered task reminder even when escaping expands it past the context limit", () =>
+  Effect.gen(function* () {
+    const { compact, sent } = compactionSetup(8192)
+    const tasks = taskNoteText(
+      Array.from({ length: 10 }, (_, n) => ({ id: "n_" + n, kind: "note" as const, text: "&".repeat(550) }))
+    )
+    const result = yield* compact(longTranscript.slice(0, 1), undefined, tasks).pipe(Effect.result)
+    assert.strictEqual(result._tag, "Failure")
+    assert.isEmpty(sent)
   })
 )
 
