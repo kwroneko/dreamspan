@@ -122,6 +122,7 @@ it.live(
       assert.strictEqual(state.lcm?.enabled, true)
       for (const [key, value] of Object.entries(workshopLcmSizes(16_384, 4096)))
         assert.strictEqual(state.lcm?.[key as keyof typeof state.lcm], value)
+      assert.strictEqual(workshopLcmSizes(1_000_000, 64_000).recentMax, 160_000)
       const story = yield* api.CreateChat({ title: "Other synthetic story" })
       const storyState = foldState(yield* reader.StateEventsAt({ userId: user.id, chatId: story.id, slotId: null }))
       assert.strictEqual(storyState.lcm?.enabled, false)

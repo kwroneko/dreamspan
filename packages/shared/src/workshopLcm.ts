@@ -1,7 +1,7 @@
 import { ASSUMED_CONTEXT } from "./modelSettings.ts"
 
-/** Cap default workshop recent ceiling on 1M+ windows (still user-overridable in Summaries). */
-export const WORKSHOP_DEFAULT_MAX_CAP = 380_000
+/** Cap default workshop recent ceiling on 1M+ windows below the 200k long-context tier (user-overridable in Summaries). */
+export const WORKSHOP_DEFAULT_MAX_CAP = 160_000
 /** Cap default workshop small verbatim tail (~last 1–2 turns). */
 export const WORKSHOP_DEFAULT_TARGET_CAP = 18_000
 /** Workshop `"after-reply"` background summary trigger fraction within `[recentTarget, recentMax]`. */
