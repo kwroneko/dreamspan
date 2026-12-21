@@ -51,11 +51,11 @@ import { Mailbox } from "./mailbox.ts"
 import { codeType, generalType, researchType } from "./subagentTypesPart.ts"
 import { FILE_TOOLS, type ApproveCopy, type SubagentWorkspaces } from "./tools/files.ts"
 import { forkStart } from "./messages.ts"
-import { planResume } from "./resume.ts"
+import { danglingCalls, planResume } from "./resume.ts"
 import { runAgent, type AgentRun } from "./session.ts"
 import { countSteps } from "./steps.ts"
 import { escapeToolData, toolData, TOOL_RESULT_CHARS } from "./toolData.ts"
-import { heldCalls, PROGRESS } from "../db/subagents.ts"
+import { PROGRESS } from "../db/subagents.ts"
 import {
   frozenTool,
   type FrozenTool,
@@ -1135,9 +1135,9 @@ const startRefused = (refused: "limit" | "spent" | "nested" | "not_running") =>
 
 /** Whether the run carries this call on from the run it resumes (its seed transcript holds it). */
 const carried = (host: Host, toolCallId: string) =>
-  ((host.run.resume?.transcript ?? []) as ReadonlyArray<AgentMessage>).some(
-    (m) => m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === toolCallId)
-  )
+  ((host.run.resume?.transcript ?? []) as ReadonlyArray<AgentMessage>)
+    .slice(host.run.resume?.historical ?? 0)
+    .some((m) => m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === toolCallId))
 
 /**
  * A fork's conversation (§2.3): the reply's transcript before the turn that made the call, so its
@@ -1260,7 +1260,11 @@ const carryOn = (
     // Finished before the reply stopped, its report unsaved in the reply: the report answers.
     if (prior.status === "completed") {
       const body = (prior.partial ?? "").slice(0, REPORT_CHARS)
-      const unread = undelivered(ctx.transcript?.() ?? [], prior.handle, saved())
+      const unread = undelivered(
+        (ctx.transcript?.() ?? []).slice(host.run.resume?.historical ?? 0),
+        prior.handle,
+        saved()
+      )
       const notes = [
         body === "" ? "It wrote no report." : "",
         unread.length > 0 ? unreadNote(unread.map((message) => message.text)) : ""
@@ -1340,7 +1344,11 @@ const carryOn = (
         }
       } else plan = { ...plan, transcript: kept }
     }
-    const unread = undelivered(ctx.transcript?.() ?? [], prior.handle, plan.transcript)
+    const unread = undelivered(
+      (ctx.transcript?.() ?? []).slice(host.run.resume?.historical ?? 0),
+      prior.handle,
+      plan.transcript
+    )
     const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at)
     if (!prepared.ok)
       return yield* answer(
@@ -1413,7 +1421,8 @@ const preparePriorSubagent = (
   host: Host,
   snapshot: ChildSnapshot,
   model: NonNullable<NonNullable<ChildSnapshot["inputs"]>["model"]>,
-  at: NonNullable<Effect.Success<ReturnType<typeof modelsAt>>>
+  at: NonNullable<Effect.Success<ReturnType<typeof modelsAt>>>,
+  continuation?: SubagentType
 ) =>
   Effect.gen(function* () {
     const fork = forkOf(snapshot)
@@ -1426,9 +1435,14 @@ const preparePriorSubagent = (
       yield* Effect.addFinalizer(() => (dropOnExit ? dropCopy(ctx.userId, copy) : Effect.void))
     }
     const given = new Set((snapshot.agent?.tools ?? []).map((t) => t.name))
-    const { tools, frozen } = yield* childTools(ctx, host, (t) => given.has(t.id), !fork)
+    const { tools, frozen } = yield* childTools(
+      ctx,
+      host,
+      (t) => given.has(t.id) && (!continuation || mayUse(continuation, t)),
+      !fork
+    )
     const now = at.limits
-    const kind = yield* registeredType(snapshot.subagent?.type)
+    const kind = continuation ?? (yield* registeredType(snapshot.subagent?.type))
     const caps = snapshot.subagent?.caps ?? capsFor(kind, now, undefined)
     return {
       ok: true as const,
@@ -1444,7 +1458,7 @@ const preparePriorSubagent = (
         runConcurrent: now.runConcurrent,
         accountConcurrent: now.accountConcurrent
       },
-      generation: childGeneration(host, snapshot.request!, model, snapshot.inputs?.leafSlotId ?? null),
+      generation: childGeneration(host, snapshot.request!, model, host.input.generation.leafSlotId),
       keepCopy: () => {
         dropOnExit = false
       }
@@ -2177,16 +2191,10 @@ const undelivered = (
   })
 }
 
-/** The tool calls a transcript holds: a continuation keeps their receipts (§4). */
-const callsIn = (messages: ReadonlyArray<AgentMessage>) =>
-  messages.flatMap((m) =>
-    m.role === "assistant" ? m.content.flatMap((p) => (p.type === "toolCall" ? [p.id] : [])) : []
-  )
-
 /**
  * `message_agent` (§4): to a running subagent, the message reaches it at its next request; to a
  * finished or stopped one, it carries it on as a continuation that remembers its run and reports
- * again. Only subagents this conversation started, on its own run chain, are found.
+ * again. The selected Workshop path determines which earlier runs are available.
  */
 const messageSubagent = (ctx: ToolContext, args: MessageArgs): Effect.Effect<ToolOutput> =>
   Effect.gen(function* () {
@@ -2214,20 +2222,20 @@ const messageSubagent = (ctx: ToolContext, args: MessageArgs): Effect.Effect<Too
       .FindSubagentByHandle({
         userId,
         rolloutId: ctx.rolloutId,
-        handle: name,
-        // Causal: only calls this conversation holds, so one in a version swiped away isn't found.
-        calls: heldCalls(ctx.transcript?.() ?? [])
+        handle: name
       })
       .pipe(Effect.option)
     let found = yield* find
     if (Option.isNone(found)) return refuse("The app couldn't look the subagent up. Try again.")
+    if (found.value === "ambiguous")
+      return refuse(`More than one subagent matches ${name}. Use a unique handle or name.`)
     if (found.value === null) return refuse(`No subagent ${name} in this conversation.`)
     // Being carried on with the resumed reply: the message goes to the run that carries it on.
     const pending = carrying.get(found.value.rolloutId)
     if (pending) {
       yield* Deferred.await(pending)
       found = yield* find
-      if (Option.isNone(found) || found.value === null)
+      if (Option.isNone(found) || found.value === null || found.value === "ambiguous")
         return refuse("The app couldn't look the subagent up. Try again.")
     }
     // A call carried on from before a stop may already have been delivered: it never is twice.
@@ -2236,14 +2244,20 @@ const messageSubagent = (ctx: ToolContext, args: MessageArgs): Effect.Effect<Too
     // Running here: the message reaches it at its next request (§4).
     const live = running.get(found.value.rolloutId)
     if (live && live.userId === userId) {
+      const model = parseChildSnapshot(found.value.snapshot)?.inputs?.model
+      const at = yield* modelsAt({
+        ...ctx,
+        ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
+      })
+      if (!model || !at || !stillAllowed(at, host, model)) return refuse(modelGone(found.value.handle))
       if (live.mailbox.post(fromParent(message))) return { text: `Delivered to ${found.value.handle}.` }
       // It was just finishing: once it has, the message carries it on instead.
       yield* Deferred.await(live.done)
       found = yield* find
-      if (Option.isNone(found) || found.value === null)
+      if (Option.isNone(found) || found.value === null || found.value === "ambiguous")
         return refuse("The app couldn't look the subagent up. Try again.")
     }
-    return yield* continueChild(ctx, host, found.value, message, background)
+    return yield* continueChild(ctx, host, found.value, message, background, name)
   }).pipe(Effect.scoped)
 
 /** A finished or stopped subagent carried on with the parent's message (§4): a new run of the same handle. */
@@ -2252,7 +2266,8 @@ const continueChild = (
   host: Host,
   prior: Prior,
   message: ParentMessage,
-  background: boolean
+  background: boolean,
+  target: string
 ): Effect.Effect<ToolOutput, never, Scope.Scope> =>
   Effect.gen(function* () {
     const { userId, writer } = ctx
@@ -2275,14 +2290,12 @@ const continueChild = (
     // finished calls answered from their receipts (§8). One whose run can't be used and that had
     // done something isn't started over unasked: the parent starts a new one.
     let transcript: ReadonlyArray<AgentMessage>
-    let keptCalls: ReadonlyArray<string>
     if (prior.status === "completed") {
       try {
         transcript = JSON.parse(prior.transcript ?? "[]") as ReadonlyArray<AgentMessage>
       } catch {
         transcript = []
       }
-      keptCalls = callsIn(transcript)
     } else {
       const plan = planResume(prior.transcript, { prefill: false })
       if (plan.policy === "fresh" && prior.row.count > 0)
@@ -2290,11 +2303,15 @@ const continueChild = (
           `${prior.handle}'s run can't be carried on, and starting it over could repeat what it did. Start a new subagent with agent if you still need it.`
         )
       transcript = plan.transcript
-      keptCalls = plan.keptCalls
     }
     if (!transcript.some((m) => m.role === "rpRequest"))
       return refuse(`${prior.handle} can't be carried on. Start a new subagent with agent if you still need it.`)
-    const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at)
+    const execution = yield* executionRegistry
+    const type = offeredTypes(execution.subagentTypes.list(), at.types, host.run.kind ?? "workshop").find(
+      (t) => t.id === snapshot.subagent?.type
+    )
+    if (!type) return refuse(`${prior.handle}'s type is no longer available in this chat.`)
+    const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at, type)
     if (!prepared.ok) return refuse(`${prior.handle} can't be carried on. ${prepared.error}`)
     const rolloutId = uuidv7()
     const continued = yield* writer
@@ -2306,8 +2323,11 @@ const continueChild = (
         rolloutId,
         transcript: JSON.stringify(transcript),
         steps: countSteps(transcript),
-        keptCalls,
+        // Completed calls are history. Copying their receipts would answer a new
+        // provider call reusing the id. Only a dangling call can still need recovery.
+        keptCalls: danglingCalls(transcript).map((call) => call.id),
         background,
+        target,
         perRun: prepared.now.perRun,
         runCost: prepared.limits.runCost,
         versionId: ctx.versionId
@@ -2401,7 +2421,7 @@ export const messageAgentTool: RolloutTool<MessageArgs> = {
 
 function messageDescription(background: boolean) {
   return [
-    "Sends a message to a subagent you started, by its handle (research-2, from the agent call's result) or its name.",
+    "Message a subagent from this or an earlier turn on this branch by its handle (research-2, from the agent result) or unique name.",
     background
       ? "While it runs, the message reaches it at its next step and this returns at once. Once it has finished, the message carries it on: it remembers everything it read, works on, and reports again (with `background: true`, later, as a message; otherwise as this call's result)."
       : "Once it has finished, the message carries it on: it remembers everything it read, works on, and reports again as this call's result.",

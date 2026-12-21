@@ -1,6 +1,6 @@
 // Subagents' storage (spec/SUBAGENTS.md §11): starting a child rollout of a running run, and
-// reading a run's children, always through the parent's run chain (its `parent_rollout_id`
-// links: resumes and carried-on turns), so a child is found only from the reply it belongs to.
+// reading a reply's children through Resume ancestry. Workshop messages can also continue
+// earlier children selected on the owning reply's branch.
 // Owner-scoped like every rollout read; the migration 0003_subagents holds the link.
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { ChildStep, SubagentRow, SubagentStatus } from "@dreamspan/shared/agent.ts"
@@ -9,7 +9,7 @@ import type { VersionId } from "@dreamspan/shared/chat.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { forkStart } from "../agent/messages.ts"
-import { stepsOf } from "../agent/steps.ts"
+import { callsFrom, stepsOf } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { transcriptEntries } from "./transcriptEntries.ts"
 import { ownedModel } from "./generationSettings.ts"
@@ -27,6 +27,8 @@ import { type CapturedRequestTools, toolText } from "../providers/requestTools.t
 import { retainedChildRuns, resumeLineage } from "./subagentEffects.ts"
 import { LIMIT_STOP } from "@dreamspan/shared/subagents.ts"
 import { NotFound, type ReadOps, type WriteOps } from "./ops.ts"
+import { inFork } from "./forkState.ts"
+import { activePathSlots } from "./thinkingPreservation.ts"
 import { query, transaction } from "./tx.ts"
 
 /** At most this many subagents per parent run, continuations included (spec/SUBAGENTS.md §6.2). */
@@ -111,28 +113,21 @@ export interface SubagentCopyRecord {
  */
 export const COPY_CALL = "subagent-copy"
 
-/** The rollouts a run carries on from, itself first: where its earlier calls' children were started. */
+/** Only Resume belongs to the same reply. A cached Workshop prefix can repeat every call id. */
 export const chainOf = (sql: SqlClient.SqlClient, rolloutId: string) =>
-  sql<{ id: string }>`
-    WITH RECURSIVE chain(id, depth) AS (
-      SELECT ${rolloutId}, 0
-      UNION ALL
-      SELECT r.parent_rollout_id, chain.depth + 1 FROM rollouts r JOIN chain ON r.id = chain.id
-      WHERE r.parent_rollout_id IS NOT NULL AND chain.depth < 100000
-    )
-    SELECT id FROM chain`.pipe(Effect.map((rows) => rows.map((r) => r.id)))
+  resumeLineage(sql, rolloutId).pipe(Effect.map((rows) => rows.map((r) => r.id)))
 
 /**
  * The calls a run's transcript holds, for a causal lookup (§4): each with whether it has a result
  * and the subagent that result names (`details.subagent`, kept with the result).
  */
-export interface HeldCall {
+interface HeldCall {
   readonly id: string
   readonly result: boolean
   readonly subagent: string | null
 }
 
-export const heldCalls = (messages: ReadonlyArray<AgentMessage>): ReadonlyArray<HeldCall> => {
+const heldCalls = (messages: ReadonlyArray<AgentMessage>): ReadonlyArray<HeldCall> => {
   const results = new Map<string, string | null>()
   for (const m of messages)
     if (m.role === "toolResult") {
@@ -180,23 +175,123 @@ const causal = (children: ReadonlyArray<ChildRecord>, rolloutId: string, calls: 
  */
 export const replySubagents = (sql: SqlClient.SqlClient, rolloutId: string) =>
   Effect.gen(function* () {
-    const runs = (yield* resumeLineage(sql, rolloutId)).map((r) => r.id)
-    const rows = yield* sql<{
-      id: string
-      spawned_by_rollout_id: string
-      spawned_by_call_id: string
-      parent_rollout_id: string | null
-      resumed: number
-    }>`
-      SELECT r.id, r.spawned_by_rollout_id, r.spawned_by_call_id, r.parent_rollout_id,
+    const runs = yield* chainOf(sql, rolloutId)
+    const rows = yield* sql<SubagentLink & { resumed: number }>`
+      SELECT r.id, r.spawned_by_rollout_id, r.spawned_by_call_id, r.parent_rollout_id, r.agent_handle AS handle,
         EXISTS (SELECT 1 FROM rollouts s WHERE s.id = r.parent_rollout_id
-          AND s.spawned_by_call_id = r.spawned_by_call_id) AS resumed
-      FROM rollouts r WHERE r.spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(runs)}))`
+          AND s.spawned_by_call_id = r.spawned_by_call_id
+          AND s.spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(runs)}))) AS resumed
+      FROM rollouts r WHERE r.role = 'subagent' AND r.spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(runs)}))`
     if (runs.length <= 1 || rows.every((r) => r.spawned_by_rollout_id === rolloutId)) return rows
     const [own] = yield* sql<{ transcript: string | null }>`
       SELECT transcript_json AS transcript FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
     return yield* retainedChildRuns(sql, runs, rows, parse<ReadonlyArray<AgentMessage>>(own?.transcript ?? null, []))
   })
+
+interface SubagentLink {
+  readonly id: string
+  readonly handle: string
+  readonly parent_rollout_id: string | null
+  readonly spawned_by_rollout_id: string
+  readonly spawned_by_call_id: string
+}
+
+/** Use the same evidence in the reader and in the transaction that creates the continuation. */
+export const resolveSubagent = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  userId: UserId,
+  rolloutId: string,
+  target: string
+) {
+  const [parent] = yield* sql<{
+    chat_id: string
+    fork_id: string | null
+    slot_id: string | null
+    kind: string
+    spawned_by_rollout_id: string | null
+  }>`SELECT r.chat_id, r.fork_id, r.slot_id, r.kind, r.spawned_by_rollout_id
+    FROM rollouts r JOIN chats c ON c.id = r.chat_id
+    WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
+  if (!parent) return yield* new NotFound({ entity: "rollout", id: rolloutId })
+  if (parent.spawned_by_rollout_id !== null) return null
+
+  const visible = new Map<string, SubagentLink>()
+  if (parent.kind === "workshop" && parent.slot_id !== null) {
+    // Stop before this reply's slot, including on an earlier-message retry or Resume.
+    const path = yield* activePathSlots(sql, parent.chat_id, parent.slot_id).pipe(
+      inFork(sql, parent.chat_id, parent.fork_id, parent.slot_id)
+    )
+    const versions = path.flatMap((s) =>
+      s.slotId !== parent.slot_id && s.visibleVersionId ? [s.visibleVersionId] : []
+    )
+    // Most calls are pinned to a version in the child's compact snapshot metadata. Keep
+    // large transcripts out of both workers unless we need legacy or Resume evidence.
+    const prior = yield* sql<{
+      version: string
+      run: string
+      resumed: number
+      id: string | null
+      handle: string
+      parent_rollout_id: string | null
+      spawned_by_call_id: string
+      pinned: string | null
+    }>`SELECT v.id AS version, v.rollout_id AS run, v.origin = 'resumed' AS resumed,
+        r.id, r.agent_handle AS handle, r.parent_rollout_id, r.spawned_by_call_id,
+        json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.versionId') AS pinned
+      FROM json_each(${JSON.stringify(versions)}) wanted CROSS JOIN versions v ON v.id = wanted.value
+      LEFT JOIN rollouts r ON r.spawned_by_rollout_id = v.rollout_id AND r.role = 'subagent'
+      LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
+      WHERE v.rollout_id IS NOT NULL AND (r.id IS NOT NULL OR v.origin = 'resumed')`
+    const check = new Map<string, Set<string>>()
+    for (const row of prior) {
+      if (row.resumed || !row.pinned) {
+        const selected = check.get(row.run) ?? new Set<string>()
+        selected.add(row.version)
+        check.set(row.run, selected)
+      } else if (row.id && row.pinned === row.version) {
+        visible.set(row.id, { ...row, id: row.id, spawned_by_rollout_id: row.run })
+      }
+    }
+    for (const [run, selected] of check) {
+      const [payload] = yield* sql<{ transcript_json: string | null }>`
+        SELECT transcript_json FROM rollout_payloads WHERE rollout_id = ${run}`
+      if (!payload?.transcript_json) continue
+      const transcript = JSON.parse(payload.transcript_json) as ReadonlyArray<AgentMessage>
+      const ids = new Set([...selected].flatMap((v) => [...callsFrom(transcript, v, { final: true }).keys()]))
+      for (const child of yield* replySubagents(sql, run))
+        if (ids.has(child.spawned_by_call_id)) visible.set(child.id, child)
+    }
+  }
+  for (const child of yield* replySubagents(sql, rolloutId)) visible.set(child.id, child)
+
+  // A continuation retains its predecessor's full history. Require that history to be
+  // selected too, so hiding an earlier message cannot expose it via a later continuation.
+  const extended = new Set([...visible.values()].map((c) => c.parent_rollout_id))
+  const latest = [...visible.values()].filter((child) => {
+    if (extended.has(child.id)) return false
+    let at = child
+    for (let i = 0; at.parent_rollout_id !== null; i++) {
+      const prev = visible.get(at.parent_rollout_id)
+      if (!prev || prev.handle !== child.handle || i >= visible.size) return false
+      at = prev
+    }
+    return true
+  })
+  const wanted = target.trim().toLowerCase()
+  const exact = latest.filter((child) => child.handle.toLowerCase() === wanted)
+  if (exact.length) return exact.length === 1 ? exact[0]! : ("ambiguous" as const)
+  if (!wanted || !latest.length) return null
+  const rows = yield* sql<{ id: string; json: string | null; blob: Uint8Array | null }>`
+    SELECT rollout_id AS id, context_snapshot_json AS json, context_snapshot_blob AS blob
+    FROM rollout_payloads WHERE rollout_id IN (SELECT value FROM json_each(${JSON.stringify(latest.map((c) => c.id))}))`
+  const snapshots = yield* hydratePayloadPairs(sql, rows)
+  const named = rows.filter((_, i) => {
+    const snapshot = JSON.parse(snapshots[i] ?? "{}") as { subagent?: { name?: string } }
+    return snapshot.subagent?.name?.trim().toLowerCase() === wanted
+  })
+  if (named.length > 1) return "ambiguous" as const
+  return named.length === 1 ? visible.get(named[0]!.id)! : null
+})
 
 /** What these subagents' requests cost together; `finished`: only requests that have ended. */
 export const spendOf = (sql: SqlClient.SqlClient, ids: ReadonlyArray<string>, finished = false) =>
@@ -230,7 +325,12 @@ interface ChildRecord {
 }
 
 /** A run chain's children, newest first; `calls` narrows them to those calls. */
-const childrenOf = (sql: SqlClient.SqlClient, chain: ReadonlyArray<string>, calls?: ReadonlyArray<string>) =>
+const childrenOf = (
+  sql: SqlClient.SqlClient,
+  chain: ReadonlyArray<string>,
+  calls?: ReadonlyArray<string>,
+  childId?: string
+) =>
   Effect.gen(function* () {
     const rows = yield* sql<
       Omit<ChildRecord, "snapshot"> & {
@@ -251,6 +351,7 @@ const childrenOf = (sql: SqlClient.SqlClient, chain: ReadonlyArray<string>, call
       FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
       WHERE r.spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(chain)}))
         ${calls ? sql`AND r.spawned_by_call_id IN (SELECT value FROM json_each(${JSON.stringify(calls)}))` : sql``}
+      ${childId ? sql`AND r.id = ${childId}` : sql``}
       ORDER BY r.created_at DESC, r.id DESC`
     const snapshots = yield* hydratePayloadPairs(
       sql,
@@ -507,29 +608,18 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
         }
       }).pipe(query("FindSubagent")),
 
-    // A subagent the parent names (`message_agent`, §4): by handle, else by the name it was given,
-    // among those started on its run chain by calls its transcript holds, so one in a version that
-    // was swiped away or on another branch is never found. The newest run of it answers.
-    FindSubagentByHandle: ({ userId, rolloutId, handle, calls }) =>
+    FindSubagentByHandle: ({ userId, rolloutId, handle }) =>
       Effect.gen(function* () {
-        const [owned] = yield* sql<{ id: string }>`SELECT r.id FROM rollouts r JOIN chats c ON c.id = r.chat_id
-          WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
-        if (!owned) return yield* new NotFound({ entity: "rollout", id: rolloutId })
-        const children = causal(
-          yield* childrenOf(
-            sql,
-            yield* chainOf(sql, rolloutId),
-            calls.map((c) => c.id)
-          ),
-          rolloutId,
-          calls
+        const match = yield* resolveSubagent(sql, userId, rolloutId, handle)
+        if (!match || match === "ambiguous") return match
+        const [child] = yield* childrenOf(sql, [match.spawned_by_rollout_id], undefined, match.id)
+        // An earlier parent may still be waiting for a background report on a different
+        // fork. Only this reply can deliver to its live mailbox.
+        if (
+          !child ||
+          (child.spawned_by_rollout_id !== rolloutId && (child.status === "running" || child.status === "created"))
         )
-        const wanted = handle.trim().toLowerCase()
-        const named = (c: ChildRecord) =>
-          parse<{ readonly subagent?: SubagentSnapshot }>(c.snapshot, {}).subagent?.name?.trim().toLowerCase()
-        const child =
-          children.find((c) => c.handle.toLowerCase() === wanted) ?? children.find((c) => named(c) === wanted)
-        if (!child) return null
+          return null
         return {
           rolloutId: child.id,
           handle: child.handle,
@@ -672,12 +762,13 @@ export const makeSubagentWriteHandlers = Effect.gen(function* () {
           return yield* new NotFound({ entity: "model", id: modelId })
         const refused = yield* startRefusal(sql, parent, parentRolloutId, perRun, runCost)
         if (refused !== null) return { refused }
-        // Numbered across the run chain, so a handle names one child wherever the run carried on.
-        const chain = yield* chainOf(sql, parentRolloutId)
+        // A fresh run can have no cached prefix. Reserve numbers across sibling forks and
+        // swipes too, including gaps and duplicate legacy numbers. Type ids can contain "_".
         const [same] = yield* sql<{ n: number }>`
-          SELECT count(DISTINCT agent_handle) AS n FROM rollouts
-          WHERE spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(chain)}))
-            AND agent_handle LIKE ${`${type}-%`}`
+          SELECT coalesce(max(cast(substr(agent_handle, ${type.length + 2}) AS INTEGER)), 0) AS n
+          FROM rollouts WHERE chat_id = ${parent.chat_id} AND role = 'subagent'
+            AND substr(agent_handle, 1, ${type.length + 1}) = ${`${type}-`}
+            AND substr(agent_handle, ${type.length + 2}) NOT GLOB '*[^0-9]*'`
         const handle = `${type}-${same!.n + 1}`
         const now = Date.now()
         yield* sql`INSERT INTO rollouts ${sql.insert({

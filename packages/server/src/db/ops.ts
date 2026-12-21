@@ -5068,7 +5068,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
    * A follow-up to a finished or stopped subagent (spec/SUBAGENTS.md §4), in one transaction: a new
    * child rollout of the running parent for its `message_agent` call, carried on from the source
    * (same handle, snapshot and model; `parent_rollout_id` = the source), with the transcript given
-   * and the kept calls' receipts. Idempotent per (parent, call); counted toward the run's subagents.
+   * and any dangling call's receipt. Idempotent per (parent, call); counted toward the run's subagents.
    */
   Rpc.make("ContinueSubagent", {
     payload: {
@@ -5081,6 +5081,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       steps: Schema.Int,
       keptCalls: Schema.Array(Schema.String),
       background: Schema.Boolean,
+      target: Schema.optionalKey(Schema.String),
       perRun: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 }))),
       runCost: Schema.optionalKey(Schema.Number),
       /** The parent's message that holds the `message_agent` call: where the child's chat state goes. */
@@ -7898,33 +7899,27 @@ const ReadOpsOwn = RpcGroup.make(
     success: Schema.Array(Schema.Struct({ userId: UserId, rolloutId: Schema.String, copy: Schema.String })),
     error: StorageError
   }),
-  /** A subagent of the reply `versionId`'s run: its rollout status, for its Stop (subagentReads.ts). */
-  /**
-   * A subagent by the handle or name its parent gives (`message_agent`, spec/SUBAGENTS.md §4): one
-   * started on the run chain by one of `calls` (those its transcript holds, as the same call: an
-   * earlier run's only where that call's result names it), its newest run.
-   */
+  /** Latest child by handle or unique name on the selected Workshop path, including this reply. */
   Rpc.make("FindSubagentByHandle", {
     payload: {
       userId: UserId,
       rolloutId: Schema.String,
-      handle: Schema.String,
-      /** The calls its transcript holds, each with whether it has a result and the subagent that names. */
-      calls: Schema.Array(
-        Schema.Struct({ id: Schema.String, result: Schema.Boolean, subagent: Schema.NullOr(Schema.String) })
-      )
+      handle: Schema.String
     },
     success: Schema.NullOr(
-      Schema.Struct({
-        rolloutId: Schema.String,
-        handle: Schema.String,
-        status: Schema.String,
-        partial: Schema.NullOr(Schema.String),
-        row: SubagentRow,
-        transcript: Schema.NullOr(Schema.String),
-        snapshot: Schema.NullOr(Schema.String),
-        spawnedBy: Schema.String
-      })
+      Schema.Union([
+        Schema.Literal("ambiguous"),
+        Schema.Struct({
+          rolloutId: Schema.String,
+          handle: Schema.String,
+          status: Schema.String,
+          partial: Schema.NullOr(Schema.String),
+          row: SubagentRow,
+          transcript: Schema.NullOr(Schema.String),
+          snapshot: Schema.NullOr(Schema.String),
+          spawnedBy: Schema.String
+        })
+      ])
     ),
     error: Schema.Union([NotFound, StorageError])
   }),
