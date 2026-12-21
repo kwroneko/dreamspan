@@ -130,7 +130,8 @@ const world = (
     overQuota: new Set<string>(),
     /** Storage failing for the account's row, or for the consent's. */
     failAccount: false,
-    failConsent: false
+    failConsent: false,
+    failVersion: false
   }
   const versions: Array<{ userId: string; actorUserId?: string; paths: Array<string>; rolloutId?: string }> = []
   const changed: Array<{ userId: string; paths: ReadonlyArray<string> }> = []
@@ -184,6 +185,7 @@ const world = (
       actorUserId?: string
       versions: ReadonlyArray<{ path: string; rolloutId?: string }>
     }) => {
+      if (state.failVersion) return Effect.fail(new Error("synthetic write error"))
       versions.push({
         userId: input.userId,
         ...(input.actorUserId ? { actorUserId: input.actorUserId } : {}),
@@ -950,3 +952,69 @@ it.each([true, false])(
     )
   }
 )
+
+it.each([true, false])(
+  "retains exit and output when the final scan or version save fails (background: %s)",
+  async (background) => {
+    const w = world({
+      sandbox: {
+        ...heldSandbox().sandbox,
+        run: async (spec) => {
+          const output = Buffer.from("ran once")
+          spec.onOutput?.(output)
+          await writeFile(join(spec.mounts[0]!.source, spec.command), "yes")
+          return {
+            exitCode: 0,
+            timedOut: false,
+            outputCapped: false,
+            head: output.toString(),
+            tail: "",
+            outputBytes: output.length,
+            cwd: null,
+            durationMs: 1
+          }
+        }
+      }
+    })
+    for (const version of [false, true]) {
+      const first = environment.scanTree
+      const scan = vi.spyOn(environment, "scanTree")
+      if (!version) {
+        scan.mockImplementationOnce(first).mockRejectedValueOnce(new Error("synthetic scan error"))
+      }
+      w.state.failVersion = version
+      try {
+        const start = await Effect.runPromise(
+          w.run("ben", "bash", { command: version ? "version" : "scan", run_in_background: background })
+        )
+        const result = background ? await Effect.runPromise(w.ended("ben", w.idOf(start.text))) : start.text
+        assert.include(result, "exit: 0")
+        assert.include(result, "ran once")
+        assert.include(result, version ? "versions could not be saved" : "File scan")
+        assert.notInclude(result, "couldn't run")
+        assert.include(w.quotaCalls, "after ben")
+      } finally {
+        scan.mockRestore()
+      }
+    }
+  }
+)
+it("preserves revocation and stop reasons if the final scan fails", async () => {
+  for (const revoke of [true, false]) {
+    const w = world({ sandbox: heldSandbox().sandbox })
+    const start = await Effect.runPromise(w.run("ben", "bash", { command: "wait", run_in_background: true }))
+    const id = w.idOf(start.text)
+    const scan = vi.spyOn(environment, "scanTree").mockRejectedValueOnce(new Error("scan"))
+    try {
+      if (revoke) {
+        w.state.grants.set("commands.network", "off")
+        await Effect.runPromise(w.files.recheckCommands())
+      } else await Effect.runPromise(w.run("ben", "bash_stop", { id }))
+      const result = await Effect.runPromise(w.ended("ben", id))
+      assert.include(result, revoke ? "Internet from commands was turned off" : "stopped with bash_stop")
+      assert.include(result, "File scan")
+    } finally {
+      scan.mockRestore()
+    }
+  }
+})
