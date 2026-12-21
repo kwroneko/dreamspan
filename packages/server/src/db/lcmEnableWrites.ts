@@ -1,3 +1,5 @@
+import { enabledStageFields, enableFollowers } from "./lcmEnableTargets.ts"
+import { stageContexts, stageStateAt } from "./stageAudience.ts"
 import { ownedBy } from "./lcmStage.ts"
 import { requireSummaries } from "./chatKindPolicy.ts"
 import { eventApplies, forkAt } from "./forkState.ts"
@@ -103,7 +105,7 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
         if (!workflow || !persistentAgents(workflow.doc).some((stage) => stage.id === stageId))
           return yield* new NotFound({ entity: "workflow agent", id: stageId })
         return {
-          own: (stageLcmFields(state, stageId) ?? {}) as Readonly<Record<string, unknown>>,
+          own: stageLcmFields(state, stageId) ?? {},
           main: resolveLcm(state.lcm, (yield* readDefaults(sql, userId)).lcm),
           write: (own: Readonly<Record<string, unknown>>) =>
             graph.insertStateEvent(
@@ -325,6 +327,7 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
         stageId,
         workflow,
         agentEnable,
+        followers = [],
         choice,
         approved,
         runId,
@@ -336,6 +339,18 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           const token = yield* backfillTokenAt(sql, userId, chatId, leafSlotId, stageId)
           if (approved.stageToken !== undefined && approved.stageToken !== (token ?? null))
             return yield* reject("EnableLcm", "The workflow agent changed.")
+          // Recheck the entire set in the publication transaction, including histories
+          // that needed zero requests. A changed workflow or switch needs a fresh offer.
+          if (stageId && followers.length) return yield* reject("EnableLcm", "Only Main enables followers.")
+          if (!stageId) {
+            const main = yield* stageStateAt(sql, chatId, leafSlotId)
+            const expected = enableFollowers(main, yield* stageContexts(sql, userId, main))
+            if (
+              expected.length !== followers.length ||
+              expected.some((context, i) => (context?.token ?? null) !== followers[i]?.stageToken)
+            )
+              return yield* reject("EnableLcm", "The agents following the Writer changed. Review the estimate again.")
+          }
           let unhidden = 0
           let summaryId: string | null = null
           if (token) {
@@ -388,8 +403,7 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
             const mode = agentEnable ?? (main.enabled && latest ? "follow" : "on")
             if (mode !== "on" && !main.enabled)
               return yield* reject("EnableLcm", "The Writer's summaries are now off. Review the settings again.")
-            const { enabled: _enabled, ...kept } = own
-            yield* write(mode === "followAll" ? {} : mode === "follow" ? kept : { ...kept, enabled: true })
+            yield* write(enabledStageFields(own, mode))
           } else
             yield* graph.insertStateEvent(
               userId,
@@ -417,39 +431,43 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
               },
               forkId ?? null
             )
-          // A previous backfill of this history is over once the user chooses again.
-          yield* sql`UPDATE jobs SET status = 'complete', updated_at = ${now}
-            WHERE kind = ${BACKFILL_KIND} AND status = 'processing' AND json_extract(payload_json, '$.chatId') = ${chatId}
-              AND json_extract(payload_json,'$.stageToken') IS ${token ?? null}
-              AND coalesce(json_extract(payload_json,'$.forkId'),(SELECT current_fork_id FROM chats WHERE id=${chatId})) IS ${yield* viewAt(sql, chatId, leafSlotId)}`
-          if (approved.jobs > 0) {
-            const payload: BackfillPayload = {
-              chatId,
-              ...(token ? { stageToken: token } : {}),
-              forkId: yield* viewAt(sql, chatId, leafSlotId),
-              leafSlotId,
-              choice,
-              startedAt: now,
-              armed: true,
-              paused: false,
-              capped: false,
-              drive: false,
-              approvedTokens: approved.tokens,
-              approvedCost: approved.cost,
-              currency: approved.currency,
-              ...capFor(approved, { tokens: 0, cost: 0 }),
-              ...expectedPerRequest(approved)
+          const fork = yield* viewAt(sql, chatId, leafSlotId)
+          for (const allowance of [{ ...approved, stageToken: token ?? null }, ...followers]) {
+            const history = allowance.stageToken ?? null
+            // A previous backfill of this history is over once the user chooses again.
+            yield* sql`UPDATE jobs SET status = 'complete', updated_at = ${now}
+              WHERE kind = ${BACKFILL_KIND} AND status = 'processing' AND json_extract(payload_json, '$.chatId') = ${chatId}
+                AND json_extract(payload_json,'$.stageToken') IS ${history}
+                AND coalesce(json_extract(payload_json,'$.forkId'),(SELECT current_fork_id FROM chats WHERE id=${chatId})) IS ${fork}`
+            if (allowance.jobs > 0) {
+              const payload: BackfillPayload = {
+                chatId,
+                ...(history ? { stageToken: history } : {}),
+                forkId: fork,
+                leafSlotId,
+                choice,
+                startedAt: now,
+                armed: true,
+                paused: false,
+                capped: false,
+                drive: false,
+                approvedTokens: allowance.tokens,
+                approvedCost: allowance.cost,
+                currency: allowance.currency,
+                ...capFor(allowance, { tokens: 0, cost: 0 }),
+                ...expectedPerRequest(allowance)
+              }
+              yield* sql`INSERT INTO jobs ${sql.insert({
+                id: uuidv7(),
+                owner_user_id: userId,
+                kind: BACKFILL_KIND,
+                status: "processing",
+                request_class: "background",
+                payload_json: JSON.stringify(payload),
+                created_at: now,
+                updated_at: now
+              })}`
             }
-            yield* sql`INSERT INTO jobs ${sql.insert({
-              id: uuidv7(),
-              owner_user_id: userId,
-              kind: BACKFILL_KIND,
-              status: "processing",
-              request_class: "background",
-              payload_json: JSON.stringify(payload),
-              created_at: now,
-              updated_at: now
-            })}`
           }
           return { unhidden, summaryId }
         }).pipe(inFork(sql, chatId, forkId, leafSlotId), transaction(sql, "EnableLcm")),

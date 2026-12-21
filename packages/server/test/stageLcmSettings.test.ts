@@ -149,7 +149,7 @@ lcmTest("approval preserves explicit On, Follow, and Follow the Writer for all f
     const read = reads(h)
     for (const agentEnable of ["on", "follow", "followAll"] as const) {
       yield* h.api.ChangeLcmSettings({ chatId, stageId, change: { enabled: false, tail: "Own words" } })
-      const offer = yield* h.api.GetLcmEnableOffer(at)
+      const offer = yield* h.api.GetLcmEnableOffer({ ...at, agentEnable })
       yield* h.api.EnableLcm({
         ...at,
         workflow: workflow.ref.id,

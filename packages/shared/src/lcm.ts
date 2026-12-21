@@ -266,10 +266,20 @@ export const BackfillCounts = Schema.Struct({
 })
 export type BackfillCounts = typeof BackfillCounts.Type
 
+/** Keep the choice through approval, even when both On and Follow enable the agent. */
+export const AgentEnable = Schema.Literals(["on", "follow", "followAll"])
+export type AgentEnable = typeof AgentEnable.Type
+
 /** The counts, and what they come to through the user's cost formulas; null when none prices this model. */
-export const BackfillEstimate = Schema.Struct({
+const HistoryEstimate = Schema.Struct({
   ...BackfillCounts.fields,
   cost: Schema.NullOr(Schema.Struct({ amount: Schema.Number, currency: Schema.String }))
+})
+/** Main's choice also approves each newly enabled history, at its own rates and limits. */
+export const BackfillEstimate = Schema.Struct({
+  ...HistoryEstimate.fields,
+  agentEnable: Schema.optionalKey(AgentEnable),
+  followers: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String, ...HistoryEstimate.fields })))
 })
 export type BackfillEstimate = typeof BackfillEstimate.Type
 
@@ -390,13 +400,19 @@ const ImportedSummaryOffer = Schema.Struct({
   preview: Schema.String
 })
 
+const EnableCounts = Schema.Struct({
+  ...BackfillCounts.fields,
+  agentEnable: Schema.optionalKey(AgentEnable),
+  followers: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String, ...BackfillCounts.fields })))
+})
+
 /** What the reader measures for enabling and for the backfill panel: priced on the main thread. */
 export const BackfillBasis = Schema.Struct({
   enabled: Schema.Boolean,
   imported: Schema.NullOr(ImportedSummaryOffer),
   /** The work from the first message (or from the summaries' cursor), with the imported run shown. */
-  fromScratch: BackfillCounts,
-  adopted: Schema.NullOr(BackfillCounts),
+  fromScratch: EnableCounts,
+  adopted: Schema.NullOr(EnableCounts),
   /** The chat's imported summary notes switched on at the leaf: enabling switches them off in the same write. */
   summaryNotesOn: Schema.optionalKey(Schema.Array(EntityId))
 })
@@ -460,10 +476,6 @@ export class LcmEnableOffer extends Schema.Class<LcmEnableOffer>("LcmEnableOffer
   /** The imported summary note is switched on: enabling switches it off (DESIGN §8 [P], Q4). */
   summaryNoteOn: Schema.optionalKey(Schema.Boolean)
 }) {}
-
-/** Keep the choice through approval, even when both On and Follow enable the agent. */
-export const AgentEnable = Schema.Literals(["on", "follow", "followAll"])
-export type AgentEnable = typeof AgentEnable.Type
 
 export const EnableChoice = Schema.Literals(["adopt", "scratch"])
 export type EnableChoice = typeof EnableChoice.Type
@@ -686,6 +698,7 @@ export class LcmApi extends RpcGroup.make(
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      agentEnable: Schema.optionalKey(AgentEnable),
       leafSlotId: SlotId,
       /** For Reset summaries: the work of summarizing the branch again from its first message. */
       reset: Schema.optionalKey(Schema.Boolean)

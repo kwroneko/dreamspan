@@ -63,6 +63,12 @@ export function EstimateList({
   return (
     <div aria-label={title} role="group" className="flex flex-col gap-2 rounded-md border border-border p-3 text-sm">
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        {estimate.model && (
+          <>
+            <dt className="text-muted">Summary model</dt>
+            <dd className="min-w-0 break-words">{estimate.model.name}</dd>
+          </>
+        )}
         <dt className="text-muted">To summarize</dt>
         <dd>
           {estimate.messages} messages ({tokensText(estimate.tokens)})
@@ -266,7 +272,15 @@ export function EnableLcmDialog({
     if (leafSlotId === null) return
     let live = true
     void session
-      .call((client) => client("GetLcmEnableOffer", { chatId: session.id, leafSlotId, forkId, ...stageParam(stageId) }))
+      .call((client) =>
+        client("GetLcmEnableOffer", {
+          chatId: session.id,
+          leafSlotId,
+          forkId,
+          ...stageParam(stageId),
+          ...(agentEnable ? { agentEnable } : {})
+        })
+      )
       .then((result) => {
         if (!live) return
         if (result.ok) {
@@ -277,7 +291,7 @@ export function EnableLcmDialog({
     return () => {
       live = false
     }
-  }, [session, leafSlotId, forkId, stageId])
+  }, [session, leafSlotId, forkId, stageId, agentEnable])
   const enable = async () => {
     if (offer === null) return
     setPending(true)
@@ -303,7 +317,8 @@ export function EnableLcmDialog({
             chatId: session.id,
             leafSlotId: offer.leafSlotId,
             forkId,
-            ...stageParam(stageId)
+            ...stageParam(stageId),
+            ...(agentEnable ? { agentEnable } : {})
           })
         )
         if (updated.ok) {
@@ -362,7 +377,25 @@ export function EnableLcmDialog({
               Its note is switched off, so it isn't sent twice. You can switch it back on in the Notes tab.
             </p>
           )}
+          {agentEnable === "followAll" && (
+            <p className="text-sm">This clears all of this agent’s overrides and uses the Writer’s summary settings.</p>
+          )}
+          {!!estimate?.followers?.length && <h3 className="text-sm font-medium">Writer</h3>}
           {estimate && <EstimateList estimate={estimate} title="Estimate" cast={cast} />}
+          {!!estimate?.followers?.length && (
+            <>
+              <p className="text-sm">
+                These histories also turn on with the Writer. Each has its own spending limit and can reuse eligible
+                summaries.
+              </p>
+              {estimate.followers.map((history) => (
+                <section key={history.stageToken ?? "story"} className="flex flex-col gap-2">
+                  <h3 className="text-sm font-medium">{history.name}</h3>
+                  <EstimateList estimate={history} title={`${history.name} estimate`} cast={cast} />
+                </section>
+              ))}
+            </>
+          )}
           {error && <Alert tone="danger">{error.message}</Alert>}
           <DialogActions>
             <Button hint="Closes this dialog without applying changes." onClick={() => onOpenChange(false)}>

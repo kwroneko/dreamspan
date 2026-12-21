@@ -3,7 +3,9 @@ import { agentToken } from "@dreamspan/shared/agentAudience.ts"
 import { compactionScopeForModel, selectActiveCompaction } from "../providers/compaction.ts"
 import { workshopMessageCost } from "../agent/workshopHistory.ts"
 import { estimateImage } from "../assembler/imageTokens.ts"
-import { stageContexts } from "./stageAudience.ts"
+import { enabledStageFields, enableFollowers, type EnableContext } from "./lcmEnableTargets.ts"
+import { noteAccessAt } from "./lcmNotes.ts"
+import { firstStagePosition, stageContexts } from "./stageAudience.ts"
 import { ownedBy } from "./lcmStage.ts"
 import { backlogChunk, planningContext, summaryChunkBudget } from "./lcmModelBudget.ts"
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
@@ -144,7 +146,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
       return row ?? { n: 0, tokens: 0 }
     })
 
-  return {
+  const reads = {
     // The settings panel (DESIGN §8): what the chat stores, what applies, and the fit, measured on
     // one assembly of the next context with LCM on, as the planner would see it.
     LcmSettingsAt: ({ userId, chatId, leafSlotId, forkId, stageId = MAIN_STAGE }) =>
@@ -393,24 +395,50 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           capCost: row.capCost,
           currency: row.currency ?? spent.currency
         }
-      }).pipe(inFork(sql, chatId, forkId, null), query("GetBackfill")),
+      }).pipe(inFork(sql, chatId, forkId, null), query("GetBackfill"))
+  } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
 
-    EstimateBackfill: ({ userId, chatId, leafSlotId, forkId, stageId = "", reset }) =>
-      Effect.gen(function* () {
-        yield* lcmPath(sql, userId, chatId, leafSlotId, leafSlotId)
-        yield* requireSummaries(sql, chatId)
-        const position = { userId, chatId, next: true, cut: leafSlotId } as const
-        const ordinary = yield* Effect.map(AssemblySources, (s) => s).pipe(
-          Effect.provide(sqlSources(sql, position).layer)
-        )
-        const events = yield* ordinary.events(leafSlotId)
-        const main = foldState(events.map((e) => e.event))
-        const context = (yield* stageContexts(sql, userId, main)).find(
-          (c) => c.stageId === stageId && c.stage.continuity === "persistent"
-        )
-        if (stageId && !context) return yield* new NotFound({ entity: "workflow agent", id: stageId })
+  const estimate = ({
+    userId,
+    chatId,
+    leafSlotId,
+    forkId,
+    stageId = "",
+    agentEnable,
+    reset,
+    selectedOnly
+  }: Parameters<Parameters<typeof ReadOps.of>[0]["EstimateBackfill"]>[0]) =>
+    Effect.gen(function* () {
+      yield* lcmPath(sql, userId, chatId, leafSlotId, leafSlotId)
+      yield* requireSummaries(sql, chatId)
+      const position = { userId, chatId, next: true, cut: leafSlotId } as const
+      const ordinary = yield* Effect.map(AssemblySources, (s) => s).pipe(
+        Effect.provide(sqlSources(sql, position).layer)
+      )
+      const events = yield* ordinary.events(leafSlotId)
+      const main = foldState(events.map((e) => e.event))
+      // Resolve models and budgets *after* applying the proposed override replacement.
+      // In particular Follow the Writer removes the agent's own summarizer and sizes.
+      let prospective = main
+      if (stageId && agentEnable && !reset) {
+        const value = {
+          workflow: stateWorkflowRef(main),
+          stageId,
+          ...enabledStageFields(stageLcmFields(main, stageId) ?? {}, agentEnable)
+        }
+        prospective = foldState([{ scope: null, data: { key: "lcm.stage_settings", value } }], main)
+      }
+      const contexts = yield* stageContexts(sql, userId, prospective)
+      const selectedContext = contexts.find((c) => c.stageId === stageId && c.stage.continuity === "persistent")
+      if (stageId && !selectedContext) return yield* new NotFound({ entity: "workflow agent", id: stageId })
+      const defaults = yield* readDefaults(sql, userId)
+      const imported = reset || selectedContext ? null : yield* importedSummary(sql, userId, chatId, leafSlotId)
+      const [lastRow] = imported
+        ? yield* sql<{ depth: number }>`SELECT depth FROM slots WHERE id = ${imported.lastSlotId}`
+        : []
+      const measure = Effect.fnUntraced(function* (context: EnableContext) {
+        const stageId = context?.stageId ?? ""
         const token = context?.token
-        const defaults = yield* readDefaults(sql, userId)
         const state = context?.state ?? main
         const base = context
           ? yield* Effect.map(AssemblySources, (s) => s).pipe(
@@ -419,7 +447,9 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
                   ...position,
                   stageKind: context.stage.kind,
                   stageId,
-                  workflowKey:context!.workflowKey, afterReply:context!.agent.stagePosition==="downstream" || context!.agent.stagePosition==="background_post", persistentHistory: true,
+                  workflowKey: context.workflowKey,
+                  afterReply: context.agent.stagePosition === "downstream" || context.agent.stagePosition === "background_post",
+                  persistentHistory: true,
                   ...(context.preset ? { presetOverride: context.preset } : {})
                 }).layer
               )
@@ -469,7 +499,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           blocked: null,
           seconds: null
         } satisfies BackfillCounts
-        const enabled = state.lcm?.enabled === true
+        const enabled = (stageLcmFields(main, stageId)?.enabled ?? main.lcm?.enabled) === true
         // Enabling switches the imported summary off where it's on (DESIGN §8 [P]); the dialog says so.
         const switches = noteSwitches(events.map((e) => e.event))
         const notesOn = token
@@ -493,6 +523,13 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
               !!token,
               token ? scope : undefined
             )
+            // A due agent can advance past its pinned prefix by reusing fresh shared coverage.
+            if (token && ids && !reset) {
+              const reusable = yield* selectSummaryLayer(
+                sql, userId, chatId, leafSlotId, false, { identities: ids, adoptShared: true }, true, scope
+              )
+              if (reusable.cursorDepth > current.cursorDepth) return reusable
+            }
             if (!reset) return current
             const own = current.summaries.findIndex((s) => agentToken(s.audience) !== undefined)
             if (own < 0) return current
@@ -500,10 +537,6 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
             return { summaries: inherited, cursorDepth: (inherited.at(-1)?.to ?? 0) - 1 }
           })
         const summaries = yield* selected()
-        const imported = reset || token ? null : yield* importedSummary(sql, userId, chatId, leafSlotId)
-        const [lastRow] = imported
-          ? yield* sql<{ depth: number }>`SELECT depth FROM slots WHERE id = ${imported.lastSlotId}`
-          : []
         const adoptable = imported !== null && lastRow !== undefined && summaries.summaries.length === 0
         const offer = adoptable
           ? {
@@ -517,7 +550,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           const blocked = { ...none, blocked: "no_model" as const }
           return { enabled, imported: offer, fromScratch: blocked, adopted: offer ? blocked : null, ...noted }
         }
-        const built = yield* planningContext(assembler, layer, model, context?.agent).pipe(
+        const built = yield* planningContext(assembler, layer, model, context?.agent, context?.noteAgent).pipe(
           Effect.catchTag("AssemblyFailed", (error: AssemblyFailed) => Effect.succeed(error))
         )
         const info = {
@@ -656,6 +689,14 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
             const rest = token
               ? yield* stageTail(after, identities)
               : yield* tail(chatId, leafSlotId, after, shownThrough, identities)
+            // The stage transcript only contains currently visible entries. A scratch
+            // enable also reveals the imported run for every newly enabled follower.
+            if (token && shownThrough > after) {
+              const shown = yield* tail(chatId, leafSlotId, after, shownThrough, identities)
+              const visible = yield* tail(chatId, leafSlotId, after, -1, identities)
+              rest.n += shown.n - visible.n
+              rest.tokens += shown.tokens - visible.tokens
+            }
             const totals = estimateBackfill({
               tokens: rest.tokens,
               messages: rest.n,
@@ -744,23 +785,56 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
         const fromScratch = withViews(
           yield* work(covered, adoptable ? lastRow.depth : -1, layerTokens(sizes))
         )
+        // An imported summary is a shared child only before divergence and for
+        // readers who may receive the note it came from.
+        if (adoptable && token) {
+          const privateFrom = yield* firstStagePosition(sql, chatId, leafSlotId, token)
+          const allowed = yield* noteAccessAt(sql, chatId, leafSlotId, [token])
+          if ((privateFrom !== null && privateFrom <= lastRow.depth) || !allowed(JSON.stringify([imported.noteEntity])))
+            return { enabled, imported: offer, fromScratch, adopted: fromScratch, ...noted }
+        }
         const adopted = adoptable
           ? withViews(
               yield* work(
-                Math.max(summaries.cursorDepth, lastRow.depth),
+                Math.max(covered, lastRow.depth),
                 -1,
                 layerTokens([...sizes, estimateTokens(imported.content)])
               )
             )
           : null
         return { enabled, imported: offer, fromScratch, adopted, ...noted }
-      }).pipe(
-        inFork(sql, chatId, forkId, leafSlotId),
-        // A document the sources can't read means nothing can be assembled to measure.
-        Effect.catchTag("AssemblyFailed", (error) =>
-          Effect.fail(new StorageError({ operation: "EstimateBackfill", reason: "constraint", message: error.message }))
-        ),
-        query("EstimateBackfill")
+      })
+      const primary = yield* measure(selectedContext)
+      const followers = stageId || reset || selectedOnly ? [] : enableFollowers(main, contexts)
+      if (!followers.length && !agentEnable) return primary
+      const others = yield* Effect.forEach(followers, (context) =>
+        Effect.map(measure(context), (basis) => ({ name: context?.stage.name ?? "Shared story", basis }))
       )
-  } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
+      const withFollowers = (counts: BackfillCounts, adopt: boolean) => ({
+        ...counts,
+        ...(stageId && agentEnable && !reset ? { agentEnable } : {}),
+        ...(others.length
+          ? {
+              followers: others.map(({ name, basis }) => ({
+                name,
+                ...(adopt && basis.adopted ? basis.adopted : basis.fromScratch)
+              }))
+            }
+          : {})
+      })
+      return {
+        ...primary,
+        fromScratch: withFollowers(primary.fromScratch, false),
+        adopted: primary.adopted ? withFollowers(primary.adopted, true) : null
+      }
+    }).pipe(
+      inFork(sql, chatId, forkId, leafSlotId),
+      // A document the sources can't read means nothing can be assembled to measure.
+      Effect.catchTag("AssemblyFailed", (error) =>
+        Effect.fail(new StorageError({ operation: "EstimateBackfill", reason: "constraint", message: error.message }))
+      ),
+      query("EstimateBackfill")
+    )
+
+  return { ...reads, EstimateBackfill: estimate } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
 })

@@ -3,6 +3,7 @@ import { type AppApi, CurrentUser } from "@dreamspan/shared/api.ts"
 import { TextTooLong } from "@dreamspan/shared/composerApi.ts"
 import { summaryDraftKey } from "@dreamspan/shared/drafts.ts"
 import {
+  type BackfillBasis,
   type BackfillCounts,
   type BackfillEstimate,
   type BoundRates,
@@ -37,7 +38,7 @@ const lcmShared = Effect.gen(function* () {
   const hub = yield* ChatHub
   const providers = yield* Providers.Providers
   /** The counts through the summarizer's cost formulas; unpriced when none applies. */
-  const priced = (id: UserId, counts: BackfillCounts): Effect.Effect<BackfillEstimate> =>
+  const priceHistory = (id: UserId, counts: BackfillCounts): Effect.Effect<BackfillEstimate> =>
     Effect.gen(function* () {
       if (counts.model === null || counts.blocked !== null) return { ...counts, cost: null }
       // Thinking is part of each request's output and priced at the output rate, as it is billed.
@@ -86,12 +87,26 @@ const lcmShared = Effect.gen(function* () {
           : null
       return { ...measured, cost }
     })
-  const validateApproval = (seen: BackfillEstimate | undefined, current: BackfillEstimate) =>
+  const priced = (id: UserId, { followers, ...counts }: BackfillBasis["fromScratch"]): Effect.Effect<BackfillEstimate> =>
+    Effect.gen(function* () {
+      const current = yield* priceHistory(id, counts)
+      if (!followers?.length) return current
+      const estimates = yield* Effect.forEach(followers, ({ name, ...history }) =>
+        Effect.map(priceHistory(id, history), (estimate) => ({ name, ...estimate }))
+      )
+      return { ...current, followers: estimates }
+    })
+  const exceeds = (seen: BackfillEstimate | undefined, current: BackfillEstimate) =>
     !seen ||
     seen.stageToken !== current.stageToken ||
+    seen.agentEnable !== current.agentEnable ||
     billed(current) > billed(seen) ||
     (current.cost !== null &&
       (seen.cost === null || current.cost.currency !== seen.cost.currency || current.cost.amount > seen.cost.amount))
+  const validateApproval = (seen: BackfillEstimate | undefined, current: BackfillEstimate) =>
+    exceeds(seen, current) ||
+    (seen?.followers?.length ?? 0) !== (current.followers?.length ?? 0) ||
+    current.followers?.some((history, i) => exceeds(seen?.followers?.[i], history))
       ? Effect.fail(
           new LcmEstimateChanged({
             message: "The estimate changed. Review the new figures and confirm again.",
@@ -139,6 +154,7 @@ const lcmShared = Effect.gen(function* () {
           : yield* priced(
               id,
               (yield* reader.EstimateBackfill({
+                selectedOnly: true,
                 userId: id,
                 chatId,
                 leafSlotId,
@@ -206,7 +222,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
       Effect.flatMap(userId, (id) => reader.ListSummaryRevisions({ userId: id, ...params })).pipe(
         internal("ListSummaryRevisions")
       ),
-    GetLcmEnableOffer: ({ chatId, leafSlotId, forkId, stageId, reset }) =>
+    GetLcmEnableOffer: ({ chatId, leafSlotId, forkId, stageId, agentEnable, reset }) =>
       Effect.gen(function* () {
         const id = yield* userId
         const basis = yield* reader.EstimateBackfill({
@@ -215,6 +231,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
           leafSlotId,
           ...(forkId != null ? { forkId } : {}),
           ...stageParam(stageId),
+          ...(agentEnable ? { agentEnable } : {}),
           ...(reset ? { reset } : {})
         })
         return new LcmEnableOffer({
@@ -231,17 +248,22 @@ export const makeLcmHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         const id = yield* userId
         // Revalidation never grants a higher allowance than the figures the caller saw.
-        const basis = yield* reader.EstimateBackfill({
-          userId: id,
-          chatId,
-          leafSlotId,
-          ...(forkId != null ? { forkId } : {}),
-          ...stageParam(stageId)
+        const revalidate = Effect.gen(function* () {
+          const basis = yield* reader.EstimateBackfill({
+            userId: id,
+            chatId,
+            leafSlotId,
+            ...(forkId != null ? { forkId } : {}),
+            ...stageParam(stageId),
+            ...(agentEnable ? { agentEnable } : {})
+          })
+          const counts = choice === "adopt" ? basis.adopted : basis.fromScratch
+          if (counts === null) return yield* new NotFound({ entity: "imported summary", id: chatId })
+          const current = yield* priced(id, counts)
+          yield* validateApproval(approved, current)
+          return { basis, current }
         })
-        const counts = choice === "adopt" ? basis.adopted : basis.fromScratch
-        if (counts === null) return yield* new NotFound({ entity: "imported summary", id: chatId })
-        const current = yield* priced(id, counts)
-        yield* validateApproval(approved, current)
+        yield* revalidate
         const imported = yield* reader.ReadLcmImported({
           userId: id,
           chatId,
@@ -272,17 +294,16 @@ export const makeLcmHandlers = Effect.gen(function* () {
             runId: staged.runId
           })
         // Pricing/settings may also change while a very long range is being staged.
-        const refreshed = yield* reader.EstimateBackfill({
-          userId: id,
-          chatId,
-          leafSlotId,
-          ...(forkId != null ? { forkId } : {}),
-          ...stageParam(stageId)
-        })
-        const finalCounts = choice === "adopt" ? refreshed.adopted : refreshed.fromScratch
-        if (!finalCounts) return yield* new NotFound({ entity: "imported summary", id: chatId })
-        yield* validateApproval(approved, yield* priced(id, finalCounts))
-        const rates = yield* ratesOf(id, finalCounts)
+        const { basis: refreshed, current } = yield* revalidate
+        const allowance = (seen: BackfillEstimate, now: BackfillEstimate) =>
+          Effect.map(ratesOf(id, now), (rates) => ({
+            ...approval(seen, rates),
+            // Reuse may have eliminated work since preview. Never arm an empty backfill.
+            jobs: now.l1Jobs + now.condensations
+          }))
+        const followers = yield* Effect.forEach(current.followers ?? [], (history, i) =>
+          allowance(approved!.followers![i]!, history)
+        )
         const done = yield* writer.EnableLcm({
           forkId: forkId ?? null,
           ...stageParam(stageId),
@@ -293,7 +314,8 @@ export const makeLcmHandlers = Effect.gen(function* () {
           chatId,
           leafSlotId,
           choice,
-          approved: approval(approved!, rates),
+          approved: yield* allowance(approved!, current),
+          followers,
           ...(refreshed.summaryNotesOn?.length ? { switchOff: refreshed.summaryNotesOn } : {})
         })
         // The run is shown again: open tabs read the chat anew.
@@ -310,6 +332,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
         const id = yield* userId
         if (action === "continue") {
           const basis = yield* reader.EstimateBackfill({
+            selectedOnly: true,
             userId: id,
             chatId,
             leafSlotId,

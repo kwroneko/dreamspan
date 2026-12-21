@@ -3,12 +3,33 @@ import { assert } from "@effect/vitest"
 import { Effect } from "effect"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
-import { WORKFLOW_SCHEMA_VERSION } from "@dreamspan/shared/docs/workflow.ts"
+import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { LcmEstimateChanged } from "@dreamspan/shared/lcm.ts"
 import type { LlmRequestId } from "@dreamspan/shared/usage.ts"
+import { environment } from "./support/backfillReview.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { lcmHarness, lcmTest } from "./support/lcmHarness.ts"
+
+const workflow = (perTurn?: string): WorkflowDoc => ({
+  schema_version: WORKFLOW_SCHEMA_VERSION,
+  slots: { models: [builtinModelSlot("main")], presets: [builtinPresetSlot("main")], tools: [] },
+  stages: ["research", "review", "reply"].map((id) => ({
+    id,
+    name: id,
+    kind: id === "reply" ? ("reply" as const) : ("stage" as const),
+    enabled: true,
+    after: id === "reply" ? ["research", "review"] : [],
+    blocking: true,
+    modelSlot: "main",
+    presetSlot: "main",
+    builtinTools: [],
+    toolSlots: [],
+    instructions: "",
+    handoffs: [],
+    continuity: id === perTurn ? ("per_turn" as const) : ("persistent" as const)
+  }))
+})
 
 const setup = (server: Parameters<typeof lcmHarness>[0]) =>
   Effect.gen(function* () {
@@ -21,25 +42,7 @@ const setup = (server: Parameters<typeof lcmHarness>[0]) =>
     yield* h.writer.EnableLcm({ ...position, choice: "scratch", approved })
     const wf = yield* h.api.CreateWorkflow({
       label: "Backfill histories",
-      doc: {
-        schema_version: WORKFLOW_SCHEMA_VERSION,
-        slots: { models: [builtinModelSlot("main")], presets: [builtinPresetSlot("main")], tools: [] },
-        stages: ["research", "review", "reply"].map((id) => ({
-          id,
-          name: id,
-          kind: id === "reply" ? ("reply" as const) : ("stage" as const),
-          enabled: true,
-          after: id === "reply" ? ["research", "review"] : [],
-          blocking: true,
-          modelSlot: "main",
-          presetSlot: "main",
-          builtinTools: [],
-          toolSlots: [],
-          instructions: "",
-          handoffs: [],
-          continuity: "persistent" as const
-        }))
-      }
+      doc: workflow()
     })
     yield* h.api.ChangeCast({
       chatId: chat.id,
@@ -54,18 +57,21 @@ const setup = (server: Parameters<typeof lcmHarness>[0]) =>
     return { h, at, position, status, token, approved, enable,ref:wf.id }
   })
 
+const addCues = (h: Effect.Success<ReturnType<typeof lcmHarness>>, stageId: string, repeats: number) =>
+  fixtureSql(
+    h.dataDir,
+    h.rows.map((r) => ({
+      sql: "INSERT INTO turn_reminders(id,chat_id,slot_id,version_id,stage_id,kind,content,created_at) VALUES (?,?,?,?,?,'turn_cue',?,1)",
+      params: [uuidv7(), h.chat.id, r.slotId, r.version.id, stageId, "Private research result. ".repeat(repeats)]
+    }))
+  )
+
 lcmTest("offers count only the selected history's cues and approval cannot move between stages", (server) =>
   Effect.gen(function* () {
     const { h, at, status, token,ref } = yield* setup(server)
     yield* recordResearch(h.dataDir,at.chatId,ref,h.rows)
     assert.isNull(yield* h.api.GetLcmBackfill(at))
-    yield* fixtureSql(
-      h.dataDir,
-      h.rows.map((r) => ({
-        sql: "INSERT INTO turn_reminders(id,chat_id,slot_id,version_id,stage_id,kind,content,created_at) VALUES (?,?,?,?,'research','turn_cue',?,1)",
-        params: [uuidv7(), at.chatId, r.slotId, r.version.id, "Private research result. ".repeat(150)]
-      }))
-    )
+    yield* addCues(h, "research", 150)
     const research = { ...at, stageId: "research" }
     const offer = yield* h.api.GetLcmEnableOffer(research)
     assert.strictEqual(offer.fromScratch.stageToken, token("research"))
@@ -195,5 +201,134 @@ lcmTest("a stage's character views and judge share its cap through retries and C
     assert.strictEqual(continued?.capTokens, 280)
     assert.closeTo(continued!.capCost!, 2.8, 1e-10)
     assert.strictEqual((yield* status(""))?.capTokens, 150)
+  }).pipe(Effect.scoped)
+)
+
+lcmTest("Follow the Writer previews and approves the inherited model and sizes before removing overrides", (server) =>
+  Effect.gen(function* () {
+    const { h, at, status } = yield* setup(server)
+    const stageId = "research"
+    const agent = { ...at, stageId }
+    yield* addCues(h, stageId, 150)
+    yield* h.api.ChangeLcmSettings({
+      chatId: at.chatId,
+      stageId,
+      change: { enabled: false, summarizer: h.fallback, leafTarget: 300 }
+    })
+    const preview = (agentEnable: "on" | "follow" | "followAll") =>
+      Effect.map(h.api.GetLcmEnableOffer({ ...agent, agentEnable }), (offer) => offer.fromScratch)
+    const on = yield* preview("on")
+    const follow = yield* preview("follow")
+    const all = yield* preview("followAll")
+    assert.strictEqual(on.model?.model, h.fallback.model)
+    assert.strictEqual(follow.model?.model, h.fallback.model)
+    assert.strictEqual(all.model?.model, h.primary.model)
+    assert.isAbove(all.l1Jobs, 0)
+    assert.isAbove(follow.output, all.output)
+    const enable = { ...agent, choice: "scratch", agentEnable: "followAll" } as const
+    // Even the larger estimate is specific to its settings choice.
+    const wrong = yield* Effect.flip(h.api.EnableLcm({ ...enable, approved: follow }))
+    assert.instanceOf(wrong, LcmEstimateChanged)
+    assert.isNull(yield* status(stageId))
+    assert.isFalse((yield* h.api.GetLcmSettings(agent)).resolved.enabled)
+    yield* h.api.EnableLcm({ ...enable, approved: all })
+    const view = yield* h.api.GetLcmSettings(agent)
+    assert.deepStrictEqual(view.stage!.customized, [])
+    assert.strictEqual(view.stage!.summaryModel?.model, all.model?.model)
+    assert.strictEqual((yield* status(stageId))?.state, "waiting")
+  }).pipe(Effect.scoped)
+)
+
+lcmTest("Main revalidates each follower's price and atomically arms independent allowances", (server) =>
+  Effect.gen(function* () {
+    const { h, at, position, status, token, approved } = yield* setup(server)
+    const { chatId } = at
+    yield* h.api.ChangeLcmSettings({ chatId, change: { enabled: false } })
+    yield* h.api.ChangeLcmSettings({ chatId, stageId: "research", change: { summarizer: h.fallback } })
+    yield* h.api.ChangeLcmSettings({ chatId, stageId: "review", change: { enabled: false } })
+    yield* addCues(h, "research", 150)
+    yield* addCues(h, "review", 220)
+    const price = (input: number) =>
+      fixtureSql(h.dataDir, [
+        {
+          sql: "UPDATE models SET upstream_json=? WHERE id=?",
+          params: [JSON.stringify({ price: { input, output: 4, cacheRead: 0.1, cacheWrite: 0 } }), h.fallback.model]
+        }
+      ])
+    yield* price(1)
+    const preview = Effect.map(h.api.GetLcmEnableOffer(at), (offer) => offer.fromScratch)
+    const single = yield* preview
+    assert.deepStrictEqual(single.followers?.map((e) => e.stageToken), [token("research")])
+    assert.isUndefined((yield* h.api.GetLcmEnableOffer({ ...at, reset: true })).fromScratch.followers)
+    yield* h.api.ChangeLcmSettings({ chatId, stageId: "review", change: { enabled: null } })
+    const enable = { ...at, choice: "scratch" } as const
+    const changed = yield* Effect.flip(h.api.EnableLcm({ ...enable, approved: single }))
+    assert.instanceOf(changed, LcmEstimateChanged)
+    const both = yield* preview
+    assert.strictEqual(both.l1Jobs, 0)
+    assert.deepStrictEqual(both.followers?.map((e) => e.name), ["research", "review"])
+    assert.isAbove(both.followers![0]!.cost!.amount, 0)
+    yield* price(1000)
+    const stale = yield* Effect.flip(h.api.EnableLcm({ ...enable, approved: both }))
+    assert.instanceOf(stale, LcmEstimateChanged)
+    // The writer also refuses an incomplete set if the workflow changed after revalidation.
+    yield* Effect.flip(h.writer.EnableLcm({ ...position, choice: "scratch", approved }))
+    assert.isFalse((yield* h.api.GetLcmSettings(at)).resolved.enabled)
+    for (const stageId of ["", "research", "review"]) assert.isNull(yield* status(stageId))
+    const current = yield* preview
+    yield* h.api.EnableLcm({ ...enable, approved: current })
+    assert.isNull(yield* status(""))
+    for (const history of current.followers!) {
+      const row = yield* status(history.name)
+      assert.strictEqual(row?.state, "waiting")
+      const billed = history.uncachedInput + history.cachedInput + history.cacheWrite + history.output
+      assert.isAbove(billed, 0)
+      assert.strictEqual(row?.capTokens, Math.ceil(1.5 * billed))
+      assert.strictEqual(row?.capCost, history.cost ? history.cost.amount * 1.5 : null)
+    }
+    yield* h.writer.SetBackfill({ ...position, stageId: "research", action: "pause" })
+    assert.strictEqual((yield* status("research"))?.state, "paused")
+    assert.strictEqual((yield* status("review"))?.state, "waiting")
+    assert.lengthOf(h.mock.requests(), 0)
+  }).pipe(Effect.scoped)
+)
+
+lcmTest("Main previews one shared pass for per-turn stages beside a persistent Writer", (server) =>
+  Effect.gen(function* () {
+    const h = yield* lcmHarness(server, { messages: 8, settings: { enabled: false } })
+    const at = { chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId }
+    const wf = yield* h.api.CreateWorkflow({ label: "Mixed", doc: workflow("review") })
+    yield* h.api.ChangeCast({
+      chatId: at.chatId,
+      slotId: at.leafSlotId,
+      change: { _tag: "Workflow", ref: wf.id }
+    })
+    yield* h.api.ChangeLcmSettings({ chatId: at.chatId, stageId: "research", change: { enabled: true } })
+    const { fromScratch } = yield* h.api.GetLcmEnableOffer(at)
+    assert.strictEqual(fromScratch.stageToken, stageToken(wf.id, ""))
+    assert.deepStrictEqual(fromScratch.followers?.map((e) => e.name), ["Shared story"])
+    assert.isUndefined(fromScratch.followers![0]!.stageToken)
+  }).pipe(Effect.scoped)
+)
+
+lcmTest("followers reuse the eligible imported prefix and need no allowance when the tail fits", (server) =>
+  Effect.gen(function* () {
+    const h = yield* environment(server, ["Bob - inherited"], undefined, { hidden: 60, visible: 3 })
+    const { chatId, leaf } = yield* h.prepare("Bob - inherited")
+    const at = { chatId, leafSlotId: leaf }
+    const wf = yield* h.api.CreateWorkflow({ label: "Sharing", doc: workflow("reply") })
+    yield* h.api.ChangeCast({ chatId, slotId: leaf, change: { _tag: "Workflow", ref: wf.id } })
+    const offer = yield* h.api.GetLcmEnableOffer(at)
+    assert.lengthOf(offer.fromScratch.followers!, 2)
+    for (const history of offer.fromScratch.followers!) assert.isAbove(history.l1Jobs, 0)
+    assert.deepStrictEqual(offer.adopted!.followers?.map((e) => e.l1Jobs), [0, 0])
+    yield* h.api.EnableLcm({ ...at, choice: "adopt", approved: offer.adopted! })
+    const shared = (yield* h.api.GetLcmState(at)).layer[0]!
+    for (const stageId of ["research", "review"]) {
+      assert.isNull(yield* h.api.GetLcmBackfill({ ...at, stageId }))
+      const inherited = (yield* h.api.GetLcmState({ ...at, stageId })).layer[0]!
+      assert.strictEqual(inherited.id, shared.id)
+    }
+    assert.lengthOf(h.mock.requests(), 0)
   }).pipe(Effect.scoped)
 )

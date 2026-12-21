@@ -1672,6 +1672,7 @@ const WriteOpsChatOwn = RpcGroup.make(
       leafSlotId: SlotId,
       choice: EnableChoice,
       approved: BackfillApproval,
+      followers: Schema.optionalKey(Schema.Array(BackfillApproval)),
       runId: Schema.optionalKey(Schema.String),
       /** Imported summary notes switched on at the leaf: switched off in the same write (an ordinary note switch). */
       switchOff: Schema.optionalKey(Schema.Array(EntityId))
@@ -6089,6 +6090,9 @@ const ReadOpsOwn = RpcGroup.make(
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      /** A progress or Continue read only measures the selected history's remaining work. */
+      selectedOnly: Schema.optionalKey(Schema.Boolean),
+      agentEnable: Schema.optionalKey(AgentEnable),
       leafSlotId: SlotId,
       /** Measured as if the fork had no summaries: what Reset summaries would summarize again. */
       reset: Schema.optionalKey(Schema.Boolean)
