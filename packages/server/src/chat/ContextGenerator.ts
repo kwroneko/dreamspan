@@ -24,6 +24,7 @@ import { ChatHub } from "./ChatHub.ts"
 import { replyContractText, toolGuidance } from "@dreamspan/shared/agentInstructions.ts"
 import { type ReplySections, sectionsDisplay } from "@dreamspan/shared/replySections.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
+import { noteAgentId, WRITER_AGENT } from "@dreamspan/shared/noteAudience.ts"
 import { DEFAULT_REQUEST_CAP, foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { resolveThinkingPreservation, type TurnReminderKind } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
@@ -897,6 +898,7 @@ export const layer = Layer.effect(
             const assembleWith = (admitted?: { readonly stamp: string; readonly lore: ReadonlyArray<LoreAdmission> }) =>
               reader
                 .AssembleContext({
+                  noteAgent: WRITER_AGENT,
                   userId,
                   chatId,
                   slotId,
@@ -1072,6 +1074,7 @@ export const layer = Layer.effect(
                 forkId: forkId ?? null,
                 leafSlotId: generation.leafSlotId as SlotId | null,
                 viewers: generation.viewers,
+                ...(generation.noteAgent === undefined ? {} : { noteAgent: generation.noteAgent }),
                 rolloutId,
                 toolCallId: "",
                 cache: new Map(),
@@ -1463,6 +1466,7 @@ export const layer = Layer.effect(
             }) =>
               reader
                 .AssembleContext({
+                  noteAgent: WRITER_AGENT,
                   userId,
                   chatId,
                   slotId,
@@ -1541,6 +1545,7 @@ export const layer = Layer.effect(
             }) =>
               reader
                 .AssembleContext({
+                  noteAgent: WRITER_AGENT,
                   userId,
                   chatId,
                   slotId,
@@ -1667,6 +1672,7 @@ export const layer = Layer.effect(
               forkId: forkId ?? null,
               leafSlotId: generation.leafSlotId as SlotId | null,
               viewers: generation.viewers,
+              ...(generation.noteAgent === undefined ? {} : { noteAgent: generation.noteAgent }),
               rolloutId,
               toolCallId: "",
               cache: new Map(),
@@ -1781,6 +1787,7 @@ export const layer = Layer.effect(
           const assembleBase = (admitted?: { readonly stamp: string; readonly lore: ReadonlyArray<LoreAdmission> }) =>
             reader
               .AssembleContext({
+                noteAgent: WRITER_AGENT,
                 userId,
                 chatId,
                 slotId,
@@ -2087,6 +2094,7 @@ export const layer = Layer.effect(
                   leafSlotId: baseGen.leafSlotId as SlotId | null,
                   stageId: bg.stage.id,
                   stageName: bg.stage.name,
+                  noteAgent: noteAgentId(wfData.workflowRef, bg.stage),
                   plannedStage: bg,
                   startsBeforeReply: bg.startsBeforeReply,
                   stageContinuity: bgContinuity,
@@ -2219,6 +2227,7 @@ export const layer = Layer.effect(
               const waitedPartialBatch = yield* stagePartialBatch(stage)
               const assembled = yield* reader
                 .AssembleContext({
+                  noteAgent: noteAgentId(wfData.workflowRef, stage),
                   userId,
                   chatId,
                   slotId,
@@ -2316,6 +2325,7 @@ export const layer = Layer.effect(
                 leafSlotId: stageGen.leafSlotId as SlotId | null,
                 viewers: stageGen.viewers,
                 stageId: stage.id,
+                ...(stageGen.noteAgent === undefined ? {} : { noteAgent: stageGen.noteAgent }),
                 rolloutId,
                 toolCallId: "",
                 cache: new Map(),
@@ -2795,6 +2805,7 @@ export const layer = Layer.effect(
                 const writerPartialBatch = yield* stagePartialBatch(replyStage)
                 const writerAssembled = yield* reader
                   .AssembleContext({
+                    noteAgent: WRITER_AGENT,
                     userId,
                     chatId,
                     slotId,

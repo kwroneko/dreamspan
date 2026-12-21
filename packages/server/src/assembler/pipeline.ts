@@ -223,6 +223,11 @@ export class AssemblySources extends Context.Service<
 
 /** What a caller asks for, beyond what the sources say. */
 export interface AssemblyRequest {
+  /**
+   * The workflow stage it's for (spec/NOTE-AUDIENCES.md; `noteAgentId`). Left out (a summary the
+   * whole story shares), notes for chosen agents stay out.
+   */
+  readonly noteAgent?: string
   readonly summaryJob?: ContextSnapshot["summaryJob"]
   /** Instruction parameters frozen for replay; earlier snapshots use their frozen job tail. */
   readonly summaryInstruction?: NonNullable<ContextSnapshot["summaryAssembly"]>["instruction"]
@@ -413,7 +418,9 @@ export interface Assembly {
   /** Absent when the `notes` stage is disabled: downstream stages read that as no notes (ARCHITECTURE §15). */
   notes?: ReadonlyArray<NoteInput>
   skippedNotes?: ReadonlyArray<NoteInput>
-  /** Enabled preset prompts left out by their condition, and cards card-swap left out, this turn, for the request inspector. */
+  /** Notes for other agents, by entity, on or off: nothing of them is in the context. */
+  notesWithheld?: ReadonlyArray<string>
+  /** Notes on for other agents only, enabled preset prompts left out by their condition, and cards card-swap left out, this turn, for the request inspector. */
   skippedPrompts?: Array<Source>
   noteDecisions?: ReadonlyMap<string, Extract<SourceActivation, { kind: "note" }>>
   sendIfEmpty?: boolean
@@ -639,6 +646,8 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
       assemblerVersion: ASSEMBLER_VERSION,
       // How the reply's leading tagged sections are parsed (spec/REPLY-SECTIONS.md).
       ...(request.summaryJob ? {} : { replySections: replySectionsOf(preset.doc) }),
+      ...(request.noteAgent === undefined ? {} : { noteAgent: request.noteAgent }),
+      ...(assembly.notesWithheld?.length ? { notesWithheld: assembly.notesWithheld } : {}),
       ...(request.agent ? { agentAssembly: request.agent } : {}),
       // The workflow Reply stage's own nudge (spec/WORKFLOWS.md §6.1), macros expanded.
       ...(request.agent && !request.agent.workshop && request.agent.sendNudge?.trim()

@@ -6,12 +6,14 @@ import type { ForkRow } from "./rows.ts"
 import { previewForkWorkshops } from "./workshopForks.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { Doc } from "@dreamspan/shared/library.ts"
+import { sameAudience } from "@dreamspan/shared/noteAudience.ts"
 import { FoldableEvent, foldState, noteSwitches } from "@dreamspan/shared/state.ts"
 import { Effect, Predicate, Schema } from "effect"
 import type { SqlClient } from "effect/sql"
 import { displayEndOf } from "./displayPath.ts"
 import { onForkPath } from "./forks.ts"
 import { NotFound } from "./ops.ts"
+import { recipientNames } from "./noteRecipients.ts"
 import { stateEventRowsThrough } from "./stateRead.ts"
 import { sharedNote } from "./sharedNotes.ts"
 import { entityDraftTarget } from "@dreamspan/shared/drafts.ts"
@@ -58,7 +60,8 @@ const previewForkNotes = Effect.fnUntraced(function* (
   const events = (rows: typeof thenRows) =>
     rows.map((row) => decodeEvent({ scope: row.scope, data: { key: row.key, value: JSON.parse(row.value_json) } }))
   const earlier = new Set(thenRows.map((row) => row.id))
-  const noteKey = (key: string) => ["note.binding", "note.activate", "note.deactivate"].includes(key)
+  const noteKey = (key: string) =>
+    ["note.binding", "note.activate", "note.deactivate", "note.audience"].includes(key)
   const thenEvents = events(thenRows)
   // Agent effects remain causal. Only human changes after the point can be carried back.
   const nowEvents = events(
@@ -75,7 +78,7 @@ const previewForkNotes = Effect.fnUntraced(function* (
       !earlier.has(row.id) &&
       row.origin === "user" &&
       row.version_id === null &&
-      ["note.binding", "note.activate", "note.deactivate"].includes(row.key)
+      noteKey(row.key)
         ? [(JSON.parse(row.value_json) as { note: string }).note]
         : []
     )
@@ -117,18 +120,30 @@ const previewForkNotes = Effect.fnUntraced(function* (
         WHERE id = ${revision} AND entity_id = ${row.entity}`
       const doc = bound ? (JSON.parse(bound.doc_json) as Doc) : head
       const linked = typeof doc.link === "string" ? yield* sharedNote(sql, userId, doc.link) : null
+      const agents = state.noteAudiences?.[row.entity] ?? null
       return {
         state: {
           revision,
           content: linked?.content ?? (typeof doc.content === "string" ? doc.content : ""),
-          enabled: switches.get(row.entity) ?? (card && doc.on_by_default === true)
+          enabled: switches.get(row.entity) ?? (card && doc.on_by_default === true),
+          agents,
+          ...(agents === null
+            ? {}
+            : {
+                recipients: (yield* recipientNames(sql, userId, agents)).map((r) => r.name ?? "An agent no longer here")
+              })
         },
         linked: linked !== null
       }
     })
     const then = yield* snapshot(thenState, thenSwitches)
     const now = yield* snapshot(nowState, nowSwitches)
-    if (then.state.revision === now.state.revision && then.state.enabled === now.state.enabled) continue
+    if (
+      then.state.revision === now.state.revision &&
+      then.state.enabled === now.state.enabled &&
+      sameAudience(then.state.agents, now.state.agents)
+    )
+      continue
     // A chat note's unsaved text at the latest message is the latest state (carryDrafts.ts).
     // A card note's text is the card's, the same on every branch; a linked note's is shared.
     const [typed] =

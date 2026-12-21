@@ -10,6 +10,7 @@ import { NotFound } from "@dreamspan/shared/errors.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import { noteAgentId } from "@dreamspan/shared/noteAudience.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import {
@@ -67,6 +68,8 @@ export interface SidecarLaunchInput {
   readonly leafSlotId: SlotId | null
   readonly stageId: string
   readonly stageName: string
+  /** The stage's identity for note audiences (`noteAgentId`). */
+  readonly noteAgent: string
   readonly plannedStage: PlannedStage
   readonly startsBeforeReply: boolean
   readonly stageContinuity?: "per_turn" | "persistent"
@@ -317,6 +320,7 @@ export class SidecarRunner extends Context.Service<
                 : input.partialBatch
             const assembled = yield* reader
               .AssembleContext({
+                noteAgent: input.noteAgent,
                 userId: input.userId,
                 chatId: input.chatId,
                 slotId: input.slotId,
@@ -938,6 +942,7 @@ export class SidecarRunner extends Context.Service<
                   leafSlotId: slot.entry.parentSlotId,
                   stageId: bg.stage.id,
                   stageName: bg.stage.name,
+                  noteAgent: noteAgentId(workflowData.workflowRef, bg.stage),
                   plannedStage: bg,
                   startsBeforeReply: bg.startsBeforeReply,
                   // As in the turn itself (ContextGenerator): a persistent stage run by hand continues its history.

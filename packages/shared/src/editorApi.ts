@@ -14,6 +14,7 @@ import { BinItem } from "./bin.ts"
 import { EditingOrigin, ObservedDeletion, Draft, DraftRestore, DraftState } from "./drafts.ts"
 import { NotFound, ServerError, StaleWrite } from "./errors.ts"
 import { CardFamily, Doc, LibraryRef, MergeOutcome, MergePreview, RefId, Revision, RevisionId } from "./library.ts"
+import { NoteAudience } from "./noteAudience.ts"
 import { RemoteSummary } from "./remoteSummary.ts"
 
 /** A selection in a saved original or its existing moved replacement. */
@@ -479,7 +480,9 @@ export class EditorApi extends RpcGroup.make(
       chatNote: Schema.optionalKey(ChatNotePosition),
       cardRefId: RefId,
       title: Schema.String,
-      link: Schema.optionalKey(EntityId)
+      link: Schema.optionalKey(EntityId),
+      /** Turns it on at `chatNote`, for these agents, together with making it. */
+      use: Schema.optionalKey(Schema.Struct({ agents: NoteAudience }))
     },
     success: LibraryRef,
     error: Schema.Union([...Errors])

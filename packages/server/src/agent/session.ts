@@ -598,6 +598,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     slotId: request.slotId,
                     versionId: working.versionId,
                     ...(request.forkId !== undefined ? { forkId: request.forkId } : {}),
+                    ...(generation.noteAgent === undefined ? {} : { noteAgent: generation.noteAgent }),
                     model: { connection: attempt.connection, model: attempt.model },
                     now: Date.now(),
                     timeZone: "UTC",
@@ -1568,6 +1569,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           : run.historyStage
             ? { stageId: run.historyStage }
             : {}),
+        ...(generation.noteAgent === undefined ? {} : { noteAgent: generation.noteAgent }),
         ...(request.storyAt === undefined ? {} : { storyAt: request.storyAt }),
         offer: {
           kind: run.kind ?? "",

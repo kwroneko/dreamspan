@@ -100,13 +100,25 @@ function WorkshopRow({
   )
 }
 
+/** Who received the note at each point; nothing while it was for All agents at both. */
+const audienceText = (note: ForkNote, at: "then" | "now") =>
+  note.then.agents === null && note.now.agents === null
+    ? ""
+    : note[at].agents === null
+      ? ", for all agents"
+      : `, for ${note[at].recipients?.join(", ") || "chosen agents"}`
+
 function NoteDiff({ note }: { note: ForkNote }) {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="grid grid-cols-2 gap-3 text-sm text-muted">
-        <span>Then · {note.then.enabled ? "On" : "Off"}</span>
+        <span>
+          Then · {note.then.enabled ? "On" : "Off"}
+          {audienceText(note, "then")}
+        </span>
         <span>
           Now · {note.now.enabled ? "On" : "Off"}
+          {audienceText(note, "now")}
           {note.unsaved === undefined ? "" : " · unsaved changes"}
         </span>
       </div>
@@ -267,7 +279,9 @@ export function ForkNotesDialog({ session, entry, report, closeDialog }: Message
                     />
                   </div>
                   <p className="mb-2 text-xs text-muted">
-                    Then: {note.then.enabled ? "on" : "off"} · Now: {note.now.enabled ? "on" : "off"}
+                    Then: {note.then.enabled ? "on" : "off"}
+                    {audienceText(note, "then")} · Now: {note.now.enabled ? "on" : "off"}
+                    {audienceText(note, "now")}
                   </p>
                   {buttons ? (
                     <Button onClick={() => setDiff(note)} hint="Compare the two versions side by side.">

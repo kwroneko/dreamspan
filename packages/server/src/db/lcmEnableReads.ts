@@ -11,6 +11,7 @@ import { contextExcludedIn } from "./lcmVisibility.ts"
 // from the first message or after that summary. The counts are priced on the main thread, where
 // the cost formulas are.
 import { type FoldableEvent, foldState, noteSwitches } from "@dreamspan/shared/state.ts"
+import { WRITER_AGENT } from "@dreamspan/shared/noteAudience.ts"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
 import { inFork, shownIn, shownVersionDeletedIn, slotDeletedIn, viewAt } from "./forkState.ts"
 import type { BackfillCounts, CompactionMethod, Summary } from "@dreamspan/shared/lcm.ts"
@@ -222,7 +223,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           ?.thinkingPreservation
         const thinking = !stageThinking || stageThinking === "inherit" ? chatThinking.mode : stageThinking
         const snapshot = yield* assembler
-          .assemble({ now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random })
+          .assemble({ now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random, noteAgent: WRITER_AGENT })
           .pipe(
             Effect.provide(layer),
             Effect.catchTag("AssemblyFailed", () => Effect.succeed(null))

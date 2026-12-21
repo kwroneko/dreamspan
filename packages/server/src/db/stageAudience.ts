@@ -1,3 +1,4 @@
+import {noteAgentId} from "@dreamspan/shared/noteAudience.ts"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { agentToken, stageToken, tokenStage } from "@dreamspan/shared/agentAudience.ts"
@@ -69,6 +70,7 @@ export const stageContexts = (sql: SqlClient.SqlClient, userId: UserId, state: C
         }
         return {
           agent,
+          noteAgent:noteAgentId(workflowRef,stage),
           stageId,
           token,
           stage,

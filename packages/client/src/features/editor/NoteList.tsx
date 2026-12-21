@@ -60,6 +60,15 @@ export interface NoteListEntry {
   readonly control?: ReactNode
   /** A line under its header, shown closed too (a summary note's). */
   readonly detail?: ReactNode
+  /** In a chat with several agents, who receives it here (spec/NOTE-AUDIENCES.md). */
+  readonly audience?: {
+    /** In its header, beside where it goes and when; `openNote` opens the note. */
+    readonly control: (note: { readonly title: string; readonly openNote: () => void }) => ReactNode
+    /** Among its settings, first. */
+    readonly settings: (title: string) => ReactNode
+  }
+  /** A line under its header while it's open or not: what just happened to it here. */
+  readonly notice?: ReactNode
   /** What a feature adds to it (the chat's `chatNoteActions`), above its text. */
   readonly extra?: ReactNode
   /** A chat's own note: where it's edited, its branch and the message shown. */
@@ -287,6 +296,7 @@ export function NoteBlock({
     >
       <button
         type="button"
+        data-note-toggle
         aria-expanded={open}
         aria-label={`${open ? "Collapse" : "Expand"} ${title}`}
         onClick={() => onOpenChange(!open)}
@@ -317,6 +327,12 @@ export function NoteBlock({
           {summary}
         </span>
       </Tooltip>
+      {entry.audience?.control({
+        title,
+        openNote: () => {
+          if (!open) onOpenChange(true)
+        }
+      })}
       {linked && (
         <Tooltip label="Shows a shared note's text. Editing it changes it everywhere it's used.">
           <span className="shrink-0 text-muted">
@@ -334,7 +350,7 @@ export function NoteBlock({
     </div>
   )
   return (
-    <li>
+    <li data-note-row={ref.id}>
       <Block ref={box} aria-label={`Note ${title}`} className="bg-canvas">
         <BlockHeader className="@container/note-header block!">
           <HeaderRow>
@@ -455,12 +471,20 @@ export function NoteBlock({
           {status}
         </BlockHeader>
         {entry.detail}
+        {entry.notice}
         {open && (
           <>
             {/* Opened by the header's settings button, in place under the header, as a prompt's options are. */}
             {settingsShown && loaded && (
               <BlockOptions onClose={() => onSettingsOpenChange(false)} closeLabel="Close these settings">
-                <NoteSettings store={store} cards={cards} />
+                {entry.audience ? (
+                  <div className="flex flex-col gap-4">
+                    {entry.audience.settings(title)}
+                    <NoteSettings store={store} cards={cards} />
+                  </div>
+                ) : (
+                  <NoteSettings store={store} cards={cards} />
+                )}
               </BlockOptions>
             )}
             <BlockBody>

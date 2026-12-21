@@ -1301,6 +1301,7 @@ const childGeneration = (
   viewers: host.input.generation.viewers,
   // A story helper reads as the replying character could (its own-turn notes, say), never more.
   speaker: host.input.generation.speaker ?? null,
+  ...(host.input.generation.noteAgent === undefined ? {} : { noteAgent: host.input.generation.noteAgent }),
   request,
   model,
   variables: [],

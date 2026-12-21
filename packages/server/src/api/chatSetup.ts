@@ -130,6 +130,8 @@ const toEvent = (change: Exclude<CastChange, { readonly _tag: "Persona" }>): Sta
       return { key: change.active ? "lorebook.attach" : "lorebook.detach", value: { ref: change.ref } }
     case "Note":
       return { key: change.active ? "note.activate" : "note.deactivate", value: { note: change.entityId } }
+    case "NoteAudience":
+      return { key: "note.audience", value: { note: change.entityId, agents: change.agents } }
     case "CardLorebook":
       return { key: "lorebook.embedded", value: { entity: change.entityId, on: change.on } }
     case "RemoveLorebook":
@@ -1427,6 +1429,22 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
                 Effect.fail(error.operation === "WorkshopTasks" ? new ServerError({ message: error.message }) : error)
               )
             )
+        } else if (change._tag === "NoteAudience") {
+          yield* writer
+            .SetNoteAudience({
+              userId: id,
+              chatId,
+              forkId: forkId ?? null,
+              slotId,
+              note: change.entityId,
+              agents: change.agents,
+              ...(change.expected === undefined ? {} : { expected: change.expected })
+            })
+            .pipe(
+              Effect.catchTag("StorageError", (error) =>
+                Effect.fail(error.operation === "NoteAudience" ? new EditRefused({ message: error.message }) : error)
+              )
+            )
         } else {
           yield* writer.AddStateEvent({
             userId: id,
@@ -1450,7 +1468,7 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
         internal("ListChatNotes")
       ),
 
-    CreateChatNote: ({ chatId, title, link, forkId, replaces, content }) =>
+    CreateChatNote: ({ chatId, title, link, forkId, replaces, content, use }) =>
       Effect.flatMap(userId, (id) =>
         writer.CreateChatNote({
           userId: id,
@@ -1458,6 +1476,7 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
           title,
           ...(replaces === undefined ? {} : { replaces }),
           ...(content === undefined ? {} : { content }),
+          ...(use === undefined ? {} : { use }),
           ...(forkId === undefined ? {} : { forkId }),
           ...(link === undefined ? {} : { link })
         })

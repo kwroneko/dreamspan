@@ -46,6 +46,7 @@ import type { Assembler } from "../assembler/assembler.ts"
 import type { ContextSource } from "@dreamspan/shared/inspectorApi.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { NotFound } from "@dreamspan/shared/errors.ts"
+import { WRITER_AGENT } from "@dreamspan/shared/noteAudience.ts"
 import {
   ASSEMBLER_VERSION,
   AssemblyFailed,
@@ -226,7 +227,8 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
       includeVersionState,
       thinkingOverrides,
       agent,
-      decisions
+      decisions,
+      noteAgent
     }) =>
       Effect.gen(function* () {
         const [thinkingRow] = yield* sql<{ value_json: string }>`
@@ -262,6 +264,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             random: Math.random,
             ...(thinkingOverrides ? { thinkingOverrides } : {}),
             ...(agent ? { agent } : {}),
+            ...(noteAgent === undefined ? {} : { noteAgent }),
             ...(decisions ? { decisions } : {})
           })
           .pipe(
@@ -354,6 +357,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             frozen: taken.frozen,
             random: Math.random,
             ...(taken.agentAssembly ? { agent: taken.agentAssembly } : {}),
+            ...(taken.noteAgent === undefined ? {} : { noteAgent: taken.noteAgent }),
             ...(taken.decisionAssembly ? { decisions: taken.decisionAssembly } : {}),
             ...(taken.summaryJob
               ? {
@@ -470,6 +474,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             timeZone: "UTC",
             frozen: {},
             random: Math.random,
+            noteAgent: WRITER_AGENT,
             ...(warmOverrides && Object.keys(warmOverrides).length > 0 ? { thinkingOverrides: warmOverrides } : {}),
             ...(isWorkshop ? { agent: workshopPreview(chat.kind, builtinWorkshop) } : {})
           })
@@ -877,6 +882,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             timeZone: "UTC",
             frozen: {},
             random: Math.random,
+            noteAgent: WRITER_AGENT,
             ...(nextOverrides && Object.keys(nextOverrides).length > 0 ? { thinkingOverrides: nextOverrides } : {}),
             ...(isWorkshop ? { agent: workshopPreview(chat.kind, builtinWorkshop) } : {})
           })
@@ -927,11 +933,13 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             summarizedThrough: null,
             request: null
           }
-        const built = yield* assembler.assemble({ now, timeZone: "UTC", frozen: {}, random: Math.random }).pipe(
-          Effect.provide(sources.layer),
-          Effect.map((snapshot): ContextSnapshot => snapshot),
-          Effect.catchTag("AssemblyFailed", (error) => Effect.succeed(error))
-        )
+        const built = yield* assembler
+          .assemble({ now, timeZone: "UTC", frozen: {}, random: Math.random, noteAgent: WRITER_AGENT })
+          .pipe(
+            Effect.provide(sources.layer),
+            Effect.map((snapshot): ContextSnapshot => snapshot),
+            Effect.catchTag("AssemblyFailed", (error) => Effect.succeed(error))
+          )
         // Message sources lead nowhere in the preview, since the chat's messages don't exist yet.
         const unlinked = (source: ContextSource): ContextSource => ({ ...source, slotId: null })
         const { estimate, view } = yield* estimateOf(sql, userId, assembler, built, sources, now, unlinked)

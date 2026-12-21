@@ -56,6 +56,7 @@ import { assemblyBudget, contextBudget, contextLimit, loreAllowance, loreBudget 
 import type { ChatMessage } from "@dreamspan/shared/macros/context.ts"
 import type { CardFields } from "@dreamspan/shared/macros/context.ts"
 import type { VariableEffect } from "@dreamspan/shared/macros/variables.ts"
+import { receivesNote } from "@dreamspan/shared/noteAudience.ts"
 import {
   branchOwned,
   type ChatState,
@@ -476,10 +477,8 @@ const onByDefault = (note: NoteInput) => noteCard(note.doc) !== null && note.doc
  * the chat's own included, once the chat turns it on (`note.activate`). A slot linked to a
  * shared note that's gone (in the bin) sends nothing.
  */
-const activeNotes = (events: ReadonlyArray<PositionedEvent>, notes: ReadonlyArray<NoteInput>) => {
-  const last = switchesOf(events, notes)
-  return notes.filter((note) => (last.get(note.entity) ?? onByDefault(note)) && note.link?.revision !== null)
-}
+const activeNotes = (switches: ReadonlyMap<string, boolean>, notes: ReadonlyArray<NoteInput>) =>
+  notes.filter((note) => (switches.get(note.entity) ?? onByDefault(note)) && note.link?.revision !== null)
 
 /** Whether a note has a condition, which makes it come and go with the turn (DESIGN §4.1). */
 const conditioned = (note: NoteInput) =>
@@ -577,7 +576,29 @@ const notesStage: AssemblerStage = {
         [...cast.characters, ...cast.personas].map((c) => c.entity),
         state.noteRevisions
       )
-      const active = yield* summaryOnPath(activeNotes(need(assembly, "events"), notes), target)
+      // Before anything reads a note: macros, replacements, lore and placement see only its own agent's.
+      const agent = assembly.request.noteAgent
+      const received = notes.filter((note) => receivesNote(state.noteAudiences, note, agent))
+      const withheld = notes.filter((note) => !received.includes(note))
+      const switches = switchesOf(need(assembly, "events"), notes)
+      if (withheld.length > 0) {
+        assembly.notesWithheld = withheld.map((note) => note.entity)
+        // For the user's request inspector only: ids, no text.
+        assembly.skippedPrompts = activeNotes(switches, withheld).map((note) => ({
+          kind: "note",
+          entity: note.entity,
+          revision: note.revision,
+          activation: {
+            kind: "note",
+            activation: switches.get(note.entity) === true ? "explicit" : "default",
+            interval: null,
+            userMessages: null,
+            due: false,
+            otherAgents: true
+          }
+        }))
+      }
+      const active = yield* summaryOnPath(activeNotes(switches, received), target)
       // A summary request sends no notes unless the chat says so: they can tell of events after
       // the chunk (DESIGN §8).
       if (
@@ -1007,15 +1028,22 @@ const positionKey = (state: ChatState, events: ReadonlyArray<PositionedEvent>) =
     state.layoutCards,
     state.rolesProjection,
     state.noteRevisions,
+    state.noteAudiences,
     [...switchesOf(events)]
   ])
 
-const positionOf = (state: ChatState, events: ReadonlyArray<PositionedEvent>) =>
+/** `received`: whether the agent this is assembled for gets a note, there and now. */
+const positionOf = (
+  state: ChatState,
+  events: ReadonlyArray<PositionedEvent>,
+  received: (state: ChatState, note: NoteInput) => boolean
+) =>
   Effect.gen(function* () {
     const sources = yield* AssemblySources
     const cast = yield* castOf(state, null, 0)
     const card = cast.characters[0]
-    const notes = card ? activeNotes(events, yield* sources.notes([card.entity], state.noteRevisions)) : []
+    const all = card ? yield* sources.notes([card.entity], state.noteRevisions) : []
+    const notes = activeNotes(switchesOf(events, all), all).filter((note) => received(state, note))
     const position: Position = { cast, names: namesFor(state, cast), card: macroCard(cast, notes, events) }
     return position
   })
@@ -1031,6 +1059,10 @@ const resolveStage: AssemblerStage = {
       const cast = need(assembly, "cast")
       const env = need(assembly, "macros")
       const events = need(assembly, "events")
+      // A note taken from this agent since doesn't come back through an older message's macros.
+      const current = need(assembly, "state").noteAudiences
+      const received = (then: ChatState, note: NoteInput) =>
+        [then.noteAudiences, current].every((audiences) => receivesNote(audiences, note, assembly.request.noteAgent))
       const positions = new Map<string, Position>([
         [
           positionKey(need(assembly, "state"), events),
@@ -1064,7 +1096,7 @@ const resolveStage: AssemblerStage = {
           const before = withWritten().filter((e) => e.depth === null || e.depth < entry.depth)
           const state = foldState(before.map((e) => e.event))
           const key = positionKey(state, before)
-          const position = positions.get(key) ?? (yield* positionOf(state, before))
+          const position = positions.get(key) ?? (yield* positionOf(state, before, received))
           positions.set(key, position)
           const speaker = speakerOf(entry, position.cast)
           const own = speaker && !position.cast.personas.includes(speaker) ? { char: modelName(speaker.doc) } : {}
@@ -1442,7 +1474,7 @@ const collectionOf = (assembly: Assembly): Array<StPrompt> => {
       else collection.push(entry)
     }
   }
-  assembly.skippedPrompts = skipped
+  assembly.skippedPrompts = [...(assembly.skippedPrompts ?? []), ...skipped]
   return collection
 }
 

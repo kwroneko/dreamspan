@@ -681,7 +681,7 @@ Design: [CHAT-MERGE.md](CHAT-MERGE.md).
 
 ### 4.1 Card modules and character notes
 
-**Note audiences (2026-12-21).** [Note audiences in story workflows](NOTE-AUDIENCES.md) records the owner's decisions and proposed implementation. Notes reach all eligible agents by default. A branch can route a note to selected agents while keeping one text and revision history. The Notes panel opens on All and also offers a view for each agent.
+**Note audiences (2026-12-21).** [Note audiences in story workflows](NOTE-AUDIENCES.md) records the owner's decisions; it's built (ARCHITECTURE §12, §15). Notes reach all eligible agents by default. A branch can route a note to selected agents while keeping one text and revision history. The Notes panel opens on All and also offers a view for each agent.
 
 - **[D]** (owner brief, 2026-11-06) “New note (a library note, not tied to a chat): from the Library and the note switcher's list end.” **Built** (newflows, ARCHITECTURE §14).
 

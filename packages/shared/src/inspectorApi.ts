@@ -51,7 +51,9 @@ export const SourceActivation = Schema.Union([
     userMessages: Schema.NullOr(Schema.Int),
     /** When the note applies, for one with a condition: "on Aria's turn", "while Bram isn't muted". */
     condition: Schema.optionalKey(Schema.String),
-    due: Schema.Boolean
+    due: Schema.Boolean,
+    /** On in the chat, for other agents of its workflow only (spec/NOTE-AUDIENCES.md): never `due`. */
+    otherAgents: Schema.optionalKey(Schema.Literal(true))
   })
 ])
 export type SourceActivation = typeof SourceActivation.Type

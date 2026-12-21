@@ -15,6 +15,7 @@ import { contextExcludedIn } from "./lcmVisibility.ts"
 // Write operation handlers. They run inside the writer worker, each as one transaction.
 import type { ChatId, ForkId, MessageImages, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
+import { sameAudience } from "@dreamspan/shared/noteAudience.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
 import { SqlClient, type SqlError } from "effect/sql"
@@ -28,6 +29,7 @@ import type { Bin } from "./bin.ts"
 import { EDIT_THINKING_FIELD, NotAmendable } from "@dreamspan/shared/chatApi.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
 import { tasksStillMatch } from "./stateRead.ts"
+import { setNoteAudience } from "./noteAudiences.ts"
 import { DraftTooLarge, NotFound, StaleWrite, StorageError, WriteOps } from "./ops.ts"
 import { newChatLcmSettings, ownedModel } from "./generationSettings.ts"
 import { resolveNewChatWorkflowBinding } from "./workflowReads.ts"
@@ -631,6 +633,11 @@ export const makeWriteHandlers = (bin: Bin) =>
               forkId ?? null
             )
         }).pipe(transaction("AddStateEvents")),
+
+      SetNoteAudience: ({ userId, chatId, forkId, slotId, note, agents, expected }) =>
+        setNoteAudience(sql, { insertStateEvent }, userId, { chatId, forkId, slotId }, note, agents, expected).pipe(
+          transaction("SetNoteAudience")
+        ),
 
       // --- Chats
 
@@ -1241,6 +1248,17 @@ export const makeWriteHandlers = (bin: Bin) =>
                 null,
                 null,
                 { key: "note.binding", value: { note: row.note, revision: selected.revision as never } },
+                fork.id as ForkId
+              )
+            // Before the switch: a note turned on is never on for everyone first.
+            if (!sameAudience(selected.agents, row.then.agents))
+              yield* insertStateEvent(
+                userId,
+                chatId,
+                atSlotId,
+                null,
+                null,
+                { key: "note.audience", value: { note: row.note, agents: selected.agents } },
                 fork.id as ForkId
               )
             if (selected.enabled !== row.then.enabled)

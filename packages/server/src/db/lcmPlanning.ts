@@ -340,7 +340,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               }).layer
             : sources.layer,
           usable,
-          context?.agent
+          context?.agent,context?.noteAgent
         )
         // Recent messages kept as written (DESIGN §8): their pair as the assembly fitted it to the
         // history allowance. A full-band chunk starts at the fitted maximum.
@@ -890,6 +890,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             ...(context
               ? {
                   agent: context.agent,
+                  noteAgent:context.noteAgent,
                   stageSummaryState: {
                     workflowBinding: state.workflowBinding!,
                     modelBindings: state.modelBindings,

@@ -25,6 +25,7 @@ import { shownElsewhere } from "./forks.ts"
 import { imageTarget, writeOverride } from "./forkState.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
 import { discardUnheldMedia, mediaHeldBy, mediaPath, rolloutMediaHeldBy } from "./media.ts"
+import { checkAgentWrites } from "./noteAudiences.ts"
 import { NotFound, StorageError, type WriteOps } from "./ops.ts"
 import { presenceJson } from "./participation.ts"
 import { putUserSetting } from "./settings.ts"
@@ -98,7 +99,7 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
         }>`SELECT result_json FROM rollout_receipts WHERE rollout_id = ${rolloutId} AND tool_call_id = ${toolCallId}`
         return JSON.parse(row!.result_json) as string
       }).pipe(transaction(sql, "RecordRolloutEffects")),
-    ApplyRolloutEffect: ({ userId, rolloutId, toolCallId, events, notes, result, expectedTasks }) =>
+    ApplyRolloutEffect: ({ userId, rolloutId, toolCallId, events, notes, result, expectedTasks, noteAgent }) =>
       Effect.gen(function* () {
         const [rollout] = yield* sql<{
           readonly chat_id: string
@@ -142,6 +143,30 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
             operation: "WorkshopTasks",
             message: "The task list changed. Read it again before editing."
           })
+        // Who receives a note is the user's to say (spec/NOTE-AUDIENCES.md §4).
+        if (events.some((event) => event.key === "note.audience"))
+          return yield* new StorageError({
+            reason: "constraint",
+            operation: "NoteAudience",
+            message: "Only the user chooses who receives a note."
+          })
+        yield* checkAgentWrites(
+          sql,
+          { chatId: rollout.chat_id, slotId: rollout.slot_id, forkId: rollout.fork_id },
+          noteAgent,
+          [
+            ...(notes ?? []).flatMap((write) =>
+              "revise" in write ? [{ note: write.revise.note as string, switched: false }] : []
+            ),
+            ...events.flatMap((event) =>
+              event.key === "note.activate" || event.key === "note.deactivate"
+                ? [{ note: event.value.note as string, switched: true }]
+                : event.key === "note.binding"
+                  ? [{ note: event.value.note as string, switched: false }]
+                  : []
+            )
+          ]
+        )
         const written: Array<EventData> = []
         for (const write of notes ?? []) {
           if ("create" in write) {

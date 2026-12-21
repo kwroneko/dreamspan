@@ -544,7 +544,7 @@ export const makeEditorHandlers = Effect.gen(function* () {
     ListCardNotes: ({ cardRefId }) =>
       Effect.flatMap(userId, (id) => reader.ListCardNotes({ userId: id, cardRefId })).pipe(settle("ListCardNotes")),
 
-    CreateCardNote: ({ cardRefId, title, link, chatNote }) =>
+    CreateCardNote: ({ cardRefId, title, link, chatNote, use }) =>
       Effect.flatMap(userId, (id) =>
         writer
           .CreateCardNote({
@@ -552,10 +552,14 @@ export const makeEditorHandlers = Effect.gen(function* () {
             cardRefId,
             title,
             ...(chatNote ? { chatNote } : {}),
+            ...(use === undefined ? {} : { use }),
             ...(link === undefined ? {} : { link })
           })
           .pipe(changed(id))
-      ).pipe(settle("CreateCardNote")),
+      ).pipe(
+        Effect.tap(() => Effect.sync(() => chatNote && use && hub.publish(chatNote.chatId, { _tag: "State" }))),
+        settle("CreateCardNote")
+      ),
 
     ListSharedNotes: ({ query, refId, entityId, chatNote }) =>
       Effect.flatMap(userId, (id) =>

@@ -46,7 +46,7 @@ import { makeGraphWrites } from "./graphWrites.ts"
 import { selectSummaryLayer } from "./lcmLayer.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
 import { readKnowers } from "./knowers.ts"
-import { insertCopiedNote, mergeNotes, type NoteToBring } from "./mergeNotes.ts"
+import { carriedAudiences, insertCopiedNote, mergeNotes, type NoteToBring } from "./mergeNotes.ts"
 import { MergeResult, NotFound, StaleWrite, type ReadOps, type WriteOps } from "./ops.ts"
 import { castAt } from "./participation.ts"
 import { type ChatRow, toChat } from "./rows.ts"
@@ -140,6 +140,8 @@ interface MergePlan {
   readonly sourceSide: ReadonlyArray<string>
   /** Another chat's notes it can bring (`ChatMergePreview.notes`); none for a branch or thread of this chat. */
   readonly notes: ReadonlyArray<NoteToBring>
+  /** Card notes only some agents received in the source, where this chat says nothing of them. */
+  readonly audiences: Effect.Success<ReturnType<typeof carriedAudiences>>
   /** Destination characters with evidence of presence, rather than only an unplayed cast join. */
   readonly destReaders: ReadonlyArray<string>
 }
@@ -598,6 +600,12 @@ const mergePlan = (sql: SqlClient.SqlClient, userId: UserId, request: MergeReque
             sourceCast
           )
 
+    const audiences = yield* carriedAudiences(
+      sql,
+      yield* stateAt(sql, source.chat_id, sourceEnd, source.id),
+      foldState(destEvents)
+    )
+
     const counts = {
       messages: messages.length,
       verbatim: rows.filter((r) => r.kind === "message" && r.included === "verbatim").length,
@@ -656,6 +664,7 @@ const mergePlan = (sql: SqlClient.SqlClient, userId: UserId, request: MergeReque
           sourceEnd,
           previewFields,
           bringable,
+          audiences,
           rows
         ])
       )
@@ -688,7 +697,8 @@ const mergePlan = (sql: SqlClient.SqlClient, userId: UserId, request: MergeReque
       timelines: chosen,
       back,
       sourceSide: named,
-      notes: bringable ?? []
+      notes: bringable ?? [],
+      audiences
     } satisfies MergePlan
   })
 
@@ -815,6 +825,19 @@ export const makeMergeWriteHandlers = (bin: Bin) =>
         else yield* writeInsert(sql, { id: plan.fork.id, chatId }, slotId, 1)
         // The join pins the union: the merged-in characters took part (DESIGN §3.5).
         yield* sql`UPDATE version_records SET cast_json = ${JSON.stringify(plan.union)} WHERE id = ${row.id}`
+        // Before a joining card or a ticked note brings one in: it's never on for every agent first.
+        const brought = new Set(bring.flatMap((note) => note.bindings.map((binding) => binding.note as string)))
+        for (const { note, card, agents } of plan.audiences)
+          if (plan.added.includes(card) || brought.has(note))
+            yield* graph.insertStateEvent(
+              userId,
+              chatId,
+              slotId,
+              null,
+              null,
+              { key: "note.audience", value: { note, agents } },
+              plan.fork.id
+            )
         for (const entity of plan.added)
           yield* graph.insertStateEvent(
             userId,
@@ -850,6 +873,16 @@ export const makeMergeWriteHandlers = (bin: Bin) =>
               plan.fork.id
             )
           const entity = note.copy === null ? note.entry.id : yield* insertCopiedNote(sql, userId, note.copy, now)
+          if (note.agents !== null)
+            yield* graph.insertStateEvent(
+              userId,
+              chatId,
+              slotId,
+              null,
+              null,
+              { key: "note.audience", value: { note: entity as EntityId, agents: note.agents } },
+              plan.fork.id
+            )
           yield* graph.insertStateEvent(
             userId,
             chatId,

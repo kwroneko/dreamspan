@@ -253,6 +253,8 @@ export const assembleFixture = (
     readonly assembler?: Assembler
     /** An agent reply mode's changes (card-swap's tail card, its instructions). */
     readonly agent?: AgentAssembly
+    /** The workflow stage it's for (spec/NOTE-AUDIENCES.md). */
+    readonly noteAgent?: string
   } = {}
 ) =>
   (options.assembler ?? assembler())
@@ -264,6 +266,7 @@ export const assembleFixture = (
       ...(options.summarizing ? { summarizing: true } : {}),
       ...(options.summaryJob ? { summaryJob: options.summaryJob } : {}),
       ...(options.agent ? { agent: options.agent } : {}),
+      ...(options.noteAgent === undefined ? {} : { noteAgent: options.noteAgent }),
       random: options.random ?? (() => 0.5)
     })
     .pipe(Effect.provide(fixtureSources(fixture)))

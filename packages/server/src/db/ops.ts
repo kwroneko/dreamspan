@@ -22,6 +22,7 @@ import {
   ToolSlotBindingValue
 } from "@dreamspan/shared/workflowResolution.ts"
 import { WorkflowStageKind } from "@dreamspan/shared/builtins/slots.ts"
+import { NoteAudience } from "@dreamspan/shared/noteAudience.ts"
 import { StageTrigger, WorkflowDoc, WorkflowSlug } from "@dreamspan/shared/docs/workflow.ts"
 import { PresetAgentDefaults } from "@dreamspan/shared/docs/preset.ts"
 import { RouteGuardEntry, RouteGuardSpend } from "@dreamspan/shared/routeGuard.ts"
@@ -348,6 +349,7 @@ import {
   ChatGroup,
   FirstTurn,
   LinkedNote,
+  NoteRecipient,
   LorebookPreset
 } from "@dreamspan/shared/chatSetupApi.ts"
 import { AssemblyFailed } from "../assembler/types.ts"
@@ -2780,6 +2782,23 @@ const WriteOpsChatOwn = RpcGroup.make(
     },
     success: Schema.Void,
     error: Schema.Union([NotFound, StorageError])
+  }),
+  /**
+   * Who receives a note from a position on (`note.audience`, spec/NOTE-AUDIENCES.md §4), read and
+   * written in one transaction: with `expected`, only while that is still its audience there.
+   */
+  Rpc.make("SetNoteAudience", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
+      slotId: Schema.NullOr(SlotId),
+      note: EntityId,
+      agents: NoteAudience,
+      expected: Schema.optionalKey(NoteAudience)
+    },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, StorageError])
   })
 )
 
@@ -4758,6 +4777,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       cardRefId: RefId,
       title: Schema.String,
       link: Schema.optionalKey(EntityId),
+      /** Turned on at `chatNote` for these agents, in the same transaction. */
+      use: Schema.optionalKey(Schema.Struct({ agents: NoteAudience })),
       /** A workshop tool's call (`rollout:call`): the first revision is the assistant's. */
       agentOriginRef: Schema.optionalKey(Schema.String)
     },
@@ -4774,6 +4795,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       link: Schema.optionalKey(EntityId),
       replaces: Schema.optionalKey(ReplaceTarget),
       content: Schema.optionalKey(Schema.String),
+      /** Turned on from `slotId` on for these agents, in the same transaction. */
+      use: Schema.optionalKey(Schema.Struct({ slotId: Schema.NullOr(SlotId), agents: NoteAudience })),
       agentOriginRef: Schema.optionalKey(Schema.String)
     },
     success: LibraryRef,
@@ -4933,6 +4956,11 @@ const WriteOpsLibraryOwn = RpcGroup.make(
           ])
         )
       ),
+      /**
+       * The stage the call is for (spec/NOTE-AUDIENCES.md): a note it doesn't receive here can't be
+       * written. Left out, no restricted note can.
+       */
+      noteAgent: Schema.optionalKey(Schema.String),
       result: Schema.String
     },
     success: Schema.Struct({ result: Schema.String, replayed: Schema.Boolean }),
@@ -7129,6 +7157,8 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("ContextViews", { success: Schema.Array(RoleProjectionOption) }),
   Rpc.make("AssembleContext", {
     payload: {
+      /** The workflow stage it's for (`noteAgentId`); absent, notes for chosen agents stay out. */
+      noteAgent: Schema.optionalKey(Schema.String),
       partialBatch: Schema.optionalKey(Schema.Boolean),
       /** "Retry with…" or workflow stage bound model. */
       model: Schema.optionalKey(ModelChoice),
@@ -8533,6 +8563,12 @@ const WorkflowReadOps = RpcGroup.make(
   Rpc.make("GetSlotBindings", {
     payload: { userId: UserId },
     success: SlotBindingsDoc,
+    error: StorageError
+  }),
+  /** What the stages in notes' audiences are called, by their ids (spec/NOTE-AUDIENCES.md). */
+  Rpc.make("NoteRecipients", {
+    payload: { userId: UserId, agents: Schema.Array(Schema.String) },
+    success: Schema.Array(NoteRecipient),
     error: StorageError
   }),
   /** Resolves the active story workflow and verifies ownership of every resolved slot resource. */

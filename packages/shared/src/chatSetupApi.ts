@@ -30,6 +30,7 @@ import { EditRefused, InvalidDocument } from "./editorApi.ts"
 import { Doc, LibraryRef, RefId, RevisionId } from "./library.ts"
 import { ConnectionId, ModelId } from "./providers.ts"
 import { McpConnectionId } from "./mcp.ts"
+import { NoteAudience } from "./noteAudience.ts"
 import { TaskEdit, TaskEntry, TaskEntryId, TaskEntryKind, TaskEntryText } from "./workshopTasks.ts"
 import { RegexScript } from "./docs/regexScript.ts"
 import { GlobalRegex, GlobalScripts } from "./regexScripts.ts"
@@ -690,7 +691,16 @@ export const CastChange = Schema.Union([
     id: Schema.optionalKey(TaskEntryId),
     all: Schema.optionalKey(Schema.Literal(true))
   }),
-  Schema.TaggedStruct("Note", { entityId: EntityId, active: Schema.Boolean })
+  Schema.TaggedStruct("Note", { entityId: EntityId, active: Schema.Boolean }),
+  /**
+   * Who receives a note (`note.audience`, spec/NOTE-AUDIENCES.md): null is all agents. With
+   * `expected`, only while the audience is still that one: an old Undo never replaces a newer choice.
+   */
+  Schema.TaggedStruct("NoteAudience", {
+    entityId: EntityId,
+    agents: NoteAudience,
+    expected: Schema.optionalKey(NoteAudience)
+  })
 ])
 export type CastChange = typeof CastChange.Type
 
@@ -709,6 +719,14 @@ export const LinkedNote = Schema.Struct({
 })
 export type LinkedNote = typeof LinkedNote.Type
 
+/** A stage a note is for, as its workflow names it; no name once the stage or workflow is gone for good. */
+export const NoteRecipient = Schema.Struct({
+  id: Schema.String,
+  name: Schema.NullOr(Schema.String),
+  workflow: Schema.NullOr(Schema.String)
+})
+export type NoteRecipient = typeof NoteRecipient.Type
+
 /**
  * A note a chat can use (DESIGN §4.1): the chat's own, or one of a cast card's (a card the
  * user plays included), by its upstream ref, and whether it's on at the position asked
@@ -722,7 +740,11 @@ export class ChatNote extends Schema.Class<ChatNote>("ChatNote")({
   /** A card's note on in every chat unless the chat switches it off (`on_by_default`). */
   onByDefault: Schema.Boolean,
   linked: Schema.NullOr(LinkedNote),
-  active: Schema.Boolean
+  active: Schema.Boolean,
+  /** The agents it reaches here; null is all of them (spec/NOTE-AUDIENCES.md). */
+  agents: NoteAudience,
+  /** The names of `agents`, Writer aside: they may belong to a workflow the chat no longer uses. */
+  recipients: Schema.optionalKey(Schema.Array(NoteRecipient))
 }) {}
 
 /** What a preset does with a card's prompt in place of one of its own (DESIGN §5.0). */
@@ -936,7 +958,8 @@ export class ChatSetupApi extends RpcGroup.make(
       pending: Schema.optionalKey(Schema.Boolean)
     },
     success: Cast,
-    error: Schema.Union([...Errors])
+    // EditRefused: a note's audience that changed elsewhere meanwhile, or can't be limited.
+    error: Schema.Union([...Errors, EditRefused])
   }),
   /**
    * The chat's own notes, then each cast card's (the ones the user plays included), each
@@ -962,7 +985,9 @@ export class ChatSetupApi extends RpcGroup.make(
        * starting with this text: the copy of what it replaces, or an agent's changed text.
        */
       replaces: Schema.optionalKey(ReplaceTarget),
-      content: Schema.optionalKey(Schema.String)
+      content: Schema.optionalKey(Schema.String),
+      /** Turns it on from `slotId` on, for these agents, together with making it. */
+      use: Schema.optionalKey(Schema.Struct({ slotId: Schema.NullOr(SlotId), agents: NoteAudience }))
     },
     success: LibraryRef,
     error: Schema.Union([...Errors, InvalidDocument])

@@ -46,6 +46,7 @@ import {
 import { Effect, Result, Schema } from "effect"
 import { SqlClient, type SqlError } from "effect/sql"
 import { ownedModel, ownedPreset, readDefaults } from "./generationSettings.ts"
+import { recipientNames } from "./noteRecipients.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { readSetting } from "./settings.ts"
 import { query } from "./tx.ts"
@@ -255,7 +256,7 @@ export const resolveNewChatWorkflowBinding = (
     return { ref: explicit }
   })
 
-const resolveStoryWorkflow = (
+export const resolveStoryWorkflow = (
   sql: SqlClient.SqlClient,
   input: {
     readonly userId: UserId
@@ -602,6 +603,8 @@ export const makeWorkflowReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return {
     GetSlotBindings: ({ userId }) => readSlotBindings(sql, userId).pipe(query("GetSlotBindings")),
+
+    NoteRecipients: ({ userId, agents }) => recipientNames(sql, userId, agents).pipe(query("NoteRecipients")),
 
     ReadStoryWorkflow: (input) =>
       Effect.gen(function* () {

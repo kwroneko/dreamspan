@@ -58,6 +58,8 @@ export interface ToolContext {
    * its history alone, whatever id a call gives (spec/PERSISTENT-AGENTS.md §7).
    */
   readonly stageId?: string
+  /** The workflow stage running (spec/NOTE-AUDIENCES.md); absent, notes for chosen agents aren't there. */
+  readonly noteAgent?: string
   readonly reader: Reader["Service"]
   /** The run's model accepts images. */
   readonly vision?: boolean
@@ -399,7 +401,8 @@ export const USER_ONLY_WRITES = [
   "AnswerToolApproval",
   "RequestToolApproval",
   "SettleToolApproval",
-  "RemoveLibraryGrant"
+  "RemoveLibraryGrant",
+  "SetNoteAudience"
 ] as const
 export type ToolWriter = Omit<Writer["Service"], (typeof USER_ONLY_WRITES)[number]>
 

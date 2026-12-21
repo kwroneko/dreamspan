@@ -67,6 +67,7 @@ const count = (n: number | null) => (n === null ? "unknown" : n.toLocaleString()
 const activationText = (activation: SourceActivation): string => {
   if (activation.kind === "note") {
     const on = activation.activation === "explicit" ? "Activated by this chat" : "On in every chat"
+    if (activation.otherAgents) return `${on}, for other agents.`
     // Older snapshots kept ST's interval; notes go every turn since (DESIGN §4.1).
     const when =
       activation.condition !== undefined

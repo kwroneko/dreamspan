@@ -27,6 +27,8 @@ export interface NoteToBring {
   readonly entry: MergeNote
   /** A chat note's copy as it would be stored here; null for a card's note (switched on only). */
   readonly copy: Doc | null
+  /** Who received it in the source, unless this chat already chose for the same note; null: all agents. */
+  readonly agents: ReadonlyArray<string> | null
   /** The source revisions of card notes, frozen with the preview and bound at the join. */
   readonly bindings: ReadonlyArray<{
     readonly note: EntityId
@@ -95,6 +97,7 @@ export const mergeNotes = Effect.fnUntraced(function* (
   })
   const there = yield* resolve(sourceEvents)
   const here = yield* resolve(destEvents)
+  const audiencesThere = foldState(sourceEvents).noteAudiences ?? {}
   const onThere = noteSwitches(sourceEvents, there)
   const onHere = noteSwitches(destEvents, here)
   const hereDocs = new Map(here.map((n) => [n.entity, n.doc]))
@@ -160,6 +163,7 @@ export const mergeNotes = Effect.fnUntraced(function* (
         })
       },
       copy,
+      agents: audiencesThere[entity] ?? null,
       bindings: []
     })
   }
@@ -229,12 +233,34 @@ export const mergeNotes = Effect.fnUntraced(function* (
         conflict
       },
       copy: null,
+      // A card's notes keep their restrictions each: `carriedAudiences`.
+      agents: null,
       bindings
     })
   }
   const byTitle = (a: NoteToBring, b: NoteToBring) =>
     (a.entry.card ?? "").localeCompare(b.entry.card ?? "") || a.entry.title.localeCompare(b.entry.title)
   return [...chatNotes.sort(byTitle), ...cardNotes.sort(byTitle)]
+})
+
+/**
+ * The restrictions of card notes a merge must carry (spec/NOTE-AUDIENCES.md §4): without them, a
+ * note only some agents received there would reach every agent here. One this chat already
+ * restricts keeps its own.
+ */
+export const carriedAudiences = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  source: ReturnType<typeof foldState>,
+  dest: ReturnType<typeof foldState>
+) {
+  const ids = Object.keys(source.noteAudiences ?? {}).filter((id) => dest.noteAudiences?.[id] === undefined)
+  if (ids.length === 0) return []
+  const rows = yield* sql<{ note: EntityId; card: string }>`
+    SELECT r.entity_id AS note, json_extract(h.doc_json, '$.owner.card') AS card
+    FROM entity_refs r JOIN entity_revisions h ON h.id = r.head_revision_id
+    WHERE r.entity_id IN ${sql.in(ids)} AND json_extract(h.doc_json, '$.owner.card') IS NOT NULL
+    ORDER BY r.entity_id`
+  return rows.map((row) => ({ ...row, agents: source.noteAudiences![row.note]! }))
 })
 
 /**

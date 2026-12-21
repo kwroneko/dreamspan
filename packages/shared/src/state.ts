@@ -12,6 +12,7 @@ import { BuiltinToolId, StageTrigger, WorkflowSlug, type ToolSlotItem } from "./
 import { ID_TABLE, idSchema } from "./id.ts"
 import { type EntityKind, RefId, RevisionId } from "./library.ts"
 import { McpConnectionId } from "./mcp.ts"
+import { NoteAudience } from "./noteAudience.ts"
 import { ConnectionId, ModelId } from "./providers.ts"
 import { applyTaskEvent, TaskEdit, TaskEntry, TaskEntryId } from "./workshopTasks.ts"
 import { makeRegistry, type Registry } from "./registry.ts"
@@ -165,6 +166,8 @@ export const StateEventData = Schema.Union([
   event("note.activate", Schema.Struct({ note: EntityId })),
   event("note.deactivate", Schema.Struct({ note: EntityId })),
   event("note.binding", Schema.Struct({ note: EntityId, revision: RevisionId })),
+  /** The agents that receive a note from this point on (spec/NOTE-AUDIENCES.md); null, or no event, is all of them. */
+  event("note.audience", Schema.Struct({ note: EntityId, agents: NoteAudience })),
   event("preset.binding", Schema.Struct({ ref: Schema.optional(RefId), revision: Schema.optional(RevisionId) })),
   event("preset_overlay.binding", Schema.Struct({ overlay: EntityId, on: Schema.Boolean })),
   event("model.binding", Schema.Struct({ connection: ConnectionId, model: ModelId })),
@@ -563,6 +566,7 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
       revision: { table: "revision", kind: "note", entity: "note" }
     }
   },
+  "note.audience": { ids: { note: { table: "entity", kind: "note", chatOwned: true } } },
   "preset.binding": {
     ids: { ref: { table: "ref", kind: "preset" }, revision: { table: "revision", kind: "preset", ref: "ref" } }
   },
@@ -833,6 +837,8 @@ export interface ChatState {
   readonly playedByMe: ReadonlyArray<string>
   readonly activeNotes: ReadonlyArray<string>
   readonly noteRevisions: Readonly<Record<string, string>>
+  /** `note.audience`: the agents each restricted note reaches; a note not named reaches all of them. */
+  readonly noteAudiences?: Readonly<Record<string, ReadonlyArray<string>>>
   readonly cardBindings: Readonly<Record<string, Binding>>
   /** Keyed by scope (a role such as "narrator" or "summarizer"), "" for the chat default. */
   readonly presetBindings: Readonly<Record<string, Binding>>
@@ -1094,6 +1100,13 @@ const applyCore = (
       return { ...state, activeNotes: remove(state.activeNotes, data.value.note) }
     case "note.binding":
       return { ...state, noteRevisions: { ...state.noteRevisions, [data.value.note]: data.value.revision } }
+    case "note.audience": {
+      const { [data.value.note]: _, ...others } = state.noteAudiences ?? {}
+      return {
+        ...state,
+        noteAudiences: data.value.agents === null ? others : { ...others, [data.value.note]: data.value.agents }
+      }
+    }
     case "preset.binding":
       return {
         ...state,

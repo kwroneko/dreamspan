@@ -55,7 +55,7 @@ export const editCard: RolloutTool<{
     safely(
       "edit_card",
       Effect.gen(function* () {
-        const { notes, state, events } = yield* notesAt(context)
+        const { notes, withheld, state, events } = yield* notesAt(context)
         const member = yield* castMember(context, state, args.character)
         if (!member.ok) return member.error
         const place = member.card.entityId as EntityId
@@ -78,6 +78,9 @@ export const editCard: RolloutTool<{
           state.agentPermissions[permissionKey({ card: place, field })!] ?? card.editableFields.includes(field)
         if (!allowed) return { text: `You may not change ${member.name}'s ${label}.`, isError: true }
         const target = { kind: "card_field", field, card: place } as const
+        // One note replaces a field, and another agent's already does: nothing of it is said here.
+        if (replacing(withheld, target, events))
+          return { text: `${member.name}'s ${label} can't be changed here.`, isError: true }
         const owner = replacing(notes, target, events)
         if (owner && !owner.editable)
           return { text: `A note you may not change replaces ${member.name}'s ${label}.`, isError: true }
@@ -128,6 +131,7 @@ export const editCard: RolloutTool<{
             userId: context.userId,
             rolloutId: context.rolloutId,
             toolCallId: context.toolCallId,
+            ...(context.noteAgent === undefined ? {} : { noteAgent: context.noteAgent }),
             events: [
               ...[...inPlace.activate, ...(tail && !tail.active && tailNote.length ? [tail.entity] : [])].map(
                 (note) => ({
@@ -151,6 +155,7 @@ export const editCard: RolloutTool<{
               userId: context.userId,
               rolloutId: context.rolloutId,
               toolCallId: context.toolCallId,
+              ...(context.noteAgent === undefined ? {} : { noteAgent: context.noteAgent }),
               events: tail.active ? [] : [{ key: "note.activate", value: { note: tail.entity } }],
               notes: [
                 { revise: { note: tail.entity, parent: tail.revision, doc: { ...tail.doc, content: inTail.text } } }

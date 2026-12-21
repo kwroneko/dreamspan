@@ -5,6 +5,7 @@ import { cardNameClash } from "@dreamspan/shared/cardNames.ts"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
 import { readNoteCondition } from "@dreamspan/shared/docs/note.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
+import type { NoteAudience } from "@dreamspan/shared/noteAudience.ts"
 import type { Doc, RefId } from "@dreamspan/shared/library.ts"
 import { Effect, Schema } from "effect"
 import { FoldableEvent, foldState } from "@dreamspan/shared/state.ts"
@@ -198,7 +199,8 @@ export const makeCardForkWriteHandlers = (steps: LibrarySteps) => {
         // restore must recover the note's setting too. Sibling forks stay untouched.
         const switches = yield* noteSwitchesOnPath(sql, chatId, slotId, fork.id)
         for (const row of switches) {
-          const note = noteCopies.get((JSON.parse(row.value_json) as { note: string }).note)
+          const value = JSON.parse(row.value_json) as { note: string; agents: NoteAudience }
+          const note = noteCopies.get(value.note)
           if (!note) continue
           yield* graph.insertStateEvent(
             userId,
@@ -206,10 +208,9 @@ export const makeCardForkWriteHandlers = (steps: LibrarySteps) => {
             row.slot_id,
             row.version_id,
             null,
-            {
-              key: row.key,
-              value: { note }
-            },
+            row.key === "note.audience"
+              ? { key: row.key, value: { note, agents: value.agents } }
+              : { key: row.key, value: { note } },
             fork.id
           )
         }

@@ -74,6 +74,7 @@ const oracle: { readonly [K in StateEventData["key"]]?: Expected } = {
   "note.activate": { value: (t) => ({ note: t.note.entity }) },
   "note.deactivate": { value: (t) => ({ note: t.note.entity }), removes: true },
   "note.binding": { value: (t) => ({ note: t.note.entity, revision: t.note.revision }), belongs: ["revision"] },
+  "note.audience": { value: (t) => ({ note: t.note.entity, agents: ["main"] }) },
   "preset.binding": { value: (t) => ({ ref: t.preset.ref, revision: t.preset.revision }), belongs: ["revision"] },
   "workflow.binding": { value: (t) => ({ ref: t.workflow.ref, revision: t.workflow.revision }), belongs: ["revision"] },
   "slot.model.binding": { value: (t) => ({ scopeKey: "builtin:model:agent", picks: [`${t.connection} ${t.model}`] }) },
@@ -316,14 +317,14 @@ layer(fixture, { excludeTestServices: true, timeout: "60 seconds" })("state key 
     }
   }
 
-  for (const key of ["note.activate", "note.deactivate", "note.binding"] as const) {
+  for (const key of ["note.activate", "note.deactivate", "note.binding", "note.audience"] as const) {
     it.effect(`${key}: another chat's note is NotFound`, () =>
       Effect.gen(function* () {
         const f = yield* Fixture
         const value =
           key === "note.binding"
             ? { note: f.foreignNote.entity, revision: f.foreignNote.revision }
-            : { note: f.foreignNote.entity }
+            : { note: f.foreignNote.entity, ...(key === "note.audience" ? { agents: ["main"] } : {}) }
         assert.strictEqual(yield* f.add(key, value), "NotFound")
       })
     )

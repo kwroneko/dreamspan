@@ -45,6 +45,7 @@ import type { SqlClient, SqlError } from "effect/sql"
 import { fieldContent, type makeDraftStore } from "./drafts.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
 import { noteHere } from "./noteAt.ts"
+import { useNewNote } from "./noteAudiences.ts"
 import { replacementConflict } from "./noteReplacementWrites.ts"
 import { sharedNote } from "./sharedNotes.ts"
 import { type makeLibraryQueries, type RefRow, toLibraryRef } from "./library.ts"
@@ -890,7 +891,7 @@ export const makeEditorWriteHandlers = (steps: LibrarySteps, bin: Bin) => {
         return { notes: [savedOwn, replaced], editId }
       }).pipe(transaction(sql, "MoveToOwnTurnNote")),
 
-    CreateCardNote: ({ userId, cardRefId, title, link, chatNote, agentOriginRef }) =>
+    CreateCardNote: ({ userId, cardRefId, title, link, chatNote, use, agentOriginRef }) =>
       Effect.gen(function* () {
         const card = yield* lib.ownedRef(userId, cardRefId)
         if (card.kind !== "card") return yield* new NotFound({ entity: "card", id: cardRefId })
@@ -911,10 +912,19 @@ export const makeEditorWriteHandlers = (steps: LibrarySteps, bin: Bin) => {
           sourcePath: null,
           sourceHash: null
         })
+        if (use && chatNote)
+          yield* useNewNote(
+            sql,
+            makeGraphWrites(sql, drafts),
+            userId,
+            { chatId: chatNote.chatId, forkId: chatNote.forkId ?? null, slotId: chatNote.slotId },
+            note.entity_id as EntityId,
+            use.agents
+          )
         return toLibraryRef(note)
       }).pipe(transaction(sql, "CreateCardNote")),
 
-    CreateChatNote: ({ userId, chatId, title, link, forkId, replaces, content, agentOriginRef }) =>
+    CreateChatNote: ({ userId, chatId, title, link, forkId, replaces, content, use, agentOriginRef }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ id: ChatId }>`
           SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
@@ -944,6 +954,15 @@ export const makeEditorWriteHandlers = (steps: LibrarySteps, bin: Bin) => {
           sourcePath: null,
           sourceHash: null
         })
+        if (use)
+          yield* useNewNote(
+            sql,
+            makeGraphWrites(sql, drafts),
+            userId,
+            { chatId, forkId: forkId ?? null, slotId: use.slotId },
+            note.entity_id as EntityId,
+            use.agents
+          )
         return toLibraryRef(note)
       }).pipe(inFork(sql, chatId, forkId, null), transaction(sql, "CreateChatNote")),
 

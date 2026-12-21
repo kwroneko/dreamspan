@@ -45,6 +45,7 @@ import {
 } from "./drafts.ts"
 import { NextContext } from "./inspectorApi.ts"
 import { ModelChoice } from "./lcmSettings.ts"
+import { NoteAudience } from "./noteAudience.ts"
 import { RawText } from "./regexScripts.ts"
 import { ReplySections } from "./replySections.ts"
 
@@ -499,7 +500,15 @@ export class ForkNotesChanged extends Schema.TaggedError<ForkNotesChanged>()("Fo
   message: Schema.String
 }) {}
 
-const ForkNoteState = Schema.Struct({ revision: Schema.String, content: Schema.String, enabled: Schema.Boolean })
+const ForkNoteState = Schema.Struct({
+  revision: Schema.String,
+  content: Schema.String,
+  enabled: Schema.Boolean,
+  /** Who receives it (spec/NOTE-AUDIENCES.md); null is all agents. */
+  agents: NoteAudience,
+  /** The names of `agents`, for the comparison. */
+  recipients: Schema.optionalKey(Schema.Array(Schema.String))
+})
 export const ForkNote = Schema.Struct({
   note: EntityId,
   title: Schema.String,

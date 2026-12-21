@@ -9,6 +9,7 @@ import { Type } from "@earendil-works/pi-ai"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
 import { NOTE_SCHEMA_VERSION, readNoteCondition } from "@dreamspan/shared/docs/note.ts"
 import type { Doc, RevisionId } from "@dreamspan/shared/library.ts"
+import { receivesNote } from "@dreamspan/shared/noteAudience.ts"
 import { type ChatState, foldState, noteSwitches, permissionKey } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import { parallelRead, type RolloutTool, type ToolContext } from "../tools.ts"
@@ -56,6 +57,9 @@ export type NotesPosition = Pick<ToolContext, "userId" | "chatId" | "forkId" | "
   readonly displayEnd?: boolean
   readonly viewers?: ToolContext["viewers"]
   readonly speaker?: ToolContext["speaker"]
+  readonly noteAgent?: ToolContext["noteAgent"]
+  /** The user's own list: every note, whoever receives it (spec/NOTE-AUDIENCES.md). */
+  readonly everyAudience?: true
 }
 
 /**
@@ -117,10 +121,25 @@ export const notesAt = (context: NotesPosition) =>
     )
     const groupedSwitches = noteSwitches(events, notes)
     const viewers = context.viewers
+    const received = (note: NoteView) =>
+      context.everyAudience === true || receivesNote(state.noteAudiences, note, context.noteAgent)
+    // A moved passage's notes switch together, so an agent that doesn't receive all of them changes none.
+    const groupOf = (note: NoteView) =>
+      note.card !== null && typeof note.doc["move_group"] === "string"
+        ? `${note.card}:${note.doc["move_group"]}`
+        : null
+    const withheld = notes.filter((note) => !received(note))
+    const withheldGroups = new Set(withheld.map(groupOf).filter((group) => group !== null))
     return {
+      withheld,
       notes: notes
-        .map((note) => ({ ...note, active: groupedSwitches.get(note.entity) ?? note.active }))
+        .map((note) => ({
+          ...note,
+          active: groupedSwitches.get(note.entity) ?? note.active,
+          editable: note.editable && !withheldGroups.has(groupOf(note) ?? "")
+        }))
         .filter((n) => {
+          if (!received(n)) return false
           const condition = readNoteCondition(n.doc["condition"])
           const placement = n.doc.placement as { mode?: string; section?: string } | undefined
           const own =
@@ -203,6 +222,7 @@ export const notesContextV1 = (
           userId: context.userId,
           rolloutId: context.rolloutId,
           toolCallId: context.toolCallId,
+          ...(context.noteAgent === undefined ? {} : { noteAgent: context.noteAgent }),
           events: [{ key: on ? "note.activate" : "note.deactivate", value: { note: entity as EntityId } }],
           result: savedToolResult(context, result)
         })
@@ -318,6 +338,7 @@ export const writeNote: RolloutTool<{
           userId: context.userId,
           rolloutId: context.rolloutId,
           toolCallId: context.toolCallId,
+          ...(context.noteAgent === undefined ? {} : { noteAgent: context.noteAgent }),
           events: [],
           notes: [{ create: doc }],
           result: savedToolResult(
@@ -471,6 +492,7 @@ export const editNote: RolloutTool<{
           userId: context.userId,
           rolloutId: context.rolloutId,
           toolCallId: context.toolCallId,
+          ...(context.noteAgent === undefined ? {} : { noteAgent: context.noteAgent }),
           events: [],
           notes: [{ revise: { note: target.entity, parent: target.revision, doc: nextDoc } }],
           result: savedToolResult(context, `Changed “${target.title}” from the next message on.`)

@@ -493,6 +493,10 @@ export interface LoreDecisionInput {
 export interface ContextSnapshot {
   /** Registered read-tool projections, frozen before their first returned result. */
   readonly agentToolState?: Readonly<Record<string, unknown>>
+  /** The workflow stage the context is for (spec/NOTE-AUDIENCES.md): its tools read the notes it receives. */
+  readonly noteAgent?: string
+  /** The chat's notes for other agents only, left out of this context entirely. */
+  readonly notesWithheld?: ReadonlyArray<string>
   /** An agent reply's assembly options, for a rebuild. */
   readonly agentAssembly?: AgentAssembly
   /** One-time workshop events included in this rollout, acknowledged on dispatch. */
@@ -775,6 +779,8 @@ export interface Generation {
   readonly agentToolState?: Readonly<Record<string, unknown>>
   /** The request speaker, independent of history visibility. */
   readonly speaker?: string | null
+  /** The workflow stage it's for: the notes its tools see (spec/NOTE-AUDIENCES.md). */
+  readonly noteAgent?: string
   /** Labels and source decisions read in the same transaction as assembly; scrubbed on the main thread. */
   readonly inspection?: InspectionInputs
   readonly leafSlotId: string | null
@@ -810,6 +816,7 @@ export const generationOf = (snapshot: ContextSnapshot): Generation => {
     ...(snapshot.agentToolState ? { agentToolState: snapshot.agentToolState } : {}),
     leafSlotId: snapshot.inputs.leafSlotId,
     speaker: snapshot.inputs.speaker,
+    ...(snapshot.noteAgent === undefined ? {} : { noteAgent: snapshot.noteAgent }),
     viewers: snapshot.inputs.viewer
       ? (snapshot.inputs.viewerAliases ?? [snapshot.inputs.viewer])
       : snapshot.inputs.stretchViewers

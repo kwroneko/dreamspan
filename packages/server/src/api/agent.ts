@@ -11,6 +11,7 @@ import type { AssembledRequest, ContextSnapshot, ModelInput } from "../assembler
 import type { ContextBudget } from "@dreamspan/shared/inspectorApi.ts"
 // The agent RPCs (@dreamspan/shared/agentApi.ts). Storage checks the version or chat is the caller's.
 import { REPLACEABLE_CARD_FIELDS } from "@dreamspan/shared/docs/note.ts"
+import { WRITER_AGENT } from "@dreamspan/shared/noteAudience.ts"
 import { type ChatState, foldState, permissionKey } from "@dreamspan/shared/state.ts"
 import { ACTIVITY_PAGE, NotResumable, type StepEdit } from "@dreamspan/shared/agent.ts"
 import { type AgentApi } from "@dreamspan/shared/agentApi.ts"
@@ -221,6 +222,7 @@ const agentVersionResumer = Effect.gen(function* () {
         if (!shown) return yield* refuse("No model is chosen for this chat. Choose one, then resume.")
         const failed = yield* reader
           .AssembleContext({
+            noteAgent: frozen.noteAgent ?? WRITER_AGENT,
             userId,
             chatId,
             slotId: source.slotId,
@@ -523,7 +525,8 @@ export const makeAgentHandlers = Effect.gen(function* () {
           forkId: forkId ?? null,
           slotId,
           reader,
-          displayEnd: true
+          displayEnd: true,
+          everyAudience: true
         })
         const chosen = (key: string | null, own: boolean) => {
           const choice = key === null ? undefined : state.agentPermissions[key]

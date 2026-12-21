@@ -4,6 +4,7 @@ import type { ChatId, EntityId, ForkId, SlotId } from "@dreamspan/shared/chat.ts
 import { ChatNote } from "@dreamspan/shared/chatSetupApi.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
+import { isMoveCompanion } from "@dreamspan/shared/noteAudience.ts"
 import { foldState, noteSwitches } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import type { Reader } from "../db/Database.ts"
@@ -22,6 +23,7 @@ export const chatNotesAt = (
       forkId: at.forkId ?? null
     })
     const state = foldState(events)
+    const audiences = state.noteAudiences ?? {}
     // Every card of the cast, the ones the user plays included: a persona note is a card's note.
     const cards = [...state.participants, ...state.playedByMe.filter((e) => !state.participants.includes(e))]
     const switches = noteSwitches(events)
@@ -51,7 +53,8 @@ export const chatNotesAt = (
           ...entry,
           ...resolved,
           onByDefault,
-          active: switches.get(entry.ref.entityId) ?? onByDefault
+          active: switches.get(entry.ref.entityId) ?? onByDefault,
+          agents: null
         })
       })
     )
@@ -59,5 +62,18 @@ export const chatNotesAt = (
       events,
       notes.map((note) => ({ entity: note.ref.entityId, doc: note.doc }))
     )
-    return notes.map((note) => new ChatNote({ ...note, active: grouped.get(note.ref.entityId) ?? note.active }))
+    const agentsOf = (note: ChatNote) => (isMoveCompanion(note.doc) ? null : (audiences[note.ref.entityId] ?? null))
+    const named = [...new Set(notes.flatMap((note) => agentsOf(note) ?? []))]
+    const recipients = new Map(
+      (named.length === 0 ? [] : yield* reader.NoteRecipients({ userId: id, agents: named })).map((r) => [r.id, r])
+    )
+    return notes.map((note) => {
+      const agents = agentsOf(note)
+      return new ChatNote({
+        ...note,
+        active: grouped.get(note.ref.entityId) ?? note.active,
+        agents,
+        ...(agents === null ? {} : { recipients: agents.flatMap((agent) => recipients.get(agent) ?? []) })
+      })
+    })
   })
