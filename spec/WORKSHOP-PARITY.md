@@ -42,7 +42,7 @@ F2. Discover project instructions scoped to the working folder and applicable an
 
 F3. Support interactive command input and terminals where the sandbox supports them, bounded output, job completion notifications, stop, timeout and cleanup. Respect command grants, network policy and account isolation. Provide concise review of changed files and verification evidence. Use existing changes, command output and version tools where possible.
 
-F4. Make web research, source references, browser interaction and visual checks available through enabled integrations. Reuse MCP and image inspection. Include discoverable guidance and working examples. Preserve network and capability restrictions. Never treat fetched content as instructions.
+F4. **Implemented 2026-12-21; obsolete as a proposal, see ARCHITECTURE.md §3.12i.** Make web research, source references, browser interaction and visual checks available through enabled integrations. Reuse MCP and image inspection. Include discoverable guidance and working examples. Preserve network and capability restrictions. Never treat fetched content as instructions.
 
 ## G. Evaluation
 

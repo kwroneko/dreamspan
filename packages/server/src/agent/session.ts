@@ -526,6 +526,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             provider: conn.provider,
             api: nextApi,
             key: fetched.key,
+            vision: resolvedMeta.vision.value,
             maxImages: resolvedMeta.maxImages.value,
             thinkingBinding: resolvedMeta.thinkingBinding.value,
             thinkingBindingSource: resolvedMeta.thinkingBinding.source,
@@ -1127,6 +1128,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               explicitTail: activeModel.cacheBreakpoints === "explicit",
               replayReasoning: background,
               reasoningTarget: activeTarget,
+              vision: activeModel.vision,
               ...(dispatch &&
               (activeModel.kind === "deepseek" ||
                 (activeModel.kind === "openrouter" && activeModel.key.startsWith("deepseek/")))

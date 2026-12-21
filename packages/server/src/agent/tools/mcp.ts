@@ -255,14 +255,27 @@ const resultOf = (
       if (vision && bytes <= MAX_IMAGE_BYTES && images.length < MAX_IMAGES) {
         images.push({ data: block.data, mimeType })
         lines.push(`[image ${images.length}, attached: ${mimeType}, ${sizeLabel(bytes)}]`)
-      } else lines.push(`[image: ${mimeType}, ${sizeLabel(bytes)}]`)
+      } else
+        // Said plainly, so a visual check is never reported from an image the model didn't get.
+        lines.push(
+          `[image, not shown to you${vision ? "" : " (this model can't see images)"}: ${mimeType}, ${sizeLabel(bytes)}]`
+        )
     } else if (type === "audio" && typeof block.data === "string")
       lines.push(`[audio: ${String(block.mimeType ?? "audio")}, ${sizeLabel(base64Bytes(block.data))}]`)
     else if (type === "resource_link")
-      lines.push(JSON.stringify({ uri: block.uri, name: block.name, mimeType: block.mimeType ?? null }))
+      lines.push(
+        JSON.stringify({
+          uri: block.uri,
+          name: block.name,
+          ...(typeof block.title === "string" ? { title: block.title } : {}),
+          mimeType: block.mimeType ?? null
+        })
+      )
     else if (type === "resource") {
       const resource = (block.resource ?? {}) as Record<string, unknown>
-      if (typeof resource.text === "string") lines.push(resource.text)
+      // Its address first, in a resource link's form, so what the text says can be cited.
+      if (typeof resource.text === "string")
+        lines.push(JSON.stringify({ uri: resource.uri, mimeType: resource.mimeType ?? null }), resource.text)
       else
         lines.push(
           `[file: ${String(resource.uri ?? "")}, ${String(resource.mimeType ?? "unknown type")}, ${typeof resource.blob === "string" ? sizeLabel(base64Bytes(resource.blob)) : "?"}]`

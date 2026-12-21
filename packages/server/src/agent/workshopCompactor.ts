@@ -295,7 +295,7 @@ export const workshopCompactor: RunCompactor = {
           model.api,
           suffix,
           livePiTools.length > 0 ? livePiTools : undefined,
-          { replayReasoning: true, reasoningTarget: targetInfo }
+          { replayReasoning: true, reasoningTarget: targetInfo, vision: model.vision }
         )
         const loads = deferredTools.length > 0 ? loadPoints(compactReq.context.messages, deferredNames) : []
         const loaderByCall = new Map(
@@ -375,7 +375,8 @@ export const workshopCompactor: RunCompactor = {
           baseWire,
           summaryModel.api,
           [...suffix, { role: "user", content: instruction, timestamp: Date.now() }],
-          livePiTools.length > 0 ? livePiTools : undefined
+          livePiTools.length > 0 ? livePiTools : undefined,
+          { vision: summaryModel.vision }
         )
         const payload =
           livePiTools.length > 0

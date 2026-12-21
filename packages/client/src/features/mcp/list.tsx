@@ -33,7 +33,7 @@ export function McpServersPage() {
         {(connections) =>
           connections.length === 0 ? (
             <EmptyState title="No MCP servers yet">
-              <p>Add one to give the model tools from another program or service.</p>
+              <p>Add one to give the model tools from another program or service, such as web search or a browser.</p>
             </EmptyState>
           ) : (
             <ul className="flex flex-col divide-y divide-border">

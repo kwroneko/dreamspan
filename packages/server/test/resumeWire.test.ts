@@ -133,3 +133,36 @@ describe("forTarget", () => {
     expect(same).toBe(signed)
   })
 })
+
+describe("tool results' images", () => {
+  const image = (data: string) => ({ type: "image" as const, data, mimeType: "image/png" })
+  const shot = (id: string, data?: string): Message => ({
+    ...(result as Extract<Message, { role: "toolResult" }>),
+    toolCallId: id,
+    content: [{ type: "text", text: `shot ${id}` }, ...(data ? [image(data)] : [])]
+  })
+  const turn = callTurn(deepseekWrote)
+  const suffix = [turn, shot("a", "AAAA"), shot("b"), shot("c", "CCCC"), turn, shot("d")]
+
+  it("follow their group on Chat Completions as one user message, at the same index in both forms", () => {
+    const wire = rolloutRequest(prefix, "openai-completions", suffix, undefined, { explicitTail: true })
+    const sent = wire.payload.messages as ReadonlyArray<{ role: string; content: unknown }>
+    expect(sent.map((m) => m.role)).toEqual(["user", "assistant", "tool", "tool", "tool", "user", "assistant", "tool"])
+    expect(wire.context.messages).toHaveLength(sent.length)
+    expect(wire.context.messages[5]!.role).toBe("user")
+    expect(sent[5]!.content).toMatchObject([
+      { type: "text" },
+      { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+      { type: "image_url", image_url: { url: "data:image/png;base64,CCCC" } }
+    ])
+    expect(wire.breakpoints).toEqual([sent.length - 1])
+  })
+
+  it("are left out for a model that can't see them, and stay in the result on other APIs", () => {
+    const blind = rolloutRequest(prefix, "openai-completions", suffix, undefined, { vision: false })
+    expect(JSON.stringify(blind.payload)).not.toContain("AAAA")
+    expect(blind.payload.messages).toHaveLength(suffix.length + 1)
+    const claude = rolloutRequest(prefix, "anthropic-messages", suffix, undefined)
+    expect(claude.context.messages.slice(1)).toEqual(suffix)
+  })
+})

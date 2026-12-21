@@ -1,5 +1,6 @@
 // MCP servers (spec/MCP.md §13.1): Settings → Tools → MCP servers, and each server's page.
 import { routes } from "../../routes.tsx"
+import { stepActions } from "../chat/agent/stepActions.ts"
 import { settingsGroups } from "../settings/groups.ts"
 import {
   CallsSection,
@@ -17,6 +18,7 @@ import {
 import { McpServersPage, NewMcpServerPage } from "./list.tsx"
 import { SharingSection } from "./sharing.tsx"
 import { McpSignInCallbackPage } from "./signIn.tsx"
+import { StepSources } from "./StepSources.tsx"
 import { MCP_OAUTH_CALLBACK } from "@dreamspan/shared/mcp.ts"
 
 export const register = () => {
@@ -42,6 +44,8 @@ export const register = () => {
     path: MCP_OAUTH_CALLBACK,
     component: McpSignInCallbackPage
   })
+  // Where a call's result came from, under its step (spec/WORKSHOP-PARITY.md F4).
+  stepActions.register({ id: "mcp.sources", order: 15, component: StepSources })
   mcpSections.register({ id: "server", order: 10, component: ServerSection })
   mcpSections.register({ id: "sign-in", order: 20, component: SignInSection })
   mcpSections.register({ id: "uses", order: 25, component: UsesSection })

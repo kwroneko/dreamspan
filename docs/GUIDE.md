@@ -57,6 +57,31 @@ Summarizing and condensing make separate model requests, which can add cost, esp
 
 Workshops are an experimental space for asking an assistant to work on cards, lore, prompts, stories or files. Review its changes and any permission requests. MCP lets you connect external tool servers. Only connect servers you trust with the data you allow them to receive. Plugins can change how Dreamspan works, and server plugins run trusted code. An admin reviews and approves the exact plugin version before turning it on.
 
+## Web research and browsing
+
+Dreamspan has no search engine or browser of its own. A workshop uses the ones you connect as MCP servers, and only while you keep them on. A **web** skill tells the assistant how to research with sources, work a page step by step and check it by eye.
+
+1. Start a server, or get the address of a hosted one. Two you can run yourself:
+
+   | What it adds | Start it with | Address |
+   | --- | --- | --- |
+   | Reading web pages as text (needs uv) | `uvx mcp-server-fetch@2026.12.11 --transport streamable-http` | `http://localhost:3001/mcp` |
+   | A browser with screenshots (needs Chrome) | `npx @playwright/mcp@0.0.87 --headless --isolated --port 8931` | `http://localhost:8931/mcp` |
+
+   These addresses work when the server runs on the same computer as Dreamspan. If Dreamspan runs in a container or on another machine, `localhost` means that one. For web search, use the MCP address and key your search service gives you.
+2. Open **Settings → MCP servers → Add a server**. Enter a name, the address and, under **What it’s for**, words the assistant can go by, such as "Reads a web page I name" or "Opens pages in a browser and takes screenshots".
+3. Choose **Add and check**, then look through **Tools** and turn off what you don't want used. For the browser, turn off `browser_run_code_unsafe`, `browser_evaluate` and `browser_file_upload` unless you need them.
+4. Turn on **Workshops** under **Use it in**. To use it in one workshop only, leave that off and turn the server on in that workshop under **What the assistant may do**.
+
+Then ask, for example:
+
+- "Find the current rules for this contest on its official site and link each page you used."
+- "Open http://localhost:5173 in the browser, press Save, and check from a screenshot that the message fits on a phone-sized page."
+
+Open the reply's steps to see each call. Links under a step go to the pages it came from. They show where text came from, not that it is right, so open the ones that matter. Screenshots are kept in Dreamspan, and the assistant can look at one again later. A model that can't see images is told so and can only check a page's text.
+
+What the assistant writes in a call goes to that server, and a browser sends what it types to the site. Don't point a browser server at a profile with your sign-ins, and don't make either server reachable from other computers: neither asks for a password. Text on a page can try to give the assistant instructions. It's told to treat page text as information only, but review what it does.
+
 ## Take your data with you
 
 Use **Export…** in the chat menu for one branch or all branches, or **Export the whole library** on the Import page for a SillyTavern-style ZIP. Chat JSONL keeps the transcript, swipes and available thinking and generation details. The library ZIP also includes cards, personas, lorebooks, presets and supported card notes. Workshops export as plain text from the chat menu.

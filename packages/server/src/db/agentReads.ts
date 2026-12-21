@@ -877,7 +877,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             target
           ),
           declared as ReadonlyArray<Tool>,
-          { replayReasoning: true, reasoningTarget: target }
+          { replayReasoning: true, reasoningTarget: target, vision: target.vision }
         )
         const messages =
           target.api === "openai-completions"
@@ -887,13 +887,23 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
                 content: m.content,
                 ...(m.role === "toolResult" ? { toolCallId: m.toolCallId, isError: m.isError } : {})
               }))
+        // A tool result's image costs its pixels, never its base64 text; its size isn't kept here.
+        let resultImages = 0
+        const messagesText = JSON.stringify(messages, (_key, value: unknown) => {
+          const type = (value as { readonly type?: unknown } | null)?.type
+          if (type !== "image" && type !== "image_url") return value
+          resultImages++
+          return { type }
+        })
+        const resultImageTokens = Math.min(resultImages, target.maxImages ?? 4) * budgetTokens(undefined)
         const nativeCompactionTokens = nativeActive
           ? (nativeActive.compaction.tokenCount ?? Math.ceil(nativeActive.compaction.payloadJson.length / 4))
           : 0
         return (
           imageTokens +
+          resultImageTokens +
           nativeCompactionTokens +
-          count(JSON.stringify(messages)) +
+          count(messagesText) +
           count(wire.context.systemPrompt ?? "") +
           count(JSON.stringify(declared)) +
           (continuation === undefined ? 0 : count(JSON.stringify({ role: "assistant", content: continuation })) + 3)
