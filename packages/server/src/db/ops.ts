@@ -1,3 +1,12 @@
+import {
+  HistoryAgent,
+  HistoryEventDetail,
+  HistoryPage,
+  HistoryRange,
+  HistoryStageId,
+  HistoryTurn,
+  historyAttemptFields
+} from "@dreamspan/shared/agentHistoryApi.ts"
 import { BlindChatsMap, BlindStartInput } from "@dreamspan/shared/blind.ts"
 import {
   ProviderCompactionFormat,
@@ -8564,6 +8573,43 @@ const WorkflowReadOps = RpcGroup.make(
   })
 )
 
+/** One agent's work along a branch (db/agentTurnReads.ts), for the history browser. */
+const AgentTurnReadOps = RpcGroup.make(
+  /** The agents with a recorded run on the branch; the workflow's own are merged in by the API. */
+  Rpc.make("RanAgents", {
+    payload: { userId: UserId, chatId: ChatId, forkId: Schema.NullOr(ForkId) },
+    success: Schema.Struct({ tip: Schema.NullOr(SlotId), agents: Schema.Array(HistoryAgent) }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("ReadAgentHistory", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
+      stageId: HistoryStageId,
+      range: HistoryRange
+    },
+    success: HistoryPage,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("ReadAgentHistoryTurn", {
+    payload: { userId: UserId, chatId: ChatId, forkId: Schema.NullOr(ForkId), ...historyAttemptFields },
+    success: HistoryTurn,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("ReadAgentHistoryEvent", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
+      ...historyAttemptFields,
+      eventId: Schema.String
+    },
+    success: HistoryEventDetail,
+    error: Schema.Union([NotFound, StorageError])
+  })
+)
+
 const ThinkingPreservationReadOps = RpcGroup.make(
   Rpc.make("ListTurnReminders", {
     payload: {
@@ -8629,4 +8675,10 @@ const ThinkingPreservationReadOps = RpcGroup.make(
   })
 )
 
-export class ReadOps extends mergeOps(ReadOpsOwn, McpReadOps, WorkflowReadOps, ThinkingPreservationReadOps) {}
+export class ReadOps extends mergeOps(
+  ReadOpsOwn,
+  McpReadOps,
+  WorkflowReadOps,
+  ThinkingPreservationReadOps,
+  AgentTurnReadOps
+) {}

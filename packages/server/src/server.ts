@@ -34,6 +34,7 @@ import {
   AuthenticatedDecisionApi,
   AuthenticatedDiscountRouterApi,
   AuthenticatedThinkingApi,
+  AuthenticatedAgentHistoryApi,
   AuthenticatedProviderListApi,
   AuthenticatedMcpApi,
   AuthenticatedSplitChatApi,
@@ -55,6 +56,7 @@ import { RefusalJudge } from "./decision/RefusalJudge.ts"
 import { DecisionEngine } from "./decision/engine.ts"
 import { makeDecisionHandlers } from "./api/decisions.ts"
 import { makeThinkingHandlers } from "./api/thinking.ts"
+import { makeAgentHistoryHandlers } from "./api/agentHistory.ts"
 import { SummaryChecks } from "./lcm/OutputChecks.ts"
 import { Summarizer } from "./lcm/Summarizer.ts"
 import {
@@ -327,6 +329,7 @@ const HandlerLayers = Layer.mergeAll(
   AuthenticatedPluginApi.toLayer(makePluginHandlers),
   AuthenticatedDecisionApi.toLayer(makeDecisionHandlers),
   AuthenticatedThinkingApi.toLayer(makeThinkingHandlers),
+  AuthenticatedAgentHistoryApi.toLayer(makeAgentHistoryHandlers),
   AuthenticatedForkMergeApi.toLayer(makeForkMergeHandlers),
   AuthenticatedCardArchiveApi.toLayer(makeCardArchiveHandlers),
   AuthenticatedPersonaLockApi.toLayer(makePersonaLockHandlers),

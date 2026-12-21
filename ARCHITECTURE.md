@@ -5019,3 +5019,19 @@ What a persistent workflow agent's summaries follow, and how the client shows th
 - **Drafts and tabs.** A summary's edit, its text tab, and the instruction's draft and tab are kept per agent (`stage` in the tab's URL).
 - **Search and replace** covers the Writer's summaries: `HistoryApplication` names no agent.
 - **Tests:** `shared/test/stageLcm.test.ts`, `server/test/stageLcmSettings.test.ts`, `client/test/summaryStage.test.ts`.
+
+### Agent history (`spec/PERSISTENT-AGENTS.md` §6)
+
+A read-only page, `/chats/$chatId/history`, shows what one workflow agent received and did along a branch: story messages, cues, incoming and outgoing briefs, thinking, text, tool calls with their results, and compactions. Code: `packages/shared/src/agentHistoryApi.ts`, `packages/server/src/{api/agentHistory,db/agentTurnReads}.ts`, `packages/client/src/features/chat/{AgentHistory,AgentHistoryPage}.tsx`, `agentHistoryPlace.ts` and `agent/historyReader.ts`.
+
+- **Identity.** An agent is a stage id, or `""` for Reply whatever its stage is called. `ListHistoryAgents` returns the branch's current workflow, then agents that only ran earlier.
+- **Reads.** `ReadAgentHistory` returns turns (one per message on the branch) for a range: `Bottom`, `Older`, `Newer`, `Around` or `Span`. A page is 12 turns, ending early after 400 events. It reads the transcripts of its own turns only; swipes are known from `sent_meta_json`. Events carry 400-character excerpts. `ReadAgentHistoryEvent` reads one in full, and `ReadAgentHistoryTurn` reads a turn as another attempt ran it. Everything is authorized through the chat, the branch's path and the message's own swipes and child runs.
+- **Projection.** Nothing is stored for the page. Steps come from `placedSteps` over the stage's slice of the combined transcript, or over a background agent's child run. Briefs come from `turn_reminders`, else from the source's `finish_stage` call; the recipient is taken from the call, the frozen definition, the only stage waiting for the source, or the stage's saved request, and stays unnamed when none of them says. A story message comes first for agents that work from the reply and last for the others.
+- **What isn't recorded is not claimed.** `continuity` is null for a run with no `stage_rollouts` row, unless its stage would always have recorded one (a finished blocking stage). An unreadable provider compaction says so. Signatures and encrypted payloads never leave the server.
+- **Event ids** are the same live and saved (`call:<tool call>`, `s<n>`, `reasoning`, `story`, `cue:`, `in:`, `out:`, `run:`, `native:`), so `mergeLive` lays the chat's live steps over the saved turn without repeating any. The page has its own `ChatSession` for live work and reads its loaded span again, 150 ms after the first change, on chat events and reconnects.
+- **Window.** `HistoryReader` keeps at most 60 turns. The list is virtual, holds the reader's place when pages or work arrive, and follows new work only from the end; otherwise a button returns there.
+- **Place.** `summaryStage` (absent: Reply), `fork`, `turn`, `version`, `attempt`, `event` and `view=summaries` are in the URL.
+- **Labels.** *Retained*, *Summarized* and *Past run* say what the agent's next run gets of a turn, from its continuity, the summary cursor and provider compactions. They describe the next run, not what an earlier request sent; the saved request, linked from the turn, shows that.
+- **Summaries view.** Shows the session's summary layer and `ListProviderCompactions` for the agent. With a session that selects a layer by agent (`setLcmStage`, `lcmStage`) it shows that agent's; otherwise it says the summaries are the chat's.
+- **Entry.** `OpenAgentHistory` (`session`, `stageId`, optional `versionId`) is on every stage card, running ones included, and can be placed elsewhere.
+- **Tests:** `packages/server/test/agentHistory.test.ts`, `packages/client/test/agentHistory.test.ts`.

@@ -969,7 +969,8 @@ export class ChatSession {
     if (this.subscription) Effect.runFork(Fiber.interrupt(this.subscription))
     for (const unmount of this.live.values()) unmount()
     this.live.clear()
-    for (const id of this.liveSidecars) this.registry.set(liveSidecar(id), [])
+    // Another open view of the chat (its agent history, say) still shows them.
+    if (!viewsOf.has(this.chatId)) for (const id of this.liveSidecars) this.registry.set(liveSidecar(id), [])
     this.liveSidecars.clear()
     for (const listener of this.disposeListeners) listener()
     this.disposeListeners.clear()

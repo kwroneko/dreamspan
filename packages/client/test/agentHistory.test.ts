@@ -1,0 +1,222 @@
+// The history browser's window and rows: paging within bounds, reads overtaken by others, live work
+// merged with what is saved, and what the next run gets of an earlier turn.
+import type { HistoryEvent, HistoryPage, HistoryRange, HistoryTurn } from "@dreamspan/shared/agentHistoryApi.ts"
+import type { RolloutStep } from "@dreamspan/shared/agent.ts"
+import type { ChatId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
+import { describe, expect, it, vi } from "vitest"
+import {
+  HistoryReader,
+  historyRows,
+  liveEvents,
+  liveReply,
+  mergeLive,
+  stepsOfAgent,
+  WINDOW_TURNS
+} from "../src/features/chat/agent/historyReader.ts"
+import { agentHistoryHref, historyPlace } from "../src/features/chat/agentHistoryPlace.ts"
+
+const slot = (n: number) => `slot-${n}` as SlotId
+const event = (id: string, kind: HistoryEvent["kind"], text = id): HistoryEvent => ({
+  id,
+  kind,
+  title: kind,
+  text,
+  truncated: false
+})
+const turn = (n: number, change: Partial<HistoryTurn> = {}): HistoryTurn => ({
+  slotId: slot(n),
+  versionId: `version-${n}` as VersionId,
+  position: n,
+  writer: "model",
+  speakerEntityId: null,
+  excluded: false,
+  generating: false,
+  run: {
+    rolloutId: `run-${n}`,
+    versionId: `version-${n}` as VersionId,
+    status: "finished",
+    model: null,
+    continuity: "persistent",
+    requestStageId: null,
+    hasRequest: false
+  },
+  attempts: [],
+  events: [event("story", "story")],
+  ...change
+})
+
+/** A branch of `count` turns, read as the server reads it, ten at a time. */
+const branch = (count: number) => {
+  const all = Array.from({ length: count }, (_, n) => turn(n))
+  const at = (id: SlotId) => all.findIndex((t) => t.slotId === id)
+  const slice = (from: number, to: number): HistoryPage => {
+    const turns = all.slice(Math.max(0, from), to)
+    return {
+      turns,
+      older: turns[0] === all[0] ? null : (turns[0]?.slotId ?? null),
+      newer: turns.at(-1) === all.at(-1) ? null : (turns.at(-1)?.slotId ?? null)
+    }
+  }
+  const read = vi.fn((range: HistoryRange) => {
+    const page =
+      range._tag === "Bottom"
+        ? slice(all.length - 10, all.length)
+        : range._tag === "Older"
+          ? slice(at(range.before) - 10, at(range.before))
+          : range._tag === "Newer"
+            ? slice(at(range.after) + 1, at(range.after) + 11)
+            : range._tag === "Around"
+              ? slice(at(range.slot) - 5, at(range.slot) + 5)
+              : slice(at(range.first), range.last === null ? all.length : at(range.last) + 1)
+    return Promise.resolve({ ok: true as const, value: page })
+  })
+  return { all, read }
+}
+
+describe("the window of turns", () => {
+  it("keeps a bounded run of turns while paging, and can page back", async () => {
+    const { read } = branch(200)
+    const reader = new HistoryReader(read)
+    await reader.open(null)
+    for (let i = 0; i < 12; i++) await reader.page("older")
+    const up = reader.snapshot()
+    expect(up.turns).toHaveLength(WINDOW_TURNS)
+    expect(up.newer).toBe(up.turns.at(-1)!.slotId)
+    const first = up.turns[0]!.position
+    expect(up.turns.map((t) => t.position)).toEqual(Array.from({ length: WINDOW_TURNS }, (_, n) => first + n))
+    while (reader.snapshot().newer !== null) await reader.page("newer")
+    expect(reader.snapshot().turns.at(-1)!.position).toBe(199)
+    expect(reader.snapshot().turns).toHaveLength(WINDOW_TURNS)
+  })
+
+  it("drops an answer another opening overtook", async () => {
+    const { read } = branch(50)
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    read.mockImplementationOnce(async () => {
+      await held
+      return { ok: true as const, value: { turns: [turn(0)], older: null, newer: null } }
+    })
+    const reader = new HistoryReader(read)
+    const slow = reader.open(slot(0))
+    await reader.open(slot(20))
+    release()
+    await slow
+    expect(reader.snapshot().turns.some((t) => t.position === 20)).toBe(true)
+  })
+
+  it("reads what is loaded again after a burst of changes, once, with what was added at the end", async () => {
+    vi.useFakeTimers()
+    const { all, read } = branch(30)
+    const reader = new HistoryReader(read)
+    await reader.open(null)
+    all.push(turn(30))
+    for (let i = 0; i < 5; i++) reader.changed()
+    await vi.runAllTimersAsync()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(read).toHaveBeenLastCalledWith({ _tag: "Span", first: slot(20), last: null })
+    expect(reader.snapshot().turns.at(-1)!.position).toBe(30)
+    expect(reader.snapshot().opened).toBe(1)
+    vi.useRealTimers()
+  })
+})
+
+describe("live work", () => {
+  const stage = (id: string, kind: "reply" | "stage" = "stage") =>
+    ({ id, name: id, kind, position: kind === "reply" ? "reply" : "upstream" }) as const
+  const steps: ReadonlyArray<RolloutStep> = [
+    { kind: "thinking", text: "Research thinks", stage: stage("research") },
+    {
+      kind: "tool",
+      id: "c1",
+      tool: "roll_dice",
+      label: "Rolled",
+      title: "",
+      args: { expression: "1d20" },
+      status: "running",
+      effect: "read",
+      stage: stage("research")
+    },
+    { kind: "text", text: "Writer notes", stage: stage("writer", "reply") }
+  ]
+
+  it("belongs to the agent that did it", () => {
+    expect(stepsOfAgent(steps, "research")).toHaveLength(2)
+    expect(stepsOfAgent(steps, "").map((s) => s.kind)).toEqual(["text"])
+    expect(stepsOfAgent([{ kind: "text", text: "plain" }], "")).toHaveLength(1)
+  })
+
+  it("replaces the saved copy of an event and adds new ones before the reply's text", () => {
+    const saved = turn(1, {
+      generating: true,
+      events: [event("in:plan", "handoff_in"), event("s0", "thinking", "old"), event("story", "story", "")]
+    })
+    const merged = mergeLive(saved, liveEvents(stepsOfAgent(steps, "research")))
+    expect(merged.events.map((e) => e.id)).toEqual(["in:plan", "s0", "call:c1", "story"])
+    expect(merged.events[1]!.text).toBe("Research thinks")
+    const reply = mergeLive(turn(2, { events: [event("story", "story", "")] }), liveReply("Thinking", "Mira nods"))
+    expect(reply.events.map((e) => [e.id, e.text])).toEqual([
+      ["reasoning", "Thinking"],
+      ["story", "Mira nods"]
+    ])
+  })
+
+  it("follows the reply for an agent that works from it", () => {
+    const merged = mergeLive(turn(1), liveEvents(stepsOfAgent(steps, "research")), true)
+    expect(merged.events.map((e) => e.id)).toEqual(["story", "s0", "call:c1"])
+  })
+})
+
+describe("rows", () => {
+  const labels = (rows: ReturnType<typeof historyRows>) => rows.flatMap((r) => (r.kind === "turn" ? [r.replay] : []))
+
+  it("say what the next run gets, where replay began and where the agent didn't run", () => {
+    const turns = [turn(0), turn(1), turn(2, { run: null }), turn(3)]
+    const rows = historyRows(turns, { continuity: "persistent", persistentFrom: slot(1), through: 0 })
+    expect(labels(rows)).toEqual(["summarized", "retained", null, "retained"])
+    expect(rows.findIndex((r) => r.kind === "persistent")).toBe(rows.findIndex((r) => r.key === slot(1)) - 1)
+    expect(rows.filter((r) => r.kind === "gap").map((r) => r.key)).toEqual([`${slot(2)}#gap`])
+    expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length)
+  })
+
+  it("claim nothing for an agent with no next run, or a run that didn't record how it went on", () => {
+    expect(labels(historyRows([turn(0)], { continuity: null, persistentFrom: null, through: -1 }))).toEqual([null])
+    const unknown = turn(0, { run: { ...turn(0).run!, continuity: null } })
+    expect(labels(historyRows([unknown], { continuity: "persistent", persistentFrom: null, through: -1 }))).toEqual([
+      null
+    ])
+    expect(labels(historyRows([turn(0)], { continuity: "per_turn", persistentFrom: null, through: -1 }))).toEqual([
+      "historical"
+    ])
+  })
+
+  it("count a provider's compaction as covering the turns up to it", () => {
+    const compacted = turn(1, {
+      events: [{ ...event("native:1", "compaction", ""), compaction: { scope: "provider", opaque: true, model: null } }]
+    })
+    const rows = historyRows([turn(0), compacted, turn(2)], {
+      continuity: "persistent",
+      persistentFrom: null,
+      through: -1
+    })
+    expect(labels(rows)).toEqual(["summarized", "summarized", "retained"])
+  })
+})
+
+it("a place survives its URL, and parts of a missing turn are ignored", () => {
+  const place = {
+    fork: null,
+    stageId: "research",
+    turn: slot(4),
+    version: "v" as VersionId,
+    attempt: "r",
+    event: "call:c1"
+  }
+  const url = new URL(agentHistoryHref("chat" as ChatId, place), "http://test.invalid")
+  expect(url.pathname).toBe("/chats/chat/history")
+  expect(historyPlace(Object.fromEntries(url.searchParams))).toEqual(place)
+  expect(historyPlace({ version: "v", attempt: "r", event: "e", summaryStage: "../x" })).toEqual({
+    fork: null,
+    stageId: ""
+  })
+})

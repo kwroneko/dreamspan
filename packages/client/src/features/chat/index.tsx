@@ -59,6 +59,9 @@ const EmptyDraftChatPage = lazy(() =>
 const GroupDraftChatPage = lazy(() =>
   import("./DraftChatPage.tsx").then((module) => ({ default: module.GroupDraftChatPage }))
 )
+const AgentHistoryPage = lazy(() =>
+  import("./AgentHistoryPage.tsx").then((module) => ({ default: module.AgentHistoryPage }))
+)
 const ContextPage = lazy(() => import("./ContextPage.tsx").then((module) => ({ default: module.ContextPage })))
 
 function LazyChatPage() {
@@ -108,6 +111,14 @@ function LazyInstructionTabPage() {
   return (
     <Suspense fallback={<Loading label="Opening the instruction…" onRetry={reloadPage} />}>
       <InstructionTabPage />
+    </Suspense>
+  )
+}
+
+function LazyAgentHistoryPage() {
+  return (
+    <Suspense fallback={<Loading label="Opening the agent's history…" onRetry={reloadPage} />}>
+      <AgentHistoryPage />
     </Suspense>
   )
 }
@@ -211,6 +222,15 @@ export const register = () => {
     icon: "search",
     opensWhereShown: true
   })
+  // What a workflow agent received and did: one tab per chat, its agent and branch places within it.
+  tabKinds.register({
+    id: "chat.agent-history",
+    order: 100,
+    match: (url) => /^\/chats\/([^/]+)\/history$/.exec(url.pathname)?.[1] ?? null,
+    title: () => "Agent history",
+    icon: "history",
+    opensWhereShown: true
+  })
   tabKinds.register({
     id: "chat.start",
     order: 100,
@@ -256,6 +276,14 @@ export const register = () => {
     parent: "app",
     path: "/chats/$chatId/context/$versionId",
     component: LazyContextPage,
+    retainSearch: sidebarSearch
+  })
+  routes.register({
+    id: "chat.agent-history",
+    parent: "app",
+    path: "/chats/$chatId/history",
+    component: LazyAgentHistoryPage,
+    fillBelowHeader: true,
     retainSearch: sidebarSearch
   })
   // A chat's own texts in tabs of their own (editor/fieldTab.ts; the kind is the field tabs'): a

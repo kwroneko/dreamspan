@@ -2346,6 +2346,56 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
     probe: (actor, owner) =>
       refused(actor.api.ChangeThinkingSettings({ chatId: owner.chat.chatId, change: { mode: "all" } }), "NotFound")
   },
+  ListHistoryAgents: {
+    probe: (actor, owner) => refused(actor.api.ListHistoryAgents({ chatId: owner.chat.chatId }), "NotFound")
+  },
+  ReadAgentHistory: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        yield* refused(
+          actor.api.ReadAgentHistory({ chatId: owner.chat.chatId, stageId: "", range: { _tag: "Bottom" } }),
+          "NotFound"
+        )
+        // The other's branch or message, named from the caller's own chat.
+        yield* refused(
+          actor.api.ReadAgentHistory({
+            chatId: actor.chat.chatId,
+            forkId: owner.chat.forkId,
+            stageId: "",
+            range: { _tag: "Bottom" }
+          }),
+          "NotFound"
+        )
+        yield* refused(
+          actor.api.ReadAgentHistory({
+            chatId: actor.chat.chatId,
+            stageId: "",
+            range: { _tag: "Around", slot: owner.chat.slotId }
+          }),
+          "NotFound"
+        )
+      })
+  },
+  ReadAgentHistoryTurn: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const theirs = { stageId: "", slotId: owner.chat.slotId, versionId: owner.chat.versionId }
+        yield* refused(actor.api.ReadAgentHistoryTurn({ chatId: owner.chat.chatId, ...theirs }), "NotFound")
+        yield* refused(actor.api.ReadAgentHistoryTurn({ chatId: actor.chat.chatId, ...theirs }), "NotFound")
+        yield* refused(
+          actor.api.ReadAgentHistoryTurn({ chatId: actor.chat.chatId, ...theirs, slotId: actor.chat.slotId }),
+          "NotFound"
+        )
+      })
+  },
+  ReadAgentHistoryEvent: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const theirs = { stageId: "", slotId: owner.chat.slotId, versionId: owner.chat.versionId, eventId: "story" }
+        yield* refused(actor.api.ReadAgentHistoryEvent({ chatId: owner.chat.chatId, ...theirs }), "NotFound")
+        yield* refused(actor.api.ReadAgentHistoryEvent({ chatId: actor.chat.chatId, ...theirs }), "NotFound")
+      })
+  },
   ListTurnReminders: {
     probe: (actor, owner) =>
       refused(actor.api.ListTurnReminders({ chatId: owner.chat.chatId }), "NotFound")

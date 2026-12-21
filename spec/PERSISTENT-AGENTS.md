@@ -147,6 +147,8 @@ Use the existing **Summaries / Settings** control under tabs for Main and each p
 
 ## 6. Agent history browser
 
+**Implementation note** — The page, paging, attempts, links, live updates and the stage card entry exist ([ARCHITECTURE.md](../ARCHITECTURE.md), "Agent history"). Still to come: an agent's own summaries in its Summaries view and expanding a summary into the agent events it covers, which need independent compaction (§4), and the entry on the Summaries tab.
+
 ### Purpose and entry [D]
 
 Ship a dedicated read-only history browser with this feature. Its main use is monitoring and developing workflows. A user should be able to follow a single agent across turns, see what prompted an action, check what the agent handed off and find where earlier work left context. The Request Inspector remains the destination for an exact provider request.

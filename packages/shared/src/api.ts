@@ -35,6 +35,7 @@ import { ChatApi, ChatEventsApi, CustomCssApi, MessageVersionApi } from "./chatA
 import { AgentApi } from "./agentApi.ts"
 import { DecisionApi } from "./decisionApi.ts"
 import { ThinkingApi } from "./thinkingApi.ts"
+import { AgentHistoryApi } from "./agentHistoryApi.ts"
 import { ConnectionTest, ProviderListApi } from "./providerApi.ts"
 import { DiscountRouterApi } from "./discountRouterApi.ts"
 import { McpApi } from "./mcpApi.ts"
@@ -529,6 +530,9 @@ export class AuthenticatedDecisionApi extends DecisionApi.middleware(Authenticat
 /** Hiding a version's thinking from the model (thinkingApi.ts). */
 export class AuthenticatedThinkingApi extends ThinkingApi.middleware(Authentication) {}
 
+/** What each workflow agent received and did along a branch (agentHistoryApi.ts). */
+export class AuthenticatedAgentHistoryApi extends AgentHistoryApi.middleware(Authentication) {}
+
 /** Text search across chats (textSearchApi.ts). */
 export class AuthenticatedTextSearchApi extends TextSearchApi.middleware(Authentication) {}
 
@@ -604,6 +608,7 @@ export class AppApi extends AppCoreApi.merge(AuthenticatedMessageVersionApi)
   .merge(AuthenticatedFilesApi)
   .merge(AuthenticatedDecisionApi)
   .merge(AuthenticatedThinkingApi)
+  .merge(AuthenticatedAgentHistoryApi)
   .merge(AuthenticatedCardArchiveApi)
   .merge(AuthenticatedPersonaLockApi)
   .merge(AuthenticatedDraftChatApi)

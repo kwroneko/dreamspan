@@ -10,6 +10,7 @@
 import { useAtom, useAtomValue } from "@effect/atom-react"
 import { WorkflowTurnContext } from "../workflowTurn.tsx"
 import { Button } from "../../../ui/Button.tsx"
+import { OpenAgentHistory } from "../AgentHistory.tsx"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import type { PathEntry, Version, VersionBlock } from "@dreamspan/shared/chat.ts"
 import type { ReasoningDisplay } from "@dreamspan/shared/chatApi.ts"
@@ -463,6 +464,11 @@ function StageCard({
               </Link>
             </Tooltip>
           )}
+          <OpenAgentHistory
+            session={session}
+            stageId={stage.kind === "reply" ? "" : stage.id}
+            versionId={version.id}
+          />
           {canRedo && (
             <Button
               size="chip"

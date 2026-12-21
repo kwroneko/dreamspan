@@ -1,3 +1,4 @@
+import { OpenAgentHistory } from "./AgentHistory.tsx"
 import { isPendingChat, notStarted } from "./chatStarted.ts"
 import { usePlaceParam } from "../../usePlaceParam.ts"
 import { showToast } from "../../ui/Toast.tsx"
@@ -548,11 +549,11 @@ export function SummariesTab({ session, view, focus, onJump, onEnable }: PanelPr
   const settings = hasSettings && open
   const [visited, setVisited] = useState(settings)
   if (settings && !visited) setVisited(true)
-  // TODO(persistent agents): `OpenAgentHistory` (features/chat/AgentHistory.tsx, props `session` and
-  // `stageId: view.lcmStage`) goes under the tabs while an agent is chosen, once it lands.
+  const {agents}=useSummaryStage(session)
   return (
     <>
       <SummaryStageTabs session={session} />
+      {agents.length>0&&<div className="shrink-0 px-3 pt-1"><OpenAgentHistory session={session} stageId={view.lcmStage} /></div>}
       {hasSettings && (
         <div className="shrink-0 px-4 pt-3 pb-2">
           <Segmented
