@@ -1,3 +1,4 @@
+import { AgentBudget } from "./AgentBudget.tsx"
 // What a persistent agent's summary settings add over the chat's (spec/PERSISTENT-AGENTS.md §4):
 // whether it follows the Writer, whether it summarizes at all, the model that writes its
 // summaries, and how its next compaction runs. The other settings are the same controls the chat
@@ -182,6 +183,7 @@ export function AgentSummarySettings({
         />
       )}
       <CompactionLine compaction={settings.compaction} />
+      <AgentBudget settings={settings} />
       {problem && (
         <p role="alert" className="text-sm text-danger">
           {problem}

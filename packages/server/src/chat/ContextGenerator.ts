@@ -2687,8 +2687,6 @@ export const layer = Layer.effect(
                             }
                           })
                           yield* Stream.runDrain(exec.stream)
-                          // A sibling can fail after this run has already committed.
-                          yield* exec.record
                           const done = exec.getResult()
                           perStageSteps.set(plannedStage.stage.id, done.steps)
                           setLiveStage({

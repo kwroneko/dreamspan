@@ -74,19 +74,15 @@ lcmTest("checkpoints and native prefixes follow the selected persistent attempt,
       rolloutId: string,
       versionId: VersionId,
       depth: number,
-      continuity: "persistent" | "per_turn" = "persistent"
+      continuity: "persistent" | "per_turn" = "persistent",
+      slotId = turn.slotId
     ) =>
-      writer.RecordStageRollout({
-        userId,
-        chatId,
-        slotId: turn.slotId,
-        versionId,
-        stageId,
-        rolloutId,
-        workflowKey: "wf",
-        continuity,
-        historyStart: { slotId: h.rows[depth]!.slotId, depth }
-      })
+      fixtureSql(h.dataDir, [{
+        sql: `INSERT OR REPLACE INTO stage_rollouts(chat_id,slot_id,version_id,stage_id,rollout_id,workflow_key,
+        continuity,history_start_slot_id,history_start_depth,history_depth,created_at)
+        VALUES(?,?,?,?,?,'wf',?,?,?,3,1)`,
+        params:[chatId,slotId,versionId,stageId,rolloutId,continuity,slotId===turn.slotId?h.rows[depth]!.slotId:slotId,depth]
+      }])
     const addRollout = (id: string, slotId = turn.slotId) =>
       fixtureSql(h.dataDir, [
         {
@@ -129,17 +125,7 @@ lcmTest("checkpoints and native prefixes follow the selected persistent attempt,
       body: { _tag: "Write", speaker: null, content: "Inserted checkpoint" }
     })
     yield* addRollout("insert", inserted.slotId)
-    yield* writer.RecordStageRollout({
-      userId,
-      chatId,
-      slotId: inserted.slotId,
-      versionId: inserted.version.id,
-      stageId: "scout",
-      rolloutId: "insert",
-      workflowKey: "wf",
-      continuity: "persistent",
-      historyStart: { slotId: inserted.slotId, depth: 3 }
-    })
+    yield* record("scout","insert",inserted.version.id,3,"persistent",inserted.slotId)
     assert.strictEqual((yield* assemble("scout")).start?.slotId, inserted.slotId)
     yield* record("", "a", turn.version.id, 0)
     const before = yield* assemble("")

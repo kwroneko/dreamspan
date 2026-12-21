@@ -1,3 +1,4 @@
+import { HistoryBudget } from "./AgentBudget.tsx"
 // The history browser (ARCHITECTURE.md, "Agent history"): what one workflow agent received and did
 // along a branch, as it happens and afterwards. It only reads: there is no composer, and nothing
 // here changes the story. Its list is the page's one scroller, a bounded window of virtual rows;
@@ -1001,6 +1002,7 @@ function Summaries({ session, stageId, fork }: { session: ChatSession; stageId: 
     <div data-agent-summaries="" className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4">
       <div className="mx-auto flex max-w-3xl flex-col gap-3">
         <ErrorAlert error={own.error} />
+        <HistoryBudget session={session} stageId={stageId}/>
 
         {lcm.layer.length === 0 && compactions.length === 0 && (
           <EmptyState title="Nothing is summarized yet">The agent reads its history in full.</EmptyState>

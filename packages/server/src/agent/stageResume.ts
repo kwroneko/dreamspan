@@ -117,7 +117,8 @@ export const backgroundCheckpoint = (json: string | null,stageId?:string): Reado
       if(parts.length!==1 || parts[0]?.stageId!==stageId) return new StepNotResumable("The background stage does not match the saved attempt.")
       messages=withRunRequest({role:"rpRequest",contract:"sidecar",timestamp:0},parts[0]!.messages)
     }
-    if (!Array.isArray(messages) || (messages.length && messages[0]?.role !== "rpRequest"))
+    // Pi can persist a leading system message. Preserve it so compaction spans retain their indices.
+    if (!Array.isArray(messages) || (messages.length && messages.find(m=>m.role!=="system")?.role !== "rpRequest"))
       return new StepNotResumable("The background stage has no reliable starting point.")
     if (!registerCalls(new Set(), messages)) return new StepNotResumable(DUPLICATE_CALL)
     if (!messages.length || stageFinished(messages)) return messages

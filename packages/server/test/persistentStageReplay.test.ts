@@ -6,7 +6,6 @@ import { type ChatId, type EntityId, NewVersion, type SlotId, type VersionId } f
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect } from "effect"
-import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { builtinModelSlot, builtinPresetSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
@@ -68,6 +67,8 @@ describe("a stage's part of a turn's transcript", () => {
       result("c", "read_messages")
     ]
     assert.deepEqual(backgroundCheckpoint(JSON.stringify([...run, said("partial", "aborted")])), run)
+    const withSystem = [{role:"system",content:"Setup",timestamp:0}, ...run]
+    assert.deepEqual(backgroundCheckpoint(JSON.stringify(withSystem)),withSystem)
     assert.instanceOf(backgroundCheckpoint(JSON.stringify(run.slice(1))), StepNotResumable)
     assert.instanceOf(backgroundCheckpoint(JSON.stringify([...run, call("a", "edit_note")])), StepNotResumable)
   })
