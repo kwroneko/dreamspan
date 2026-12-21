@@ -23,6 +23,8 @@ import {
 } from "@dreamspan/shared/workflowResolution.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Semaphore, Stream } from "effect"
+import { stageFinished } from "../agent/stageResume.ts"
+import { stepsOf } from "../agent/steps.ts"
 import { makePermit } from "../agent/approvals.ts"
 import { dispatcherDefinition } from "../agent/dispatcher.ts"
 import { loadingWireFor, offerableTools, planToolLoading, skillMarkerInput } from "../agent/loadingPlan.ts"
@@ -68,6 +70,7 @@ export interface SidecarLaunchInput {
   readonly slotId: SlotId
   readonly versionId: VersionId
   readonly parentRolloutId: string
+  readonly checkpoint?: { readonly rolloutId: string; readonly transcript: ReadonlyArray<AgentMessage> }
   readonly leafSlotId: SlotId | null
   readonly stageId: string
   readonly stageName: string
@@ -453,11 +456,12 @@ export class SidecarRunner extends Context.Service<
                 ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                 : [])
             ]
-            const sidecarRolloutId = uuidv7()
+            const sidecarRolloutId = input.checkpoint?.rolloutId ?? uuidv7()
             const effectiveTurnCap = input.plannedStage.stage.requestCap ?? input.turnCap ?? 12
             const snapshot = JSON.stringify({
               ...assembledSnapshot,
               sidecar: {
+                workflowKey: input.workflowKey,
                 versionId: input.versionId,
                 stageId: input.stageId,
                 stageName: input.stageName,
@@ -472,8 +476,9 @@ export class SidecarRunner extends Context.Service<
               }
             })
 
-            yield* writer
+            const startRollout = writer
               .StartSidecarRollout({
+                ...(input.checkpoint ? { resume: true } : {}),
                 userId: input.userId,
                 parentRolloutId: input.parentRolloutId,
                 rolloutId: sidecarRolloutId,
@@ -535,6 +540,7 @@ export class SidecarRunner extends Context.Service<
                 }
               | undefined
 
+            const seed = input.checkpoint?.transcript
             const stream = agentStrategy.run({
               purpose: "generation",
               request: input.request,
@@ -555,6 +561,7 @@ export class SidecarRunner extends Context.Service<
                   turnCap: effectiveTurnCap
                 },
                 mode: "default",
+                ...(seed?.length ? { resume: { transcript: seed } } : {}),
                 recentPrefix: assembledSnapshot.lcm?.measure?.recentNow,
                 ...(input.stageContinuity === "persistent"
                   ? {
@@ -639,8 +646,18 @@ export class SidecarRunner extends Context.Service<
                 )
             })
 
-            yield* Stream.runDrain(stream).pipe(
-              Effect.onExit((exit) => {
+            // A crash between saving finish_stage and closing the child needs no model request.
+            if (seed && stageFinished(seed)) {
+              stageResult = {
+                handoff: reconstructStageHandoff(input.plannedStage, seed),
+                messages: seed,
+                steps: stepsOf(seed, sidecarFrozen, true)
+              }
+            }
+            yield* Effect.acquireUseRelease(
+              startRollout,
+              () => (stageResult ? Effect.void : Stream.runDrain(stream)),
+              (_, exit) => {
                 const status = Exit.isSuccess(exit)
                   ? "completed"
                   : Cause.hasInterruptsOnly(exit.cause)
@@ -653,11 +670,13 @@ export class SidecarRunner extends Context.Service<
                   : null
                 if (errText) failureMessage = errText.slice(0, 240)
                 return finishRollout(status, errText)
-              })
+              }
             )
 
             // One started again since then isn't replaced by this run (spec/PERSISTENT-AGENTS.md).
-            if (active.get(key) === entry) yield* keepRun(input, sidecarRolloutId, assembledSnapshot)
+            if (active.get(key) !== entry) return
+            yield* keepRun(input, sidecarRolloutId, assembledSnapshot)
+            if (active.get(key) !== entry) return
 
             completedResult = {
               stageId: input.stageId,

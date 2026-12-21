@@ -543,7 +543,7 @@ it.live(
         Writer.of({
           ...writer,
           // A second summarizer over the same storage must not take the claimed job back.
-          ResetSummaryJobs: () => Effect.succeed([]),
+          ResetSummaryJobs: () => Effect.succeed([] as never),
           // The job stays claimed, so the same one runs for each audience.
           CompleteProviderCompactionJob: (input) =>
             Effect.sync(() => {

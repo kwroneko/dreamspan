@@ -24,7 +24,6 @@ import { ChatHub } from "./ChatHub.ts"
 import { replyContractText, toolGuidance } from "@dreamspan/shared/agentInstructions.ts"
 import { type ReplySections, sectionsDisplay } from "@dreamspan/shared/replySections.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
-import {compatiblePlan} from "../agent/stageResume.ts"
 import { noteAgentId, WRITER_AGENT } from "@dreamspan/shared/noteAudience.ts"
 import { DEFAULT_REQUEST_CAP, foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { resolveThinkingPreservation, type TurnReminderKind } from "@dreamspan/shared/thinkingPreservation.ts"
@@ -58,6 +57,7 @@ import {
   type StageHandoffPayload
 } from "../agent/workflowEngine.ts"
 import { withoutRunRequests } from "../agent/compaction.ts"
+import { matchesStageGraph, stageGraph } from "../agent/stageResume.ts"
 import { SidecarRunner } from "./SidecarRunner.ts"
 import { historyStartOf, PLAIN_WORKFLOW_KEY, recordStageRun, type StageBrief, stageBriefs } from "./stageRuns.ts"
 import type { StageAssembly } from "../agent/session.ts"
@@ -425,6 +425,8 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           const { userId, chatId, slotId, versionId } = request
           const forkId = request.forkId ?? null
+          // A split rollout already exists. Even a failed preflight must close it for the next Resume.
+          if (request.splitSwipe) yield* Effect.addFinalizer(finishing(request, request.splitSwipe.rolloutId))
           let slot = yield* reader
             .GetSlot({ userId, slotId, forkId })
             .pipe(Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("GetSlot")))
@@ -708,6 +710,21 @@ export const layer = Layer.effect(
                 Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("ReadStoryWorkflow"))
               )
           }
+
+          const restoring = request.splitSwipe?.workflow
+          if (
+            restoring &&
+            (!storyWorkflowData ||
+              restoring.key !== storyWorkflowData.workflowKey ||
+              !matchesStageGraph(restoring.stages, storyWorkflowData.doc) ||
+              (isCustomStoryPlanner && !storyWorkflowData.explicit) ||
+              (slot.entry.version.speakerEntityId !== null &&
+                state.playedByMe.includes(slot.entry.version.speakerEntityId)))
+          )
+            return yield* new GenerationFailed({
+              class: "unavailable",
+              message: "The workflow changed before Resume started. Restore the original workflow and try again."
+            })
 
           if (profile.allowsOutside || (isCustomStoryPlanner && !storyWorkflowData?.explicit)) {
             const planned = planTurn(execution.orchestrationModes, state, chat.kind, profile.planner, null)
@@ -1215,8 +1232,6 @@ export const layer = Layer.effect(
           const plan = planWorkflowStages(effectiveDoc)
           const workflowKey = plainTurn ? PLAIN_WORKFLOW_KEY : wfData.workflowKey
 
-          if(request.splitSwipe?.savedPlan && !compatiblePlan(request.splitSwipe.savedPlan, workflowKey,wfData.workflowRef,effectiveDoc))
-            return yield* new GenerationFailed({class:"unavailable",message:"This workflow changed during resume. Restore its original stages before continuing."})
           const replyStage = plan.reply.stage
           const replyModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } | null =
             request.model ?? resolvedSlots.models["main"]?.models[0] ?? accountDefaults?.model ?? null
@@ -1969,8 +1984,6 @@ export const layer = Layer.effect(
           let rolloutId: string
           if (request.splitSwipe) {
             rolloutId = request.splitSwipe.rolloutId
-            const finish = finishing(request, rolloutId)
-            yield* Effect.acquireRelease(Effect.void, (_, exit) => finish(exit))
           } else {
             rolloutId = uuidv7()
             const baseSnapshot = JSON.parse(baseAssembled.snapshot) as ContinuousSnapshot
@@ -1982,9 +1995,7 @@ export const layer = Layer.effect(
                 key: workflowKey,
                 label: wfData.workflowLabel,
                 spoilerSafe: effectiveDoc.spoiler_safe === true,
-                stages: effectiveDoc.stages
-                  .filter((s) => s.enabled)
-                  .map((s) => ({ id: s.id, name: s.name, kind: s.kind, blocking: s.blocking, after: s.after, continuity:s.continuity??"per_turn" }))
+                stages: stageGraph(effectiveDoc)
               }
             }).slice(0, -1)},"agent":${JSON.stringify({
               mode: "default",
@@ -2143,7 +2154,9 @@ export const layer = Layer.effect(
               if (!sidecarRunner || turnPassed || aborted) return
               for (const bg of plan.backgroundStages) {
                 if (launchedBackground.has(bg.stage.id)) continue
-                if (skippedManualBackgrounds.has(bg.stage.id)) continue
+                const checkpoint = request.splitSwipe?.backgrounds?.find((b) => b.stageId === bg.stage.id)
+                // Resume is explicit for stages already started, including an interrupted manual run.
+                if (!checkpoint && skippedManualBackgrounds.has(bg.stage.id)) continue
                 if (!bg.startsBeforeReply && (!replyCompleted || tracker.text().trim() === "")) continue
                 const ready = bg.effectiveAfter.every((depId) =>
                   depId === plan.reply.stage.id ? replyCompleted : completed.has(depId)
@@ -2161,6 +2174,7 @@ export const layer = Layer.effect(
                 const bgThinkingOverride = stageThinkingOverrideOf(bg.stage)
                 const seesReply = dependsOnStage(plan, bg.stage.id, plan.reply.stage.id)
                 yield* sidecarRunner.launch({
+                  ...(checkpoint ? { checkpoint } : {}),
                   userId,
                   chatId,
                   forkId,
@@ -2665,6 +2679,11 @@ export const layer = Layer.effect(
                 const queue = yield* Queue.unbounded<GenerationChunk, GenerationFailed | Cause.Done>()
                 const perStageSteps = new Map<string, ReadonlyArray<RolloutStep>>()
                 const waveMessages = new Map<string, ReadonlyArray<AgentMessage>>()
+                // The first fast sibling to flush must not erase the others' saved steps.
+                for (const { stage } of wave) {
+                  const seed = carriedOn(stage.id).resume?.transcript
+                  if (seed) waveMessages.set(stage.id, seed)
+                }
                 /** The turn's transcript with what each stage of the wave has done so far. */
                 const saveWave = () => {
                   const messages = [

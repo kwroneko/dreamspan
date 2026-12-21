@@ -12,7 +12,13 @@ const RESUMABLE = new Set<Version["status"]>(["stopped", "failed", "interrupted"
  * the provider refused say, offers it too: the run starts over from its saved request.
  */
 export const resumeOffer = (version: Version): { readonly disabled: string | null } | null => {
-  if (version.agent !== true || version.writer !== "model" || !RESUMABLE.has(version.status)) return null
+  if (version.agent !== true || version.writer !== "model") return null
+  const unfinished = version.stages?.some(
+    (s) => s.position === "background" && (s.status === "failed" || s.status === "stopped")
+  )
+  if (!RESUMABLE.has(version.status) && !(version.status === "complete" && unfinished)) return null
+  if (version.stages?.some((s) => s.position === "background" && s.status === "running"))
+    return { disabled: "Wait for background stages to finish or stop them first." }
   return { disabled: null }
 }
 

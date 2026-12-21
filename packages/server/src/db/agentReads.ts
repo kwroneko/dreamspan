@@ -991,11 +991,17 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           sidecarRows.map((sc) => ({ json: sc.sent_context, blob: sc.sent_context_blob }))
         )
         const listed = sidecarRows.map((sc, idx) => {
+          let workflowKey: string | undefined
           let stageId = sc.agent_handle || "sidecar"
           let stageName = sc.agent_handle || "Sidecar"
           if (sc.sidecar_meta) {
             try {
-              const meta = JSON.parse(sc.sidecar_meta) as { readonly stageId?: string; readonly stageName?: string }
+              const meta = JSON.parse(sc.sidecar_meta) as {
+                readonly stageId?: string
+                readonly stageName?: string
+                readonly workflowKey?: string
+              }
+              workflowKey = meta.workflowKey
               if (meta.stageId) stageId = meta.stageId
               if (meta.stageName) stageName = meta.stageName
             } catch {
@@ -1004,6 +1010,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           }
           return {
             rolloutId: sc.id,
+            ...(workflowKey ? { workflowKey } : {}),
             stageId,
             stageName,
             status: sc.status,

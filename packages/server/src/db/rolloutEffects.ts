@@ -6,7 +6,7 @@ import {
   readBackgroundHolds
 } from "./backgroundMedia.ts"
 import { nextReceiptTime, pendingOperationReceipt, recoveredOperationText } from "./operationReceipts.ts"
-import { insertRolloutPayload, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
+import { insertRolloutPayload, sqlSnapshotMeta, updateRolloutSnapshot } from "./rolloutPayloadCodec.ts"
 // A rollout's chat-state effects (spec/AGENTIC.md §4.3): a tool call's notes and state events,
 // attached to the version being generated so they hold only while it's shown (a swipe reverses
 // them), written with the call's receipt in one transaction. A call already receipted writes
@@ -560,6 +560,7 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
       }).pipe(transaction(sql, "AttachRolloutImage")),
 
     StartSidecarRollout: ({
+      resume,
       userId,
       parentRolloutId,
       rolloutId,
@@ -602,6 +603,17 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
         }
         const now = Date.now()
         const handle = stageId?.trim() || "sidecar"
+        if (resume) {
+          const [claimed] = yield* sql`UPDATE rollouts SET status = 'running', error = NULL,
+              connection_id = ${connectionId}, model_id = ${modelId}, started_at = ${now}, updated_at = ${now},
+              completed_at = NULL
+            WHERE id = ${rolloutId} AND spawned_by_rollout_id = ${parentRolloutId} AND role = 'sidecar'
+              AND agent_handle = ${handle} AND parent_rollout_id IS NOT NULL
+              AND status IN ('failed', 'stopped', 'interrupted') RETURNING id`
+          if (!claimed) return yield* new NotFound({ entity: "background checkpoint", id: rolloutId })
+          yield* updateRolloutSnapshot(sql, rolloutId, snapshot)
+          return { rolloutId, versionId: parent.version_id as VersionId }
+        }
         yield* sql`INSERT INTO rollouts (
           id, chat_id, kind, status, slot_id, leaf_slot_id, parent_rollout_id,
           spawned_by_rollout_id, spawned_by_call_id, agent_handle,

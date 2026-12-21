@@ -2817,6 +2817,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       // A run stopped while it waited for its subagents' reports (§3.2) waits again first.
       const tail = agent.state.messages.at(-1)
       let ended =
+        // A dangling finish_stage can have ended the run while restoring the last exchange.
+        stageHandoff !== undefined ||
         tail?.role === "rpPosted" ||
         (tail?.role === "assistant" &&
           !tail.content.some((p) => p.type === "toolCall") &&

@@ -16,6 +16,13 @@ describe("Resume on an agent reply", () => {
     expect(resumeOffer(version({ writer: "human", content: "Hi" }))).toBeNull()
   })
 
+  it("offers Resume for an unfinished background stage after the Writer completes", () => {
+    const stage = { id: "scout", name: "Scout", kind: "stage", position: "background" } as const
+    for (const status of ["failed", "stopped"] as const)
+      expect(resumeOffer(version({ status: "complete", stages: [{ ...stage, status }] }))).toEqual({ disabled: null })
+    expect(resumeOffer(version({ status: "complete", stages: [{ ...stage, status: "done" }] }))).toBeNull()
+  })
+
   it("is offered when the reply stopped before writing anything: it starts over from its saved request", () => {
     expect(resumeOffer(version({}))).toEqual({ disabled: null })
     expect(resumeOffer(version({ status: "failed" }))).toEqual({ disabled: null })

@@ -10,7 +10,8 @@ import { builtinModelSlot, builtinPresetSlot, slotScopeKey } from "@dreamspan/sh
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { formatModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
 import { withoutRunRequests, withRunRequest } from "../src/agent/compaction.ts"
-import { planStagedResume } from "../src/agent/stageResume.ts"
+import { StepNotResumable } from "../src/agent/resume.ts"
+import { backgroundCheckpoint, planStagedResume, stagedStep } from "../src/agent/stageResume.ts"
 import { stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
@@ -50,6 +51,51 @@ describe("a stage's part of a turn's transcript", () => {
     assert.deepInclude(withRunRequest(request, part)[3] as object, { from: 1, through: 3 })
     // Already with its request: nothing moves.
     assert.deepEqual(withRunRequest(request, run), run)
+  })
+
+  it("keeps both compaction spans and the last exchange in a standalone background checkpoint", () => {
+    const run = [
+      { role: "rpRequest", timestamp: 0, contract: "sidecar" },
+      call("a", "edit_note"),
+      result("a", "edit_note"),
+      { role: "rpCompaction", id: "one", from: 1, through: 3, content: "first", timestamp: 0 },
+      call("b", "edit_note"),
+      result("b", "edit_note"),
+      { role: "rpCompaction", id: "two", from: 4, through: 6, content: "second", timestamp: 0 },
+      call("c", "read_messages"),
+      result("c", "read_messages")
+    ]
+    assert.deepEqual(backgroundCheckpoint(JSON.stringify([...run, said("partial", "aborted")])), run)
+    assert.instanceOf(backgroundCheckpoint(JSON.stringify(run.slice(1))), StepNotResumable)
+    assert.instanceOf(backgroundCheckpoint(JSON.stringify([...run, call("a", "edit_note")])), StepNotResumable)
+  })
+
+  it("resolves inspector and version step numbers without crossing stage boundaries or discarding a later tool", () => {
+    const input = {
+      transcript: JSON.stringify([
+        boundary("scout"),
+        call("same", "finish_stage"),
+        result("same", "finish_stage"),
+        boundary("plan"),
+        call("same", "edit_note"),
+        result("same", "edit_note"),
+        call("b", "roll_dice"),
+        result("b", "roll_dice"),
+        said("partial", "aborted")
+      ]),
+      tools: [],
+      versionId: "synthetic",
+      newCallId: "edited",
+      signed: false,
+      edit: undefined
+    }
+    const local = stagedStep({ ...input, stageId: "plan", step: 1 })
+    if (local instanceof StepNotResumable) return assert.fail(local.message)
+    assert.strictEqual(local.stageId, "plan")
+    assert.deepEqual(local.plan.keptCalls, ["same", "b"])
+    assert.deepEqual(stagedStep({ ...input, step: 2 }), local)
+    assert.instanceOf(stagedStep({ ...input, stageId: "scout", step: 0 }), StepNotResumable)
+    assert.instanceOf(stagedStep({ ...input, stageId: "plan", step: 0 }), StepNotResumable)
   })
 
   const stages = [
@@ -445,42 +491,116 @@ describe("persistent stage replay", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
-  it.live("resumes a stopped turn at the stage it stopped in, from that stage's own steps", () =>
+  it.live("carries on a failed background after the Writer finished, resolving a committed call from its receipt", () =>
     Effect.gen(function* () {
-      const { api, control, requests, start } = yield* setup(
+      const { api, control, requests, start, userId, recorded } = yield* setup(
         workflow([
+          stage({ id: "reply", name: "Reply", kind: "reply" }),
           stage({
             id: "dice",
             name: "Dice",
+            after: ["reply"],
+            blocking: false,
             continuity: "persistent",
             builtinTools: ["roll_dice"],
-            instructions: DICE,
-            handoffs: [{ to: "reply", mode: "required" }]
-          }),
-          stage({ id: "reply", name: "Reply", kind: "reply", after: ["dice"] })
+            instructions: DICE
+          })
         ])
       )
-      const failed = yield* start(true)
-      const chatId = failed.chat.id
-      const path = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
-      const stopped = path.entries.at(-1)!
-      assert.strictEqual(stopped.version.status, "failed")
-      assert.lengthOf(requests, 1)
-
-      control.failAfterRoll = false
-      const resumed = yield* api.ResumeVersion({
-        versionId: stopped.version.id,
-        expectedRowVersion: stopped.rowVersion
+      const reader = yield* Reader
+      const writer = yield* Writer
+      const first = yield* start(true)
+      const versionId = first.version.id
+      assert.strictEqual(first.version.status, "complete")
+      yield* eventually(() =>
+        first.events.some((e) => e._tag === "Sidecar" && e.versionId === versionId && e.status === "failed")
+      )
+      const source = yield* reader.SplitSwipeMaterial({ userId, versionId })
+      const bg = source.sidecars![0]!
+      const messages = JSON.parse(bg.transcript!) as Array<AgentMessage>
+      const index = messages.findIndex((m) => m.role === "toolResult" && m.toolName === "roll_dice")
+      const roll = messages[index]
+      if (roll?.role !== "toolResult") return assert.fail("Missing synthetic roll")
+      // A crash between committing a tool's effect and saving the result leaves only its call.
+      yield* writer.SaveRolloutTranscript({
+        userId,
+        rolloutId: bg.rolloutId,
+        transcript: JSON.stringify(messages.slice(0, index)),
+        steps: 1
       })
-      yield* eventually(() => finished(failed.events, resumed.version.id)?.status === "complete")
-      assert.lengthOf(requests, 2, "the roll isn't made again")
+      const { entry } = yield* reader.GetSlot({ userId, slotId: first.version.slotId })
+      const resume = { versionId, expectedRowVersion: entry.rowVersion }
+      const unsafe = yield* Effect.flip(api.ResumeVersion(resume))
+      assert.strictEqual(unsafe._tag, "NotResumable")
+      const saved = yield* Effect.flip(api.ResumeVersion({ ...resume, saved: true }))
+      assert.strictEqual(saved._tag, "NotResumable")
+      yield* writer.RecordRolloutEffects({
+        userId,
+        rolloutId: bg.rolloutId,
+        toolCallId: roll.toolCallId,
+        result: "COMMITTED_ROLL"
+      })
+      control.failAfterRoll = false
+      const resumed = yield* api.ResumeVersion(resume)
+      yield* eventually(() => finished(first.events, resumed.version.id)?.status === "complete")
+      const [recovered] = yield* recorded(first.chat.id, first.version.slotId, 1)
+      assert.strictEqual(recovered!.versionId, resumed.version.id)
+      assert.notStrictEqual(recovered!.rolloutId, bg.rolloutId)
+      assert.strictEqual(finished(first.events, resumed.version.id)!.content, first.version.content)
+      assert.lengthOf(requests, 2)
       assert.deepEqual(rollsIn(requests[1]!), ["ROLL_1"])
-      assert.include(finished(failed.events, resumed.version.id)!.content, "Mira looks up.")
-      const steps = yield* api.GetRolloutSteps({ versionId: resumed.version.id })
-      assert.lengthOf(
-        steps.filter((s) => s.kind === "tool" && s.tool === "roll_dice"),
-        1
+      assert.include(JSON.stringify(requests[1]!.messages), "COMMITTED_ROLL")
+      const after = yield* reader.SplitSwipeMaterial({ userId, versionId: resumed.version.id })
+      assert.lengthOf(after.sidecars!, 1)
+      assert.isTrue(after.sidecars![0]!.selected)
+      assert.strictEqual(
+        yield* reader.RolloutReceipt({ userId, rolloutId: recovered!.rolloutId, toolCallId: roll.toolCallId }),
+        "COMMITTED_ROLL"
       )
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  for (const fromStep of [false, true])
+    it.live(`resumes a stopped turn from the stage's own ${fromStep ? "chosen step" : "checkpoint"}`, () =>
+      Effect.gen(function* () {
+        const { api, control, requests, start } = yield* setup(
+          workflow([
+            stage({
+              id: "dice",
+              name: "Dice",
+              continuity: "persistent",
+              builtinTools: ["roll_dice"],
+              instructions: DICE,
+              handoffs: [{ to: "reply", mode: "required" }]
+            }),
+            stage({ id: "reply", name: "Reply", kind: "reply", after: ["dice"] })
+          ])
+        )
+        const failed = yield* start(true)
+        const chatId = failed.chat.id
+        const path = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+        const stopped = path.entries.at(-1)!
+        assert.strictEqual(stopped.version.status, "failed")
+        assert.lengthOf(requests, 1)
+
+        control.failAfterRoll = false
+        const at = { versionId: stopped.version.id, expectedRowVersion: stopped.rowVersion }
+        const roll = (yield* api.GetRolloutSteps({ versionId: at.versionId })).findIndex(
+          (s) => s.kind === "tool" && s.tool === "roll_dice"
+        )
+        assert.isAtLeast(roll, 0)
+        const resumed = yield* fromStep
+          ? api.ResumeFromStep({ ...at, stageId: "dice", step: roll })
+          : api.ResumeVersion(at)
+        yield* eventually(() => finished(failed.events, resumed.version.id)?.status === "complete")
+        assert.lengthOf(requests, 2, "the roll isn't made again")
+        assert.deepEqual(rollsIn(requests[1]!), ["ROLL_1"])
+        assert.include(finished(failed.events, resumed.version.id)!.content, "Mira looks up.")
+        const steps = yield* api.GetRolloutSteps({ versionId: resumed.version.id })
+        assert.lengthOf(
+          steps.filter((s) => s.kind === "tool" && s.tool === "roll_dice"),
+          1
+        )
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+    )
 })

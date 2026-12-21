@@ -304,7 +304,20 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
             const [busy] = yield* sql`
               SELECT 1 FROM versions WHERE deleted_at IS NULL AND status = 'generating'
                 AND (id = ${sourceVersionId} OR (source_version_id = ${sourceVersionId} AND origin = 'resumed'))`
-            if (busy)
+            const attempts = resumed.attempts
+            const children = attempts
+              ? yield* sql<{ id: string; status: string }>`
+                  SELECT id, status FROM rollouts WHERE spawned_by_rollout_id = ${source.rollout_id}
+                    AND role = 'sidecar' ORDER BY created_at, id`
+              : []
+            if (
+              busy ||
+              (attempts &&
+                (attempts.length !== children.length ||
+                  children.some(
+                    (child, i) => child.id !== attempts[i] || child.status === "running" || child.status === "created"
+                  )))
+            )
               return yield* new StaleWrite({
                 entity: "version",
                 id: sourceVersionId,
@@ -415,7 +428,8 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
                 AND id IN ${sql.in(keepScIds)}
               ORDER BY created_at ASC, id ASC`
             for (const sc of keptScRows) {
-              const clonedScId = uuidv7()
+              const checkpoint = resumed?.backgrounds?.find((b) => b.sourceId === sc.id)
+              const clonedScId = checkpoint?.rolloutId ?? uuidv7()
               sidecarRemap.set(sc.id, clonedScId)
               yield* sql`INSERT INTO rollouts (
                   id, chat_id, kind, status, slot_id, leaf_slot_id, parent_rollout_id,
@@ -433,6 +447,7 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
               yield* cloneRolloutPayload(sql, {
                 sourceRolloutId: sc.id,
                 targetRolloutId: clonedScId,
+                ...(checkpoint ? { transcriptOverride: checkpoint.transcript } : {}),
                 mutateSnapshot: (snap) =>
                   snap.sidecar !== null && typeof snap.sidecar === "object" && !Array.isArray(snap.sidecar)
                     ? {
@@ -441,6 +456,10 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
                       }
                     : snap
               })
+              if (resumed)
+                yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
+                  SELECT ${clonedScId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
+                  WHERE rollout_id = ${sc.id}`
               yield* sql`INSERT OR IGNORE INTO rollout_media (rollout_id, media_id, owner_user_id, created_at)
                 SELECT ${clonedScId}, media_id, owner_user_id, created_at
                 FROM rollout_media WHERE rollout_id = ${sc.id}`
@@ -504,7 +523,7 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
                 rollout_id: rolloutId,
                 branch_no: 1,
                 fork_index: (JSON.parse(prepTranscript) as Array<unknown>).length,
-                reason: "resume",
+                reason: resumed.reason ?? "resume",
                 messages_json: resumed.cut,
                 created_at: now
               })}`

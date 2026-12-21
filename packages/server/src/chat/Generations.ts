@@ -259,7 +259,8 @@ export class Generations extends Context.Service<
           // 6); a continuation with the text it continues, which they rewrote already.
           const { content, replySections } = settled(entry)
           const written: Rewritten =
-            status === "complete" || status === "stopped"
+            (status === "complete" || status === "stopped") &&
+            !(request.splitSwipe?.mode === "resume" && request.initial)
               ? yield* rewriteText(reader, {
                   userId: request.userId,
                   chatId: request.chatId,

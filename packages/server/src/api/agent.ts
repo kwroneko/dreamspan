@@ -21,9 +21,26 @@ import type { UserId } from "@dreamspan/shared/domain.ts"
 import { GenerationUnavailable } from "@dreamspan/shared/chatApi.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect, Option } from "effect"
-import { planResume, planStepResume, type ResumePlan, StepNotResumable, withoutThinking } from "../agent/resume.ts"
-import { compatiblePlan,joinStages, keptStageSteps, planStagedResume, type SavedPlan } from "../agent/stageResume.ts"
-import { attachedMediaIdsIn } from "../agent/workflowEngine.ts"
+import {
+  danglingCalls,
+  planResume,
+  planStepResume,
+  type ResumePlan,
+  StepNotResumable,
+  withoutThinking
+} from "../agent/resume.ts"
+import {
+  backgroundCheckpoint,
+  joinStages,
+  keptStageSteps,
+  matchesStageGraph,
+  planStagedResume,
+  stagedStep,
+  type ResumedStage
+} from "../agent/stageResume.ts"
+import type { RevisionId } from "@dreamspan/shared/library.ts"
+import { planWorkflowStages } from "@dreamspan/shared/workflowResolution.ts"
+import { attachedMediaIdsIn, FINISH_STAGE, scopedToolCallId, sliceTranscriptStages } from "../agent/workflowEngine.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { DUPLICATE_CALL, registerCalls } from "../agent/callIdentity.ts"
 import { countSteps } from "../agent/steps.ts"
@@ -39,6 +56,7 @@ import {
 import { offeredByGrants } from "../agent/approvals.ts"
 import { planTurn } from "../agent/modes.ts"
 import { ChatHub } from "../chat/ChatHub.ts"
+import { SidecarRunner } from "../chat/SidecarRunner.ts"
 import { Generations } from "../chat/Generations.ts"
 import { shownModel } from "../chat/shownModel.ts"
 import { Generator } from "../chat/Generator.ts"
@@ -57,7 +75,7 @@ interface Frozen {
   readonly continuity?: { readonly historical?: number }
   readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool>; readonly contract?: string }
   /** The stages of a turn that ran several. */
-  readonly workflow?: SavedPlan
+  readonly workflow?: { readonly key?: string; readonly stages?: ReadonlyArray<ResumedStage> }
 }
 
 /**
@@ -95,6 +113,7 @@ const agentVersionResumer = Effect.gen(function* () {
   const writer = yield* Writer
   const hub = yield* ChatHub
   const generations = yield* Generations
+  const sidecarRunner = Option.getOrUndefined(yield* Effect.serviceOption(SidecarRunner))
   const generator = yield* Generator
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry)
   const execution = yield* ExecutionRegistry
@@ -162,6 +181,10 @@ const agentVersionResumer = Effect.gen(function* () {
     readonly forkId: ForkId | null
     readonly expectedRowVersion: number
     readonly frozen: Frozen
+    readonly completed: boolean
+    readonly step?: number | undefined
+    readonly edit?: StepEdit | undefined
+    readonly stageId?: string | undefined
     readonly model?: RetryModel | undefined
   }) =>
     Effect.gen(function* () {
@@ -171,19 +194,99 @@ const agentVersionResumer = Effect.gen(function* () {
       const { chatId } = material
       const slotId = source.slotId
       const stages = frozen.workflow?.stages ?? []
-      const state=foldState(yield* reader.StateEventsAt({userId,chatId,slotId,forkId,displayEnd:true}))
-      const binding=state.workflowBinding
-      const current=yield* reader.ReadStoryWorkflow({userId,...(binding?{workflowBinding:{ref:binding.ref,...(binding.revision?{revision:binding.revision as import("@dreamspan/shared/library.ts").RevisionId}:{})}}:{})}).pipe(Effect.orElseSucceed(()=>null))
-      if(!current || !compatiblePlan(frozen.workflow,current.workflowKey,current.workflowRef,current.doc))
-        return yield* new NotResumable({versionId,message:"The workflow or its stage dependencies changed. Restore the original workflow to resume this reply."})
+      const refuse = (message: string) => Effect.fail(new NotResumable({ versionId, message }))
+      const slot = yield* reader.GetSlot({ userId, slotId, forkId })
+      const state = foldState(
+        yield* reader.StateEventsAt({
+          userId,
+          chatId,
+          slotId: slot.entry.parentSlotId,
+          forkId
+        })
+      )
+      const binding = state.workflowBinding
+      const current = yield* reader
+        .ReadStoryWorkflow({
+          userId,
+          ...(binding
+            ? {
+                workflowBinding: {
+                  ref: binding.ref,
+                  ...(binding.revision ? { revision: binding.revision as RevisionId } : {})
+                }
+              }
+            : {})
+        })
+        .pipe(Effect.catchTag("NotFound", () => refuse("Restore this reply’s workflow before resuming.")))
+      if (current.workflowKey !== frozen.workflow?.key || !matchesStageGraph(stages, current.doc))
+        return yield* refuse("The workflow or its stages changed. Restore the original workflow before resuming.")
+      const graph = planWorkflowStages(current.doc)
+      const tools = frozen.agent?.tools ?? []
+      const sidecars = material.sidecars ?? []
+      if (
+        sidecarRunner?.liveIn(chatId).some((s) => s.versionId === versionId) ||
+        sidecars.some((s) => s.status === "running" || s.status === "created")
+      )
+        return yield* refuse("A background stage is still running. Wait for it to finish or stop it first.")
+      if (
+        sidecars.some(
+          (s) =>
+            (s.workflowKey && s.workflowKey !== current.workflowKey) ||
+            !graph.backgroundStages.some((bg) => bg.stage.id === s.stageId)
+        )
+      )
+        return yield* refuse("A background run belongs to a different workflow. Restore its workflow before resuming.")
+      const raw = yield* Effect.try({
+        try: () => JSON.parse(material.transcript ?? "[]") as Array<AgentMessage>,
+        catch: () => new NotResumable({ versionId, message: "The saved workflow transcript could not be read." })
+      })
+      if (!Array.isArray(raw)) return yield* refuse("The saved workflow transcript is incomplete.")
+      const segments = sliceTranscriptStages(raw)
+      if (raw.length && !segments.length)
+        return yield* refuse("The saved transcript does not identify which stage made each call.")
+      if (
+        segments.some(
+          (seg, i) =>
+            !stages.some((s) => s.id === seg.stageId && s.kind === seg.kind && s.blocking) ||
+            segments.findIndex((other) => other.stageId === seg.stageId) !== i ||
+            !registerCalls(new Set(), seg.messages)
+        )
+      )
+        return yield* refuse("The saved stages or tool calls are ambiguous. This reply cannot be resumed safely.")
+      const chosen =
+        at.step === undefined
+          ? undefined
+          : stagedStep({
+              transcript: material.transcript,
+              tools,
+              versionId,
+              stageId: at.stageId,
+              step: at.step,
+              edit: at.edit,
+              newCallId: uuidv7(),
+              signed: true
+            })
+      if (chosen instanceof StepNotResumable) return yield* refuse(chosen.message)
+      if (chosen && sidecars.length)
+        return yield* refuse("Background stages have already run. Resume the whole turn or run a stage again.")
       const sent = material.sentContext ? (JSON.parse(material.sentContext) as Record<string, unknown>) : {}
       const sentStages = (sent.stages ?? {}) as Readonly<Record<string, Record<string, unknown>>>
       const plan = planStagedResume({
         transcript: material.transcript,
         stages,
         content: source.content,
-        sent: Object.keys(sentStages)
+        sent: [...Object.keys(sentStages), ...sidecars.map((s) => s.stageId)],
+        completed: at.completed,
+        chosen
       })
+      if (
+        chosen &&
+        graph.upstreamWaves.flat().some((s) => s.stage.id === chosen.stageId) &&
+        (plan.replied || Object.hasOwn(sentStages, graph.reply.stage.id))
+      )
+        return yield* refuse("The Writer already used this stage. Run the stage again to replace its work.")
+      if (at.completed && !chosen && !plan.replied)
+        return yield* refuse("There is no written reply to restore for the background stages.")
       const model =
         at.model ??
         (yield* shownModel(reader, { userId, chatId, slotId, forkId })) ??
@@ -211,10 +314,45 @@ const agentVersionResumer = Effect.gen(function* () {
               )
             }
           : plan.unfinished
-      // A background stage that hadn't finished starts over: its run was its own.
-      const sidecars = material.sidecars ?? []
       const keptSidecars = sidecars.filter((s) => s.selected)
-      const left = sidecars.filter((s) => !s.selected)
+      const keptBackground = new Set(keptSidecars.map((s) => s.stageId))
+      // Attempts are oldest first. A failed manual rerun never replaces a completed result.
+      const pending = new Map(sidecars.filter((s) => !keptBackground.has(s.stageId)).map((s) => [s.stageId, s]))
+      if (at.completed && !chosen && pending.size === 0) return yield* refuse("It finished. Run a stage again instead.")
+      if (pending.size && !sidecarRunner) return yield* refuse("Background stages are unavailable on this server.")
+      const backgrounds: Array<{
+        stageId: string
+        sourceId: string
+        rolloutId: string
+        transcript: ReadonlyArray<AgentMessage>
+      }> = []
+      const checkCalls = (id: string, messages: ReadonlyArray<AgentMessage>, child?: string) =>
+        Effect.gen(function* () {
+          for (const call of danglingCalls(messages)) {
+            if (call.name === FINISH_STAGE || call.name === "send_message" || call.name === "no_reply") continue
+            const receipt = yield* reader.RolloutToolReceipt({
+              userId,
+              rolloutId: child ?? material.rolloutId,
+              toolCallId: child ? call.id : scopedToolCallId(id, call.id)
+            })
+            if (!receipt)
+              return yield* refuse(
+                `Stage “${id}” stopped during “${call.name}”. Its result is unknown. Check the action before running the stage again.`
+              )
+          }
+        })
+      for (const [id, messages] of Object.entries(unfinished)) yield* checkCalls(id, messages)
+      for (const sc of pending.values()) {
+        const deps = graph.byId[sc.stageId]?.effectiveAfter ?? []
+        if (deps.some((dep) => graph.backgroundStages.some((bg) => bg.stage.id === dep) && !keptBackground.has(dep)))
+          return yield* refuse(`Stage “${sc.stageName}” is missing a completed background dependency.`)
+        const transcript = backgroundCheckpoint(sc.transcript)
+        if (transcript instanceof StepNotResumable) return yield* refuse(transcript.message)
+        yield* checkCalls(sc.stageId, transcript, sc.rolloutId)
+        backgrounds.push({ stageId: sc.stageId, sourceId: sc.rolloutId, rolloutId: uuidv7(), transcript })
+      }
+      const carried = new Set([...keptSidecars.map((s) => s.rolloutId), ...backgrounds.map((b) => b.sourceId)])
+      const left = sidecars.filter((s) => !carried.has(s.rolloutId))
       const messagesOf = (json: string | null) =>
         json === null ? [] : (JSON.parse(json) as ReadonlyArray<AgentMessage>)
       const droppedMedia = new Set(left.flatMap((s) => attachedMediaIdsIn(messagesOf(s.transcript))))
@@ -222,18 +360,24 @@ const agentVersionResumer = Effect.gen(function* () {
         ...plan.kept.map((s) => s.stageId),
         ...(plan.replied && reply !== undefined ? [reply] : [])
       ])
-      const keptBackground = new Set(keptSidecars.map((s) => s.stageId))
+      if (plan.replied && graph.upstreamWaves.flat().some((s) => !kept.has(s.stage.id)))
+        return yield* refuse("An upstream stage has no reliable checkpoint for the written reply.")
+      if (at.completed && !chosen && graph.downstreamWaves.flat().some((s) => !kept.has(s.stage.id)))
+        return yield* refuse(
+          "A finished downstream stage has no reliable checkpoint. Resuming could repeat its actions."
+        )
       const keptSent = Object.fromEntries(Object.entries(sentStages).filter(([id]) => kept.has(id)))
       const order = (
         Array.isArray(sent.stageOrder) ? (sent.stageOrder as Array<string>) : Object.keys(sentStages)
       ).filter((id) => keptSent[id] !== undefined)
       const messages = joinStages(plan.kept)
-      // Persist incomplete parts with their receipts. A second stop may occur before the next flush.
-      const checkpoint=joinStages([...plan.kept,...Object.entries(unfinished).map(([stageId,messages])=>({
-        stageId,stageName:current.doc.stages.find(s=>s.id===stageId)?.name??stageId,
-        kind:stageId===reply?"reply" as const:"stage" as const,messages
-      }))])
-      const tools = frozen.agent?.tools ?? []
+      // A second interruption before dispatch must leave each unfinished part recoverable.
+      const checkpoint = joinStages(
+        segments.flatMap((s) => {
+          const part = unfinished[s.stageId]
+          return part ? [{ ...s, messages: part }] : kept.has(s.stageId) ? [s] : []
+        })
+      )
       const steps = keptStageSteps(plan.kept, tools)
       const rolloutId = uuidv7()
       const images = source.images?.filter((image) => !droppedMedia.has(image.mediaId))
@@ -274,8 +418,18 @@ const agentVersionResumer = Effect.gen(function* () {
         dropStageIds: [
           ...stages.filter((s) => !kept.has(s.id) && !keptBackground.has(s.id)).map((s) => (s.id === reply ? "" : s.id))
         ],
-        keepSidecarRolloutIds: keptSidecars.map((s) => s.rolloutId),
-        resumed: { keptCalls: plan.keptCalls, cut: plan.cut.length > 0 ? JSON.stringify(plan.cut) : null }
+        keepSidecarRolloutIds: [...carried],
+        resumed: {
+          keptCalls: plan.keptCalls,
+          reason: chosen ? "edit" : "resume",
+          cut: plan.cut.length > 0 ? JSON.stringify(plan.cut) : null,
+          attempts: sidecars.map((s) => s.rolloutId),
+          backgrounds: backgrounds.map(({ sourceId, rolloutId, transcript }) => ({
+            sourceId,
+            rolloutId,
+            transcript: JSON.stringify(transcript)
+          }))
+        }
       })
       hub.publish(chatId, { _tag: "State" })
       const { entry } = yield* reader.GetSlot({ userId, slotId, forkId: added.forkId })
@@ -289,6 +443,7 @@ const agentVersionResumer = Effect.gen(function* () {
         model,
         ...(plan.replied
           ? {
+              ...(at.completed ? { replyOnly: true } : {}),
               initial: {
                 text: source.content,
                 reasoning: source.reasoning ?? "",
@@ -298,8 +453,9 @@ const agentVersionResumer = Effect.gen(function* () {
           : {}),
         splitSwipe: {
           mode: "resume",
-          savedPlan:frozen.workflow!,
           rolloutId,
+          workflow: { key: current.workflowKey, stages },
+          backgrounds,
           keptStageIds: [...kept],
           keptMessages: messages,
           keptTools: tools,
@@ -335,6 +491,9 @@ const agentVersionResumer = Effect.gen(function* () {
       readonly model?: RetryModel
       readonly direction?: string
       readonly saved?: boolean
+      readonly step?: number
+      readonly edit?: StepEdit | undefined
+      readonly stageId?: string | undefined
     }
   ) =>
     Effect.gen(function* () {
@@ -364,15 +523,20 @@ const agentVersionResumer = Effect.gen(function* () {
         return yield* refuse("It's still being written.")
       const several = JSON.parse(material.snapshot) as Frozen
       if ((several.workflow?.stages?.length ?? 0) > 1) {
-        // Its steps are several stages', each sent its own request, so one step can't be resumed from.
-        if (reason !== "resume") return yield* refuse("This reply has several stages. Resume it, or run a stage again.")
-        if (material.status === "completed") return yield* refuse("It finished. Run a stage again instead.")
+        if (options?.saved)
+          return yield* refuse("Each stage had its own request. Resume without saved replay to rebuild those requests.")
+        if (reason === "edit" && options?.step === undefined)
+          return yield* refuse("Choose a step in the last blocking stage.")
         return yield* resumeStages({
           userId,
           versionId,
           forkId,
           expectedRowVersion,
           frozen: several,
+          completed: material.status === "completed",
+          step: options?.step,
+          edit: options?.edit,
+          stageId: options?.stageId,
           model: options?.model
         })
       }
@@ -637,7 +801,7 @@ export const makeAgentHandlers = Effect.gen(function* () {
         saved ? { saved: true } : undefined
       ).pipe(internal("ResumeVersion")),
 
-    ResumeFromStep: ({ versionId, step, edit, forkId, expectedRowVersion }) =>
+    ResumeFromStep: ({ versionId, step, edit, stageId, forkId, expectedRowVersion }) =>
       resume(
         versionId,
         forkId ?? null,
@@ -654,7 +818,8 @@ export const makeAgentHandlers = Effect.gen(function* () {
             needsSignedToolThinking,
             workshopRolloutId
           ),
-        "edit"
+        "edit",
+        { step, edit: edit as StepEdit | undefined, stageId }
       ).pipe(internal("ResumeFromStep")),
     GetRunTranscript: ({ versionId, phase, stageId }) =>
       Effect.flatMap(CurrentUser, (user) =>

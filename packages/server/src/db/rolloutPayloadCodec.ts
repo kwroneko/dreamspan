@@ -551,6 +551,15 @@ export const insertRolloutPayload = (
       )`
   })
 
+/** Update a resumed child's current request without overwriting its durable transcript. */
+export const updateRolloutSnapshot = (sql: SqlClient.SqlClient, rolloutId: string, snapshot: string) =>
+  Effect.gen(function* () {
+    const encoded = encodePayloadJson(snapshot)
+    if (encoded.chunks.length > 0) yield* persistNewChunks(sql, encoded.chunks)
+    yield* sql`UPDATE rollout_payloads SET context_snapshot_json = NULL, context_snapshot_blob = ${encoded.blob},
+      snapshot_meta_json = ${extractSnapshotMeta(encoded.parsed)} WHERE rollout_id = ${rolloutId}`
+  })
+
 /** Encodes and writes `sent_context_blob` + `sent_meta_json`, clearing any legacy `sent_context_json`. */
 export const updateSentContextValue = (sql: SqlClient.SqlClient, rolloutId: string, value: unknown) =>
   Effect.gen(function* () {

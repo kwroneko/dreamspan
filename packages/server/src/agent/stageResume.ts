@@ -1,9 +1,18 @@
 // Resuming a stopped reply of several stages (spec/PERSISTENT-AGENTS.md): each stage carries on
 // from its own part of the turn's transcript. A finished one isn't run again. Pure, as resume.ts is.
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
+import type { WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { withoutRunRequests, withRunRequest } from "./compaction.ts"
-import { planResume } from "./resume.ts"
+import { registerCalls, DUPLICATE_CALL } from "./callIdentity.ts"
+import {
+  danglingCalls,
+  planResume,
+  planStepResume,
+  type ResumePlan,
+  type StepEdit,
+  StepNotResumable
+} from "./resume.ts"
 import { NO_REPLY, SEND_MESSAGE, stepsOf } from "./steps.ts"
 import type { FrozenTool } from "./tools.ts"
 import {
@@ -19,26 +28,50 @@ import {
 export interface ResumedStage {
   readonly id: string
   readonly kind: "reply" | "stage"
+  readonly blocking?: boolean
   readonly after?: ReadonlyArray<string> | undefined
-  readonly blocking?: boolean | undefined
-  readonly continuity?: "persistent" | "per_turn" | undefined
 }
 
-/** A matching slug alone cannot authorize replay from a different workflow or predecessor. */
+/** Check the workflow and the stage graph before reconstructing manual handoffs. */
 export interface SavedPlan {
   readonly key?: string | undefined
   readonly ref?: string | undefined
   readonly stages?: ReadonlyArray<ResumedStage> | undefined
 }
-export function compatiblePlan(saved:SavedPlan|undefined,key:string,ref:string,doc:import("@dreamspan/shared/docs/workflow.ts").WorkflowDoc) {
-  if(!saved?.stages?.length || saved.key!==key || (saved.ref && saved.ref!==ref)) return false
-  const enabled=doc.stages.filter(s=>s.enabled)
-  return enabled.length===saved.stages.length && saved.stages.every(old=>{
-    const current=enabled.find(stage=>stage.id===old.id)
-    return current?.kind===old.kind && (old.blocking===undefined || old.blocking===current.blocking)
-      && (old.continuity===undefined || old.continuity===(current.continuity??"per_turn"))
-      && JSON.stringify([...(old.after??[])].sort())===JSON.stringify([...current.after].sort())
-  })
+export function compatiblePlan(saved:SavedPlan|undefined,key:string,ref:string,doc:WorkflowDoc) {
+  return !!saved?.stages?.length && saved.key===key && (!saved.ref || saved.ref===ref) && matchesStageGraph(saved.stages,doc)
+}
+
+/** Compare the saved graph before preparing a swipe and again before dispatch. Names may change. */
+export const stageGraph = (doc: WorkflowDoc) =>
+  doc.stages
+    .filter((s) => s.enabled)
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      kind: s.kind,
+      blocking: s.blocking,
+      after: s.after,
+      continuity: s.continuity ?? "per_turn",
+      handoffs: s.handoffs
+    }))
+
+export const matchesStageGraph = (saved: ReadonlyArray<ResumedStage>, doc: WorkflowDoc): boolean => {
+  const current = stageGraph(doc)
+  return (
+    saved.length === current.length &&
+    saved.every((stage, i) => {
+      const now = current[i]!
+      return (
+        stage.id === now.id &&
+        stage.kind === now.kind &&
+        stage.blocking === now.blocking &&
+        JSON.stringify(stage.after) === JSON.stringify(now.after) &&
+        (!("continuity" in stage) || stage.continuity === now.continuity) &&
+        (!("handoffs" in stage) || JSON.stringify(stage.handoffs) === JSON.stringify(now.handoffs))
+      )
+    })
+  )
 }
 
 export interface StagedResumePlan {
@@ -57,7 +90,7 @@ export interface StagedResumePlan {
 }
 
 /** Whether a stage's part ends as a finished one's does: by its ending call, or in plain text. */
-const finished = (messages: ReadonlyArray<AgentMessage>): boolean => {
+export const stageFinished = (messages: ReadonlyArray<AgentMessage>): boolean => {
   const last = messages.findLast((m) => m.role === "assistant" || m.role === "toolResult")
   if (last?.role === "toolResult") {
     const turn = messages.findLastIndex((m) => m.role === "assistant")
@@ -74,6 +107,86 @@ const finished = (messages: ReadonlyArray<AgentMessage>): boolean => {
   )
 }
 
+/** Standalone backgrounds already include their kickoff. Keep summary indexes in that coordinate system. */
+export const backgroundCheckpoint = (json: string | null): ReadonlyArray<AgentMessage> | StepNotResumable => {
+  try {
+    const messages = JSON.parse(json ?? "null") as Array<AgentMessage>
+    if (!Array.isArray(messages) || (messages.length && messages[0]?.role !== "rpRequest"))
+      return new StepNotResumable("The background stage has no reliable starting point.")
+    if (!registerCalls(new Set(), messages)) return new StepNotResumable(DUPLICATE_CALL)
+    if (!messages.length || stageFinished(messages)) return messages
+    return planResume(json, { prefill: false }).transcript
+  } catch {
+    return new StepNotResumable("The saved background stage could not be read.")
+  }
+}
+
+interface StageCut {
+  readonly stageId: string
+  readonly plan: ResumePlan
+}
+
+/** RolloutSteps projects each blocking segment separately, then appends background steps.
+ * Only cut the last active stage, where no later stage depends on the discarded work. */
+export const stagedStep = (input: {
+  readonly transcript: string | null
+  readonly tools: ReadonlyArray<FrozenTool>
+  readonly stageId?: string | undefined
+  readonly step: number
+  readonly edit: StepEdit | undefined
+  readonly versionId: string
+  readonly newCallId: string
+  readonly signed: boolean
+}): StageCut | StepNotResumable => {
+  const segments = sliceTranscriptStages(JSON.parse(input.transcript ?? "[]") as Array<AgentMessage>)
+  let local = input.step
+  for (const segment of segments) {
+    if (input.stageId !== undefined && segment.stageId !== input.stageId) continue
+    const displayed = input.stageId === undefined ? joinStages([segment]) : segment.messages
+    const steps = stepsOf(displayed, input.tools, true, input.versionId)
+    if (local >= steps.length) {
+      local -= steps.length
+      continue
+    }
+    if (steps[local]?.kind === "refusal_branch") return new StepNotResumable("Choose a step on the active attempt.")
+    if (segment !== segments.at(-1))
+      return new StepNotResumable("A later stage has already run. Run this stage again to replace its work.")
+    const run = withRunRequest({ role: "rpRequest", timestamp: 0 }, segment.messages)
+    // Keep the boundary for exactly the same step indexing (including stray text).
+    const marked = input.stageId === undefined ? [displayed[0]!, ...run] : run
+    const plan = planStepResume(
+      JSON.stringify(marked),
+      input.tools,
+      local,
+      input.edit,
+      input.newCallId,
+      input.versionId,
+      0,
+      input.signed
+    )
+    if (plan instanceof StepNotResumable) return plan
+    const transcript = input.stageId === undefined ? plan.transcript.slice(1) : plan.transcript
+    const endings = [FINISH_STAGE, SEND_MESSAGE, NO_REPLY]
+    if (
+      transcript.some(
+        (m) => m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && endings.includes(p.name))
+      )
+    )
+      return new StepNotResumable("Choose a step before the call that ended this stage.")
+    if (
+      danglingCalls(transcript).length ||
+      segment.messages.some(
+        (m) =>
+          m.role === "assistant" &&
+          m.content.some((p) => p.type === "toolCall" && !endings.includes(p.name) && !plan.keptCalls.includes(p.id))
+      )
+    )
+      return new StepNotResumable("That cut could repeat a tool call. Choose a step after its result.")
+    return { stageId: segment.stageId, plan: { ...plan, transcript } }
+  }
+  return new StepNotResumable("Choose a step in the last blocking stage.")
+}
+
 export const planStagedResume = (input: {
   readonly transcript: string | null
   readonly stages: ReadonlyArray<ResumedStage>
@@ -81,6 +194,8 @@ export const planStagedResume = (input: {
   readonly content: string
   /** The stages that had sent a request. */
   readonly sent: ReadonlyArray<string>
+  readonly completed?: boolean
+  readonly chosen?: StageCut | undefined
 }): StagedResumePlan => {
   const segments = input.transcript
     ? sliceTranscriptStages(JSON.parse(input.transcript) as ReadonlyArray<AgentMessage>)
@@ -98,7 +213,9 @@ export const planStagedResume = (input: {
   // A plain reply leaves no part of its own: a stage after it having started says it was written.
   const replied =
     input.content.trim() !== "" &&
-    ((written !== undefined && finished(written.messages)) ||
+    input.chosen?.stageId !== reply &&
+    (input.completed === true ||
+      (written !== undefined && stageFinished(written.messages)) ||
       [...segments.map((s) => s.stageId), ...input.sent].some((id) => followsReply(id)))
 
   const kept: Array<TranscriptStageSegment> = []
@@ -107,12 +224,13 @@ export const planStagedResume = (input: {
   const keptCalls = new Set<string>()
   const cutCalls = new Set<string>()
   for (const segment of segments) {
-    const done = segment.kind === "reply" ? replied : finished(segment.messages)
+    const choice = input.chosen?.stageId === segment.stageId ? input.chosen.plan : undefined
+    const done = segment.kind === "reply" ? replied : stageFinished(segment.messages)
     let messages = segment.messages
-    if (done) kept.push(segment)
+    if (done && !choice) kept.push(segment)
     else {
       const run = withRunRequest({ role: "rpRequest", timestamp: 0 }, segment.messages)
-      const plan = planResume(JSON.stringify(run), { prefill: false })
+      const plan = choice ?? planResume(JSON.stringify(run), { prefill: false })
       messages = withoutRunRequests(plan.transcript)
       if (messages.length > 0) unfinished[segment.stageId] = messages
       cut.push(...plan.cut)

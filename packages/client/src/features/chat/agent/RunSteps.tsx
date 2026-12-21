@@ -670,7 +670,7 @@ export function Steps({
 }
 
 /** Step edits' state, and carrying on: the slot's row version where the page shows it, then the new version. */
-function useStepEditing(run: RunContext, tools: ReadonlyArray<OfferedTool>): StepEditing {
+function useStepEditing(run: RunContext, tools: ReadonlyArray<OfferedTool>, stageId?: string): StepEditing {
   const action = useAction()
   const navigate = useNavigate()
   // A chat beside another (the workshop in a story's panel) keeps its choices under its own keys.
@@ -714,6 +714,7 @@ function useStepEditing(run: RunContext, tools: ReadonlyArray<OfferedTool>): Ste
         if (entry === undefined) return null
         return yield* client("ResumeFromStep", {
           versionId: run.versionId,
+          ...(stageId ? { stageId } : {}),
           step,
           ...(edit === undefined ? {} : { edit }),
           forkId: fork,
@@ -753,18 +754,20 @@ function useStepEditing(run: RunContext, tools: ReadonlyArray<OfferedTool>): Ste
 
 function Transcript({
   run,
+  stageId,
   tools,
   entries,
   cut,
   mcpCalls
 }: {
   run: RunContext
+  stageId: string | undefined
   tools: ReadonlyArray<OfferedTool>
   entries: ReadonlyArray<TranscriptEntry>
   cut: ReadonlyArray<CutSpan>
   mcpCalls: ReadonlyArray<McpCallLine>
 }) {
-  const editing = useStepEditing(run, tools)
+  const editing = useStepEditing(run, tools, stageId)
   const facts = useMemo<McpFacts>(() => {
     const calls = new Map<string, Array<McpCallLine>>()
     for (const line of mcpCalls) calls.set(line.toolCallId, [...(calls.get(line.toolCallId) ?? []), line])
@@ -819,6 +822,7 @@ export function RunSteps({ run }: { run: RunContext }) {
   return (
     <Transcript
       run={run}
+      stageId={transcript.stageId ?? run.stageId}
       tools={transcript.tools}
       entries={transcript.entries}
       cut={transcript.cut}

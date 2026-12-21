@@ -5022,6 +5022,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
   /** Starts a linked Sidecar child rollout (`spawned_by_rollout_id`, `role = 'sidecar'`) on an existing turn rollout. */
   Rpc.make("StartSidecarRollout", {
     payload: {
+      /** Claim the stopped child that PrepareSplitSwipe copied with its receipts. */
+      resume: Schema.optionalKey(Schema.Boolean),
       userId: UserId,
       parentRolloutId: Schema.String,
       rolloutId: Schema.String,
@@ -5261,7 +5263,21 @@ const WriteOpsLibraryOwn = RpcGroup.make(
        * tail it leaves behind.
        */
       resumed: Schema.optionalKey(
-        Schema.Struct({ keptCalls: Schema.Array(Schema.String), cut: Schema.NullOr(Schema.String) })
+        Schema.Struct({
+          keptCalls: Schema.Array(Schema.String),
+          cut: Schema.NullOr(Schema.String),
+          reason: Schema.optionalKey(Schema.Literals(["resume", "edit"])),
+          attempts: Schema.optionalKey(Schema.Array(Schema.String)),
+          backgrounds: Schema.optionalKey(
+            Schema.Array(
+              Schema.Struct({
+                sourceId: Schema.String,
+                rolloutId: Schema.String,
+                transcript: Schema.String
+              })
+            )
+          )
+        })
       ),
       /** Preserved step duration in ms when `completed` is true (`delete_post_sync` / `delete_stage`). */
       completedDurationMs: Schema.optionalKey(Schema.NullOr(Schema.Number))
@@ -8206,6 +8222,7 @@ const ReadOpsOwn = RpcGroup.make(
             rolloutId: Schema.String,
             stageId: Schema.String,
             stageName: Schema.String,
+            workflowKey: Schema.optionalKey(Schema.String),
             /** The run's status: every attempt is listed, oldest first. */
             status: Schema.String,
             /** The attempt whose result stands for its stage: its newest completed one. */

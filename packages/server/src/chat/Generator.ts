@@ -1,3 +1,5 @@
+import type { ResumedStage } from "../agent/stageResume.ts"
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Effect } from "effect"
 import type { ChatId, ForkId, SlotId, VersionBlock, VersionId, VersionStage } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
@@ -91,7 +93,6 @@ export interface GenerationRequest {
    */
   readonly splitSwipe?: {
     readonly mode: "rewrite_keep_upstream" | "rerun_stage" | "rerun_upstream" | "resume"
-    readonly savedPlan?: import("../agent/stageResume.ts").SavedPlan
     readonly targetStageId?: string
     readonly keptStageIds?: ReadonlyArray<string>
     readonly rolloutId: string
@@ -103,6 +104,12 @@ export interface GenerationRequest {
       readonly stageId: string
       readonly stageName: string
       readonly messages: ReadonlyArray<unknown>
+    }>
+    readonly workflow?: { readonly key: string; readonly stages: ReadonlyArray<ResumedStage> }
+    readonly backgrounds?: ReadonlyArray<{
+      readonly stageId: string
+      readonly rolloutId: string
+      readonly transcript: ReadonlyArray<AgentMessage>
     }>
     /** `resume`: what each stage that hadn't finished had done, by stage id. */
     readonly unfinished?: Readonly<Record<string, ReadonlyArray<unknown>>>

@@ -122,6 +122,8 @@ export class AgentApi extends RpcGroup.make(
     payload: {
       versionId: VersionId,
       step: Schema.Int,
+      /** Inspector indexes are local to the selected stage. Omit for a version-wide step. */
+      stageId: Schema.optionalKey(Schema.String),
       edit: Schema.optionalKey(StepEdit),
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       expectedRowVersion: Schema.Int
