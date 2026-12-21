@@ -93,7 +93,7 @@ describe("inspector tool capture", () => {
     const text = { type: "text", text: "Screenshot" }
     const other = { type: "tool_result", tool_use_id: "other", content: "Ok" }
     const next = { type: "text", text: "Continue" }
-    const content = [{ type: "tool_result", tool_use_id: "shot", content: [text, image] }, other, next]
+    const content: unknown[] = [{ type: "tool_result", tool_use_id: "shot", content: [text, image] }, other, next]
     applyAnthropicToolLoading(
       { messages: [{ role: "user", content }] },
       { api: "anthropic-messages", deferred: [read], loads: [{ toolCallId: "shot", names: [read.name] }] }

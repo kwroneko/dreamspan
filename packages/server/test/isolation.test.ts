@@ -6470,6 +6470,8 @@ const storage: Record<
         yield* reader.DetachedPosition({
           userId: actor.user.id,
           rolloutId: owner.chat.rolloutId,
+          childId: owner.chat.rolloutId,
+          verifiedVersion: null,
           versionId: owner.chat.generatingId
         })
       )
