@@ -10,12 +10,28 @@ import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { Effect } from "effect"
 import { activeRunSummaries } from "../compaction.ts"
 import { storyReadStamp } from "../continuity.ts"
+import { recoveryTarget, resultCursor, resultRefOf } from "../resultRecovery.ts"
 import { placedSteps } from "../steps.ts"
 import { attachedStory } from "../storyReadScope.ts"
 import type { FrozenTool, RolloutTool, ToolContext } from "../tools.ts"
 import { historyTools, safely } from "./history.ts"
 
 const tokensOf = (text: string) => Math.ceil(text.length / 4)
+
+const toolSteps = (
+  transcript: ReadonlyArray<AgentMessage>,
+  tools: ReadonlyArray<FrozenTool>,
+  final: boolean,
+  versionId?: VersionId
+) =>
+  placedSteps(transcript, tools, final, versionId)
+    .flatMap(({ step, resultIndex }) => {
+      if (step.kind !== "tool") return []
+      const result = resultIndex === undefined ? undefined : transcript[resultIndex]
+      const ref = result?.role === "toolResult" ? resultRefOf(result.details) : undefined
+      return [{ ...step, ref }]
+    })
+    .map((step, at) => ({ ...step, n: at + 1 }))
 
 /** One message's tool steps, numbered from 1, with their results, from its stored run. */
 const messageSteps = (context: ToolContext, versionId: VersionId) =>
@@ -31,9 +47,7 @@ const messageSteps = (context: ToolContext, versionId: VersionId) =>
     return {
       storyAt: frozen.storyAt,
       storyStamp: frozen.storyStamp,
-      steps: placedSteps(transcript, frozen.agent?.tools ?? [], material.value.status !== "running", versionId)
-        .flatMap(({ step }) => (step.kind === "tool" ? [step] : []))
-        .map((step, at) => ({ ...step, n: at + 1 }))
+      steps: toolSteps(transcript, frozen.agent?.tools ?? [], material.value.status !== "running", versionId)
     }
   })
 
@@ -70,13 +84,13 @@ const readRun: RolloutTool<{
   explanation: "Read the tool calls and results behind an earlier message",
   effect: "read",
   description:
-    "Reads the tool calls an earlier message of yours made, with their arguments and results, from the run that wrote it. Use it when a result was left out to save room, or to check what an earlier lookup returned, instead of looking it up again. Give the message's number and optionally a call id or search words. In an older reply's shortening notice, replace message 0 with that reply's number.",
+    "Reads the tool calls an earlier message of yours made, with their arguments and results, from the run that wrote it. Use it when a result was left out to save room, or to check what an earlier lookup returned, instead of looking it up again. Give the message's number and optionally a call id or search words. Copy result references and page cursors exactly, with message 0 even in later replies. For older notices without a call reference, open the original message by number.",
   parameters: Type.Object({
     message: Type.Integer({
       minimum: 0,
       description: "The earlier message number, or 0 for steps of this run (including summarized results)."
     }),
-    call: Type.Optional(Type.String({ description: "Only the step with this tool call id." })),
+    call: Type.Optional(Type.String({ description: "A result reference, page cursor or tool call id." })),
     query: Type.Optional(Type.String({ description: "Only steps whose arguments or result contain all these words." })),
     from_step: Type.Optional(Type.Integer({ minimum: 1, description: "Start at this step number." })),
     max_tokens: Type.Optional(Type.Integer({ minimum: 200, maximum: 8000, description: "At most this much (2000)." }))
@@ -86,6 +100,7 @@ const readRun: RolloutTool<{
     safely(
       "read_run",
       Effect.gen(function* () {
+        const target = context.formatResult && message === 0 && call ? recoveryTarget(call) : null
         const version =
           message > 0 && Number.isSafeInteger(message) && context.leafSlotId !== null
             ? yield* context.reader.ReadPathVersionAt({
@@ -102,27 +117,47 @@ const readRun: RolloutTool<{
         // stretch view (spec/THREADS.md §7.3: the whole path with a character speaking) isn't one:
         // it filters only a separate join's stretch, and the workshops this tool is offered in have
         // no joins, as the history tools read a stretch view whole where no separate join is on it.
-        if (
-          version &&
-          context.viewers !== null &&
-          !context.viewers.includes(STRETCH_VIEW) &&
-          !context.viewers.includes(version.speakerEntityId ?? "")
-        )
+        const readable = (v: NonNullable<typeof version>) =>
+          context.viewers === null ||
+          context.viewers.includes(STRETCH_VIEW) ||
+          context.viewers.includes(v.speakerEntityId ?? "")
+        if (version && !readable(version))
           return { text: `Message ${message}'s steps aren't yours to read.`, isError: true }
-        const run =
+        let run =
           message === 0 && context.transcript
             ? {
                 storyAt: context.storyAt,
                 storyStamp: context.storyAt
                   ? yield* storyReadStamp(context.reader, context.userId, context.storyAt)
                   : undefined,
-                steps: placedSteps(context.transcript(), context.offer?.tools ?? [], false)
-                  .flatMap(({ step }) => (step.kind === "tool" ? [step] : []))
-                  .map((step, at) => ({ ...step, n: at + 1 }))
+                steps: toolSteps(context.transcript(), context.offer?.tools ?? [], false)
               }
             : version
               ? yield* messageSteps(context, version.id)
               : null
+        if (target && !run?.steps.some((step) => step.ref === target.ref)) {
+          // A run can post several messages. Each selected version exposes only its own slice.
+          // A Resume may retain that exact result in a new version of the same slot.
+          run = null
+          if (context.leafSlotId !== null) {
+            const versions = yield* context.reader.ReadPathRunVersions({
+              userId: context.userId,
+              chatId: context.chatId,
+              forkId: context.forkId,
+              leafSlotId: context.leafSlotId,
+              rolloutId: target.rolloutId
+            })
+            for (const candidate of versions) {
+              if (!readable(candidate)) continue
+              const prior = yield* messageSteps(context, candidate.id)
+              if (prior?.steps.some((step) => step.ref === target.ref)) {
+                run = prior
+                break
+              }
+            }
+          }
+          if (!run) return { text: "That result isn't available on this path.", isError: true }
+        }
         if (run === null || run.steps.length === 0)
           return { text: `Message ${message} was written without tool calls.` }
         // All positioned results count, including casts, setup results and plugin readers.
@@ -166,26 +201,30 @@ const readRun: RolloutTool<{
         const cursor = steps.some((s) => s.id === call)
           ? undefined
           : call?.match(/^page:(v[12]):(\d+):(\d+):([a-f0-9]{24})$/)
-        const offset = Number(cursor?.[3] ?? 0)
+        const offset = target?.offset ?? Number(cursor?.[3] ?? 0)
         // Provider call ids and plugin tool names are source text too, not app metadata. A stored
         // quoted result is paged from its original, so the page quotes it once, by its offsets.
         const payload = (s: (typeof steps)[number], legacy: boolean) => {
           const result = s.result ?? "(no result)"
           return `${JSON.stringify({ call: s.id, tool: s.tool })}\n${JSON.stringify(s.args)}\n${legacy ? result : toolDataBody(result)}`
         }
-        const fingerprint = (s: (typeof steps)[number], content: string) =>
+        const fingerprint = (s: (typeof steps)[number], content: string, stable = false) =>
           createHash("sha256")
             .update(
-              JSON.stringify([
-                context.userId,
-                context.chatId,
-                context.forkId,
-                version?.id ?? context.rolloutId,
-                s.n,
-                s.id,
-                s.tool,
-                content
-              ])
+              JSON.stringify(
+                stable
+                  ? [context.userId, context.chatId, s.ref, content]
+                  : [
+                      context.userId,
+                      context.chatId,
+                      context.forkId,
+                      version?.id ?? context.rolloutId,
+                      s.n,
+                      s.id,
+                      s.tool,
+                      content
+                    ]
+              )
             )
             .digest("hex")
             .slice(0, 24)
@@ -196,16 +235,21 @@ const readRun: RolloutTool<{
         const pageVersion = legacy ? "v1" : "v2"
         const chosen = steps.filter(
           (s) =>
-            s.n >= from_step &&
-            (cursor ? s.n === Number(cursor[2]) : call === undefined || s.id === call) &&
+            (target
+              ? s.ref === target.ref
+              : s.n >= from_step && (cursor ? s.n === Number(cursor[2]) : call === undefined || s.id === call)) &&
             words.every((w) => payload(s, legacy).toLowerCase().includes(w))
         )
         if (chosen.length === 0)
           return { text: `No step of message ${message} matches (it has ${steps.length}).`, isError: true }
-        if (cursor) {
+        if (cursor || target?.stamp) {
           const first = chosen[0]!
           const content = payload(first, legacy)
-          if (fingerprint(first, content) !== cursor[4] || !Number.isSafeInteger(offset) || offset >= content.length)
+          if (
+            fingerprint(first, content, !!target) !== (target?.stamp ?? cursor?.[4]) ||
+            !Number.isSafeInteger(offset) ||
+            offset >= content.length
+          )
             return {
               text: "That result page is unavailable. Read the step again without its page cursor.",
               isError: true
@@ -222,14 +266,17 @@ const readRun: RolloutTool<{
             let original = prepared.get(step.n)
             if (original === undefined) {
               const content = payload(step, legacy)
-              original = { content, stamp: fingerprint(step, content) }
+              original = { content, stamp: fingerprint(step, content, !!step.ref && !legacy) }
               prepared.set(step.n, original)
             }
             const { content, stamp } = original
             const frame = `<step n="${step.n}"${step.status === "error" ? ' failed="true"' : ""} offset="${offset}" total_characters="${content.length}" />`
-            const next = chosen[i + 1]?.n ?? (cursor ? steps.find((s) => s.n > step.n)?.n : undefined)
-            const following =
-              next === undefined ? "" : `\n[More steps: read_run with message ${message} and from_step=${next}.]`
+            const next = chosen[i + 1] ?? (cursor ? steps.find((s) => s.n > step.n) : undefined)
+            const moreSteps = (s: typeof step) =>
+              s.ref
+                ? `[More steps: read_run with message 0 and call "${s.ref}".]`
+                : `[More steps: read_run with message ${message} and from_step=${s.n}.]`
+            const following = next ? `\n${moreSteps(next)}` : ""
             const page = toolDataPage(content, {
               offset,
               limit: Math.min(limit, budget) - used - following.length,
@@ -237,10 +284,12 @@ const readRun: RolloutTool<{
               notice: i === 0,
               minimumProgress: i === 0,
               more: (end) =>
-                `[Result continues: read_run with message ${message} and call "page:${pageVersion}:${step.n}:${end}:${stamp}"; keep query and from_step unchanged.]`
+                step.ref && !legacy
+                  ? `[Result continues: read_run with message 0 and call "${resultCursor(step.ref, end, stamp)}".]`
+                  : `[Result continues: read_run with message ${message} and call "page:${pageVersion}:${step.n}:${end}:${stamp}"; keep query and from_step unchanged.]`
             })
             if (!page.text || page.end === offset) {
-              shown.push(`[More steps: read_run with message ${message} and from_step=${step.n}.]`)
+              shown.push(moreSteps(step))
               break
             }
             shown.push(page.text)

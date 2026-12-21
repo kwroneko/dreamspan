@@ -384,7 +384,7 @@ describe("MCP servers in workshops", () => {
       )
       assert.match(
         sent!,
-        /<\/tool_data>\n\[Result continues: read_run with message 0 and call "page:v2:1:[1-9]\d*:[a-f0-9]{24}"/
+        /<\/tool_data>\n\[Result continues: read_run with message 0 and call "page:v3:[a-f0-9-]{36}:[a-f0-9]{24}:[1-9]\d*:[a-f0-9]{24}"/
       )
       const wire = toolMessages(mock.requests()).find((m) => m.tool_call_id === "first-page")
       assert.strictEqual(wire?.content, sent)

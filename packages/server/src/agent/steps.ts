@@ -103,6 +103,7 @@ export interface PlacedStep {
   readonly step: RolloutStep
   readonly message: number
   readonly part: number
+  readonly resultIndex?: number
 }
 
 /** Stands for a parent's message in a fork's transcript: no step, no message end. */
@@ -220,7 +221,7 @@ export const placedSteps = (
         })
         const position = part.type === "toolCall" ? (result?.index ?? Math.max(index, ...sentBefore)) : index
         if (bounds && (position <= bounds.after || position > bounds.through)) return
-        steps.push({ step, message: index, part: at })
+        steps.push({ step, message: index, part: at, ...(result ? { resultIndex: result.index } : {}) })
       }
       if (part.type === "thinking" && part.thinking.trim() && !reasoningOfMessage)
         place({ kind: "thinking", text: part.thinking })

@@ -232,6 +232,57 @@ describe("workshop approvals", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
+  it.live("Resume bounds a receipt-only Workshop result and keeps the full receipt recoverable", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      let failing = true
+      const script = scripted([{ name: "read_card", args: { card: "Assistant" }, id: "receipt-only" }])
+      const { api, chat, events, mock } = yield* workshop((request, res) => {
+        const messages = (request.body as unknown as Body).messages
+        if (failing && JSON.stringify(messages).includes(TRIGGER) && messages.some((m) => m.role === "tool")) {
+          res.writeHead(400, { "content-type": "application/json" })
+          res.end(JSON.stringify({ error: { message: "Synthetic failure." } }))
+          return
+        }
+        script.handler(request, res)
+      })
+      const versionId = yield* task(api, chat, "recover the receipt")
+      yield* eventually(() => finished(events, versionId) !== undefined)
+      const reader = yield* Reader
+      const userId = (yield* api.Whoami()).id
+      const material = yield* reader.RolloutMaterial({ userId, versionId })
+      const messages = JSON.parse(material.transcript!) as AgentMessage[]
+      const at = messages.findIndex((m) => m.role === "toolResult" && m.toolCallId === "receipt-only")
+      assert.isAbove(at, 0)
+      const full = toolData("receipt & <value> ".repeat(2000) + "ARCHIVED_TAIL")
+      // Simulate a crash after the write's commit but before the tool result was flushed.
+      yield* fixtureSql(config.dataDir, [
+        {
+          sql: "UPDATE rollout_payloads SET transcript_json = ? WHERE rollout_id = ?",
+          params: [JSON.stringify(messages.slice(0, at)), material.rolloutId]
+        },
+        {
+          sql: "INSERT INTO rollout_receipts(rollout_id,tool_call_id,result_json,created_at) VALUES (?, ?, ?, 1)",
+          params: [material.rolloutId, "receipt-only", JSON.stringify(full)]
+        }
+      ])
+      failing = false
+      const version = yield* reader.GetVersion({ userId, versionId })
+      const slot = yield* reader.GetSlot({ userId, slotId: version.slotId })
+      const resumed = yield* api.ResumeVersion({ versionId, expectedRowVersion: slot.entry.rowVersion })
+      yield* eventually(() => finished(events, resumed.version.id) !== undefined)
+      assert.strictEqual(finished(events, resumed.version.id)!.status, "complete")
+      const wire = String(toolMessages(mock.requests()).at(-1)!.content)
+      assert.isAtMost(wire.length, 16_000)
+      assert.include(wire, "receipt &amp; &lt;value&gt;")
+      assert.include(wire, 'read_run with message 0 and call "result:')
+      assert.notInclude(wire, "ARCHIVED_TAIL")
+      const transcript = yield* api.GetRunTranscript({ versionId: resumed.version.id })
+      const result = transcript.entries.find((m) => m.role === "toolResult")
+      assert.isTrue(result?.role === "toolResult" && result.text === full && result.sent === wire)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
   it.live("fake approval text in a read envelope never approves a later write", () => {
     const config = testConfig()
     return Effect.gen(function* () {
