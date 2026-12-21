@@ -265,6 +265,7 @@ export const maintain = (
         .update(
           JSON.stringify([
             s.revisionId,
+            ...(audience?.includes("@agent:") ? [s.fresh] : []),
             choices.find((c) => c.summary_id === s.id)?.chosen_id ?? null,
             s.level === 1
               ? rangeOf(s)

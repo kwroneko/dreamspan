@@ -1,3 +1,4 @@
+import { agentToken } from "@dreamspan/shared/agentAudience.ts"
 import { latestNativeRunCompaction, workshopHistory } from "../agent/workshopHistory.ts"
 import { nativeRunCompactionMatchesPath } from "../agent/compaction.ts"
 import { sliceTranscriptStages } from "../agent/workflowEngine.ts"
@@ -606,7 +607,8 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         // shared chain of the destination's missed messages.
         const privateChunk = isStretchView(asked) && settings.summaryBefore !== undefined
         const applies = privateChunk || !isStretchView(asked) || (yield* stretchOnPath(sql, chatId, leaf))
-        const identities = applies ? asked : undefined
+        const token = agentToken(asked)
+        const identities = applies ? asked : token ? [token] : undefined
         let view: LayerView | undefined = identities ? { identities } : undefined
         if (privateChunk && identities) {
           const forkId = yield* viewAt(sql, chatId, leaf)
@@ -901,11 +903,13 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                 if (nativeComp && pathBeforeSlots) {
                   const selfIdx = pathBeforeSlots.findIndex((p) => p.slotId === row.slot_id)
                   if (selfIdx >= 0) {
-                    const visibleBefore = pathBeforeSlots.slice(0, selfIdx).flatMap((p) =>
-                      p.visibleVersionId !== null
-                        ? [{ slotId: p.slotId, versionId: p.visibleVersionId, amendCount: p.amendCount }]
-                        : []
-                    )
+                    const visibleBefore = pathBeforeSlots
+                      .slice(0, selfIdx)
+                      .flatMap((p) =>
+                        p.visibleVersionId !== null
+                          ? [{ slotId: p.slotId, versionId: p.visibleVersionId, amendCount: p.amendCount }]
+                          : []
+                      )
                     if (nativeRunCompactionMatchesPath(nativeComp.compaction.coveredInputs, visibleBefore)) {
                       validNative = {
                         summaryId: nativeComp.summary.id,
@@ -936,30 +940,30 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                   : {}
               })()
             : {}),
-            ...sectionsOf(row.reply_sections),
-            ...(row.hidden_thinking ? { thinkingHidden: hiddenParts(row.hidden_thinking) } : {}),
-            ...(row.images_json !== "[]" ? { images: JSON.parse(row.images_json) } : {}),
-            ...(row.attachments_json !== "[]" ? { attachments: JSON.parse(row.attachments_json) } : {}),
-            ...(row.library_json !== "[]" ? { library: JSON.parse(row.library_json) } : {}),
-            ...(row.reminders_json !== "[]" ? { reminders: JSON.parse(row.reminders_json) } : {}),
-            macroMode: row.macro_mode,
-            frozen: row.frozen_macros === null ? null : (JSON.parse(row.frozen_macros) as Record<string, string>),
-            written: row.written === 1,
-            inContext:
-              row.context_excluded === 0 &&
-              (row.status !== "failed" || row.workshop_transcript !== null) &&
-              (row.content.length > 0 ||
-                row.workshop_transcript !== null ||
-                row.images_json !== "[]" ||
-                row.attachments_json !== "[]" ||
-                row.library_json !== "[]"),
-            sentAt: row.created_at,
-            versions: row.version_count,
-            selectedOrdinal: row.ordinal,
-            versionNumber: row.version_number,
-            ...(row.merge_json ? { merge: historyMerge(row.merge_json) } : {}),
-            amends: row.amend_count
-          }))
+          ...sectionsOf(row.reply_sections),
+          ...(row.hidden_thinking ? { thinkingHidden: hiddenParts(row.hidden_thinking) } : {}),
+          ...(row.images_json !== "[]" ? { images: JSON.parse(row.images_json) } : {}),
+          ...(row.attachments_json !== "[]" ? { attachments: JSON.parse(row.attachments_json) } : {}),
+          ...(row.library_json !== "[]" ? { library: JSON.parse(row.library_json) } : {}),
+          ...(row.reminders_json !== "[]" ? { reminders: JSON.parse(row.reminders_json) } : {}),
+          macroMode: row.macro_mode,
+          frozen: row.frozen_macros === null ? null : (JSON.parse(row.frozen_macros) as Record<string, string>),
+          written: row.written === 1,
+          inContext:
+            row.context_excluded === 0 &&
+            (row.status !== "failed" || row.workshop_transcript !== null) &&
+            (row.content.length > 0 ||
+              row.workshop_transcript !== null ||
+              row.images_json !== "[]" ||
+              row.attachments_json !== "[]" ||
+              row.library_json !== "[]"),
+          sentAt: row.created_at,
+          versions: row.version_count,
+          selectedOrdinal: row.ordinal,
+          versionNumber: row.version_number,
+          ...(row.merge_json ? { merge: historyMerge(row.merge_json) } : {}),
+          amends: row.amend_count
+        }))
         const older =
           window === null
             ? rows[0]?.parent_slot_id === after

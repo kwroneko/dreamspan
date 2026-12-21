@@ -534,6 +534,7 @@ export interface ContextSnapshot {
     readonly samplers: AssembledRequest["samplers"]
   }
   readonly summaryJob?: {
+    readonly stageInputs?: string
     /** Literal, own-workshop material frozen for summary replay; no preset or other chat. */
     readonly workshopTranscript?: ReadonlyArray<RequestMessage>
     /** True when summarizing a workshop chat (selects the `"workshop"` policy even in live-prefix mode). */
@@ -681,7 +682,8 @@ export interface SourcePins {
   /** The account's summarization defaults as the assembly read them (absent before they were pinned). */
   readonly lcmDefaults?: import("@dreamspan/shared/lcmSettings.ts").LcmDefaults | null | undefined
   /** The account's thinking-preservation defaults as the assembly read them. */
-  readonly thinkingDefaults?: import("@dreamspan/shared/thinkingPreservation.ts").ThinkingPreservationDefaults | null | undefined
+  readonly thinkingDefaults?:
+    import("@dreamspan/shared/thinkingPreservation.ts").ThinkingPreservationDefaults | null | undefined
   /** Active provider compactions read for this assembly. */
   readonly providerCompactions?: ReadonlyArray<import("../providers/compaction.ts").CompactionCandidate> | undefined
   readonly slotDepths?: ReadonlyArray<readonly [string, number]> | undefined

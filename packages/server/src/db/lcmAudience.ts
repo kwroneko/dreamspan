@@ -22,6 +22,9 @@ import { identitiesOf } from "../assembler/knowledge.ts"
 import { stateEventsThrough } from "./stateRead.ts"
 import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 
+import { characterIds } from "@dreamspan/shared/agentAudience.ts"
+export { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
+
 /** A view's audience: its identities, in the stored canonical form. */
 export const audienceKey = (identities: ReadonlyArray<string>) => JSON.stringify([...new Set(identities)].sort())
 
@@ -98,7 +101,9 @@ export const knownVersions = (
 ) =>
   Effect.gen(function* () {
     if (versionIds.length === 0) return new Set<string>()
-    const rule = yield* knowsSql(sql, identities, fork, true)
+    const chars = characterIds(identities)
+    if (!chars) return new Set(versionIds)
+    const rule = yield* knowsSql(sql, chars, fork, true)
     const rows = yield* sql<{ id: string }>`SELECT v.id FROM json_each(${JSON.stringify([...new Set(versionIds)])}) r
       CROSS JOIN version_records v ON v.id = r.value CROSS JOIN slots s ON s.id = v.slot_id WHERE ${rule}`
     return new Set(rows.map((row) => row.id))
@@ -116,6 +121,9 @@ export const inputsKnown = (
   fork?: ForkRef
 ) =>
   Effect.gen(function* () {
+    const chars = characterIds(identities)
+    if (!chars) return true
+    identities = chars
     const rows = yield* sql<{ unknown: number }>`WITH RECURSIVE parts(id) AS (
         SELECT ${summaryId} UNION SELECT p.parent_id FROM summary_parents p JOIN parts ON p.summary_id = parts.id
       ) SELECT EXISTS (SELECT 1 FROM parts JOIN summary_inputs i ON i.summary_id = parts.id
@@ -136,6 +144,9 @@ export const firstUnknownPosition = (
   identities: ReadonlyArray<string>
 ) =>
   Effect.gen(function* () {
+    const chars = characterIds(identities)
+    if (!chars) return null
+    identities = chars
     // A stretch view knew everything off a separate join's stretch: none on the path, nothing missed.
     if (isStretchView(identities) && !(yield* stretchOnPath(sql, chatId, leaf))) return null
     const fork = yield* viewAt(sql, chatId, leaf)

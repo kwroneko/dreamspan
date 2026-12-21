@@ -22,7 +22,8 @@ import { query } from "./tx.ts"
 import { positionOf, showsMoves } from "./displayPath.ts"
 import { lcmView, type LcmView, placesOf, positionIn } from "./lcmDisplay.ts"
 import { imagesMatch } from "./lcmImages.ts"
-import { audienceIds, knownVersions } from "./lcmAudience.ts"
+import { stageInputsMatch } from "./stageInputs.ts"
+import { agentToken, audienceIds, knownVersions } from "./lcmAudience.ts"
 
 const summaryRows = (
   sql: SqlClient.SqlClient,
@@ -831,6 +832,14 @@ export const readSummary = (
           (i.version_id === i.effective && (i.version_id === null || i.amend_count === i.current_amends)) ||
           (i.effective !== null && i.replaced_with_summaries === 1 && i.current_amends === 0)
       )
+      const token = row.audience_json ? agentToken(audienceIds(row.audience_json)) : undefined
+      if (fresh && token && row.level === 1)
+        fresh = yield* stageInputsMatch(
+          sql,
+          token,
+          row.id,
+          inputs.flatMap((i) => (i.version_id ? [i.version_id] : []))
+        )
       // Written with other images than this fork sends for the same inputs: stale here, as after an edit.
       if (fresh && !(yield* imagesMatch(sql, row.chat_id, row.id, row.images_json, fork))) fresh = false
       // An explicit rerun establishes an active generated replacement. Old lineage remains

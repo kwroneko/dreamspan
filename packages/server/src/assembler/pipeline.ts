@@ -228,6 +228,8 @@ export interface AssemblyRequest {
   /** Frozen sampler inputs when rebuilding. Applied before registered transforms. */
   readonly summarySamplers?: AssembledRequest["samplers"]
   readonly summarizing?: boolean
+  /** A summary can start before this agent was bound. Use the job's settings, retaining historical cast and events. */
+  readonly stageSummaryState?: Pick<ChatState, "workflowBinding" | "modelBindings" | "lcm" | "thinkingSettings">
   readonly summaryClipTokens?: number
   readonly now: number
   readonly timeZone: string
@@ -341,6 +343,7 @@ export const withLibraryText = (entry: ProjectedEntry, text: string) =>
  * misregistered plugin stage can cause.
  */
 export interface Assembly {
+  agentScope?: string
   contextBudget?: ContextSnapshot["contextBudget"]
   /** The chat's context view and whose knowledge filters the history (`knowledge` stage). */
   knowledge?: Knowledge
@@ -572,7 +575,8 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
     const viewer = assembly.knowledge?.viewer ?? null
     const stretch = assembly.knowledge?.stretch
     const hasRestrictedView =
-      viewer !== null || Boolean(stretch && (stretch.stored || (stretch.ranges !== undefined && stretch.ranges.length > 0)))
+      viewer !== null ||
+      Boolean(stretch && (stretch.stored || (stretch.ranges !== undefined && stretch.ranges.length > 0)))
     let inlineCompaction: AssembledRequest["inlineCompaction"]
     if (
       !request.summarizing &&

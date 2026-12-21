@@ -1,14 +1,14 @@
+import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
+import { stageInputStamp } from "./stageInputs.ts"
+import { stageContexts, stageStateAt } from "./stageAudience.ts"
+import { workshopMessageCost } from "../agent/workshopHistory.ts"
 import { backlogChunk, planningContext, summaryChunkBudget } from "./lcmModelBudget.ts"
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
 import { workshopText, workshopTranscript } from "./workshopTranscript.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
 import { activePathSlots, findValidMidRunCompactionOnPath, validCompactionsOnPath } from "./thinkingPreservation.ts"
-import {
-  compactionScopeForModel,
-  nativeCompactionStrategy,
-  selectActiveCompaction
-} from "../providers/compaction.ts"
+import { compactionScopeForModel, nativeCompactionStrategy, selectActiveCompaction } from "../providers/compaction.ts"
 import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { WORKSHOP_AFTER_REPLY_TRIGGER, WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
@@ -116,19 +116,88 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
       })
       return path
     })
+  // Read only the uncovered tail, in bounded windows, using the same projected transcript as replay.
+  const stageCosts = (
+    sources: ReturnType<typeof sqlSources>,
+    slots: readonly LcmSlot[],
+    model: NonNullable<Effect.Success<ReturnType<typeof resolveSummaryModel>>["model"]>,
+    reply: boolean
+  ) =>
+    Effect.gen(function* () {
+      const count = yield* prepareTextTokens(assembler.textCounters.list(), model)
+      const costs = new Map<string, number>()
+      const after = slots[0]?.previous ?? undefined
+      let leaf: string | null = slots.at(-1)?.id ?? null
+      while (leaf && leaf !== after) {
+        const at: string = leaf
+        const window = yield* Effect.flatMap(AssemblySources, (s) =>
+          s.history(at, 64, after, compactionScopeForModel(model))
+        ).pipe(Effect.provide(sources.layer))
+        for (const entry of window.entries) {
+          const trace = entry.workshopHistory
+          const extra = entry.reminders?.reduce((n, r) => n + count(r.content) + 3, 0) ?? 0
+          costs.set(
+            entry.versionId,
+            extra +
+              (trace?.length
+                ? trace.reduce((n, m) => n + workshopMessageCost(m, count), 0) + (reply ? 0 : count(entry.content) + 6)
+                : count(entry.content) + 3)
+          )
+        }
+        leaf = window.older
+      }
+      return slots.map((s) =>
+        s.versionId && costs.has(s.versionId) ? { ...s, stageTokens: costs.get(s.versionId)! } : s
+      )
+    })
   return {
     PlanSummaries: ({ userId, chatId, leafSlotId, forkId, reason, audience: key }) =>
       Effect.gen(function* () {
         // A view's own summaries (db/lcmAudience.ts), or the shared ones.
         const audience = key ?? null
-        const identities = audience === null ? undefined : audienceIds(audience)
-        const view = identities === undefined ? undefined : { identities }
+        const allIds = audience === null ? undefined : audienceIds(audience)
+        const token = agentToken(allIds)
+        const identities = characterIds(allIds)
+        const view = allIds === undefined ? undefined : { identities: allIds }
         yield* lcmPath(sql, userId, chatId, leafSlotId, leafSlotId, Number.MAX_SAFE_INTEGER, undefined, false)
-        const sources = sqlSources(sql, { userId, chatId, next: true, cut: leafSlotId })
+        const ordinary = sqlSources(sql, { userId, chatId, next: true, cut: leafSlotId })
         const events = yield* Effect.flatMap(AssemblySources, (s) => s.events(leafSlotId)).pipe(
-          Effect.provide(sources.layer)
+          Effect.provide(ordinary.layer)
         )
-        const state = foldState(events.map((e) => e.event))
+        const main = foldState(events.map((e) => e.event))
+        const contexts = yield* stageContexts(sql, userId, main)
+        const persistent = contexts.filter((c) => c.stage.continuity === "persistent" && c.state.lcm?.enabled)
+        const context = token ? persistent.find((c) => c.token === token) : undefined
+        const state = context?.state ?? main
+        const sources = context
+          ? sqlSources(sql, {
+              userId,
+              chatId,
+              next: true,
+              cut: leafSlotId,
+              stageKind: context.stage.kind,
+              stageId: context.stageId,
+              persistentHistory: true,
+              ...(context.preset ? { presetOverride: context.preset } : {})
+            })
+          : ordinary
+        const characters = yield* activeViews(
+          sql,
+          chatId,
+          leafSlotId,
+          main,
+          events.map((e) => e.event)
+        )
+        const views =
+          audience === null
+            ? [
+                ...(main.lcm?.enabled ? characters.map((v) => v.audience) : []),
+                ...persistent.flatMap((c) => [
+                  audienceKey([c.token]),
+                  ...characters.map((v) => audienceKey([...v.identities, c.token]))
+                ])
+              ]
+            : []
         const defaults = yield* readDefaults(sql, userId)
         const fork = yield* viewAt(sql, chatId, leafSlotId)
         const jobs = yield* sql.unsafe<SummaryJob>(
@@ -136,6 +205,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           [chatId, userId, fork, audience]
         )
         const empty = {
+          ...(views.length ? { views } : {}),
           chunks: [],
           refresh: [],
           condensations: [],
@@ -151,7 +221,10 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           liveJobs: 0,
           backfill: null as { armed: boolean; held: boolean; drive: boolean; settled: boolean } | null
         }
-        if (!state.lcm?.enabled || !empty.enabled) return empty
+        if (token && !context) return { ...empty, enabled: false }
+        if (!state.lcm?.enabled || !empty.enabled) return { ...empty, enabled: audience === null && views.length > 0 }
+        // With only persistent consumers the ordinary layer is a reusable prefix. No redundant prose jobs.
+        if (!token && contexts.length > 0 && contexts.every((c) => c.stage.continuity === "persistent")) return empty
         // The chat's backfill (spec/LCM.md §2.11): begun by a reply, held at its cap.
         const row = yield* backfillOf(sql, chatId)
         const live = row?.status === "processing" ? row : null
@@ -171,18 +244,9 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           return { ...empty, blocked: "no_model" as const, backfill: progress && { ...progress, settled: false } }
         // In a chat set to separate contexts, the views with summaries of their own: the shared
         // plan cuts its chunks where each diverges, and names them to be planned after it.
-        const views = yield* activeViews(
-          sql,
-          chatId,
-          leafSlotId,
-          state,
-          events.map((e) => e.event)
-        )
-        const own = audience === null ? undefined : views.find((v) => v.audience === audience)
-        if (audience !== null && own === undefined) return empty
-        const replyModel = yield* Effect.flatMap(AssemblySources, (s) =>
-          s.model(state.modelBindings[""] ?? null)
-        ).pipe(
+        const own = identities ? characters.find((v) => v.audience === audienceKey(identities)) : undefined
+        if (identities && !own) return empty
+        const replyModel = yield* Effect.flatMap(AssemblySources, (s) => s.model(state.modelBindings[""] ?? null)).pipe(
           Effect.provide(sources.layer),
           Effect.catchTag("AssemblyFailed", () => Effect.succeed(null))
         )
@@ -192,10 +256,10 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         // Account for valid active root provider-native compactions so LCM does not re-summarize turns
         // already covered by an active Anthropic signed or OpenAI encrypted compaction.
         // Disabled for speaker-restricted separate-context views (`audience !== null`).
-        if (audience === null) {
+        if (!identities) {
           const fullPath = yield* activePathSlots(sql, chatId, leafSlotId)
           const activeCompactions = yield* validCompactionsOnPath(sql, chatId, fullPath, {
-            stageId: "",
+            stageId: token ?? "",
             activeOnly: true
           })
           if (activeCompactions.length > 0) {
@@ -233,7 +297,9 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           }
           // Account for a valid mid-run native compaction recorded on a Workshop turn after
           // `layer.cursorDepth` so LCM does not re-summarize turns already folded into it.
-          const midRun = yield* findValidMidRunCompactionOnPath(sql, fullPath, scope, layer.cursorDepth)
+          const midRun = context
+            ? null
+            : yield* findValidMidRunCompactionOnPath(sql, fullPath, scope, layer.cursorDepth)
           if (midRun && midRun.precedingSlotId !== null && midRun.precedingPosition > layer.cursorDepth) {
             layer = {
               ...layer,
@@ -252,10 +318,30 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           identities,
           false
         )
-        const path = yield* costed(userId, chatId, readPath, usable)
+        const costedStory = yield* costed(userId, chatId, readPath, replyModel ?? usable)
+        const path = context
+          ? yield* stageCosts(sources, costedStory, replyModel ?? usable, !context.stageId)
+          : costedStory
         const onPath = new Set(path.map((s) => s.id))
         const active = jobs.filter((j) => onPath.has(j.lastSlotId))
-        const built = yield* planningContext(assembler, sources.layer, usable)
+        const built = yield* planningContext(
+          assembler,
+          context?.model
+            ? sqlSources(sql, {
+                userId,
+                chatId,
+                next: true,
+                cut: leafSlotId,
+                stageKind: context.stage.kind,
+                stageId: context.stageId,
+                persistentHistory: true,
+                modelOverride: context.model,
+                ...(context.preset ? { presetOverride: context.preset } : {})
+              }).layer
+            : sources.layer,
+          usable,
+          context?.agent
+        )
         // Recent messages kept as written (DESIGN §8): their pair as the assembly fitted it to the
         // history allowance. A full-band chunk starts at the fitted maximum.
         const recent = built.lcm?.recentBudget ?? { target: 0, maximum: 0 }
@@ -292,7 +378,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           })
         // A view maintains its own summaries; the shared ones in its layer are the shared plan's.
         const ownLayer =
-          audience === null
+          audience === null || token
             ? layer
             : { summaries: layer.summaries.filter((s) => (s.audience ? audienceKey(s.audience) : null) === audience) }
         const maintenance = reason
@@ -357,8 +443,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           windowMax,
           partialBatch,
           over: remaining.reduce((n, s) => n + cost(s), 0) > windowMax || remainingImageOverflow,
-          jobs: active.filter((j) => j.firstSlotId === remaining[0]?.id),
-          ...(audience === null && views.length ? { views: views.map((v) => v.audience) } : {})
+          jobs: active.filter((j) => j.firstSlotId === remaining[0]?.id)
         }
         if (active.length) return { ...result, backfill: settled(result) }
         // A view whose shared summaries are still being written up to where it diverged waits for
@@ -374,13 +459,11 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const covered = yield* completedCoverage(sql, userId, chatId, path, shown, audience)
         // The shared plan ends a chunk before each view's first message it didn't know.
         const cuts = new Set(
-          audience === null ? path.filter((s) => views.some((v) => v.unknownFrom === s.position)).map((s) => s.id) : []
+          !identities ? path.filter((s) => characters.some((v) => v.unknownFrom === s.position)).map((s) => s.id) : []
         )
-        const thinkingMode = resolveThinkingPreservation(
-          isWorkshop,
-          state.thinkingSettings,
-          defaults.thinkingDefaults
-        ).mode
+        const thinkingMode =
+          context?.agent.stageThinkingMode ??
+          resolveThinkingPreservation(isWorkshop, state.thinkingSettings, defaults.thinkingDefaults).mode
         const useNativeCompaction = effectiveProviderCompaction(settings.providerCompaction, thinkingMode)
         const replyCompactionStrategy = replyModel ? nativeCompactionStrategy(replyModel) : null
         // When the reply model runs server-side inline threshold compaction (e.g. OpenRouter
@@ -388,9 +471,11 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         // let the server trigger compaction at threshold rather than queueing rolling text LCM
         // jobs that would drop signed thinking prematurely. Still allow image-overflow fallback.
         const deferToInlineCompaction =
-          audience === null && useNativeCompaction && replyCompactionStrategy?.mode === "inline_threshold"
-        const keepTurnPairs =
-          audience === null && useNativeCompaction && replyCompactionStrategy?.mode === "on_demand"
+          !identities &&
+          useNativeCompaction &&
+          replyCompactionStrategy?.mode === "inline_threshold" &&
+          (!context || (!result.over && windowMax >= replyCompactionStrategy.minThreshold))
+        const keepTurnPairs = !identities && useNativeCompaction && replyCompactionStrategy?.mode === "on_demand"
         const chunks = deferToInlineCompaction
           ? []
           : [
@@ -442,7 +527,27 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         )
         if (!job) return yield* new NotFound({ entity: "summary job", id: jobId })
         // A view's own job (db/lcmAudience.ts): written from what its character knew.
-        const identities = job.audience === null ? undefined : audienceIds(job.audience)
+        const allIds = job.audience === null ? undefined : audienceIds(job.audience)
+        const token = agentToken(allIds)
+        const identities = characterIds(allIds)
+        const context = token
+          ? (yield* stageContexts(sql, userId, yield* stageStateAt(sql, job.chatId, job.leafSlotId))).find(
+              (c) => c.token === token && c.stage.continuity === "persistent"
+            )
+          : undefined
+        if (token && !context)
+          return yield* new AssemblyFailed({
+            reason: "invalid_document",
+            message: "This persistent agent is no longer active."
+          })
+        const stageOptions = context
+          ? {
+              stageKind: context.stage.kind,
+              stageId: context.stageId,
+              persistentHistory: true as const,
+              ...(context.preset ? { presetOverride: context.preset } : {})
+            }
+          : {}
         const [chat] = yield* sql<{
           kind: string
         }>`SELECT kind FROM chats WHERE id=${job.chatId} AND owner_user_id=${userId}`
@@ -503,6 +608,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             })
         }
         const baseSources = sqlSources(sql, {
+          ...stageOptions,
           userId,
           chatId: job.chatId,
           next: true,
@@ -519,16 +625,14 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const events = yield* Effect.flatMap(AssemblySources, (s) => s.events(job.lastSlotId)).pipe(
           Effect.provide(baseSources.layer)
         )
-        const state = foldState(events.map((e) => e.event)),
+        const state = context?.state ?? foldState(events.map((e) => e.event)),
           defaults = yield* readDefaults(sql, userId)
         if (!state.lcm?.enabled)
           return yield* new AssemblyFailed({ reason: "invalid_document", message: "LCM is disabled." })
         const settings = resolveLcm(state.lcm, defaults.lcm)
-        const thinkingMode = resolveThinkingPreservation(
-          transcriptSummary,
-          state.thinkingSettings,
-          defaults.thinkingDefaults
-        ).mode
+        const thinkingMode =
+          context?.agent.stageThinkingMode ??
+          resolveThinkingPreservation(transcriptSummary, state.thinkingSettings, defaults.thinkingDefaults).mode
         const useNativeCompaction = effectiveProviderCompaction(settings.providerCompaction, thinkingMode)
         const [replyModel, summaryModel] = yield* Effect.all([
           Effect.flatMap(AssemblySources, (base) => base.model(state.modelBindings[""] ?? null)).pipe(
@@ -548,8 +652,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           replyModel.connectionId === summaryModel.connectionId
         const onDemandNativeSupported =
           replyModel !== null && nativeCompactionStrategy(replyModel)?.mode === "on_demand"
-        const liveCompactionPrefix =
-          job.level === 1 && settings.withPreset !== "raw" && sameSummaryModel && !identities
+        const liveCompactionPrefix = job.level === 1 && settings.withPreset !== "raw" && sameSummaryModel && !identities
         const liveWorkshopPrefix = transcriptSummary && liveCompactionPrefix
         const liveReplyCompaction =
           !transcriptSummary && liveCompactionPrefix && useNativeCompaction && onDemandNativeSupported
@@ -562,7 +665,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 cut: job.lastSlotId,
                 summaryBefore: { slot: chain[0]!.previous, depth: chain[0]!.position - 1 },
                 partialBatch: true,
-                workshopHistory: true,
+                ...(context ? stageOptions : { workshopHistory: true as const }),
                 ...(job.modelJson
                   ? { modelOverride: JSON.parse(job.modelJson) as { connection: string; model: string } }
                   : {})
@@ -578,8 +681,11 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 Effect.provide(sources.layer),
                 Effect.flatMap(({ model }) =>
                   model
-                    ? Effect.map(costed(userId, job.chatId, chain, model), (slots) =>
-                        slots.reduce((n, s) => n + slotCost(s), 0)
+                    ? Effect.map(
+                        context
+                          ? stageCosts(sources, chain, model, !context.stageId)
+                          : costed(userId, job.chatId, chain, model),
+                        (slots) => slots.reduce((n, s) => n + slotCost(s), 0)
                       )
                     : Effect.succeed(undefined)
                 ),
@@ -588,7 +694,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const [pinned] = yield* sql<{
           prefix_json: string | null
         }>`SELECT prefix_json FROM summarization_jobs WHERE id=${jobId}`
-        const prefix = pinned?.prefix_json ? (JSON.parse(pinned.prefix_json) as SummaryPrefix) : undefined
+        const prefix = !context && pinned?.prefix_json ? (JSON.parse(pinned.prefix_json) as SummaryPrefix) : undefined
         const selector = assembler.summaryStyles.get("settings")
         if (!selector)
           return yield* new AssemblyFailed({
@@ -620,7 +726,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             }
           }
         }
-        if (liveWorkshopPrefix || liveReplyCompaction) {
+        if (liveWorkshopPrefix || (liveReplyCompaction && !context)) {
           const rolloutKind = liveWorkshopPrefix ? "workshop" : "generation"
           const [latestRollout] = yield* sql<{
             context_snapshot_json: string | null
@@ -693,6 +799,17 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             frozen: prefix?.frozen ?? {},
             random: Math.random,
             summarizing: true,
+            ...(context
+              ? {
+                  agent: context.agent,
+                  stageSummaryState: {
+                    workflowBinding: state.workflowBinding!,
+                    modelBindings: state.modelBindings,
+                    lcm: state.lcm,
+                    ...(state.thinkingSettings ? { thinkingSettings: state.thinkingSettings } : {})
+                  }
+                }
+              : {}),
             ...(liveWorkshopAgent
               ? {
                   agent: {
@@ -711,13 +828,27 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             },
             summaryJob: {
               id: jobId,
+              ...(token && job.level === 1
+                ? {
+                    stageInputs: yield* stageInputStamp(
+                      sql,
+                      token,
+                      chain.flatMap((s) => (s.versionId ? [s.versionId] : []))
+                    )
+                  }
+                : {}),
               clipTokens,
               inputs: job.level > 1 ? [] : chain.map(slotInput),
               ...(inputTokens === undefined ? {} : { inputTokens }),
               ...(job.level > 1
                 ? { children: children.map((c) => ({ summaryId: c.id, revisionId: c.revisionId })) }
                 : {}),
-              tail: settings.tail ?? (transcriptSummary ? WORKSHOP_SUMMARY_INSTRUCTION : BUILTIN_SUMMARY_INSTRUCTION),
+              tail:
+                settings.tail ??
+                (transcriptSummary
+                  ? WORKSHOP_SUMMARY_INSTRUCTION
+                  : BUILTIN_SUMMARY_INSTRUCTION +
+                    (context ? " Include this agent’s tool findings, handoffs, decisions and unfinished work." : "")),
               ...(transcriptSummary ? { workshop: true } : {}),
               ...(sameSummaryModel ? { sameReplyModel: true } : {}),
               ...(useNativeCompaction && onDemandNativeSupported && liveCompactionPrefix

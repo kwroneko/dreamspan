@@ -14,22 +14,25 @@ import { tokensOf } from "../assembler/st.ts"
 export const planningContext = Effect.fnUntraced(function* (
   assembler: Assembler,
   layer: Layer.Layer<AssemblySources>,
-  fallback: ModelInput
+  fallback: ModelInput,
+  agent?: import("../assembler/types.ts").AgentAssembly
 ) {
   return yield* Effect.gen(function* () {
     const base = yield* AssemblySources
-    return yield* assembler.assemble({ now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random }).pipe(
-      Effect.provideService(AssemblySources, {
-        ...base,
-        model: (binding) =>
-          base.model(binding).pipe(
-            Effect.map((model) => model ?? fallback),
-            Effect.catchTag("AssemblyFailed", (error) =>
-              error.reason === "no_model" ? Effect.succeed(fallback) : Effect.fail(error)
+    return yield* assembler
+      .assemble({ ...(agent ? { agent } : {}), now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random })
+      .pipe(
+        Effect.provideService(AssemblySources, {
+          ...base,
+          model: (binding) =>
+            base.model(binding).pipe(
+              Effect.map((model) => model ?? fallback),
+              Effect.catchTag("AssemblyFailed", (error) =>
+                error.reason === "no_model" ? Effect.succeed(fallback) : Effect.fail(error)
+              )
             )
-          )
-      })
-    )
+        })
+      )
   }).pipe(Effect.provide(layer))
 })
 
@@ -79,6 +82,7 @@ export const summaryChunkBudget = Effect.fnUntraced(function* ({
         frozen: {},
         random: Math.random,
         summarizing: true,
+        ...(reply.agentAssembly?.stageContinuity === "persistent" ? { agent: reply.agentAssembly } : {}),
         summaryInstruction: { target },
         summaryJob: {
           id: "planning",

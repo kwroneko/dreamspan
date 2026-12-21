@@ -42,7 +42,8 @@ export interface MaintenancePlanner {
   readonly id: string
   readonly plan: (input: MaintenanceInput) => Maintenance
 }
-export const slotCost = (s: LcmSlot) => tokensOf(s)
+export const slotCost = (s: LcmSlot) =>
+  s.stageTokens === undefined ? tokensOf(s) : s.stageTokens + tokensOf({ content: "", images: s.images })
 
 export const defaultLeafPlanner: LeafPlanner = {
   id: "leaf",

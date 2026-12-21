@@ -257,6 +257,8 @@ export const extractSnapshotMeta = (parsed: unknown): string => {
     meta.agentAssembly = { workshop: parsed.agentAssembly.workshop }
   }
 
+  if (isRecord(parsed.summaryJob) && typeof parsed.summaryJob.stageInputs === "string")
+    meta.summaryJob = { stageInputs: parsed.summaryJob.stageInputs }
   if (isRecord(parsed.inputs)) {
     const inputs: Record<string, unknown> = {}
     if (parsed.inputs.model !== undefined) inputs.model = parsed.inputs.model

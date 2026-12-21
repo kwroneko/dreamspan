@@ -1,3 +1,5 @@
+import { firstStagePosition } from "./stageAudience.ts"
+import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
 import { pathSegments } from "./pathSegments.ts"
 import { summaryChoices } from "./lcmFork.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
@@ -239,6 +241,8 @@ const selectLayer = (
           WHERE j.chat_id = s.chat_id AND j.batch_id = s.batch_id AND j.status IN ('pending', 'processing')))
         AND ${audienceScope(sql, "s", view?.identities)}`
 
+    const token = agentToken(view?.identities)
+    const privateFrom = token && leaf && candidates.length ? yield* firstStagePosition(sql, chatId, leaf, token) : null
     const valid = lineageValidator(sql, userId, shown ?? undefined)
     const memo = new Map<string, Summary>()
     const found: Array<Summary> = []
@@ -278,6 +282,13 @@ const selectLayer = (
       const summary =
         kept?.projections.get(`${fork}\u0000${candidate.id}`) ??
         (yield* readSummary(sql, userId, candidate.id, undefined, memo, shown ?? undefined))
+      if (token) {
+        // A shared summary cannot replace a private exchange, even when its story version is identical.
+        if (!agentToken(summary.audience) && ((privateFrom !== null && summary.to > privateFrom) || !summary.fresh))
+          continue
+        if (unknownFrom !== null && !characterIds(summary.audience) && summary.to > unknownFrom) continue
+        if (excludeDeletedInputs && !summary.fresh) continue
+      }
       memo.set(candidate.id, summary)
       if (
         summary.status === "superseded" ||
@@ -308,8 +319,12 @@ const selectLayer = (
         continue
       found.push(summary)
     }
+    const ownFrom = token
+      ? found.reduce((from, s) => (agentToken(s.audience) ? Math.min(s.from, from) : from), Infinity)
+      : Infinity
     const ending = new Map<number, Array<Summary>>()
     for (const summary of shown ? seamStale(found, shown.pieces, shown.end + 1, extend) : found) {
+      if (token && !agentToken(summary.audience) && summary.to >= ownFrom) continue
       const options = ending.get(summary.to) ?? []
       options.push(summary)
       ending.set(summary.to, options)
@@ -379,9 +394,9 @@ const selectLayer = (
       // Allow an LCM layer to seamlessly continue right after an active, usable root
       // provider-native compaction covering [1..expected] (never in speaker-restricted views).
       let coveredByCompaction = false
-      if (expected !== undefined && expected > 0 && leaf !== null && view === undefined) {
+      if (expected !== undefined && expected > 0 && leaf !== null && !characterIds(view?.identities)) {
         const compPath = yield* activePathSlots(sql, chatId, leaf)
-        const comps = yield* validCompactionsOnPath(sql, chatId, compPath, { stageId: "", activeOnly: true })
+        const comps = yield* validCompactionsOnPath(sql, chatId, compPath, { stageId: token ?? "", activeOnly: true })
         if (comps.length > 0) {
           const posBySlot = new Map(compPath.map((p) => [p.slotId, p.position]))
           const firstVisiblePos = compPath.find((p) => p.visibleVersionId !== null)?.position ?? 0

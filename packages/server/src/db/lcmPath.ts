@@ -1,3 +1,4 @@
+import { characterIds } from "@dreamspan/shared/agentAudience.ts"
 import { messageView } from "./lcmBaseView.ts"
 import { pathSegments } from "./pathSegments.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
@@ -25,6 +26,8 @@ export interface LcmSlot {
   /** 1 for an inserted message. */
   inserted: number
   content: string
+  /** Measured replay cost for a persistent stage, including its private trace. */
+  stageTokens?: number
   /** Character length of `content` (populated even when `includeContent` is false). */
   contentLength?: number | undefined
   /** Owner-scoped attachment metadata; the planning reader adds estimates for its model. */
@@ -131,11 +134,12 @@ export const lcmPath = (
   leaf: string,
   first?: string,
   limit = Number.MAX_SAFE_INTEGER,
-  identities?: ReadonlyArray<string>,
+  audience?: ReadonlyArray<string>,
   /** Maintenance pins identities and revisions, without reading the messages' prose. */
   includeContent = true
-) =>
-  identities === undefined
+) => {
+  const identities = characterIds(audience)
+  return identities === undefined
     ? wholePath(sql, userId, chatId, leaf, first, limit, includeContent)
     : Effect.gen(function* () {
         // A view's path (db/lcmAudience.ts): a message its character didn't know is absent.
@@ -177,6 +181,7 @@ export const lcmPath = (
           return { ...slot, versionId: null, content: "", contentLength: 0, images: [], amendCount: 0 }
         })
       })
+}
 
 const wholePath = (
   sql: SqlClient.SqlClient,

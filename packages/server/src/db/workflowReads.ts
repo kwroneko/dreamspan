@@ -24,7 +24,14 @@ import { foldState, FoldableEvent } from "@dreamspan/shared/state.ts"
 import { CurrentProviderDefinitions } from "../providers/definitions.ts"
 import { eventApplies } from "./forkState.ts"
 import { activePathSlots } from "./thinkingPreservation.ts"
-import { connectionColumns, connectionFrom, type ConnectionRow, type ModelRow, toConnection, toModel } from "./providers.ts"
+import {
+  connectionColumns,
+  connectionFrom,
+  type ConnectionRow,
+  type ModelRow,
+  toConnection,
+  toModel
+} from "./providers.ts"
 import {
   EMPTY_SLOT_BINDINGS,
   formatModelSlotPick,
@@ -258,11 +265,14 @@ const resolveStoryWorkflow = (
       Readonly<Record<string, { readonly ref: string; readonly revision?: RevisionId }>> | undefined
     readonly slotToolBindings?: Readonly<Record<string, ReadonlyArray<ToolSlotItem>>> | undefined
     readonly mainModelBinding?: { readonly connection: string; readonly model: string } | null | undefined
-    readonly mainPresetBinding?: {
-      readonly ref?: string | null
-      readonly revision?: RevisionId
-      readonly locked?: boolean
-    } | null | undefined
+    readonly mainPresetBinding?:
+      | {
+          readonly ref?: string | null
+          readonly revision?: RevisionId
+          readonly locked?: boolean
+        }
+      | null
+      | undefined
   }
 ) =>
   Effect.gen(function* () {
@@ -396,6 +406,44 @@ const resolveStoryWorkflow = (
     return { workflowRef, workflowKey, workflowLabel, explicit, doc, resolvedSlots }
   })
 
+export const workflowForState = (sql: SqlClient.SqlClient, userId: UserId, state: ReturnType<typeof foldState>) =>
+  Effect.gen(function* () {
+    const mainPresetBinding = state.presetBindings[""]
+    const mainModelBinding = state.modelBindings[""]
+    return yield* resolveStoryWorkflow(sql, {
+      userId,
+      ...(state.workflowBinding
+        ? {
+            workflowBinding: {
+              ref: state.workflowBinding.ref,
+              ...(state.workflowBinding.revision ? { revision: state.workflowBinding.revision as RevisionId } : {})
+            }
+          }
+        : {}),
+      ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
+      ...(state.slotPresetBindings
+        ? {
+            slotPresetBindings: Object.fromEntries(
+              Object.entries(state.slotPresetBindings).map(([k, v]) => [
+                k,
+                { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
+              ])
+            )
+          }
+        : {}),
+      ...(state.slotToolBindings ? { slotToolBindings: state.slotToolBindings } : {}),
+      mainModelBinding: mainModelBinding ?? null,
+      mainPresetBinding:
+        mainPresetBinding !== undefined
+          ? {
+              ref: mainPresetBinding.ref ?? null,
+              ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
+              locked: true
+            }
+          : null
+    }).pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+  })
+
 const WORKFLOW_HEALTH_KEYS = [
   "workflow.binding",
   "workflow.unbind",
@@ -454,47 +502,17 @@ export const readWorkflowThinkingInfo = (
     const events: Array<FoldableEvent> = []
     for (const row of eventRows) {
       try {
-        const parsed = decodeFoldableEvent({ scope: row.scope, data: { key: row.key, value: JSON.parse(row.value_json) } })
+        const parsed = decodeFoldableEvent({
+          scope: row.scope,
+          data: { key: row.key, value: JSON.parse(row.value_json) }
+        })
         if (Result.isSuccess(parsed)) events.push(parsed.success)
       } catch {
         // Ignore malformed historical state rows
       }
     }
     const state = foldState(events)
-    const mainPresetBinding = state.presetBindings[""]
-    const mainModelBinding = state.modelBindings[""]
-    const resolved = yield* resolveStoryWorkflow(sql, {
-      userId,
-      ...(state.workflowBinding
-        ? {
-            workflowBinding: {
-              ref: state.workflowBinding.ref,
-              ...(state.workflowBinding.revision ? { revision: state.workflowBinding.revision as RevisionId } : {})
-            }
-          }
-        : {}),
-      ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
-      ...(state.slotPresetBindings
-        ? {
-            slotPresetBindings: Object.fromEntries(
-              Object.entries(state.slotPresetBindings).map(([k, v]) => [
-                k,
-                { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
-              ])
-            )
-          }
-        : {}),
-      ...(state.slotToolBindings ? { slotToolBindings: state.slotToolBindings } : {}),
-      mainModelBinding: mainModelBinding ?? null,
-      mainPresetBinding:
-        mainPresetBinding !== undefined
-          ? {
-              ref: mainPresetBinding.ref ?? null,
-              ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
-              locked: true
-            }
-          : null
-    }).pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+    const resolved = yield* workflowForState(sql, userId, state)
     if (!resolved) return undefined
     const enabledStages = resolved.doc.stages.filter((s) => s.enabled)
     const stageHasTools = (stage: (typeof enabledStages)[number]) =>
@@ -587,8 +605,10 @@ export const makeWorkflowReadHandlers = Effect.gen(function* () {
 
     ReadStoryWorkflow: (input) =>
       Effect.gen(function* () {
-        const { workflowRef, workflowKey, workflowLabel, explicit, doc, resolvedSlots } =
-          yield* resolveStoryWorkflow(sql, input)
+        const { workflowRef, workflowKey, workflowLabel, explicit, doc, resolvedSlots } = yield* resolveStoryWorkflow(
+          sql,
+          input
+        )
 
         // Collect model keys for all bound image_model items so generate_image displays clear names.
         const imageModelKeys: Record<string, string> = {}

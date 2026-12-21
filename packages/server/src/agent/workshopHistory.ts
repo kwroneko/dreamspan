@@ -130,6 +130,27 @@ export const workshopHistory = (
   return output
 }
 
+/** Text-only summary models need the call and result together, without signatures or binary payloads. */
+export const stageTranscriptText = (message: WorkshopMessage): string =>
+  JSON.stringify({
+    role: message.role,
+    ...(message.role === "toolResult"
+      ? { tool: message.toolName, call: message.toolCallId, error: message.isError }
+      : {}),
+    content:
+      typeof message.content === "string"
+        ? message.content
+        : message.content.flatMap((part): unknown[] =>
+            part.type === "text"
+              ? [part.text]
+              : part.type === "toolCall"
+                ? [{ tool: part.name, call: part.id, arguments: part.arguments }]
+                : part.type === "image"
+                  ? ["[image]"]
+                  : []
+          )
+  })
+
 export const workshopMessageText = (message: WorkshopMessage): string =>
   typeof message.content === "string"
     ? message.content

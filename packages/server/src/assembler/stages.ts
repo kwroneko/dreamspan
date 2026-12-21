@@ -1,11 +1,10 @@
+import { stageToken } from "@dreamspan/shared/agentAudience.ts"
+import { stageLcmState } from "@dreamspan/shared/stageLcm.ts"
 import { forTarget } from "../agent/wire.ts"
-import {
-  supportsAnthropicClearAt,
-  supportsOpenAIEphemeralInstructions
-} from "../providers/ephemeralTail.ts"
+import { supportsAnthropicClearAt, supportsOpenAIEphemeralInstructions } from "../providers/ephemeralTail.ts"
 import { compactionScopeForModel } from "../providers/compaction.ts"
 import { ELIDE_TRIGGER, elidedResultText } from "../agent/continuity.ts"
-import { workshopMessageText, type WorkshopMessage } from "../agent/workshopHistory.ts"
+import { stageTranscriptText, workshopMessageText, type WorkshopMessage } from "../agent/workshopHistory.ts"
 import { resolveSummaryModel } from "./summaryModel.ts"
 import { cardSkills as readCardSkills, cardSkillsText, offeredSkills, skillsIndexText } from "../agent/toolLoading.ts"
 import { prepareTextTokens } from "./textTokens.ts"
@@ -231,7 +230,13 @@ const stateStage: AssemblerStage = {
       const sources = yield* AssemblySources
       const events = yield* sources.events(historyLeafOf(need(assembly, "target")))
       assembly.events = events
-      assembly.state = foldState(events.map((e) => e.event))
+      const state = { ...foldState(events.map((e) => e.event)), ...assembly.request.stageSummaryState }
+      const agent = assembly.request.agent
+      const stageId = agent?.stageKind === "stage" ? (agent.stageId ?? "") : ""
+      const persistent =
+        !agent?.workshop && (agent?.stageContinuity ?? assembly.request.thinkingOverrides?.continuity) === "persistent"
+      if (persistent && state.workflowBinding) assembly.agentScope = stageToken(state.workflowBinding.ref, stageId)
+      assembly.state = persistent && !assembly.request.stageSummaryState ? stageLcmState(state, stageId) : state
       assembly.thinkingDefaults = sources.thinkingDefaults ? yield* sources.thinkingDefaults() : null
       return assembly
     })
@@ -778,9 +783,7 @@ const historyStage: AssemblerStage = {
         assembly.knowledge && assembly.knowledge.view !== "shared"
           ? {
               separate: true,
-              identities: assembly.knowledge.viewer
-                ? (assembly.knowledge.aliases ?? [assembly.knowledge.viewer])
-                : null
+              identities: assembly.knowledge.viewer ? (assembly.knowledge.aliases ?? [assembly.knowledge.viewer]) : null
             }
           : undefined
       assembly.previousHistoryStart = yield* sources.historyStart(historyLeafOf(target), viewerScope)
@@ -903,11 +906,7 @@ const replySectionsStage = sync("reply-sections", (assembly) => {
         versionId: entry.versionId as import("@dreamspan/shared/chat.ts").VersionId,
         part: "sections",
         sent: false,
-        reason: entry.thinkingHidden?.includes("sections")
-          ? "hidden"
-          : entry.side === "user"
-            ? "unrecorded"
-            : "speaker"
+        reason: entry.thinkingHidden?.includes("sections") ? "hidden" : entry.side === "user" ? "unrecorded" : "speaker"
       })
       continue
     }
@@ -1422,10 +1421,7 @@ const collectionOf = (assembly: Assembly): Array<StPrompt> => {
   }
   // In persistent workflow stages, full stage instructions live ONCE in the
   // static system prefix (before `chatHistory`), never repeating or mutating in the volatile tail.
-  if (
-    persistentStage &&
-    !collection.some((p) => p.identifier === agentInstructionsPrompt.identifier)
-  ) {
+  if (persistentStage && !collection.some((p) => p.identifier === agentInstructionsPrompt.identifier)) {
     const text = agentInstructionsText(assembly)
     if (text?.text.trim()) {
       const historyIdx = collection.findIndex((p) => p.identifier === "chatHistory")
@@ -1735,7 +1731,10 @@ const chatLine = (
     }
   }
   if (projected.role === "assistant" && ephemeralTailItems.length > 0) {
-    const tailContent = ephemeralTailItems.map((r) => r.content).filter(Boolean).join("\n\n")
+    const tailContent = ephemeralTailItems
+      .map((r) => r.content)
+      .filter(Boolean)
+      .join("\n\n")
     if (tailContent) {
       const tailPiece = need(assembly, "macros").verbatim(
         `ephemeral-tail:${projected.entry.versionId}`,
@@ -1761,13 +1760,12 @@ const chatLine = (
     assembly.request.summaryJob?.withPreset !== false
   const persistentTrace =
     Boolean(workshop) ||
-    (thinking.continuity === "persistent" && (!assembly.request.summarizing || liveCompactionSummary))
+    (thinking.continuity === "persistent" &&
+      (!assembly.request.summarizing || liveCompactionSummary || !!assembly.agentScope))
   const isNonReplyStage = assembly.request.agent?.stageKind === "stage"
   const stripByPolicy =
     thinking.mode === "off" ||
-    (thinking.mode === "last_n" &&
-      assistantRankFromEnd !== undefined &&
-      assistantRankFromEnd >= thinking.lastN)
+    (thinking.mode === "last_n" && assistantRankFromEnd !== undefined && assistantRankFromEnd >= thinking.lastN)
   const editedForStage = !isNonReplyStage && Boolean(projected.entry.workshopEdited)
   const otherSpeaker =
     !isNonReplyStage && speakerIsolatesThinking(assembly) && isOtherSpeakerEntry(assembly, projected.entry)
@@ -1776,7 +1774,10 @@ const chatLine = (
       ? (forTarget(
           projected.entry.workshopHistory,
           { api: model.api, key: model.key, kind: model.kind },
-          editedForStage || Boolean(projected.entry.thinkingHidden?.includes("reasoning")) || stripByPolicy || otherSpeaker
+          editedForStage ||
+            Boolean(projected.entry.thinkingHidden?.includes("reasoning")) ||
+            stripByPolicy ||
+            otherSpeaker
         ) as Array<WorkshopMessage>)
       : undefined
   // Only replace the final assistant message on edit for Reply/Workshop traces — never clobber a
@@ -2852,9 +2853,7 @@ const composeStage = sync("compose", (assembly) => {
       assistantRank.set(idx, rank++)
   }
   const lastProjectedUserIndex =
-    projected.length > 0 && projected.at(-1)!.role === "user" && !projected.at(-1)!.system
-      ? projected.length - 1
-      : -1
+    projected.length > 0 && projected.at(-1)!.role === "user" && !projected.at(-1)!.system ? projected.length - 1 : -1
   const lines = projected.map((p, i) =>
     chatLine(assembly, p, groupNames, scripted[i]!, assistantRank.get(i), i === lastProjectedUserIndex)
   )
@@ -3397,8 +3396,7 @@ const endOfRequestStage = sync("end-of-request", (assembly) => {
     // Suppress duplicate volatile turn cues in Workshops and whenever a persisted `turn_cue`
     // anchor was already queued for a consecutive assistant turn.
     const suppressTailNudge =
-      Boolean(agent?.workshop) ||
-      Boolean(assembly.pendingPersistReminders?.some((r) => r.kind === "turn_cue"))
+      Boolean(agent?.workshop) || Boolean(assembly.pendingPersistReminders?.some((r) => r.kind === "turn_cue"))
     const hasDirection = Boolean(need(assembly, "target").direction?.trim())
     const direction = hasDirection ? [DIRECTION_PROMPT] : []
     // Upstream stages (and pre-reply background stages) see OOC direction without the prose nudge;
@@ -3624,7 +3622,10 @@ const messagesStage = sync("messages", (assembly) => {
           {
             role: "user",
             content: m.preAssistantReminder.content,
-            pieces: [m.preAssistantReminder.piece],
+            pieces: [
+              m.preAssistantReminder.piece,
+              ...(assembly.request.summarizing && assembly.agentScope ? m.pieces : [])
+            ],
             kind: "history",
             separateReminder: true
           }
@@ -3657,10 +3658,15 @@ const messagesStage = sync("messages", (assembly) => {
           : []
       const traceMsgs = m.workshopHistory.map((workshopMessage): StMessage => ({
         role: workshopMessage.role === "assistant" ? "assistant" : "user",
-        content: workshopMessageText(workshopMessage),
+        content:
+          assembly.request.summarizing && assembly.agentScope && !assembly.request.summaryJob?.workshopTools?.length
+            ? stageTranscriptText(workshopMessage)
+            : workshopMessageText(workshopMessage),
         pieces: m.pieces,
         kind: "history",
-        workshopMessage
+        ...(assembly.request.summarizing && assembly.agentScope && !assembly.request.summaryJob?.workshopTools?.length
+          ? {}
+          : { workshopMessage })
       }))
       // Downstream/post persistent stages receive the completed Writer prose BEFORE running;
       // upstream persistent stages run BEFORE Writer so they see `<story_reply>` AFTER their trace.
@@ -3678,7 +3684,10 @@ const messagesStage = sync("messages", (assembly) => {
   const trailingVolatile: Array<StMessage> = []
   if (useNativeEphemeralTail) {
     const lastHistory = messages.findLastIndex((m) => m.fromHistory)
-    const lastStable = Math.max(lastHistory, messages.findLastIndex((m) => m.kind !== "volatile"))
+    const lastStable = Math.max(
+      lastHistory,
+      messages.findLastIndex((m) => m.kind !== "volatile")
+    )
     if (lastHistory >= 0 && lastStable < messages.length - 1) {
       const tailSlice = messages.slice(lastStable + 1)
       const allExtractable = tailSlice.every(

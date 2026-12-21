@@ -1,3 +1,5 @@
+import { agentToken } from "@dreamspan/shared/agentAudience.ts"
+import { selectSummaryLayer } from "./lcmLayer.ts"
 import { listed, listedSql } from "./listedChats.ts"
 import { requireSummaries } from "./chatKindPolicy.ts"
 import { inJobFork, withdrawReruns } from "./lcmFork.ts"
@@ -318,8 +320,13 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
       audience: key
     }) =>
       Effect.gen(function* () {
-        // A view condenses its own summaries only (db/lcmAudience.ts).
+        // Agent parents may include inherited revisions from the selected layer.
         const audience = key ?? null
+        const ids = audience ? audienceIds(audience) : undefined
+        const inherited =
+          ids && agentToken(ids)
+            ? (yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, true, { identities: ids })).summaries
+            : []
         yield* lcmPath(sql, userId, chatId, leafSlotId, leafSlotId)
         yield* requireSummaries(sql, chatId)
         const onPath = (slotId: string) =>
@@ -356,7 +363,10 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
           for (const [n, child] of children.entries()) {
             if (child.chatId !== chatId || child.status === "failed" || child.level >= job.level)
               return yield* reject("EnqueueCondensations", "Parts must be this chat's summaries below the new level.")
-            if ((child.audience ? audienceKey(child.audience) : null) !== audience)
+            if (
+              (child.audience ? audienceKey(child.audience) : null) !== audience &&
+              !inherited.some((s) => s.id === child.id && s.revisionId === child.revisionId)
+            )
               return yield* reject("EnqueueCondensations", "Parts must be summaries of the same view.")
             if (n > 0 && shown) {
               const previous = at(children[n - 1]!.lastSlotId)

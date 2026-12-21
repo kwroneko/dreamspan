@@ -18,11 +18,7 @@ import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 export const summaryBlock = (s: Pick<Summary, "level" | "from" | "to" | "content">) =>
   `<summary level="${s.level}" from="${s.from}" to="${s.to}">\n${s.content}\n</summary>`
 
-const makeHandoffSummary = (
-  chatId: string,
-  active: ActiveProviderCompaction,
-  compDepth: number
-): Summary =>
+const makeHandoffSummary = (chatId: string, active: ActiveProviderCompaction, compDepth: number): Summary =>
   ({
     id: active.id as typeof SummaryId.Type,
     chatId: chatId as ChatId,
@@ -64,7 +60,8 @@ export const lcmStage: AssemblerStage = {
       const viewer = assembly.knowledge?.viewer ?? null
       const stretch = assembly.knowledge?.stretch
       const hasRestrictedView =
-        viewer !== null || Boolean(stretch && (stretch.stored || (stretch.ranges !== undefined && stretch.ranges.length > 0)))
+        viewer !== null ||
+        Boolean(stretch && (stretch.stored || (stretch.ranges !== undefined && stretch.ranges.length > 0)))
       const identities =
         viewer !== null
           ? (assembly.knowledge?.aliases ?? [viewer])
@@ -72,31 +69,36 @@ export const lcmStage: AssemblerStage = {
             ? [...new Set([...(stretch.aliases ?? [stretch.viewer]), STRETCH_VIEW])]
             : undefined
       const scopeKey = assembly.model ? compactionScopeForModel(assembly.model) : null
-      let layer = yield* sources.summaryLayer(leaf, identities, scopeKey)
+      let layer = yield* sources.summaryLayer(
+        leaf,
+        assembly.agentScope ? [...(identities ?? []), assembly.agentScope] : identities,
+        scopeKey
+      )
       // Provider-native compaction (Anthropic signed / OpenAI encrypted) + cross-provider handoff & switch-back.
       // Disabled whenever speaker-specific visibility (`hasRestrictedView`) is active so a shared compaction
       // can never disclose messages a character was excluded from.
       if (!assembly.request.summarizing && !hasRestrictedView && sources.providerCompactions && assembly.model) {
         // Reply stages (plain, tool-using, and multi-stage Writer) share scope `""`; non-reply stages
         // look up only their own stageId so Writer compactions are never misread by unrelated stages.
-        const compStageId =
-          assembly.request.agent?.stageKind === "stage" ? (assembly.request.agent.stageId ?? "") : ""
-        const { compactions: rawCompactions, slotDepths, firstVisibleDepth = 0 } = yield* sources.providerCompactions(
-          leaf,
-          compStageId
-        )
+        const compStageId = assembly.request.agent?.stageKind === "stage" ? (assembly.request.agent.stageId ?? "") : ""
+        const {
+          compactions: rawCompactions,
+          slotDepths,
+          firstVisibleDepth = 0
+        } = yield* sources.providerCompactions(leaf, compStageId)
         const leafDepth = leaf !== null ? (slotDepths.get(leaf) ?? -1) : -1
         // Never select an inline compaction that covers all the way through `leaf` (that only
         // occurs when swiping/regenerating the reply that triggered inline compaction — the swipe
         // must see the pre-swipe history and trigger inline compaction fresh if still over threshold).
         const compactions =
           leafDepth >= 0
-            ? rawCompactions.filter((c) => c.triggerKind !== "inline" || (slotDepths.get(c.lastSlotId) ?? -1) < leafDepth)
+            ? rawCompactions.filter(
+                (c) => c.triggerKind !== "inline" || (slotDepths.get(c.lastSlotId) ?? -1) < leafDepth
+              )
             : rawCompactions
         const chatId = need(assembly, "target").chatId
         const firstLcmFrom = layer.summaries[0]?.from
-        const needsPredecessor =
-          firstLcmFrom !== undefined && firstLcmFrom > firstVisibleDepth + 1
+        const needsPredecessor = firstLcmFrom !== undefined && firstLcmFrom > firstVisibleDepth + 1
         if (needsPredecessor) {
           // LCM layer continued past an earlier compaction covering [1 .. firstLcmFrom - 1].
           // First see if a deeper same-scope native compaction supersedes some or all of the LCM layer;
