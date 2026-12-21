@@ -47,7 +47,7 @@ export type StepEdit =
 
 // A replacement invalidates the old projection, but not side effects such as loaded tools.
 const editedResult = (message: ToolResultMessage, text: string): ToolResultMessage => {
-  const details = { ...(message.details as Record<string, unknown> | null) }
+  const details = { ...(message.details as Record<string, ToolResultMessage["details"]> | null) }
   delete details.sentText
   if (text.length > TOOL_RESULT_CHARS)
     details.sentText = toolDataPage(text, {

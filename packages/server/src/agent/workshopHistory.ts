@@ -42,7 +42,7 @@ export const workshopHistory = (
       if (part.role === "toolResult") {
         const { details: _details, ...message } = part
         output.push(message)
-      } else output.push(part)
+      } else if (part.role === "assistant" || part.role === "user") output.push(part)
     }
   }
   for (let i = Math.max(0, after); i <= through && i < transcript.length; i++) {
