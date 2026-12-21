@@ -15,7 +15,7 @@ import { onForkPath } from "./forks.ts"
 import { historyCurrent, historyFork } from "./historyShared.ts"
 import { recordHistoryReduction, recordReduction } from "./historyChanges.ts"
 import { inFork } from "./forkState.ts"
-import { copyToAgent, existingCopy, requireReadable, summaryTarget } from "./lcmStage.ts"
+import { copyToAgent, summaryTarget } from "./lcmStage.ts"
 import { readSummary } from "./lcmReads.ts"
 import { transaction } from "./tx.ts"
 import type { WriteOps } from "./ops.ts"
@@ -94,10 +94,6 @@ export const makeHistoryWriteHandlers = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const targets = application.edits.filter((e) => e.kind === "summary_revision")
-      if (!application.stageId) {
-        for (const edit of targets) yield* requireReadable(sql, userId, edit.targetId, undefined)
-        return application
-      }
       const stale = () =>
         new HistoryRejected({ message: "History changed since the preview. Search again before replacing." })
       const inherited: Array<{ edit: HistoryEdit; level: number; token: string }> = []
@@ -106,11 +102,7 @@ export const makeHistoryWriteHandlers = Effect.gen(function* () {
         if (!target.inherited) continue
         const current = yield* historyCurrent(sql, fork, edit)
         if (!current) return yield* new NotFound({ entity: "history target", id: edit.targetId })
-        if (
-          current.id !== edit.beforeId ||
-          current.content !== edit.before ||
-          (yield* existingCopy(sql, userId, edit.targetId, target.token!)) !== undefined
-        )
+        if (current.id !== edit.beforeId || current.content !== edit.before || target.copy !== undefined)
           return yield* stale()
         const { level } = yield* readSummary(sql, userId, edit.targetId)
         inherited.push({ edit, level, token: target.token! })
@@ -199,7 +191,8 @@ export const makeHistoryWriteHandlers = Effect.gen(function* () {
                   return yield* new HistoryRejected({ message: "A batch contains the same target twice." })
                 seen.add(key)
               }
-              if (plan && index === 0 && end === plan.total) {
+              // A persistent Writer may have remapped summary ids after preparation.
+              if (plan && application === asked && index === 0 && end === plan.total) {
                 yield* bulk.publish({
                   fork,
                   changesetId: record.id,

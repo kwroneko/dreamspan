@@ -24,7 +24,7 @@ export const prepareHistory = Effect.fnUntraced(function* <
   if (input.applications.length !== 1) return input
   const app = input.applications[0]!
   // An agent's edits first copy the chat's summaries, which change the ids a prepared plan pins.
-  if (app.stageId) return input
+  if (app.stageId !== undefined) return input
   let end = 0
   while (end < app.edits.length && app.edits[end]!.kind === "version_replace") end++
   if (end < 1000 || end > 10000 || app.edits.slice(end).some((e) => e.kind === "version_replace")) return input

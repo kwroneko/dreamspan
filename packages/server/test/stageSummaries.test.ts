@@ -29,7 +29,7 @@ const stage = (id: string, extra: Partial<WorkflowStage> = {}): WorkflowStage =>
 })
 
 /** Eight messages, the first two summarized for the chat; Research and Critic keep histories, Prep doesn't. */
-const setup = (server: Parameters<typeof lcmHarness>[0]) =>
+const setup = (server: Parameters<typeof lcmHarness>[0], persistentWriter = false) =>
   Effect.gen(function* () {
     const h = yield* lcmHarness(server, { messages: 8, summarizer: () => ({ text: "The road runs on." }) })
     const workflow = yield* h.api.CreateWorkflow({
@@ -45,7 +45,12 @@ const setup = (server: Parameters<typeof lcmHarness>[0]) =>
           stage("research"),
           stage("critic"),
           stage("prep", { continuity: "per_turn" }),
-          stage("reply", { kind: "reply", modelSlot: "main", presetSlot: "main", continuity: "per_turn" })
+          stage("reply", {
+            kind: "reply",
+            modelSlot: "main",
+            presetSlot: "main",
+            continuity: persistentWriter ? "persistent" : "per_turn"
+          })
         ]
       }
     })
@@ -57,7 +62,7 @@ const setup = (server: Parameters<typeof lcmHarness>[0]) =>
       scope: null,
       data: { key: "workflow.binding", value: { ref: workflow.id } }
     })
-    yield* h.enqueue(0, 1)
+    const job = yield* h.enqueue(0, 1)
     yield* h.drain
     const main = h.chat.currentForkId! as ForkId
     const leafSlotId = h.rows.at(-1)!.slotId
@@ -66,12 +71,12 @@ const setup = (server: Parameters<typeof lcmHarness>[0]) =>
     const layer = (stageId?: string, forkId = main) => Effect.map(state(stageId, forkId), (s) => s.layer)
     const text = (stageId?: string, forkId = main) =>
       Effect.map(layer(stageId, forkId), (rows) => rows.map((s) => s.content))
-    return { h, main, leafSlotId, state, layer, text, ref: workflow.id }
+    return { h, main, leafSlotId, state, layer, text, ref: workflow.id, job }
   })
 
 lcmTest("an agent's edit of an inherited summary is its own copy, in its branch", (server) =>
   Effect.gen(function* () {
-    const { h, main, layer, text, leafSlotId } = yield* setup(server)
+    const { h, main, layer, text, leafSlotId, job } = yield* setup(server)
     const sibling = (yield* h.writer.CreateFork({
       userId: h.userId,
       chatId: h.chat.id,
@@ -97,6 +102,29 @@ lcmTest("an agent's edit of an inherited summary is its own copy, in its branch"
     assert.deepEqual(yield* text("research"), ["Research's text."])
     for (const other of [undefined, "", "critic", "prep"]) assert.deepEqual(yield* text(other), ["The road runs on."])
     assert.deepEqual(yield* text("research", sibling), ["The road runs on."])
+    const wrongFork = { summaryId: summary.id, stageId: "research", forkId: sibling }
+    assert.strictEqual((yield* Effect.flip(h.api.GetSummary(wrongFork)))._tag, "NotFound")
+    assert.strictEqual((yield* Effect.flip(h.api.ListSummarySwipes(wrongFork)))._tag, "NotFound")
+    assert.strictEqual((yield* Effect.flip(h.api.ListSummaryRevisions(wrongFork)))._tag, "NotFound")
+    assert.strictEqual(
+      (yield* Effect.flip(h.api.EditSummary({ ...edit, ...wrongFork, expectedRowVersion: summary.rowVersion })))._tag,
+      "NotFound"
+    )
+    const request = { userId: h.userId, chatId: h.chat.id, forkId: sibling }
+    assert.strictEqual(
+      (yield* Effect.flip(
+        h.writer.AskSummaryNow({
+          ...request,
+          stageId: "research",
+          target: { _tag: "Summary", summaryId: summary.id }
+        })
+      ))._tag,
+      "NotFound"
+    )
+    assert.strictEqual(
+      (yield* Effect.flip(h.writer.AskSummaryNow({ ...request, target: { _tag: "Job", jobId: job.id } })))._tag,
+      "NotFound"
+    )
     // The generated text stays a swipe of the copy, and the copy is used wherever its group is asked for.
     const swipes = yield* h.api.ListSummarySwipes({ summaryId: summary.id, forkId: main, stageId: "research" })
     assert.deepEqual(
@@ -195,6 +223,13 @@ lcmTest("search and replace, coverage and converted compactions keep to one hist
         h.api.PreviewHistory({ chatId: h.chat.id, forkId: main, search, ...(stageId ? { stageId } : {}) }),
         (p) => p.hits
       )
+    const forged = { chatId: h.chat.id, forkId: main, viewer: stageToken(ref, "research") as never }
+    assert.strictEqual((yield* Effect.flip(h.api.GetLcmState({ ...forged, leafSlotId })))._tag, "NotFound")
+    assert.strictEqual(
+      (yield* Effect.flip(h.api.GetLcmCoverage({ ...forged, leafSlotId, fromDepth: 0, toDepth: 7 })))._tag,
+      "NotFound"
+    )
+    assert.strictEqual((yield* Effect.flip(h.api.PreviewHistory({ ...forged, search })))._tag, "NotFound")
     const hits = yield* preview("research")
     assert.deepEqual(
       hits.map((x) => x.targetId),
@@ -288,8 +323,188 @@ lcmTest("search and replace, coverage and converted compactions keep to one hist
       h.api.ConvertProviderCompaction({ chatId: h.chat.id, compactionId: own!.id, ...(stageId ? { stageId } : {}) })
     for (const stageId of [undefined, "critic", "prep"])
       assert.strictEqual((yield* Effect.flip(convert(stageId)))._tag, "NotFound")
-    yield* convert("research")
+    const sibling = (yield* h.writer.CreateFork({
+      userId: h.userId,
+      chatId: h.chat.id,
+      fromForkId: main,
+      atSlotId: leafSlotId
+    })).fork.id as ForkId
+    const at = { chatId: h.chat.id, forkId: main, stageId: "research", compactionId: own!.id }
+    assert.strictEqual(
+      (yield* Effect.flip(
+        h.writer.ConvertProviderCompaction({
+          ...at,
+          userId: h.userId,
+          leafSlotId: h.rows[1]!.slotId
+        })
+      ))._tag,
+      "StorageError"
+    )
+    const converted = yield* h.api.ConvertProviderCompaction({ ...at, leafSlotId })
     assert.include(yield* text("research"), "Research read the ledger.")
+    assert.deepEqual(yield* text("research", sibling), ["The road runs on."])
+    const other = { chatId: h.chat.id, stageId: "research", forkId: sibling, leafSlotId }
+    assert.strictEqual((yield* h.api.ListProviderCompactions(other))[0]!.status, "active")
+    assert.strictEqual((yield* h.api.ListProviderCompactions({ ...other, forkId: main }))[0]!.status, "converted")
+    assert.strictEqual(
+      (yield* Effect.flip(
+        h.api.GetSummary({
+          forkId: sibling,
+          stageId: "research",
+          summaryId: converted.summaryId as never
+        })
+      ))._tag,
+      "NotFound"
+    )
     assert.deepEqual(yield* text(), ["The road runs on."])
+  })
+)
+
+lcmTest("private exchanges exclude inherited summaries and story-only native conversions by id", (server) =>
+  Effect.gen(function* () {
+    const { h, main, leafSlotId, layer, ref } = yield* setup(server)
+    const [shared] = yield* layer()
+    const base = { userId: h.userId, chatId: h.chat.id, forkId: main }
+    const turn = h.rows[1]!
+    yield* h.writer.RecordTurnReminders({
+      ...base,
+      slotId: turn.slotId,
+      versionId: turn.version.id,
+      stageId: "research",
+      reminders: [{ kind: "stage_handoff", content: "Private research." }]
+    })
+    const named = { forkId: main, summaryId: shared!.id, stageId: "research" }
+    assert.strictEqual((yield* Effect.flip(h.api.GetSummary(named)))._tag, "NotFound")
+    assert.strictEqual(
+      (yield* Effect.flip(
+        h.api.EditSummary({
+          ...named,
+          expectedRowVersion: shared!.rowVersion,
+          content: "Unsafe copy",
+          commitDraft: null
+        })
+      ))._tag,
+      "NotFound"
+    )
+    assert.strictEqual(
+      (yield* Effect.flip(
+        h.writer.AskSummaryNow({
+          ...base,
+          stageId: "research",
+          target: { _tag: "Summary", summaryId: shared!.id }
+        })
+      ))._tag,
+      "NotFound"
+    )
+    const compaction = yield* h.writer.RecordInlineProviderCompaction({
+      ...base,
+      ...(yield* (yield* inlineRequests(h))("research")),
+      scopeKey: "synthetic",
+      providerKind: "anthropic",
+      format: "anthropic_compaction",
+      contentText: "Unpinned work.",
+      payloadJson: "{}",
+      stageId: stageToken(ref, "research")
+    })
+    assert.strictEqual(
+      (yield* Effect.flip(
+        h.writer.ConvertProviderCompaction({
+          ...base,
+          stageId: "research",
+          leafSlotId,
+          compactionId: compaction!.id
+        })
+      ))._tag,
+      "StorageError"
+    )
+    assert.strictEqual((yield* layer("critic"))[0]!.id, shared!.id)
+  })
+)
+
+lcmTest("the persistent Writer copies history replacements and cannot retry shared jobs", (server) =>
+  Effect.gen(function* () {
+    const { h, main, layer, text, job } = yield* setup(server, true)
+    const at = { chatId: h.chat.id, forkId: main }
+    const [shared] = yield* layer("prep")
+    assert.strictEqual(
+      (yield* Effect.flip(
+        h.writer.AskSummaryNow({
+          ...at,
+          userId: h.userId,
+          target: { _tag: "Job", jobId: job.id }
+        })
+      ))._tag,
+      "NotFound"
+    )
+    yield* h.api.ApplyHistoryEdits({
+      title: "Writer only",
+      applications: [
+        {
+          ...at,
+          stageId: "",
+          edits: [
+            {
+              kind: "summary_revision",
+              targetId: shared!.id,
+              beforeId: shared!.revisionId,
+              before: shared!.content!,
+              after: "Writer's wording."
+            }
+          ]
+        }
+      ]
+    })
+    assert.deepEqual(yield* text(), ["Writer's wording."])
+    assert.deepEqual(yield* text("prep"), ["The road runs on."])
+    assert.deepEqual(yield* text("critic"), ["The road runs on."])
+  })
+)
+
+lcmTest("copies follow the exact source group and character even over identical ranges", (server) =>
+  Effect.gen(function* () {
+    const { h, main, leafSlotId, layer } = yield* setup(server)
+    const [shared] = yield* layer()
+    const base = { chatId: h.chat.id, forkId: main, stageId: "research" }
+    for (const [id, character] of [
+      ["one", "Wren"],
+      ["two", "Mira"],
+      ["three", "Mira"]
+    ] as const) {
+      // Independent groups over the same visible inputs, including two for the same character.
+      yield* fixtureSql(h.dataDir, [
+        {
+          sql: `INSERT INTO summary_revisions(id,summary_id,content,token_count,origin,created_at)
+            VALUES(?,?,?,2,'generated',1)`,
+          params: [id + "-revision", id, character]
+        },
+        {
+          sql: `INSERT INTO summaries(id,chat_id,level,selected_revision_id,first_slot_id,last_slot_id,
+              slot_count,status,created_at,audience_json)
+            SELECT ?,chat_id,level,?,first_slot_id,last_slot_id,slot_count,status,created_at,?
+              FROM summaries WHERE id=?`,
+          params: [id, id + "-revision", JSON.stringify([character]), shared!.id]
+        },
+        {
+          sql: `INSERT INTO summary_inputs(summary_id,ordinal,slot_id,version_id,amend_count)
+            SELECT ?,ordinal,slot_id,version_id,amend_count FROM summary_inputs WHERE summary_id=?`,
+          params: [id, shared!.id]
+        },
+        { sql: "UPDATE summaries SET sealed=1 WHERE id=?", params: [id] }
+      ])
+      const { summary } = yield* h.api.EditSummary({
+        forkId: main,
+        stageId: "research",
+        summaryId: id as never,
+        expectedRowVersion: 1,
+        content: "Research for " + character,
+        commitDraft: null
+      })
+      assert.include(summary.audience!, character)
+    }
+    const coverage = yield* h.api.GetLcmCoverage({ ...base, leafSlotId, fromDepth: 0, toDepth: 7 })
+    assert.deepEqual(
+      coverage.summaries.map((s) => s.id),
+      [shared!.id]
+    )
   })
 )

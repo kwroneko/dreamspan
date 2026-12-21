@@ -61,7 +61,7 @@ const HistoryApplication = Schema.Struct({
   forkId: ForkId,
   /**
    * The persistent agent whose summaries were searched: its edits of the chat's summaries are
-   * made in copies of its own. Absent: the chat's summaries are edited as they are.
+   * made in copies of its own. An omitted or empty selector resolves to the Writer.
    */
   stageId: Schema.optionalKey(LcmStageId),
   summariesIncluded: Schema.optionalKey(Schema.Boolean),

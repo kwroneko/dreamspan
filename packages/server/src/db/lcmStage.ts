@@ -2,7 +2,7 @@
 // persistent workflow agent has summaries of its own: rows whose audience holds its reserved
 // `@agent:` member. It also has the chat's shared ones from before its work and the chat's
 // diverged, which it never changes: changing one writes the agent a copy of the swipe group, and
-// that copy is what changes. No migration and no new override: a copy's rows are pinned swipes
+// summary_sources records the original group. A copy's rows are pinned swipes
 // (`swipe_pinned`), so only the branch that picked them, and branches made from it, use them.
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { Summary } from "@dreamspan/shared/lcm.ts"
@@ -11,6 +11,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { effectiveOverride, viewAt, writeOverride } from "./forkState.ts"
+import { lastShown, onForkPath } from "./forks.ts"
 import { audienceIds, audienceKey } from "./lcmAudience.ts"
 import { pickSwipe } from "./lcmFork.ts"
 import type { LayerView } from "./lcmLayer.ts"
@@ -18,12 +19,15 @@ import { readSummary } from "./lcmReads.ts"
 import { NotFound } from "./ops.ts"
 import { firstStagePosition, stageContexts, stageStateAt, stageView } from "./stageAudience.ts"
 
-/** The newest message of the fork in view, where its workflow is read; `fallback` in an empty one. */
-const tipOf = (sql: SqlClient.SqlClient, chatId: string, fallback: string | null) =>
+/** The newest message of the fork in view, where its workflow is read. */
+const tipOf = (sql: SqlClient.SqlClient, chatId: string) =>
   Effect.gen(function* () {
     const fork = yield* viewAt(sql, chatId, null)
-    const [row] = yield* sql<{ tip: string | null }>`SELECT tip_slot_id AS tip FROM forks WHERE id=${fork}`
-    return row?.tip ?? fallback
+    const [row] = yield* sql<{
+      id: string
+      tip_slot_id: string | null
+    }>`SELECT id, tip_slot_id FROM forks WHERE id=${fork}`
+    return row ? yield* lastShown(sql, chatId, row) : null
   })
 
 /**
@@ -40,7 +44,8 @@ export const stageScope = Effect.fnUntraced(function* (
   stageId: string | undefined,
   view?: LayerView
 ) {
-  const at = leaf ?? (yield* tipOf(sql, chatId, null))
+  if (agentToken(view?.identities) !== undefined) return yield* new NotFound({ entity: "summary viewer", id: chatId })
+  const at = leaf ?? (yield* tipOf(sql, chatId))
   const scoped = yield* stageView(sql, userId, chatId, at, stageId ?? "", view)
   if (stageId && agentToken(scoped?.identities) === undefined) {
     const state = yield* stageStateAt(sql, chatId, at)
@@ -58,65 +63,98 @@ export const ownedBy = (sql: SqlClient.SqlClient, alias: string, token: string |
     : sql`(${sql.literal(alias)}.audience_json IS NOT NULL AND EXISTS (
         SELECT 1 FROM json_each(${sql.literal(alias)}.audience_json) m WHERE m.value = ${token}))`
 
-/** Whether an audience is open to the history of `token`: no agent's, or that agent's. */
-export const openTo = (audience: ReadonlyArray<string> | undefined, token: string | undefined) => {
-  const owner = agentToken(audience)
-  return owner === undefined || owner === token
-}
-
-/** The agent's member a write by `stageId` is for; NotFound for a named stage without a history of its own. */
-const writeToken = Effect.fnUntraced(function* (
+/** Resolve both endpoints against this fork, never against a fork inferred from the target id. */
+const targetFork = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
-  userId: UserId,
   chatId: string,
-  fallback: string | null,
-  stageId: string | undefined
+  row: { first_slot_id: string; last_slot_id: string }
 ) {
-  const scope = yield* stageScope(sql, userId, chatId, yield* tipOf(sql, chatId, fallback), stageId)
-  const token = agentToken(scope?.identities)
-  // Falling back to the chat's rows would change them for everyone.
-  if (stageId && token === undefined) return yield* new NotFound({ entity: "workflow agent", id: stageId })
-  return token
+  const [fork] = yield* sql<{ id: string; tip_slot_id: string | null }>`SELECT id, tip_slot_id FROM forks
+    WHERE id=${yield* viewAt(sql, chatId, null)} AND chat_id=${chatId} AND deleted_at IS NULL AND purged_at IS NULL`
+  if (
+    !fork?.tip_slot_id ||
+    !(yield* onForkPath(sql, chatId, fork, row.first_slot_id)) ||
+    !(yield* onForkPath(sql, chatId, fork, row.last_slot_id))
+  )
+    return undefined
+  const leaf = yield* lastShown(sql, chatId, fork)
+  return leaf === null ? undefined : { id: fork.id, leaf }
 })
 
-/**
- * Refuses a summary of another agent's, by id, as one that doesn't exist. A revision or a swipe
- * of it is refused with it. Inside the summary's fork scope.
- */
-export const requireReadable = Effect.fnUntraced(function* (
+/** Resolve the picked member of this exact source group and character history. Equal ranges
+ * alone also match independent generations and copies for other characters. */
+const existingCopy = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  userId: UserId,
+  fork: string,
+  root: string,
+  audience: string
+) {
+  const rows = yield* sql<{ id: string }>`SELECT s.id FROM summary_sources src
+    JOIN fork_overrides o ON o.id=${effectiveOverride(sql, "summary_swipe", fork, "src.root_id")}
+    JOIN summaries s ON s.id=o.value_id
+    WHERE src.copied_from=${root} AND s.audience_json=${audience}
+      AND s.sealed=1 AND s.status IN ('complete','truncated')`
+  for (const { id } of rows) if ((yield* readSummary(sql, userId, id)).status !== "superseded") return id
+  return undefined
+})
+
+/** A by-id operation starts from a row in the selected history. A selected group can still
+ * list and pick its other swipes. A superseded part can still be opened for expansion. */
+const summaryAccess = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   userId: UserId,
   summaryId: string,
-  stageId: string | undefined
+  stageId: string | undefined,
+  writing: boolean
 ) {
-  const [row] = yield* sql<{ chat_id: string; last_slot_id: string; audience_json: string | null }>`
-    SELECT chat_id, last_slot_id, audience_json FROM summaries WHERE id=${summaryId}`
-  if (!row) return yield* new NotFound({ entity: "summary", id: summaryId })
+  const [row] = yield* sql<{
+    chat_id: string
+    first_slot_id: string
+    last_slot_id: string
+    root: string
+    pinned_root: number
+    audience_json: string | null
+  }>`SELECT s.chat_id, s.first_slot_id, s.last_slot_id, g.id AS root, g.swipe_pinned AS pinned_root, s.audience_json
+    FROM summaries s JOIN summaries g ON g.id=coalesce(s.swipe_of,s.id) WHERE s.id=${summaryId} AND s.sealed=1`
+  const missing = () => new NotFound({ entity: "summary", id: summaryId })
+  if (!row) return yield* missing()
+  const token = agentToken((yield* stageScope(sql, userId, row.chat_id, null, stageId))?.identities)
   const audience = row.audience_json === null ? undefined : audienceIds(row.audience_json)
-  // An ordinary chat's reads by id cost no workflow read.
-  if (!stageId && agentToken(audience) === undefined) return
-  const leaf = yield* tipOf(sql, row.chat_id, row.last_slot_id)
-  const token = agentToken((yield* stageScope(sql, userId, row.chat_id, leaf, stageId))?.identities)
-  if (!openTo(audience, token)) return yield* new NotFound({ entity: "summary", id: summaryId })
+  const owner = agentToken(audience)
+  if ((writing && stageId && !token) || (owner !== undefined && owner !== token)) return yield* missing()
+  const inherited = token !== undefined && owner === undefined
+  let copy: string | undefined
+  // Ordinary unpinned summaries retain their historical by-id reads from earlier fork points.
+  if (token !== undefined || row.pinned_root || writing || stageId) {
+    const fork = yield* targetFork(sql, row.chat_id, row)
+    if (!fork) return yield* missing()
+    if (token === undefined && !row.pinned_root) return { token, inherited, copy }
+    const summary = yield* readSummary(sql, userId, summaryId)
+    if (summary.status === "superseded" && (writing || !summary.fresh)) return yield* missing()
+    if (owner && !summary.fresh) {
+      const [sibling] = yield* sql`SELECT 1 FROM summarization_jobs
+        WHERE result_summary_id=${summaryId} AND fork_id IS NOT NULL AND fork_id<>${fork.id}`
+      if (sibling) return yield* missing()
+    }
+    if (inherited && token !== undefined) {
+      if (!summary.fresh || summary.status === "failed") return yield* missing()
+      const privateFrom = yield* firstStagePosition(sql, row.chat_id, fork.leaf, token)
+      if (privateFrom !== null && summary.to > privateFrom) return yield* missing()
+      copy = yield* existingCopy(sql, userId, fork.id, row.root, audienceKey([...(audience ?? []), token]))
+      if (copy && !writing) return yield* missing()
+    }
+  }
+  return { token, inherited, copy }
 })
 
-/** What a write of `stageId` to a summary is about: the row itself, or an inherited one it must copy. */
-export const summaryTarget = Effect.fnUntraced(function* (
-  sql: SqlClient.SqlClient,
-  userId: UserId,
-  summaryId: string,
-  stageId: string | undefined
-) {
-  const [row] = yield* sql<{ chat_id: string; last_slot_id: string; audience_json: string | null }>`
-    SELECT chat_id, last_slot_id, audience_json FROM summaries WHERE id=${summaryId} AND sealed=1`
-  if (!row) return yield* new NotFound({ entity: "summary", id: summaryId })
-  const token = yield* writeToken(sql, userId, row.chat_id, row.last_slot_id, stageId)
-  const audience = row.audience_json === null ? undefined : audienceIds(row.audience_json)
-  if (!openTo(audience, token)) return yield* new NotFound({ entity: "summary", id: summaryId })
-  return { token, inherited: token !== undefined && agentToken(audience) === undefined }
-})
+export const requireReadable = (sql: SqlClient.SqlClient, userId: UserId, summaryId: string, stageId?: string) =>
+  summaryAccess(sql, userId, summaryId, stageId, false)
 
-/** The job a write of `stageId` names must be of its own history: an agent never retries the chat's. */
+export const summaryTarget = (sql: SqlClient.SqlClient, userId: UserId, summaryId: string, stageId?: string) =>
+  summaryAccess(sql, userId, summaryId, stageId, true)
+
+/** Even with an omitted selector the Writer may be persistent and cannot retry a shared job. */
 export const requireOwnJob = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   userId: UserId,
@@ -124,28 +162,20 @@ export const requireOwnJob = Effect.fnUntraced(function* (
   jobId: string,
   stageId: string | undefined
 ) {
-  const [row] = yield* sql<{ last_slot_id: string; audience_json: string | null }>`
-    SELECT last_slot_id, audience_json FROM summarization_jobs WHERE id=${jobId} AND chat_id=${chatId}`
-  if (!row) return yield* new NotFound({ entity: "summary target", id: jobId })
-  const owner = agentToken(row.audience_json === null ? undefined : audienceIds(row.audience_json))
-  if (owner === undefined && !stageId) return
-  if ((yield* writeToken(sql, userId, chatId, row.last_slot_id, stageId)) !== owner)
+  const [row] = yield* sql<{
+    first_slot_id: string
+    last_slot_id: string
+    audience_json: string | null
+    fork_id: string | null
+  }>`SELECT first_slot_id, last_slot_id, audience_json, fork_id FROM summarization_jobs
+    WHERE id=${jobId} AND chat_id=${chatId}`
+  const fork = row && (yield* targetFork(sql, chatId, row))
+  if (!row || !fork || (row.fork_id !== null && row.fork_id !== fork.id))
     return yield* new NotFound({ entity: "summary target", id: jobId })
-})
-
-/** The copy the agent uses in this fork in place of an inherited summary, if it has one. */
-export const existingCopy = Effect.fnUntraced(function* (
-  sql: SqlClient.SqlClient,
-  userId: UserId,
-  summaryId: string,
-  token: string
-) {
-  const rows = yield* sql<{ id: string }>`SELECT s.id FROM summaries o JOIN summaries s ON s.chat_id=o.chat_id
-      AND s.level=o.level AND s.first_slot_id=o.first_slot_id AND s.last_slot_id=o.last_slot_id
-    WHERE o.id=${summaryId} AND s.sealed=1 AND s.status IN ('complete','truncated') AND ${ownedBy(sql, "s", token)}
-    ORDER BY s.rowid DESC`
-  for (const { id } of rows) if ((yield* readSummary(sql, userId, id)).status !== "superseded") return id
-  return undefined
+  const owner = agentToken(row.audience_json === null ? undefined : audienceIds(row.audience_json))
+  const token = agentToken((yield* stageScope(sql, userId, chatId, fork.leaf, stageId))?.identities)
+  if ((stageId && token === undefined) || token !== owner)
+    return yield* new NotFound({ entity: "summary target", id: jobId })
 })
 
 /**
@@ -222,6 +252,7 @@ export const copyToAgent = Effect.fnUntraced(function* (
     }
     yield* sql`UPDATE summaries SET sealed=1 WHERE id=${id}`
   }
+  yield* sql`INSERT INTO summary_sources(root_id, copied_from) VALUES (${ids.get(target.root)!}, ${target.root})`
   const id = ids.get(summaryId)!
   const revisionId = revisions.get(shown.revisionId)!
   yield* pickSwipe(

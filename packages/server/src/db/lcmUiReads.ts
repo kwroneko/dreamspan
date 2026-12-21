@@ -58,19 +58,20 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
     stageId: string | undefined
   ) =>
     Effect.gen(function* () {
+      if (viewer?.startsWith("@agent:")) return yield* new NotFound({ entity: "summary viewer", id: viewer })
       const view =
         viewer === undefined ? undefined : { identities: (yield* viewerAudience(sql, chatId, leaf, viewer)).identities }
       return (yield* stageScope(sql, userId, chatId, leaf, stageId, view))?.identities
     })
 
   /** An agent's own finished summaries on the path to `leaf` that this fork uses: a few per chat. */
-  const agentOwn = (userId: UserId, chatId: string, leaf: string, token: string) =>
+  const agentOwn = (userId: UserId, chatId: string, leaf: string, token: string, identities: ReadonlyArray<string>) =>
     Effect.gen(function* () {
       const shown = yield* pathView(sql, chatId, leaf)
       const rows = yield* sql<{ id: string }>`WITH RECURSIVE path(id) AS (
         SELECT ${leaf} UNION ALL SELECT s.parent_slot_id FROM slots s JOIN path p ON p.id=s.id WHERE s.parent_slot_id IS NOT NULL
       ) SELECT s.id FROM summaries s WHERE s.chat_id=${chatId} AND s.sealed=1 AND s.status IN ('complete','truncated')
-        AND ${ownedBy(sql, "s", token)}
+        AND ${ownedBy(sql, "s", token)} AND ${audienceScope(sql, "s", identities)}
         AND s.last_slot_id IN (SELECT id FROM path ${shown ? sql`UNION SELECT value FROM json_each(${insertedOnPath(shown)})` : sql``})`
       const memo = new Map<string, Summary>()
       const read = yield* Effect.forEach(rows, ({ id }) =>
@@ -102,7 +103,8 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
     }
     const token = agentToken(identities)
     if (token === undefined) return kept
-    return yield* agentRows(sql, chatId, leaf, token, kept, yield* agentOwn(userId, chatId, leaf, token))
+    const own = yield* agentOwn(userId, chatId, leaf, token, identities)
+    return yield* agentRows(sql, chatId, leaf, token, kept, own)
   })
 
   /**
@@ -289,6 +291,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
           seen.add(id)
           id = choices.get(id)!
         }
+        if (id !== summaryId) yield* requireReadable(sql, userId, id, stageId)
         const head = yield* readSummary(sql, userId, id)
         const rows = yield* sql<{
           id: string
@@ -298,7 +301,10 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
           created_at: number
           rollout_id: string | null
         }>`SELECT id, origin, token_count, content, created_at, rollout_id FROM summary_revisions WHERE summary_id = ${summaryId} OR summary_id IN (
-          SELECT result_summary_id FROM summarization_jobs WHERE source_summary_id=${summaryId} AND status='complete'
+          SELECT result.id FROM summarization_jobs j JOIN summaries result ON result.id=j.result_summary_id
+            JOIN summaries source ON source.id=j.source_summary_id
+          WHERE source.id=${summaryId} AND j.status='complete' AND result.audience_json IS source.audience_json
+            AND (j.fork_id IS NULL OR j.fork_id=${yield* viewAt(sql, initial.chatId, null)})
         ) ORDER BY seq`
         const requests = rows.some((r) => r.rollout_id !== null)
           ? yield* sql<LlmRequestRow & { rollout_id: string }>`SELECT * FROM llm_requests WHERE owner_user_id=${userId}

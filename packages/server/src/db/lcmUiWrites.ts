@@ -9,7 +9,7 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { ownedModel } from "./generationSettings.ts"
 import { dropUnheldReruns } from "./lcmFork.ts"
-import { copyToAgent, existingCopy, requireOwnJob, summaryTarget } from "./lcmStage.ts"
+import { copyToAgent, requireOwnJob, summaryTarget } from "./lcmStage.ts"
 import { readSummary } from "./lcmReads.ts"
 import { NotFound, type WriteOps } from "./ops.ts"
 import { transaction } from "./tx.ts"
@@ -37,9 +37,8 @@ export const makeLcmUiWriteHandlers = Effect.gen(function* () {
       }
       const [row] = yield* sql`SELECT 1 FROM summaries WHERE id=${target.summaryId} AND chat_id=${chatId} AND sealed=1`
       if (!row) return yield* new NotFound({ entity: "summary target", id: target.summaryId })
-      const { token, inherited } = yield* summaryTarget(sql, userId, target.summaryId, stageId)
+      const { token, inherited, copy } = yield* summaryTarget(sql, userId, target.summaryId, stageId)
       if (!inherited) return { target, inherited: undefined }
-      const copy = yield* existingCopy(sql, userId, target.summaryId, token!)
       if (copy !== undefined) return { target: { _tag: "Summary", summaryId: copy } as Target, inherited: undefined }
       const { status } = yield* readSummary(sql, userId, target.summaryId)
       if (status === "failed" || status === "superseded")

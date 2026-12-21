@@ -573,7 +573,7 @@ export function makeSummarizer(pool: boolean) {
         const backfill = (action: "begin" | "finish", token: string | null) =>
           writer.SetBackfill({ userId: position.userId, chatId: position.chatId, forkId: position.forkId ?? null, action, backfillToken: token })
             .pipe(Effect.catch(() => Effect.void), Effect.andThen(changed(position.chatId)))
-        const story = targets._tag === "Story" || (targets._tag==="Selected" && !targets.stageId && !p.views?.some(v=>isWriterToken(audienceAgent(v)??"")))
+        const story = targets._tag === "Story" || (targets._tag==="Selected" && !targets.stageId && !p.views?.some(v=>audienceAgent(v) && isWriterToken(audienceAgent(v)!)))
         if (story && p.enabled && p.maintenancePins && reason === "reply")
           yield* writer.SaveLcmMaintenance({ ...position, pins: p.maintenancePins })
         if (!p.enabled) return p

@@ -5703,6 +5703,8 @@ const ThinkingPreservationWriteOps = RpcGroup.make(
     payload: {
       userId: UserId,
       chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
       compactionId: Schema.String,
       stageId: Schema.optionalKey(Schema.String)
     },

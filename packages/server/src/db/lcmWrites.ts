@@ -1,6 +1,6 @@
 import { inJobFork, inSummaryFork, pickSwipe, summaryChoices, swipeGroupOf, swipeTextIn } from "./lcmFork.ts"
 import { viewAt, writeOverride } from "./forkState.ts"
-import { copyToAgent, existingCopy, summaryTarget } from "./lcmStage.ts"
+import { copyToAgent, summaryTarget } from "./lcmStage.ts"
 import type { ContextSnapshot } from "../assembler/types.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
@@ -39,10 +39,9 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
      */
     const writable = (userId: UserId, id: string, expected: number, stageId: string | undefined) =>
       Effect.gen(function* () {
-        const { token, inherited } = yield* summaryTarget(sql, userId, id, stageId)
+        const { token, inherited, copy: existing } = yield* summaryTarget(sql, userId, id, stageId)
         const before = yield* current(userId, id, expected)
         if (!inherited) return { before, revisionOf: (revision: string) => revision }
-        const existing = yield* existingCopy(sql, userId, id, token!)
         if (existing !== undefined)
           return yield* new StaleWrite({
             entity: "summary",

@@ -56,6 +56,8 @@ export class ThinkingApi extends RpcGroup.make(
   Rpc.make("ConvertProviderCompaction", {
     payload: {
       chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
       compactionId: Schema.String,
       /** The persistent agent it was made for (`stage.id`); absent or "": the Writer. */
       stageId: Schema.optionalKey(Schema.String)

@@ -47,6 +47,7 @@ export const makeHistoryReadHandlers = Effect.gen(function* () {
     PreviewHistory: ({ userId, chatId, forkId, search, cursor, viewer, stageId, allViews, trackSummaries }) =>
       Effect.gen(function* () {
         const fork = yield* historyFork(sql, userId, chatId, forkId)
+        if (viewer?.startsWith("@agent:")) return yield* new NotFound({ entity: "summary viewer", id: viewer })
         // Summaries kept per view (unit C7): the shared ones, and a named character's own.
         const character =
           viewer === undefined
@@ -73,7 +74,8 @@ export const makeHistoryReadHandlers = Effect.gen(function* () {
         const own: Array<Summary> = []
         if (token !== undefined)
           for (const row of yield* sql<{ id: string }>`SELECT s.id FROM summaries s WHERE s.chat_id=${chatId}
-            AND s.sealed=1 AND s.status IN ('complete','truncated') AND ${ownedBy(sql, "s", token)}`)
+            AND s.sealed=1 AND s.status IN ('complete','truncated') AND ${ownedBy(sql, "s", token)}
+            AND ${audienceScope(sql, "s", identities)}`)
             if (yield* historyCurrent(sql, fork, { kind: "summary_revision", targetId: row.id })) {
               const summary = yield* read(row.id)
               if (summary.status !== "superseded") own.push(summary)

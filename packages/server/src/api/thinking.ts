@@ -90,10 +90,14 @@ export const makeThinkingHandlers = Effect.gen(function* () {
       ).pipe(internal("ListProviderCompactions")),
     ConvertProviderCompaction: ({
       chatId,
+      forkId,
+      leafSlotId,
       compactionId,
       stageId
     }: {
       readonly chatId: ChatId
+      readonly forkId?: ForkId | null
+      readonly leafSlotId?: SlotId | null
       readonly compactionId: string
       readonly stageId?: string
     }) =>
@@ -103,6 +107,8 @@ export const makeThinkingHandlers = Effect.gen(function* () {
           userId: id,
           chatId,
           compactionId,
+          ...(forkId !== undefined ? { forkId } : {}),
+          ...(leafSlotId !== undefined ? { leafSlotId } : {}),
           ...(stageId !== undefined ? { stageId } : {})
         })
         hub.publish(chatId, { _tag: "State" })

@@ -820,6 +820,20 @@ export const migrationDefinitions = {
       `CREATE INDEX workshop_inputs_version ON workshop_inputs(version_id)`,
       `CREATE INDEX workshop_inputs_fork ON workshop_inputs(fork_id)`
     ]
+  },
+  "0055_summary_sources": {
+    statements: [
+      // Only the root of a pinned group needs provenance. Its effective swipe decides which
+      // forks use the copy or conversion, including forks made after the pick.
+      `CREATE TABLE summary_sources (
+        root_id TEXT PRIMARY KEY REFERENCES summaries(id) ON DELETE CASCADE,
+        copied_from TEXT REFERENCES summaries(id) ON DELETE CASCADE,
+        compaction_id TEXT REFERENCES provider_compactions(id) ON DELETE CASCADE,
+        CHECK ((copied_from IS NULL) <> (compaction_id IS NULL))
+      ) STRICT`,
+      `CREATE INDEX summary_sources_copy ON summary_sources(copied_from) WHERE copied_from IS NOT NULL`,
+      `CREATE INDEX summary_sources_compaction ON summary_sources(compaction_id) WHERE compaction_id IS NOT NULL`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

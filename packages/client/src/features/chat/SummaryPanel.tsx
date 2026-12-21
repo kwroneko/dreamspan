@@ -688,7 +688,7 @@ export function SummaryPanel({
     setConvertingId(compactionId)
     setCompactionError(null)
     const result = await session.call((client) =>
-      client("ConvertProviderCompaction", { chatId: session.id, compactionId })
+      client("ConvertProviderCompaction", { chatId: session.id, forkId, leafSlotId, compactionId })
     )
     setConvertingId(null)
     setConfirmConvertId(null)

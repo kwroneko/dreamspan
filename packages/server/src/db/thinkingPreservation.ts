@@ -2,6 +2,10 @@
 // compactions, and per-stage persistent workflow rollout chains (spec/THINKING-PRESERVATION.md).
 // Runs inside the database writer/reader workers; never touches SQLite on the main thread.
 import { audienceKey } from "./lcmAudience.ts"
+import { lastShown, onForkPath } from "./forks.ts"
+import { pickSwipe } from "./lcmFork.ts"
+import { firstStagePosition } from "./stageAudience.ts"
+import { effectiveOverride } from "./forkState.ts"
 import { stageScope } from "./lcmStage.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
@@ -246,8 +250,12 @@ export const validCompactionsOnPath = (
     if (path.length === 0) return [] as ReadonlyArray<CompactionRow>
     const bySlot = new Map<string, { readonly index: number; readonly info: PathSlotInfo }>()
     path.forEach((info, index) => bySlot.set(info.slotId, { index, info }))
-    const rows = yield* sql<CompactionRow>`
-      SELECT * FROM provider_compactions
+    const fork = yield* viewAt(sql, chatId, path.at(-1)!.slotId)
+    const rows = yield* sql<CompactionRow & { converted_here: number }>`
+      SELECT c.*, EXISTS (
+        SELECT 1 FROM summary_sources src WHERE src.compaction_id=c.id
+          AND ${effectiveOverride(sql, "summary_swipe", fork, "src.root_id")} IS NOT NULL
+      ) AS converted_here FROM provider_compactions c
       WHERE chat_id = ${chatId}
         AND (${options.stageId ?? null} IS NULL OR stage_id = ${options.stageId ?? ""})
         AND (${options.scopeKey ?? null} IS NULL OR scope_key = ${options.scopeKey ?? ""})
@@ -255,6 +263,7 @@ export const validCompactionsOnPath = (
       ORDER BY created_at DESC, id DESC`
     const valid: Array<CompactionRow> = []
     for (const row of rows) {
+      if (row.converted_here && options.activeOnly) continue
       const first = bySlot.get(row.first_slot_id)
       const last = bySlot.get(row.last_slot_id)
       if (!first || !last || last.index < first.index) continue
@@ -295,8 +304,8 @@ export const validCompactionsOnPath = (
         // Every chained result covers the entire prefix, including its parent's private inputs.
         if (meta.stamp !== (yield* inlineStageStamp(sql, row.stage_id, path.slice(0, last.index + 1)))) continue
         if (!(yield* validPrior(sql, chatId, row.stage_id, meta.prior))) continue
-        valid.push({ ...row, covered_prefix_hash: meta.hash, prior: meta.prior })
-      } else valid.push(row)
+        valid.push({ ...row, status: row.converted_here ? "converted" : row.status, covered_prefix_hash: meta.hash, prior: meta.prior })
+      } else valid.push(row.converted_here ? {...row,status:"converted"}:row)
     }
     return valid
   })
@@ -843,10 +852,16 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           return toCompactionView(row!)
         }).pipe(inFork(sql, chatId, forkId ?? null, beforeSlotId), transaction(sql, "RecordInlineProviderCompaction")),
 
-      ConvertProviderCompaction: ({ userId, chatId, compactionId, stageId }) =>
+      ConvertProviderCompaction: ({ userId, chatId, forkId, leafSlotId, compactionId, stageId }) =>
         Effect.gen(function* () {
           yield* ownedChat(sql, userId, chatId)
-          const token = agentToken((yield* stageScope(sql, userId, chatId, null, stageId))?.identities)
+          const [fork] = yield* sql<{ id: string; tip_slot_id: string | null }>`
+            SELECT id, tip_slot_id FROM forks WHERE id=${yield* viewAt(sql, chatId, null)}
+              AND chat_id=${chatId} AND deleted_at IS NULL AND purged_at IS NULL`
+          const leaf = leafSlotId ?? (fork && (yield* lastShown(sql, chatId, fork)))
+          if (!fork || !leaf || !(yield* onForkPath(sql, chatId, fork, leaf)))
+            return yield* new NotFound({ entity: "provider compaction", id: compactionId })
+          const token = agentToken((yield* stageScope(sql, userId, chatId, leaf, stageId))?.identities)
           const [row] = yield* sql<CompactionRow>`
             SELECT * FROM provider_compactions WHERE id = ${compactionId} AND chat_id = ${chatId}`
           // Another history's, or one from before agents had identities, is not this one's to convert.
@@ -864,7 +879,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
               reason: "constraint",
               message: "Opaque encrypted compactions have no readable summary text to convert."
             })
-          const path = yield* activePathSlots(sql, chatId, row.last_slot_id)
+          const path = yield* activePathSlots(sql, chatId, leaf)
           const validRows = yield* validCompactionsOnPath(sql, chatId, path, { stageId: token ?? "", activeOnly: true })
           if (!validRows.some((r) => r.id === compactionId))
             return yield* new StorageError({
@@ -874,8 +889,16 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             })
           const firstIdx = path.findIndex((p) => p.slotId === row.first_slot_id)
           const lastIdx = path.findIndex((p) => p.slotId === row.last_slot_id)
-          const displaySpan = firstIdx >= 0 && lastIdx >= firstIdx ? path.slice(firstIdx, lastIdx + 1) : []
-          const summarySlotCount = Math.max(1, displaySpan.length || row.slot_count)
+          // Native records pin story versions only. They cannot prove which private exchanges
+          // were summarized, so a conversion must stay entirely in the common prefix.
+          const privateFrom = token === undefined ? null : yield* firstStagePosition(sql, chatId, leaf, token)
+          if (privateFrom !== null && path[lastIdx]!.position >= privateFrom)
+            return yield* new StorageError({
+              operation: "ConvertProviderCompaction",
+              reason: "constraint",
+              message: "This compaction covers private exchanges without recorded agent inputs."
+            })
+          const displaySpan = path.slice(firstIdx, lastIdx + 1)
           const summaryId = uuidv7()
           const revisionId = uuidv7()
           const now = Date.now()
@@ -896,7 +919,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             selected_revision_id: revisionId,
             first_slot_id: row.first_slot_id,
             last_slot_id: row.last_slot_id,
-            slot_count: summarySlotCount,
+            slot_count: displaySpan.length,
             status: "complete",
             rollout_id: null,
             batch_id: null,
@@ -906,7 +929,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             audience_json: token === undefined ? null : audienceKey([token]),
             input_token_count: row.input_tokens ?? null,
             swipe_of: null,
-            swipe_pinned: 0
+            swipe_pinned: 1
           })}`
           for (const [ordinal, slot] of displaySpan.entries()) {
             yield* sql`INSERT INTO summary_inputs ${sql.insert({
@@ -918,9 +941,10 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             })}`
           }
           yield* sql`UPDATE summaries SET sealed = 1 WHERE id = ${summaryId}`
-          yield* sql`UPDATE provider_compactions SET status = 'converted' WHERE id = ${compactionId}`
+          yield* sql`INSERT INTO summary_sources(root_id, compaction_id) VALUES (${summaryId}, ${compactionId})`
+          yield* pickSwipe(sql, chatId, { root: summaryId, first_slot_id: row.first_slot_id }, summaryId, revisionId)
           return { summaryId, revisionId }
-        }).pipe(transaction(sql, "ConvertProviderCompaction")),
+        }).pipe(inFork(sql, chatId, forkId, leafSlotId ?? null), transaction(sql, "ConvertProviderCompaction")),
 
       RecordStageRollout: ({ userId, chatId, slotId, versionId, stageId, rolloutId, parentStageRolloutId }) =>
         Effect.gen(function* () {
