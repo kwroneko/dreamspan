@@ -5,15 +5,16 @@ import { Button } from "../../ui/Button.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Card, CardHeader } from "../../ui/Surface.tsx"
 import { TextField } from "./controls.tsx"
-import { type EditorStore, useText, useValue } from "./store.ts"
+import { type EditorStore, useTextDraft, useValue } from "./store.ts"
 
 const { field, label, hint } = TOOL_GUIDANCE_PROMPT
 const path = ["utility_prompts", field]
 
 export function ToolGuidance({ store }: { store: EditorStore }) {
-  const own = useText(store, path)
+  const draft = useTextDraft(store, path)
   const stored = useValue<string | undefined>(store, path)
-  const editing = stored !== undefined || store.textDraft(path) !== null
+  const own = draft ?? stored ?? ""
+  const editing = stored !== undefined || draft !== null
   return (
     <Card>
       <CardHeader

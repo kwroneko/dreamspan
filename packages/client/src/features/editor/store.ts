@@ -1437,6 +1437,10 @@ const NOT_SAVED: AppError = {
 export const useText = (store: EditorStore, path: FieldPath) =>
   useSyncExternalStore(store.subscribe(textField(path), STRUCTURE), () => store.text(path))
 
+/** An optional field can have an empty draft even when it is absent from the saved document. */
+export const useTextDraft = (store: EditorStore, path: FieldPath) =>
+  useSyncExternalStore(store.subscribe(textField(path), STRUCTURE), () => store.textDraft(path))
+
 /** A value from the document with the value drafts applied. */
 export const useValue = <A>(store: EditorStore, path: FieldPath, includeHeld = true) =>
   useSyncExternalStore(store.subscribe(STRUCTURE), () => store.value(path, includeHeld)) as A
