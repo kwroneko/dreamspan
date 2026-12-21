@@ -88,7 +88,8 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
       chatId: ChatId,
       forkId: ForkId | string | null,
       leafSlotId: SlotId | null,
-      stageId: string
+      stageId: string,
+      expectedWorkflow?: string
     ) =>
       Effect.gen(function* () {
         const state = yield* stateOfKeys(sql, chatId, leafSlotId, forkId, [
@@ -96,6 +97,8 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           "lcm.settings",
           "lcm.stage_settings"
         ])
+        if (expectedWorkflow !== undefined && expectedWorkflow !== stateWorkflowRef(state))
+          return yield* new NotFound({ entity: "workflow agent", id: stageId })
         const workflow = yield* resolveStateWorkflow(sql, userId, state)
         if (!workflow || !persistentAgents(workflow.doc).some((stage) => stage.id === stageId))
           return yield* new NotFound({ entity: "workflow agent", id: stageId })
@@ -246,11 +249,11 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           return { runId, ready: updated!.phase === "ready" }
         }).pipe(inFork(sql, chatId, forkId, leafSlotId), transaction(sql, "StageLcmEnable")),
 
-      ChangeLcmSettings: ({ userId, chatId, change, forkId, stageId }) =>
+      ChangeLcmSettings: ({ userId, chatId, change, forkId, stageId, workflow }) =>
         Effect.gen(function* () {
           yield* ownedChat(userId, chatId, null)
           if (stageId) {
-            const { own, main, write } = yield* stageSettings(userId, chatId, forkId ?? null, null, stageId)
+            const { own, main, write } = yield* stageSettings(userId, chatId, forkId ?? null, null, stageId, workflow)
             const next: Record<string, unknown> = { ...own }
             const { summarizer, ...fields } = change
             for (const [key, value] of Object.entries(fields)) {
@@ -313,7 +316,19 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           )
         }).pipe(transaction(sql, "ChangeLcmSettings")),
 
-      EnableLcm: ({ userId, chatId, leafSlotId, forkId, stageId, choice, approved, runId, switchOff }) =>
+      EnableLcm: ({
+        userId,
+        chatId,
+        leafSlotId,
+        forkId,
+        stageId,
+        workflow,
+        agentEnable,
+        choice,
+        approved,
+        runId,
+        switchOff
+      }) =>
         Effect.gen(function* () {
           yield* ownedChat(userId, chatId, leafSlotId)
           yield* requireSummaries(sql, chatId)
@@ -359,16 +374,21 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
             ORDER BY seq DESC LIMIT 1`
           const settings = latest ? (JSON.parse(latest.value_json) as Record<string, unknown>) : {}
           if (stageId) {
-            // Following Main again is enough where Main is on; the agent's other settings stay.
+            // Apply the approved choice in the same transaction as the backfill. The list's
+            // generic Enable keeps its previous default when no specific mode was picked.
             const { own, main, write } = yield* stageSettings(
               userId,
               chatId,
               forkId ?? (yield* forkAt(sql, chatId, leafSlotId)),
               leafSlotId,
-              stageId
+              stageId,
+              workflow
             )
+            const mode = agentEnable ?? (main.enabled && latest ? "follow" : "on")
+            if (mode !== "on" && !main.enabled)
+              return yield* reject("EnableLcm", "The Writer's summaries are now off. Review the settings again.")
             const { enabled: _enabled, ...kept } = own
-            yield* write(main.enabled && latest ? kept : { ...kept, enabled: true })
+            yield* write(mode === "followAll" ? {} : mode === "follow" ? kept : { ...kept, enabled: true })
           } else
             yield* graph.insertStateEvent(
               userId,

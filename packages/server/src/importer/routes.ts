@@ -1170,7 +1170,7 @@ export const layer = Layer.unwrap(
       for (const summary of input.value.summaries ?? []) {
         entries.push({
           _tag: "draft",
-          key: summaryDraftKey(summary.summaryId, summary.forkId, summary.stageId),
+          key: summaryDraftKey(summary.summaryId, summary.forkId, summary.stageId, summary.workflow),
           draftId: summary.draftId,
           ...(summary.observedDeletion === undefined ? {} : { observedDeletion: summary.observedDeletion }),
           content: summary.content,

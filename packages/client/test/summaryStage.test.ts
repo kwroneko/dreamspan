@@ -2,6 +2,7 @@
 // persistent agent's, the reader's place across it, and what is kept per agent. Synthetic data only.
 import type { ChatId, ForkId, PathEntry, SlotId } from "@dreamspan/shared/chat.ts"
 import type { LcmSettingsView, LcmState, LcmSummary } from "@dreamspan/shared/lcm.ts"
+import { summaryDraftField } from "@dreamspan/shared/drafts.ts"
 import { AtomRegistry } from "effect/reactivity"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -10,7 +11,10 @@ vi.stubGlobal("location", { protocol: "http:", host: "127.0.0.1" })
 const { ChatSession } = await import("../src/features/chat/session.ts")
 const { placeForStage } = await import("../src/features/chat/SummaryBar.tsx")
 const { stageOfUrl } = await import("../src/features/chat/SummaryStage.tsx")
-const { agentFields, compactionText, followWriter } = await import("../src/features/chat/AgentSummarySettings.tsx")
+const { agentFields, compactionText, followWriter, needsApproval } =
+  await import("../src/features/chat/AgentSummarySettings.tsx")
+const { summaryScope } = await import("../src/features/chat/summaryScope.ts")
+const { readSummarySwipes } = await import("../src/features/chat/SummarySwipes.tsx")
 const { draftTarget, SummaryDraft } = await import("../src/features/chat/summaryDraft.ts")
 const { instructionTarget } = await import("../src/features/chat/instructionDraft.ts")
 const { fieldTabKey, instructionTabHref, instructionTabTarget, summaryTabHref, summaryTabTarget } =
@@ -55,6 +59,32 @@ const opened = () => {
 const ok = (value: unknown): Answer => ({ ok: true, value })
 
 describe("the session's summaries", () => {
+  it("cancels a delayed swipe list even when the reader switches back before it arrives", async () => {
+    const { s, asked } = opened()
+    const id = summary("shared", 1, 2).id
+    const read = readSummarySwipes(s, id, s.lcmTarget(), summaryScope(s, id))
+    const request = asked[0]!
+    expect(request.tag).toBe("ListSummarySwipes")
+    expect(request.input).toMatchObject({ forkId: "f1", summaryId: id })
+    s.setLcmStage("research")
+    s.setLcmStage("")
+    await request.answer(ok([{ selected: true }, { selected: false }]))
+    expect(await read).toBeNull()
+  })
+
+  it("remembers a timeline row separately across branches, workflows and agents", () => {
+    const { s } = opened()
+    const scope = (forkId: string, ref: string, lcmShown: string) => {
+      Object.assign(s.snapshot(), { forkId, cast: { workflowBinding: { ref } }, lcmShown })
+      return summaryScope(s, "shared")
+    }
+    const original = scope("f1", "a", "research")
+    expect(scope("f2", "a", "research")).not.toBe(original)
+    expect(scope("f1", "b", "research")).not.toBe(original)
+    expect(scope("f1", "a", "critic")).not.toBe(original)
+    expect(scope("f1", "a", "research")).toBe(original)
+  })
+
   it("shows an agent's in one step, once they are read", async () => {
     const { s, ask } = opened()
     const main = layer(summary("main", 1, 4))
@@ -172,6 +202,14 @@ describe("an agent's settings", () => {
       when: "account"
     })
   })
+  it("asks before enabling through On, Follow, or the bulk reset", () => {
+    for (const choice of ["on", "follow", "followAll"] as const) {
+      expect(needsApproval(choice, true, false, true)).toBe(true)
+      expect(needsApproval(choice, false, false, true)).toBe(choice === "on")
+      expect(needsApproval(choice, true, true, true)).toBe(false)
+      expect(needsApproval(choice, true, false, false)).toBe(false)
+    }
+  })
   it("gives every one back to follow the Writer", () => {
     expect(followWriter(["enabled", "recentMax", "summarizer"])).toEqual({
       enabled: null,
@@ -208,6 +246,25 @@ describe("what is kept per agent", () => {
     void draft.stateText(3)
     expect(inputs).toEqual([{ forkId: "f1", stageId: "lore", summaryId: "sum", seq: 3 }])
     expect(draftTarget(host)).toEqual({ forkId: "f1" })
+  })
+  it("separates same-named agents in different workflows, including the draft backup", () => {
+    const base = { chatId: "chat", forkId: "fork", stageId: "research", workflow: "builtin:first" }
+    const other = { ...base, workflow: "second" }
+    const instruction = { ...base, leafSlotId: "leaf" }
+    const text = { ...base, summaryId: "shared", label: "Summary" }
+    expect(instructionTabTarget(url(instructionTabHref(instruction)))).toEqual(instruction)
+    expect(summaryTabTarget(url(summaryTabHref(text)))).toEqual(text)
+    expect(fieldTabKey(url(instructionTabHref(instruction)))).not.toBe(
+      fieldTabKey(url(instructionTabHref({ ...instruction, ...other })))
+    )
+    expect(fieldTabKey(url(summaryTabHref(text)))).not.toBe(fieldTabKey(url(summaryTabHref({ ...text, ...other }))))
+    expect(instructionTarget("chat", "fork", "research", base.workflow)).not.toBe(
+      instructionTarget("chat", "fork", "research", other.workflow)
+    )
+    expect(summaryDraftField("fork", "research", base.workflow)).not.toBe(
+      summaryDraftField("fork", "research", other.workflow)
+    )
+    expect(summaryDraftField("fork")).toBe("fork")
   })
   it("keeps text tabs and the instruction's draft apart, and the chat's as they were", () => {
     const own = { chatId: "c1", forkId: "f1", summaryId: "sum", label: "Summary", stageId: "lore" }

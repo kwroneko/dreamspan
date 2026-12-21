@@ -28,6 +28,7 @@ import { Problem, SummaryEditor } from "./SummaryEditor.tsx"
 import type { AppError } from "../../errors.ts"
 import { LevelBadge, SummaryBadges } from "./summaryParts.tsx"
 import { revealSummary } from "./summaryReveal.ts"
+import { summaryScope } from "./summaryScope.ts"
 import { SummarySwipes } from "./SummarySwipes.tsx"
 
 type Row = Pick<
@@ -144,14 +145,7 @@ function caretIn(text: HTMLElement, spot: CaretSpot | null, source: string): Edi
   return { offset: contextOffset(source, before.toString(), after.toString()), top: spot.top }
 }
 
-export function TimelineSummary({
-  session,
-  summary,
-  renderMessage,
-  target: linked = null,
-  onOpen,
-  editable = true
-}: {
+interface TimelineSummaryProps {
   session: ChatSession
   summary: Row
   target?: PathEntry | null
@@ -160,7 +154,22 @@ export function TimelineSummary({
   onOpen?: (summaryId: string) => void
   /** False for a part shown as its parent condensed it, an earlier text than the one in use: editing would edit another text. */
   editable?: boolean
-}) {
+}
+
+export function TimelineSummary(props: TimelineSummaryProps) {
+  const scope = useSyncExternalStore(props.session.subscribe, () => summaryScope(props.session, props.summary.id))
+  return <SummaryRow key={scope} {...props} scope={scope} />
+}
+
+function SummaryRow({
+  scope,
+  session,
+  summary,
+  renderMessage,
+  target: linked = null,
+  onOpen,
+  editable = true
+}: TimelineSummaryProps & { scope: string }) {
   // Each summary starts folded and opens only when the reader opens it (owner, 2026-11-30):
   // a link to, or the reading position at, a message it holds never opens it. The link only
   // picks the window of messages shown when the reader does, and stays the one shown when the
@@ -168,11 +177,11 @@ export function TimelineSummary({
   // row's mount: the list drops rows scrolled far off and mounts them again, and a summary
   // opened or folded by hand comes back that way.
   const [expansion, setLocal] = useState<Expansion>(() => {
-    const was = expansions(session).get(summary.id)
+    const was = expansions(session).get(scope)
     return { target: linked ?? was?.target ?? null, open: was?.open ?? false }
   })
   const setExpansion = (next: Expansion) => {
-    expansions(session).set(summary.id, next)
+    expansions(session).set(scope, next)
     setLocal(next)
   }
   if (linked !== null && linked.slotId !== expansion.target?.slotId) setExpansion({ ...expansion, target: linked })
@@ -201,7 +210,7 @@ export function TimelineSummary({
   // the summary where it is on screen (`holdInPlace`), and the caret opens where its line was
   // drawn (`caret`), so the editor taking focus scrolls nothing.
   const section = useRef<HTMLElement>(null)
-  const [edit, setEditOpen] = useState(() => editsOf(session).has(summary.id))
+  const [edit, setEditOpen] = useState(() => editsOf(session).has(scope))
   const [caret, setCaret] = useState<EditCaret | undefined>(undefined)
   const editing = editable && edit
   /** The reader opened the edit in this row just now: only then does its box take the focus. */
@@ -217,13 +226,13 @@ export function TimelineSummary({
     (next: boolean, at?: EditCaret) => {
       holdInPlace(section.current)
       settling.current = performance.now() + 5000
-      if (next) editsOf(session).add(summary.id)
-      else editsOf(session).delete(summary.id)
+      if (next) editsOf(session).add(scope)
+      else editsOf(session).delete(scope)
       setCaret(next ? (at ?? caretOnScreen(textBox.current, summary.content ?? "")) : undefined)
       setOpenedHere(next)
       setEditOpen(next)
     },
-    [session, summary.id, summary.content]
+    [session, scope, summary.content]
   )
   // A double-click on the text opens the edit with the caret where it landed, as on a message
   // (Message.tsx, editGesture.ts): not on a link or control, it waits out a triple-click, and a
@@ -292,18 +301,19 @@ export function TimelineSummary({
     if (!open) return
     let live = true
     generation.current++
+    const target = session.lcmTarget()
     const load = async () => {
       setError(null)
       if (summary.level > 1) {
         const result = await session.call((client) =>
-          client("GetSummary", { ...session.lcmTarget(), summaryId: summary.id })
+          client("GetSummary", { ...target, summaryId: summary.id })
         )
         if (!live) return
         if (!result.ok) return setError(result.error.message)
         const results = await Promise.all(
           result.value.children.map(async (child) => {
             const current = await session.call((client) =>
-              client("GetSummary", { ...session.lcmTarget(), summaryId: child.summaryId })
+              client("GetSummary", { ...target, summaryId: child.summaryId })
             )
             if (!current.ok) return current
             if (current.value.revisionId === child.revisionId)
@@ -311,7 +321,7 @@ export function TimelineSummary({
             // Condensation pins its inputs. An edit of a child must not rewrite what
             // this parent actually condensed when the user expands its provenance.
             const revisions = await session.call((client) =>
-              client("ListSummaryRevisions", { ...session.lcmTarget(), summaryId: child.summaryId })
+              client("ListSummaryRevisions", { ...target, summaryId: child.summaryId })
             )
             if (!revisions.ok) return revisions
             const pinned = revisions.value.find((revision) => revision.id === child.revisionId)

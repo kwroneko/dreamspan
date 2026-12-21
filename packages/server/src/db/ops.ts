@@ -158,6 +158,7 @@ import {
   BoundRates,
   BackfillBasis,
   BackfillStatus,
+  AgentEnable,
   EnableChoice,
   LcmSettingsInvalid,
   LcmSettingsView
@@ -1582,6 +1583,7 @@ const WriteOpsChatOwn = RpcGroup.make(
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       userId: UserId,
       summaryId: SummaryId,
       content: Schema.String,
@@ -1595,6 +1597,7 @@ const WriteOpsChatOwn = RpcGroup.make(
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       userId: UserId,
       summaryId: SummaryId,
       revisionId: SummaryRevisionId,
@@ -1664,6 +1667,8 @@ const WriteOpsChatOwn = RpcGroup.make(
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
+      agentEnable: Schema.optionalKey(AgentEnable),
       leafSlotId: SlotId,
       choice: EnableChoice,
       approved: BackfillApproval,
@@ -5420,6 +5425,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       change: ContextLcmChange
     },
     success: Schema.Void,
@@ -5937,6 +5943,7 @@ const ReadOpsOwn = RpcGroup.make(
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       userId: UserId,
       summaryId: SummaryId
     },

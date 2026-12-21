@@ -123,7 +123,50 @@ lcmTest("an agent follows Main live, keeps what it sets, and never changes Main"
       doc
     })
     yield* add({ key: "workflow.binding", value: { ref: second.ref.id } })
-    assert.isTrue((yield* read("research")).resolved.enabled)
+    const replacement = yield* read("research")
+    assert.isTrue(replacement.resolved.enabled)
+    assert.strictEqual(replacement.stage!.workflow, second.ref.id)
+    const stale = yield* Effect.flip(
+      h.api.ChangeLcmSettings({
+        chatId,
+        stageId: "research",
+        workflow: own.stage!.workflow,
+        change: { tail: "Draft from the first workflow" }
+      })
+    )
+    assert.strictEqual(stale._tag, "NotFound")
+    assert.deepStrictEqual((yield* read("research")).stage!.customized, [])
+  })
+)
+
+lcmTest("approval preserves explicit On, Follow, and Follow the Writer for all fields", (server) =>
+  Effect.gen(function* () {
+    const h = yield* lcmHarness(server, { messages: 3 })
+    const { workflow } = yield* withAgents(h)
+    const chatId = h.chat.id
+    const stageId = "research"
+    const at = { chatId, stageId, leafSlotId: h.rows.at(-1)!.slotId }
+    const read = reads(h)
+    for (const agentEnable of ["on", "follow", "followAll"] as const) {
+      yield* h.api.ChangeLcmSettings({ chatId, stageId, change: { enabled: false, tail: "Own words" } })
+      const offer = yield* h.api.GetLcmEnableOffer(at)
+      yield* h.api.EnableLcm({
+        ...at,
+        workflow: workflow.ref.id,
+        choice: "scratch",
+        approved: offer.fromScratch,
+        agentEnable
+      })
+      const own = yield* read(stageId)
+      assert.isTrue(own.resolved.enabled)
+      assert.sameMembers(
+        [...own.stage!.customized],
+        agentEnable === "on" ? ["enabled", "tail"] : agentEnable === "follow" ? ["tail"] : []
+      )
+      yield* h.api.ChangeLcmSettings({ chatId, change: { enabled: false } })
+      assert.strictEqual((yield* read(stageId)).resolved.enabled, agentEnable === "on")
+      yield* h.api.ChangeLcmSettings({ chatId, change: { enabled: true } })
+    }
   })
 )
 

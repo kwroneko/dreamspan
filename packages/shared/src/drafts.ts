@@ -79,11 +79,16 @@ export const insertDraftKey = (chatId: string, forkId: string, anchor: string | 
  * The unsaved edit of a summary: one per branch, and per persistent agent whose copy of the text
  * it is (`stageId`; the Writer's has none), as each saves its own.
  */
-export const summaryDraftKey = (summaryId: string, forkId?: string | null, stageId?: string) =>
+export const summaryDraftField = (forkId?: string | null, stageId?: string, workflow?: string) => {
+  if (!stageId) return forkId ?? ""
+  return workflow ? JSON.stringify([forkId, workflow, stageId]) : `${forkId ?? ""}:${stageId}`
+}
+
+export const summaryDraftKey = (summaryId: string, forkId?: string | null, stageId?: string, workflow?: string) =>
   new DraftKey({
     targetKind: "summary_edit",
     targetId: summaryId,
-    field: stageId ? `${forkId ?? ""}:${stageId}` : (forkId ?? "")
+    field: summaryDraftField(forkId, stageId, workflow)
   })
 
 /**

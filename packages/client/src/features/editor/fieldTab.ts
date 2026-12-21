@@ -121,10 +121,11 @@ export const fieldTabTarget = (url: URL): FieldTabTarget | null => {
 
 const stageOf = (url: URL) => {
   const stageId = url.searchParams.get("stage")
-  return stageId ? { stageId } : {}
+  const workflow = url.searchParams.get("workflow")
+  return stageId ? { stageId, ...(workflow ? { workflow } : {}) } : {}
 }
-const stageKey = (target: { readonly stageId?: string | undefined }) =>
-  target.stageId ? `:stage:${target.stageId}` : ""
+export const stageKey = (target: { readonly stageId?: string | undefined; readonly workflow?: string | undefined }) =>
+  target.stageId ? `:workflow:${target.workflow ?? ""}:stage:${target.stageId}` : ""
 
 /** A summary's text in its own tab: the chat, the branch it's read on, the summary. */
 export interface SummaryTabTarget {
@@ -133,6 +134,7 @@ export interface SummaryTabTarget {
   readonly summaryId: string
   /** The persistent agent whose copy of it this is; absent: the Writer's. */
   readonly stageId?: string | undefined
+  readonly workflow?: string | undefined
   /** What the summary covers, as its box names it: "Summary of messages 1–20". */
   readonly label: string
 }
@@ -141,6 +143,7 @@ export const summaryTabHref = (target: SummaryTabTarget) => {
   const params = new URLSearchParams()
   if (target.forkId) params.set("fork", target.forkId)
   if (target.stageId) params.set("stage", target.stageId)
+  if (target.stageId && target.workflow) params.set("workflow", target.workflow)
   params.set("label", target.label)
   return `/chats/${encodeURIComponent(target.chatId)}/summaries/${encodeURIComponent(target.summaryId)}/text?${params.toString()}`
 }
@@ -166,6 +169,7 @@ export interface InstructionTabTarget {
   readonly leafSlotId: string | null
   /** The persistent agent whose instruction it is; absent: the chat's. */
   readonly stageId?: string | undefined
+  readonly workflow?: string | undefined
 }
 
 export const INSTRUCTION_LABEL = "Summarization instruction"
@@ -175,6 +179,7 @@ export const instructionTabHref = (target: InstructionTabTarget) => {
   if (target.forkId) params.set("fork", target.forkId)
   if (target.leafSlotId) params.set("leaf", target.leafSlotId)
   if (target.stageId) params.set("stage", target.stageId)
+  if (target.stageId && target.workflow) params.set("workflow", target.workflow)
   const query = params.toString()
   return `/chats/${encodeURIComponent(target.chatId)}/instruction${query ? `?${query}` : ""}`
 }

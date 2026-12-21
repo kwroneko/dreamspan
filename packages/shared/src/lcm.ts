@@ -353,6 +353,7 @@ export const LcmSettingsView = Schema.Struct({
   stage: Schema.optionalKey(
     Schema.Struct({
       id: Schema.String,
+      workflow: Schema.String,
       name: Schema.String,
       customized: Schema.Array(Schema.String),
       /** Main's resolved values, before anything of the agent's. */
@@ -460,6 +461,10 @@ export class LcmEnableOffer extends Schema.Class<LcmEnableOffer>("LcmEnableOffer
   summaryNoteOn: Schema.optionalKey(Schema.Boolean)
 }) {}
 
+/** Keep the choice through approval, even when both On and Follow enable the agent. */
+export const AgentEnable = Schema.Literals(["on", "follow", "followAll"])
+export type AgentEnable = typeof AgentEnable.Type
+
 export const EnableChoice = Schema.Literals(["adopt", "scratch"])
 export type EnableChoice = typeof EnableChoice.Type
 
@@ -496,6 +501,7 @@ export const SummaryChange = Schema.Struct({ summary: Summary, recovered: Schema
 export const SummaryDraftSave = Schema.Struct({
   forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
   stageId: Schema.optionalKey(LcmStageId),
+  workflow: Schema.optionalKey(Schema.String),
   summaryId: SummaryId,
   observedDeletion: Schema.optionalKey(ObservedDeletion),
   draftId: Schema.NullOr(Schema.String),
@@ -600,6 +606,7 @@ export class LcmApi extends RpcGroup.make(
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       summaryId: SummaryId
     },
     success: Summary,
@@ -609,6 +616,7 @@ export class LcmApi extends RpcGroup.make(
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       summaryId: SummaryId,
       content: Schema.String,
       expectedRowVersion: Schema.Int,
@@ -621,6 +629,7 @@ export class LcmApi extends RpcGroup.make(
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       summaryId: SummaryId,
       revisionId: SummaryRevisionId,
       expectedRowVersion: Schema.Int
@@ -695,6 +704,8 @@ export class LcmApi extends RpcGroup.make(
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
+      agentEnable: Schema.optionalKey(AgentEnable),
       leafSlotId: SlotId,
       choice: EnableChoice,
       approved: Schema.optionalKey(BackfillEstimate)
@@ -751,6 +762,7 @@ export class LcmApi extends RpcGroup.make(
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       change: ContextLcmChange
     },
     success: Schema.Void,
@@ -772,6 +784,7 @@ export class LcmApi extends RpcGroup.make(
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       summaryId: SummaryId
     },
     success: Schema.NullOr(Draft),
@@ -786,6 +799,7 @@ export class LcmApi extends RpcGroup.make(
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       summaryId: SummaryId,
       limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: DraftHistoryPolicy.maxEntries + 1 })),
       /** Pages on to the states before this seq: an edit's history outlives its saves (owner, 2026-11-02). */
@@ -798,6 +812,7 @@ export class LcmApi extends RpcGroup.make(
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       summaryId: SummaryId,
       draftId: Schema.String,
       ...DraftRestore
@@ -810,6 +825,7 @@ export class LcmApi extends RpcGroup.make(
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       summaryId: SummaryId,
       draftId: Schema.String,
       expectedRowVersion: Schema.Int
@@ -874,6 +890,7 @@ export class SummaryDraftStateApi extends RpcGroup.make(
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
+      workflow: Schema.optionalKey(Schema.String),
       summaryId: SummaryId,
       seq: Schema.Int
     },

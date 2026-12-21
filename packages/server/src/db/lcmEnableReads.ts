@@ -57,7 +57,8 @@ import {
   resolveStageLcm,
   stageLcmCustomized,
   stageLcmFields,
-  stageSummarizer
+  stageSummarizer,
+  stateWorkflowRef
 } from "@dreamspan/shared/stageLcm.ts"
 import { resolveThinkingPreservation, type ThinkingPreservationMode } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
@@ -328,6 +329,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
             ? {
                 stage: {
                   id: agent.id,
+                  workflow: stateWorkflowRef(chatState),
                   name: agent.name,
                   customized: of.customized,
                   main: { ...of.main },
@@ -635,7 +637,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
             let leaf: string | null = leafSlotId
             while (leaf && leaf !== stop) {
               const at: string = leaf
-              const window = yield* base.history(at, 32, stop, scope, false)
+              const window: import("../assembler/types.ts").HistoryWindow = yield* base.history(at, 32, stop, scope, false)
               for (const entry of window.entries) {
                 if (!visible.has(entry.versionId)) continue
                 tokens += entry.reminders?.reduce((n, r) => n + count(r.content) + 3, 0) ?? 0

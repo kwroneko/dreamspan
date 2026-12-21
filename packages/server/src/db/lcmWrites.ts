@@ -8,7 +8,7 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { tokensOf } from "../assembler/st.ts"
 import type { Bin } from "./bin.ts"
-import { readSummary } from "./lcmReads.ts"
+import { checkSummaryWorkflow, readSummary } from "./lcmReads.ts"
 import { requestImages, shownImages } from "./lcmImages.ts"
 import { stageInputStamp } from "./stageInputs.ts"
 import { agentToken, audienceIds, audienceKey, inputsKnown } from "./lcmAudience.ts"
@@ -400,9 +400,10 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
         WHERE id = ${rolloutId}`
           return yield* readSummary(sql, userId, id)
         }).pipe(inJobFork(sql, jobId), transaction(sql, "CompleteSummary")),
-      EditSummary: ({ userId, summaryId: named, forkId, stageId, content, expectedRowVersion, commitDraft }) =>
+      EditSummary: ({ userId, summaryId: named, forkId, stageId, workflow, content, expectedRowVersion, commitDraft }) =>
         Effect.gen(function* () {
           const { before } = yield* writable(userId, named, expectedRowVersion, stageId)
+          if (workflow !== undefined) yield* checkSummaryWorkflow(sql, before.chatId, forkId, workflow)
           const summaryId = before.id
           const group = (yield* swipeGroupOf(sql, summaryId))!
           // Messages' rule (spec/LCM-SWIPES.md §4.3): text the user wrote is amended, in this fork
@@ -437,10 +438,11 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
         }).pipe(inSummaryFork(sql, userId, named, forkId), transaction(sql, "EditSummary")),
       // Picks a swipe (spec/LCM-SWIPES.md §4.1): any revision of any row of the summary's group,
       // read as the swipe it belongs to, shown with this fork's amendment of it.
-      SelectSummaryRevision: ({ userId, summaryId, forkId, stageId, revisionId: named, expectedRowVersion }) =>
+      SelectSummaryRevision: ({ userId, summaryId, forkId, stageId, workflow, revisionId: named, expectedRowVersion }) =>
         Effect.gen(function* () {
           const { before, revisionOf } = yield* writable(userId, summaryId, expectedRowVersion, stageId)
           const group = (yield* swipeGroupOf(sql, before.id))!
+          if (workflow !== undefined) yield* checkSummaryWorkflow(sql, before.chatId, forkId, workflow)
           const revisionId = revisionOf(named) ?? named
           const swipe = yield* swipeTextIn(sql, before.chatId, revisionId)
           const target = swipe ? yield* swipeGroupOf(sql, swipe.summary_id) : undefined

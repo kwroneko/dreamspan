@@ -27,7 +27,7 @@ import { summaryTabHref } from "../editor/fieldTab.ts"
 import { useFieldTabLink } from "../editor/openFieldTab.ts"
 import { summaryEditorStrip, summaryEditorTools, summaryTextEditor } from "./editorHistory.tsx"
 import type { ChatSession } from "./session.ts"
-import { type SummaryDraftSubject, useSharedSummaryDraft } from "./summaryDraft.ts"
+import { draftTarget, type SummaryDraftSubject, useSharedSummaryDraft } from "./summaryDraft.ts"
 import { SummaryDraftStatus, summaryTabLabel, summaryTextLabel, useSummaryBase } from "./summaryEdit.tsx"
 
 export function Problem({ error }: { error: AppError | null }) {
@@ -90,7 +90,7 @@ export function SummaryEditor({
   const tab = useFieldTabLink(
     summaryTabHref({
       chatId: session.id,
-      ...session.lcmTarget(),
+      ...draftTarget(session),
       summaryId: summary.id,
       label: summaryTabLabel(summary)
     })

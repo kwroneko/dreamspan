@@ -57,11 +57,18 @@ function useChatName(chatId: string) {
 }
 
 /** The server for a draft of the chat, read on the branch the URL names. */
-function useHost(forkId: string | null, stageId = ""): SummaryDraftHost {
+function useHost(forkId: string | null, stageId = "", workflow?: string): SummaryDraftHost {
   const call = useCaller()
   return useMemo(
-    () => ({ call, snapshot: () => ({ forkId: forkId as ForkId | null, lcmShown: stageId }) }),
-    [call, forkId, stageId]
+    () => ({
+      call,
+      snapshot: () => ({
+        forkId: forkId as ForkId | null,
+        lcmShown: stageId,
+        cast: workflow ? { workflowBinding: { ref: workflow } } : null
+      })
+    }),
+    [call, forkId, stageId, workflow]
   )
 }
 
@@ -106,7 +113,7 @@ function Retry({ error, label, onRetry }: { error: AppError; label: string; onRe
 }
 
 function SummaryText({ target, summary }: { target: SummaryTabTarget; summary: Summary }) {
-  const host = useHost(target.forkId, target.stageId)
+  const host = useHost(target.forkId, target.stageId, target.workflow)
   const userId = useSession().user.id
   // The same draft as the summary's edit in the panel, when that's open.
   const store = useSharedSummaryDraft(host, userId, summary)
@@ -140,14 +147,21 @@ function SummaryText({ target, summary }: { target: SummaryTabTarget; summary: S
 /** A summary's text in its own tab (`/chats/<chat>/summaries/<id>/text`). */
 export function SummaryTextPage() {
   const target = useTarget(summaryTabTarget)
+  if (!target) return <Alert tone="warning">This link doesn&apos;t name a summary.</Alert>
+  if (target.stageId && !target.workflow)
+    return <Alert tone="warning">Open this agent’s summary from the current workflow’s Summaries tab.</Alert>
+  return <SummaryPage key={JSON.stringify(target)} target={target} />
+}
+
+function SummaryPage({ target }: { target: SummaryTabTarget }) {
   const call = useCaller()
   const [loaded, setLoaded] = useState<{ forkId: string | null; stageId: string; summary: Summary } | null>(null)
   const [error, setError] = useState<AppError | null>(null)
   const [attempt, setAttempt] = useState(0)
-  const chat = useChatName(target?.chatId ?? "")
-  const forkId = target?.forkId ?? null
-  const stageId = target?.stageId ?? ""
-  const summaryId = target?.summaryId ?? ""
+  const chat = useChatName(target.chatId)
+  const forkId = target.forkId
+  const stageId = target.stageId ?? ""
+  const { workflow, summaryId } = target
   const summary =
     loaded?.forkId === forkId && loaded.stageId === stageId && loaded.summary.id === summaryId ? loaded.summary : null
   useEffect(() => {
@@ -157,6 +171,7 @@ export function SummaryTextPage() {
       client("GetSummary", {
         forkId: forkId as ForkId | null,
         ...stageParam(stageId),
+        ...(workflow ? { workflow } : {}),
         summaryId: summaryId as Summary["id"]
       })
     ).then((result) => {
@@ -169,8 +184,7 @@ export function SummaryTextPage() {
     return () => {
       live = false
     }
-  }, [call, forkId, stageId, summaryId, attempt])
-  if (!target) return <Alert tone="warning">This link doesn&apos;t name a summary.</Alert>
+  }, [call, forkId, workflow, stageId, summaryId, attempt])
   const title = fieldTabName(chat, target.label)
   return (
     <TextTab title={title}>
@@ -191,7 +205,7 @@ function InstructionText({ target, settings }: { target: InstructionTabTarget; s
   const resolved = settings.resolved.tail ?? BUILTIN_SUMMARY_INSTRUCTION
   // The same draft as the box under Summaries → Settings.
   const draft = useUserDraft(
-    instructionTarget(target.chatId, target.forkId, target.stageId),
+    instructionTarget(target.chatId, target.forkId, target.stageId, target.workflow),
     INSTRUCTION_FIELD,
     resolved
   )
@@ -219,15 +233,20 @@ function InstructionText({ target, settings }: { target: InstructionTabTarget; s
 /** A chat's summarization instruction in its own tab (`/chats/<chat>/instruction`). */
 export function InstructionTabPage() {
   const target = useTarget(instructionTabTarget)
+  if (!target) return <Alert tone="warning">This link doesn&apos;t name a chat.</Alert>
+  return <InstructionPage key={JSON.stringify(target)} target={target} />
+}
+
+function InstructionPage({ target }: { target: InstructionTabTarget }) {
   const call = useCaller()
   const [settings, setSettings] = useState<LcmSettingsView | null>(null)
   const [error, setError] = useState<AppError | null>(null)
   const [attempt, setAttempt] = useState(0)
-  const chat = useChatName(target?.chatId ?? "")
-  const chatId = target?.chatId ?? ""
-  const forkId = target?.forkId ?? null
-  const leafSlotId = target?.leafSlotId ?? null
-  const stageId = target?.stageId ?? ""
+  const chat = useChatName(target.chatId)
+  const chatId = target.chatId
+  const forkId = target.forkId
+  const leafSlotId = target.leafSlotId
+  const stageId = target.stageId ?? ""
   useEffect(() => {
     if (!chatId) return
     let live = true
@@ -249,13 +268,14 @@ export function InstructionTabPage() {
       live = false
     }
   }, [call, chatId, forkId, leafSlotId, stageId, attempt])
-  if (!target) return <Alert tone="warning">This link doesn&apos;t name a chat.</Alert>
   return (
     <TextTab title={fieldTabName(chat, INSTRUCTION_LABEL)}>
       {error ? (
         <Retry error={error} label="the instruction" onRetry={() => setAttempt((n) => n + 1)} />
       ) : settings === null ? (
         <Loading label="Opening the instruction…" />
+      ) : stageId && (!target.workflow || target.workflow !== settings.stage?.workflow) ? (
+        <Alert tone="warning">Open this agent’s instruction from the current workflow’s summary settings.</Alert>
       ) : (
         <InstructionText target={target} settings={settings} />
       )}

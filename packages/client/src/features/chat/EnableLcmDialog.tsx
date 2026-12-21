@@ -4,7 +4,7 @@
 // anything is spent. Enabling generates nothing; the next reply or "Summarize now" begins.
 import { useEffect, useState, useSyncExternalStore } from "react"
 import type { Cast } from "@dreamspan/shared/chatSetupApi.ts"
-import type { BackfillEstimate, EnableChoice, LcmEnableOffer } from "@dreamspan/shared/lcm.ts"
+import type { AgentEnable, BackfillEstimate, EnableChoice, LcmEnableOffer } from "@dreamspan/shared/lcm.ts"
 import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
 import { RadioGroup } from "../../ui/Choice.tsx"
@@ -242,13 +242,17 @@ export function EnableLcmDialog({
   session,
   onOpenChange,
   stageId = MAIN_STAGE,
-  agent
+  agent,
+  workflow,
+  agentEnable
 }: {
   session: ChatSession
   onOpenChange: (open: boolean) => void
   /** A persistent agent's summaries (spec/PERSISTENT-AGENTS.md §4) instead of the chat's, and its name. */
   stageId?: string
   agent?: string | undefined
+  workflow?: string | undefined
+  agentEnable?: AgentEnable
 }) {
   const [offer, setOffer] = useState<LcmEnableOffer | null>(null)
   const [error, setError] = useState<AppError | null>(null)
@@ -283,6 +287,8 @@ export function EnableLcmDialog({
         leafSlotId: offer.leafSlotId,
         forkId,
         ...stageParam(stageId),
+        ...(stageId && workflow ? { workflow } : {}),
+        ...(agentEnable ? { agentEnable } : {}),
         choice,
         approved: choice === "adopt" ? offer.adopted! : offer.fromScratch
       })

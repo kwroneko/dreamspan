@@ -32,7 +32,6 @@ const NOTE_TOOLS = ["list_notes", "edit_note", "switch_note"]
 /** Writer, Researcher and a Scribe run by hand, every one on the same model and preset. */
 const crew = (researcher = "Researcher"): WorkflowDoc => ({
   schema_version: WORKFLOW_SCHEMA_VERSION,
-  name: "Crew",
   description: "",
   slots: {
     models: [builtinModelSlot("main"), builtinModelSlot("agent")],

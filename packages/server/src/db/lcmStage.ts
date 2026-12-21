@@ -83,7 +83,7 @@ const targetFork = Effect.fnUntraced(function* (
 
 /** Resolve the picked member of this exact source group and character history. Equal ranges
  * alone also match independent generations and copies for other characters. */
-const existingCopy = Effect.fnUntraced(function* (
+export const existingCopy = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   userId: UserId,
   fork: string,

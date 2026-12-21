@@ -26,7 +26,7 @@ import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
 import { RadioGroup, Switch } from "../../ui/Choice.tsx"
 import { CodeEditor } from "../../ui/CodeEditor.tsx"
-import { type InstructionTabTarget, instructionTabHref } from "../editor/fieldTab.ts"
+import { type InstructionTabTarget, instructionTabHref, stageKey } from "../editor/fieldTab.ts"
 import { useFieldTabLink } from "../editor/openFieldTab.ts"
 import { INSTRUCTION_FIELD, instructionTarget } from "./instructionDraft.ts"
 import { Field, Fieldset } from "../../ui/Field.tsx"
@@ -181,7 +181,13 @@ function useLcmSettings(session: ChatSession, stageId = MAIN_STAGE) {
   const reread = () => setReads((n) => n + 1)
   const write = async (change: ContextLcmChange) => {
     const result = await session.call((client) =>
-      client("ChangeLcmSettings", { chatId: session.id, forkId: view.forkId, change, ...stageParam(stageId) })
+      client("ChangeLcmSettings", {
+        chatId: session.id,
+        forkId: view.forkId,
+        change,
+        ...stageParam(stageId),
+        ...(settings?.stage ? { workflow: settings.stage.workflow } : {})
+      })
     )
     if (result.ok) writes.current++
     reread()
@@ -299,8 +305,9 @@ function SummaryModel({ session, account }: { session: ChatSession; account: Lcm
  * default's, or the chosen persistent agent's, each its own or the Writer's.
  */
 export function SummarySettings({ session }: { session: ChatSession }) {
-  const stageId = useSyncExternalStore(session.subscribe, () => session.snapshot().lcmStage)
-  return <SettingsOf key={stageId} session={session} stageId={stageId} />
+  const { forkId, cast, lcmStage: stageId } = useSyncExternalStore(session.subscribe, session.snapshot)
+  const key = JSON.stringify([forkId, stageId && cast?.workflowBinding?.ref, stageId])
+  return <SettingsOf key={key} session={session} stageId={stageId} />
 }
 
 const AGENT_OWNER: Owner = { own: "This agent's own", baseline: "Writer's setting" }
@@ -308,7 +315,7 @@ const AGENT_OWNER: Owner = { own: "This agent's own", baseline: "Writer's settin
 function SettingsOf({ session, stageId }: { session: ChatSession; stageId: string }) {
   const { view, settings, error, write } = useLcmSettings(session, stageId)
   const stage = settings?.stage ?? null
-  const suffix = stageId === MAIN_STAGE ? "" : `:stage:${stageId}`
+  const suffix = stageKey({ stageId, workflow: stage?.workflow })
   const isWorkshop = chatKinds.get(view.chat?.kind ?? "")?.summaryTranscript === true
   const workshopFallback =
     isWorkshop && settings !== null
@@ -333,9 +340,14 @@ function SettingsOf({ session, stageId }: { session: ChatSession; stageId: strin
         ...(stage ? { owner: AGENT_OWNER } : {}),
         instruction: (
           <Instruction
-            key={view.forkId}
-            targetId={instructionTarget(session.id, view.forkId, stageId)}
-            tab={{ chatId: session.id, forkId: view.forkId, leafSlotId: view.leafSlotId, ...stageParam(stageId) }}
+            key={suffix}
+            targetId={instructionTarget(session.id, view.forkId, stageId, stage?.workflow)}
+            tab={{
+              chatId: session.id,
+              forkId: view.forkId,
+              leafSlotId: view.leafSlotId,
+              ...(stage ? { stageId, workflow: stage.workflow } : {})
+            }}
             view={shown}
             write={write}
             disabled={false}
@@ -359,7 +371,7 @@ function SettingsOf({ session, stageId }: { session: ChatSession; stageId: strin
       {settings === null ? (
         !error && <Loading />
       ) : stage ? (
-        <AgentSummarySettings session={session} settings={settings} stage={stage} write={write}>
+        <AgentSummarySettings key={suffix} session={session} settings={settings} stage={stage} write={write}>
           {fields(agentFields(settings, stage), stage.main)}
         </AgentSummarySettings>
       ) : (

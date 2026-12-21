@@ -1420,7 +1420,7 @@ function ChatSurface({
       } else
         void navigate({
           to: ".",
-          search: wide ? withPanel(at) : at,
+          search: wide ? withPanel(at) : { ...withPanel(at), panel: undefined },
           // A message link starts a fresh reading position and explicitly closes a phone's sheet.
           state: ({ chatReading: _old, chatFlashed: _flashed, ...prev }) => ({ ...prev, chatPanel: true }),
           resetScroll: false

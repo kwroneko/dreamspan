@@ -7,7 +7,7 @@
 // As in the library's fields, text typed is copied into this browser (`editor/backup.ts`)
 // until the server has it: a save that fails, a closed tab or panel, or a reload leaves the
 // copy, which opening the edit again replays, with the base it was typed on.
-import { type Draft, DraftHistoryPolicy, observeDeletion } from "@dreamspan/shared/drafts.ts"
+import { type Draft, DraftHistoryPolicy, observeDeletion, summaryDraftField } from "@dreamspan/shared/drafts.ts"
 import type { LcmSummary } from "@dreamspan/shared/lcm.ts"
 import { stageParam } from "@dreamspan/shared/stageLcm.ts"
 import type { AppError } from "../../errors.ts"
@@ -22,15 +22,17 @@ export type SummaryDraftHost = Pick<ChatSession, "call"> & {
     readonly forkId: ReturnType<ChatSession["snapshot"]>["forkId"]
     /** Whose summaries it shows: "" or absent the Writer's, else a persistent agent's. */
     readonly lcmShown?: string
+    readonly cast?: { readonly workflowBinding?: { readonly ref: string } } | null
   }
 }
 /** The branch and the agent a draft is of: an agent's edit of a shared summary is its own. */
 export const draftTarget = (host: SummaryDraftHost) => {
-  const { forkId, lcmShown } = host.snapshot()
-  return { forkId, ...stageParam(lcmShown) }
+  const { forkId, lcmShown, cast } = host.snapshot()
+  const workflow = cast?.workflowBinding?.ref
+  return { forkId, ...stageParam(lcmShown), ...(lcmShown && workflow ? { workflow } : {}) }
 }
-const targetKey = ({ forkId, stageId }: ReturnType<typeof draftTarget>) =>
-  stageId === undefined ? (forkId ?? "") : `${forkId ?? ""}:${stageId}`
+const targetKey = ({ forkId, stageId, workflow }: ReturnType<typeof draftTarget>) =>
+  summaryDraftField(forkId, stageId, workflow)
 /** What a draft needs of its summary. */
 export type SummaryDraftSubject = Pick<LcmSummary, "id" | "revisionId" | "content" | "rowVersion">
 

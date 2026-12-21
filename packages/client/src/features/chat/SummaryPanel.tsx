@@ -604,7 +604,7 @@ export function SummariesTab({ session, view, focus, onJump, onEnable }: PanelPr
             <Loading label="Loading the summaries…" />
           ) : (
             <SummaryPanel
-              key={view.lcmShown}
+              key={JSON.stringify([view.forkId, view.cast?.workflowBinding?.ref, view.lcmShown])}
               session={session}
               lcm={view.lcm}
               focus={focus}
@@ -806,7 +806,15 @@ export function SummaryPanel({
         {resetting && (
           <ResetSummariesDialog session={session} stageId={stageId} agent={agent} onOpenChange={setResetting} />
         )}
-        {enabling && <EnableLcmDialog session={session} stageId={stageId} agent={agent} onOpenChange={setEnabling} />}
+        {enabling && (
+          <EnableLcmDialog
+            session={session}
+            stageId={stageId}
+            agent={agent}
+            workflow={session.snapshot().cast?.workflowBinding?.ref}
+            onOpenChange={setEnabling}
+          />
+        )}
       </div>
       {lcm.enabled && <Backfill session={session} lcm={lcm} />}
       {unfinished.length > 0 && (

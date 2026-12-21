@@ -5,7 +5,7 @@
 import type { WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { MAIN_STAGE } from "@dreamspan/shared/stageLcm.ts"
 import { useContext, useEffect, useSyncExternalStore } from "react"
-import { usePlaceParam } from "../../usePlaceParam.ts"
+import { usePlaceNotice, usePlaceParam } from "../../usePlaceParam.ts"
 import { Select } from "../../ui/Select.tsx"
 import { TabRow } from "../../ui/Tabs.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
@@ -23,12 +23,17 @@ export const stageOfUrl = (raw: string, agents: ReadonlyArray<Agent>) =>
 export function StageOfUrl({ session }: { session: ChatSession }) {
   const { agents } = useContext(WorkflowTurnContext)
   const [raw, setRaw] = usePlaceParam(SUMMARY_STAGE_PARAM, "")
+  const stage = agents === null ? null : stageOfUrl(raw, agents)
+  usePlaceNotice(
+    stage !== null && raw !== stage
+      ? "This agent is unavailable on this branch. Showing the Writer’s summaries."
+      : null
+  )
   useEffect(() => {
-    if (agents === null) return
-    const stage = stageOfUrl(raw, agents)
+    if (stage === null) return
     session.setLcmStage(stage)
     if (raw !== stage) setRaw(stage, true)
-  }, [session, agents, raw, setRaw])
+  }, [session, stage, raw, setRaw])
   return null
 }
 

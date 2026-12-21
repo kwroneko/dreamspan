@@ -3,7 +3,7 @@
 // summaries, and how its next compaction runs. The other settings are the same controls the chat
 // has (LcmFields.tsx), each following the Writer's until changed here.
 import type { AgentSummarizer, ContextLcmChange } from "@dreamspan/shared/lcmSettings.ts"
-import type { CompactionMethod, LcmSettingsView } from "@dreamspan/shared/lcm.ts"
+import type { AgentEnable, CompactionMethod, LcmSettingsView } from "@dreamspan/shared/lcm.ts"
 import { type ReactNode, useState } from "react"
 import { Button } from "../../ui/Button.tsx"
 import { Field } from "../../ui/Field.tsx"
@@ -60,6 +60,9 @@ export const agentFields = (view: LcmSettingsView, stage: Stage): LcmSettingsVie
 type ModelMode = "follow" | "agent" | "own"
 const modeOf = (own: AgentSummarizer | null): ModelMode => (own === null ? "follow" : own === "agent" ? "agent" : "own")
 
+export const needsApproval = (value: AgentEnable, mainOn: boolean, enabled: boolean, hasHistory: boolean) =>
+  hasHistory && !enabled && (value === "on" || mainOn)
+
 export function AgentSummarySettings({
   session,
   settings,
@@ -74,16 +77,21 @@ export function AgentSummarySettings({
   children: ReactNode
 }) {
   const [problem, setProblem] = useState<string | null>(null)
-  const [enabling, setEnabling] = useState(false)
+  const [enabling, setEnabling] = useState<AgentEnable | null>(null)
   const save = async (change: ContextLcmChange) => setProblem(await write(change))
   const own = stage.customized.length
   const mainOn = stage.main["enabled"] === true
   const enabled = !stage.customized.includes("enabled") ? "follow" : settings.resolved.enabled ? "on" : "off"
-  const chooseEnabled = (value: "follow" | "on" | "off") => {
-    const on = value === "on" || (value === "follow" && mainOn)
-    // Catching up on the messages there are costs requests: it's asked first, as for the chat.
-    if (on && !settings.resolved.enabled && session.snapshot().leafSlotId !== null) return setEnabling(true)
-    void save({ enabled: value === "follow" ? null : value === "on" })
+  const chooseEnabled = (value: AgentEnable | "off") => {
+    // All three ways to enable must show the estimate before changing any settings.
+    const hasHistory = session.snapshot().leafSlotId !== null
+    if (value !== "off" && needsApproval(value, mainOn, settings.resolved.enabled, hasHistory)) {
+      setEnabling(value)
+      return
+    }
+    void save(
+      value === "followAll" ? followWriter(stage.customized) : { enabled: value === "follow" ? null : value === "on" }
+    )
   }
   const picked = stage.summarizer !== null && stage.summarizer !== "agent" ? stage.summarizer : null
   const models = useModelChoices(
@@ -111,7 +119,7 @@ export function AgentSummarySettings({
         {own > 0 && (
           <Button
             hint="Drops every setting of this agent's own, so it follows the Writer's again."
-            onClick={() => void save(followWriter(stage.customized))}
+            onClick={() => chooseEnabled("followAll")}
           >
             Follow the Writer
           </Button>
@@ -181,7 +189,16 @@ export function AgentSummarySettings({
       )}
       {children}
       {enabling && (
-        <EnableLcmDialog session={session} stageId={stage.id} agent={stage.name} onOpenChange={setEnabling} />
+        <EnableLcmDialog
+          session={session}
+          stageId={stage.id}
+          agent={stage.name}
+          workflow={stage.workflow}
+          agentEnable={enabling}
+          onOpenChange={(open) => {
+            if (!open) setEnabling(null)
+          }}
+        />
       )}
     </>
   )

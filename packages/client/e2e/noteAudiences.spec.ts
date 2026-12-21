@@ -29,7 +29,6 @@ const stage = (id: string, name: string, kind: "stage" | "reply" = "stage"): Wor
 })
 const crew: WorkflowDoc = {
   schema_version: WORKFLOW_SCHEMA_VERSION,
-  name: "Crew",
   description: "",
   slots: { models: [builtinModelSlot("main")], presets: [builtinPresetSlot("main")], tools: [] },
   stages: [stage("researcher", "Researcher"), stage("reply", "Reply", "reply")]

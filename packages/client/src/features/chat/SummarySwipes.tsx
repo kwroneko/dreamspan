@@ -3,12 +3,13 @@
 // › on the last one generates another now (owner, 2026-11-30), as a message's does: its job
 // starts at once in this branch, and › stays pressed and disabled while it is queued or written
 // (`writing`), so a click then adds nothing.
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import type { Version } from "@dreamspan/shared/chat.ts"
 import type { LcmSummary, SummarySwipe } from "@dreamspan/shared/lcm.ts"
 import type { AppError } from "../../errors.ts"
 import { rangeText } from "./lcm.ts"
 import type { ChatSession } from "./session.ts"
+import { summaryScope } from "./summaryScope.ts"
 import { SwipeArrows } from "./VersionControls.tsx"
 import type { Describe } from "./VersionPicker.tsx"
 
@@ -53,25 +54,61 @@ const writerOf =
     return swipe.amended ? `${model ?? "The summary model"}, edited since` : (model ?? "The summary model")
   }
 
-export function SummarySwipes({
-  session,
-  summary,
-  blocked = false,
-  onError
-}: {
+interface SwipeProps {
   session: ChatSession
   summary: Shown
   /** Your own summary over these messages is used instead: a new swipe here would change nothing. */
   blocked?: boolean
   onError: (error: AppError | null) => void
-}) {
+}
+
+export function SummarySwipes(props: SwipeProps) {
+  const scope = useSyncExternalStore(props.session.subscribe, () => summaryScope(props.session, props.summary.id))
+  return <ScopedSwipes key={scope} {...props} scope={scope} />
+}
+
+/** Switching away and back while the list loads still cancels the original click. */
+export async function readSummarySwipes(
+  session: ChatSession,
+  summaryId: Shown["id"],
+  target: ReturnType<ChatSession["lcmTarget"]>,
+  scope: string
+) {
+  const changed = () => {
+    const { lcmStage, lcmShown } = session.snapshot()
+    return lcmStage !== lcmShown || scope !== summaryScope(session, summaryId)
+  }
+  if (changed()) return null
+  let cancelled = false
+  const off = session.subscribe(() => {
+    if (changed()) cancelled = true
+  })
+  try {
+    const result = await session.call((client) => client("ListSummarySwipes", { ...target, summaryId }))
+    return cancelled || changed() ? null : result
+  } finally {
+    off()
+  }
+}
+
+function ScopedSwipes({ scope, session, summary, blocked = false, onError }: SwipeProps & { scope: string }) {
+  const target = session.lcmTarget()
+  const workflow = target.stageId && session.snapshot().cast?.workflowBinding?.ref
+  const generation = useRef(0)
+  useLayoutEffect(
+    () => () => {
+      generation.current++
+    },
+    []
+  )
+  const current = (read: number) => generation.current === read && scope === summaryScope(session, summary.id)
   const [swipes, setSwipes] = useState<ReadonlyArray<SummarySwipe> | null>(null)
   const wanted = useRef(false)
   const load = async () => {
+    const read = ++generation.current
     wanted.current = true
-    const result = await session.call((client) =>
-      client("ListSummarySwipes", { ...session.lcmTarget(), summaryId: summary.id })
-    )
+    const result = await readSummarySwipes(session, summary.id, target, scope)
+    if (!result || !current(read)) return null
     if (result.ok) setSwipes(result.value)
     else onError(result.error)
     return result.ok ? result.value : null
@@ -82,32 +119,37 @@ export function SummarySwipes({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reread on what changes the list
   }, [summary.id, summary.rowVersion, summary.swipeCount, summary.revisionId])
   const pick = async (swipe: SummarySwipe) => {
+    const read = generation.current
+    if (!current(read)) return
     const result = await session.call((client) =>
       client("SelectSummaryRevision", {
-        ...session.lcmTarget(),
+        ...target,
+        ...(workflow ? { workflow } : {}),
         summaryId: summary.id,
         revisionId: swipe.swipeId,
         expectedRowVersion: summary.rowVersion
       })
     )
-    onError(result.ok ? null : result.error)
+    if (current(read)) onError(result.ok ? null : result.error)
   }
   // Until the read after the click shows it on its way, a second click adds nothing.
   const [starting, setStarting] = useState(false)
   const generate = async () => {
     const leafSlotId = session.snapshot().leafSlotId
     if (starting || !leafSlotId) return
+    const read = generation.current
+    if (!current(read)) return
     setStarting(true)
     const result = await session.call((client) =>
       client("GenerateSummarySwipe", {
-        ...session.lcmTarget(),
+        ...target,
         chatId: session.id,
         leafSlotId,
         summaryId: summary.id
       })
     )
     setStarting(false)
-    onError(result.ok ? null : result.error)
+    if (current(read)) onError(result.ok ? null : result.error)
   }
   // The swipe shown: the one the list marks, else the summary's own number, so › is named and
   // acts from the same place (a list read before a pick or a new swipe landed may mark none).
@@ -121,8 +163,8 @@ export function SummarySwipes({
     const last = (swipes?.length ?? summary.swipeCount) - 1
     if (direction === 1 && position >= last) return writing || blocked ? undefined : generate()
     const list = swipes ?? (await load())
-    const target = list?.[at(list) + direction]
-    if (target) await pick(target)
+    const swipe = list?.[at(list) + direction]
+    if (swipe) await pick(swipe)
   }
   const range = rangeText(summary.from, summary.to).toLowerCase()
   return (

@@ -24,6 +24,7 @@ import { nativeRunCompactionMatchesPath } from "../agent/compaction.ts"
 import { latestNativeRunCompaction } from "../agent/workshopHistory.ts"
 import { createHash } from "node:crypto"
 import { agentToken as persistentToken } from "@dreamspan/shared/agentAudience.ts"
+import { swipeGroupOf } from "./lcmFork.ts"
 import { existingCopy } from "./lcmStage.ts"
 import { readSummary } from "./lcmReads.ts"
 import { stageInputStamp } from "./stageInputs.ts"
@@ -178,7 +179,11 @@ const validPrior = (sql: SqlClient.SqlClient, chatId: string, token: string, pri
       let summary = yield* readSummary(sql, chat.owner_user_id, pin.id)
       // Shared history is inherited at a particular revision, independent of later story edits.
       const owner = persistentToken(summary.audience)
-      if (!owner && (yield* existingCopy(sql, chat.owner_user_id, pin.id, token))) return false
+      if (!owner) {
+        const group = yield* swipeGroupOf(sql,pin.id)
+        const fork = yield* viewAt(sql,chatId,null)
+        if (!group || !fork || (yield* existingCopy(sql,chat.owner_user_id,fork,group.root,audienceKey([...(summary.audience??[]),token])))) return false
+      }
       if (!owner && summary.revisionId !== pin.revision)
         summary = yield* readSummary(sql, chat.owner_user_id, pin.id, pin.revision)
       if (

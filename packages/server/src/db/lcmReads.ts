@@ -1,4 +1,6 @@
 import { requireReadable } from "./lcmStage.ts"
+import { stateWorkflowRef } from "@dreamspan/shared/stageLcm.ts"
+import { stateOfKeys } from "./stateRead.ts"
 import { factRowCharacters } from "./lcmFactWeight.ts"
 import { factStore } from "./lcmFactStore.ts"
 import { lineageCache } from "./lcmLineageCache.ts"
@@ -27,6 +29,18 @@ import { lcmPath } from "./lcmPath.ts"
 import { firstStagePosition } from "./stageAudience.ts"
 import { stageDependencies, stageInputStamp } from "./stageInputs.ts"
 import { agentToken, audienceIds, inputsKnown, knownVersions } from "./lcmAudience.ts"
+
+/** A draft or tab may outlive a workflow switch to a different agent with the same id. */
+export const checkSummaryWorkflow = (
+  sql: SqlClient.SqlClient,
+  chatId: ChatId,
+  forkId: ForkId | null | undefined,
+  workflow: string
+) =>
+  Effect.gen(function* () {
+    const state = yield* stateOfKeys(sql, chatId, null, forkId ?? null, ["workflow.binding", "workflow.unbind"])
+    if (workflow !== stateWorkflowRef(state)) return yield* new NotFound({ entity: "workflow", id: workflow })
+  })
 
 const summaryRows = (
   sql: SqlClient.SqlClient,
@@ -1087,10 +1101,12 @@ export const makeLcmReadHandlers = Effect.gen(function* () {
         if (!revision) return yield* new NotFound({ entity: "summary revision", id: revisionId })
         return yield* details(userId, revision.summary_id, revisionId)
       }).pipe(query("GetSummaryRevisionRequest")),
-    GetSummary: ({ userId, summaryId, forkId, stageId }) =>
-      Effect.andThen(requireReadable(sql, userId, summaryId, stageId), readSummary(sql, userId, summaryId)).pipe(
-        inSummaryFork(sql, userId, summaryId, forkId),
-        query("GetSummary")
-      )
+    GetSummary: ({ userId, summaryId, forkId, stageId, workflow }) =>
+      Effect.gen(function* () {
+        yield* requireReadable(sql,userId,summaryId,stageId)
+        const summary = yield* readSummary(sql, userId, summaryId)
+        if (workflow !== undefined) yield* checkSummaryWorkflow(sql, summary.chatId, forkId, workflow)
+        return summary
+      }).pipe(inSummaryFork(sql, userId, summaryId, forkId), query("GetSummary"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
 })
