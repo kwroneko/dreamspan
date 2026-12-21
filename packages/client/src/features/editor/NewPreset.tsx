@@ -1,15 +1,16 @@
 import type { LibraryRef } from "@dreamspan/shared/library.ts"
 import { useNavigate } from "@tanstack/react-router"
-import type { FormEvent } from "react"
+import { type FormEvent, useState } from "react"
 import { ErrorAlert, useAction } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Dialog, DialogActions } from "../../ui/Dialog.tsx"
 import { Field, Input } from "../../ui/Field.tsx"
+import { Segmented } from "../../ui/Segmented.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { useDurableText, useOpenPlace } from "./durable.tsx"
 
 /** What "New preset" starts from, said beside each place that offers it. */
-export const NEW_PRESET_HINT = "A new prompt preset, starting as a copy of the built-in default"
+export const NEW_PRESET_HINT = "A new prompt preset, starting as a copy of the built-in story or workshop preset"
 
 /** "New preset", or "New preset 2" when that name is taken. */
 export const newPresetName = (taken: ReadonlyArray<string>) => {
@@ -21,7 +22,8 @@ export const newPresetName = (taken: ReadonlyArray<string>) => {
 }
 
 /**
- * Names a new prompt preset (the built-in default's prompts and settings) and creates it.
+ * Names a new prompt preset, chooses what it starts as (the story or the workshop preset as
+ * shipped) and creates it.
  * `onCreated` says where it goes next: its editor, or chosen for the next reply as well.
  */
 export function NewPresetDialog({
@@ -58,6 +60,7 @@ function NewPresetForm({
   const action = useAction()
   const durable = useDurableText(`new-preset:${place}`, "Name", name)
   const label = durable.text
+  const [base, setBase] = useState<"story" | "workshop">("story")
   const close = () => {
     void durable.discard()
     onOpenChange(false)
@@ -66,7 +69,7 @@ function NewPresetForm({
     event.preventDefault()
     let created: LibraryRef | null = null
     await durable.commit(async (text) => {
-      const result = await action.run((client) => client("CreatePreset", { label: text.trim() }), ["library"])
+      const result = await action.run((client) => client("CreatePreset", { label: text.trim(), base }), ["library"])
       if (result.ok) created = result.value
       return result.ok
     })
@@ -87,6 +90,19 @@ function NewPresetForm({
             required
           />
         </Field>
+        <Segmented
+          label="Starts as"
+          value={base}
+          onValueChange={setBase}
+          options={[
+            { value: "story", label: "Story", description: "The built-in preset for stories." },
+            {
+              value: "workshop",
+              label: "Workshop",
+              description: "The Workshop preset as shipped, with a section for each part of how the assistant works."
+            }
+          ]}
+        />
         <ErrorAlert error={action.error} />
         <DialogActions>
           <Button hint="Closes this dialog without applying changes." onClick={close}>

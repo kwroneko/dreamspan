@@ -7054,6 +7054,10 @@ const ReadOpsOwn = RpcGroup.make(
       agent: Schema.optionalKey(
         Schema.Struct({
           instructions: Schema.String,
+          guidance: Schema.optionalKey(Schema.String),
+          facts: Schema.optionalKey(
+            Schema.Struct({ capabilities: Schema.String, sideChat: Schema.optionalKey(Schema.String) })
+          ),
           speakerCardOnly: Schema.Boolean,
           workshop: Schema.optionalKey(Schema.Boolean),
           /** A workshop turn's tail lines (agent/turnNotes.ts), after its instructions. */

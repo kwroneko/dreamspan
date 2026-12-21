@@ -5,6 +5,7 @@ import { type AppApi, CurrentUser } from "@dreamspan/shared/api.ts"
 import { PRESET_SCHEMA_VERSION, type PresetDoc, promptPreset } from "@dreamspan/shared/docs/preset.ts"
 import { convertToWorkshop, goneReplacements } from "@dreamspan/shared/workshopPreset.ts"
 import { builtinPreset } from "../db/assemblySources.ts"
+import { workshopPreset } from "../db/workshopSeeds.ts"
 import { CARD_SCHEMA_VERSION } from "@dreamspan/shared/docs/card.ts"
 import { LOREBOOK_SCHEMA_VERSION, type LorebookDoc } from "@dreamspan/shared/docs/lorebook.ts"
 import { type Draft, DraftKey, entityDraftTarget } from "@dreamspan/shared/drafts.ts"
@@ -303,14 +304,14 @@ export const makeEditorHandlers = Effect.gen(function* () {
         settle("OpenEditor")
       ),
 
-    CreatePreset: ({ label }) =>
+    CreatePreset: ({ label, base }) =>
       Effect.gen(function* () {
         const { ref } = yield* writer.CreateEntity({
           userId: yield* userId,
           kind: "preset",
           label,
           subtitle: "",
-          doc: promptPreset(builtinPreset),
+          doc: base === "workshop" ? workshopPreset() : promptPreset(builtinPreset),
           schemaVersion: PRESET_SCHEMA_VERSION,
           origin: "user",
           sourcePath: null

@@ -1,7 +1,18 @@
 // Converting a story preset to a workshop preset (spec/WORKSHOP-CONTEXT.md §4.4): synthetic prompts only.
 import { describe, expect, it } from "vitest"
 import type { PresetPrompt } from "../src/docs/preset.ts"
-import { choiceOf, conversionItems, convertToWorkshop, WORKSHOP_PIECE_IDS } from "../src/workshopPreset.ts"
+import {
+  choiceOf,
+  conversionItems,
+  convertToWorkshop,
+  hasWorkshopSections,
+  WORKSHOP_PIECE_IDS,
+  WORKSHOP_TURN,
+  workshopSectionsAt,
+  workshopSectionsFor
+} from "../src/workshopPreset.ts"
+
+const SECTIONS = ["workshopAutonomy", "workshopTools", "workshopDelegation", "workshopCommunication"]
 
 const prompt = (identifier: string, content = "", marker = false): PresetPrompt => ({
   identifier,
@@ -47,7 +58,9 @@ describe("workshop preset conversion", () => {
     expect(converted.order.map((e) => e.identifier)).toEqual([
       "main",
       "charDescription",
+      ...SECTIONS,
       "workspaceInstructions",
+      "workshopFacts",
       "summaries",
       "skillsIndex",
       "cardSkills",
@@ -56,7 +69,7 @@ describe("workshop preset conversion", () => {
     ])
     expect(
       converted.order.filter((e) => WORKSHOP_PIECE_IDS.has(e.identifier) && e.enabled).map((e) => e.identifier)
-    ).toEqual(["summaries"])
+    ).toEqual([...SECTIONS, "workshopFacts", "summaries"])
     expect(converted.prompts.map((p) => p.identifier)).not.toContain("scenario")
     // The original is untouched.
     expect(story.order).toHaveLength(7)
@@ -85,6 +98,49 @@ describe("workshop preset conversion", () => {
     const twice = convertToWorkshop(once, [])
     expect(twice.order.map((e) => e.identifier)).toEqual(once.order.map((e) => e.identifier))
     expect(twice.prompts).toHaveLength(once.prompts.length)
+  })
+
+  it("a section the user deleted doesn't come back when the preset is converted again", () => {
+    const once = convertToWorkshop(story, [])
+    const without = {
+      prompts: once.prompts.filter((p) => p.identifier !== "workshopDelegation"),
+      order: once.order.filter((e) => e.identifier !== "workshopDelegation")
+    }
+    expect(convertToWorkshop(without, []).prompts.map((p) => p.identifier)).not.toContain("workshopDelegation")
+  })
+
+  it("a kept Workshop turn prompt goes on alone: the sections are added off, and dropped it leaves them on", () => {
+    const legacy = {
+      prompts: [...story.prompts, prompt(WORKSHOP_TURN, "My own instructions.")],
+      order: story.order
+    }
+    const on = (doc: ReturnType<typeof convertToWorkshop<typeof legacy>>) =>
+      doc.order.filter((e) => e.enabled && SECTIONS.includes(e.identifier)).map((e) => e.identifier)
+    const kept = convertToWorkshop(legacy, [])
+    expect(kept.prompts.find((p) => p.identifier === WORKSHOP_TURN)?.content).toBe("My own instructions.")
+    expect(on(kept)).toEqual([])
+    expect(kept.order.find((e) => e.identifier === "workshopFacts")?.enabled).toBe(true)
+    expect(on(convertToWorkshop(legacy, [{ identifier: WORKSHOP_TURN, keep: false }]))).toEqual(SECTIONS)
+  })
+
+  it("offers the sections only to a preset that has none of them", () => {
+    expect(hasWorkshopSections(story.prompts)).toBe(false)
+    expect(workshopSectionsFor(story.prompts).map((s) => s.prompt.identifier)).toEqual([...SECTIONS, "workshopFacts"])
+    const one = [prompt("workshopTools", "Mine.")]
+    expect(hasWorkshopSections(one)).toBe(true)
+    expect(workshopSectionsFor(one)).toEqual([])
+  })
+
+  it("puts the sections after the card above the history, not after card markers an import appended below it", () => {
+    const ids = ["main", "charDefinitions", "notes", "chatHistory", "charDescription", "charPersonality"]
+    const doc = {
+      prompts: ids.map((id) => prompt(id, "", id !== "main" && id !== "notes")),
+      order: ids.map((identifier) => ({ identifier, enabled: true }))
+    }
+    expect(workshopSectionsAt(doc.order)).toBe(2)
+    const converted = convertToWorkshop(doc, []).order.map((e) => e.identifier)
+    expect(converted.slice(0, 6)).toEqual(["main", "charDefinitions", ...SECTIONS])
+    expect(converted.indexOf("workshopFacts")).toBeLessThan(converted.indexOf("chatHistory"))
   })
 
   it("applies replacement instructions when converting an existing workshop preset", () => {

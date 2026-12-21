@@ -54,6 +54,7 @@ function ConvertDialog({
 }) {
   const navigate = useNavigate()
   const action = useAction()
+  const kept = new Set(doc.prompts.map((p) => p.identifier))
   const items = useMemo(() => conversionItems(doc), [doc])
   const draft = useUserDraft(
     `workshop-convert:${refId}`,
@@ -159,10 +160,10 @@ function ConvertDialog({
         <p className="text-sm text-muted">
           Also added:{" "}
           {workshopPieces()
-            .slice(1)
+            .filter((p) => p.prompt.identifier !== "workspaceInstructions" && !kept.has(p.prompt.identifier))
             .map((p) => p.prompt.name)
             .join(", ")}
-          , filled in as the app gets them.
+          . You can edit or switch these off in the new preset.
         </p>
         <ErrorAlert error={action.error} />
         <UserDraftStatus draft={draft} />

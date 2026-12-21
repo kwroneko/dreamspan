@@ -1,0 +1,129 @@
+// The workshop preset's editable sections and a story preset's tool guidance
+// (spec/WORKSHOP-PARITY.md D): starting one, adding the sections to an older preset, and editing.
+import { expect, test } from "@playwright/test"
+import type { PresetDoc } from "@dreamspan/shared/docs/preset.ts"
+import { TOOL_GUIDANCE_PROMPT } from "@dreamspan/shared/agentInstructions.ts"
+import { Effect } from "effect"
+import { expectLayout } from "./support/layoutAudit.ts"
+import { loginCookie, withCookie } from "./support/rpc.ts"
+import { saveRevision } from "./support/saveRevision.ts"
+import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
+
+const server = serverPerFile(withAdmin)
+let cookie: string
+const admin = <A>(use: Parameters<typeof withCookie<A>>[2]) => withCookie(server(), cookie, use)
+const SECTIONS = ["workshopAutonomy", "workshopTools", "workshopDelegation", "workshopCommunication"]
+
+test.beforeAll(async () => {
+  cookie = await loginCookie(server(), ADMIN.handle, ADMIN.password)
+})
+test.beforeEach(async ({ page }) => {
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+})
+
+const docOf = (refId: string) =>
+  admin((api) => Effect.map(api.OpenEditor({ refId: refId as never }), (s) => s.doc as unknown as PresetDoc))
+
+const olderPreset = (replaced: boolean) => {
+  const prompt = (identifier: string, content = "", marker = false) => ({
+    identifier,
+    name: identifier,
+    role: "system",
+    content,
+    marker,
+    system_prompt: marker || identifier === "main"
+  })
+  const prompts = [
+    prompt("main", "You help with the app."),
+    prompt("charDefinitions", "", true),
+    prompt("workspaceInstructions", "Keep cards short."),
+    prompt("chatHistory", "", true),
+    ...(replaced ? [prompt("workshopTurn", "My own instructions.")] : [])
+  ]
+  const order = prompts.map(({ identifier }) => ({ identifier, enabled: true }))
+  return { temperature: 1, prompts, prompt_order: [{ character_id: 100001, order }] }
+}
+
+const upload = async (label: string, data: unknown) => {
+  const response = await fetch(`${server().url}/library/import?name=${encodeURIComponent(label)}.json`, {
+    method: "POST",
+    headers: { origin: server().url, cookie, "content-type": "application/octet-stream" },
+    body: JSON.stringify(data)
+  })
+  expect(response.status).toBe(200)
+  const rows = await admin((api) => api.ListLibrary({ kind: "preset" }))
+  return rows.find((r) => r.label === label)!.id
+}
+
+for (const width of [390, 1440, 2560])
+  test(`a new preset can start as the Workshop one, and an older one gets its sections, at ${width}`, async ({
+    page
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
+    await page.goto(`${server().url}/library`)
+    await page.getByRole("tab", { name: /^Presets/ }).click()
+    await page.getByRole("button", { name: "New prompt preset", exact: true }).click()
+    const dialog = page.getByRole("dialog", { name: "New prompt preset", exact: true })
+    await dialog.getByRole("textbox", { name: "Name" }).fill(`Workshop ${width}`)
+    await dialog.getByRole("button", { name: "Workshop", exact: true }).click()
+    await expectLayout(page, info, `new-workshop-preset-${width}`, { scope: '[role="dialog"]' })
+    await dialog.getByRole("button", { name: "Create", exact: true }).click()
+    for (const id of [...SECTIONS, "workspaceInstructions", "workshopFacts"])
+      await expect(page.locator(`[data-prompt="${id}"]`)).toBeVisible()
+    await expect(page.locator('[data-prompt="workshopFacts"]').getByRole("textbox")).toHaveCount(0)
+    await expect(page.locator("[data-workshop-sections]")).toHaveCount(0)
+    await page.locator('[data-prompt="workshopTools"]').scrollIntoViewIfNeeded()
+    await expectLayout(page, info, `workshop-sections-${width}`, { scope: '[data-prompt="workshopTools"]' })
+    await expectLayout(page, info, `workshop-facts-${width}`, { scope: '[data-prompt="workshopFacts"]' })
+
+    // An older workshop preset, from before the sections; one of them with its own instructions.
+    const replaced = width === 1440
+    const older = await upload(`Older ${width}`, olderPreset(replaced))
+    await page.goto(`${server().url}/library/${older}`)
+    const row = page.locator("[data-workshop-sections]")
+    await row.scrollIntoViewIfNeeded()
+    await expect(row).toContainText(
+      replaced
+        ? "The Workshop turn prompt replaces the app's instructions."
+        : "The app's default workshop instructions are sent."
+    )
+    await expectLayout(page, info, `workshop-sections-missing-${width}`, { scope: "[data-workshop-sections]" })
+    await row.getByRole("button", { name: "Add sections" }).click()
+    await expect(row).toHaveCount(0)
+    await saveRevision(page)
+    const added = await docOf(older)
+    expect(added.order.slice(0, 8)).toEqual([
+      { identifier: "main", enabled: true },
+      { identifier: "charDefinitions", enabled: true },
+      ...SECTIONS.map((identifier) => ({ identifier, enabled: !replaced })),
+      { identifier: "workshopFacts", enabled: true },
+      { identifier: "workspaceInstructions", enabled: true }
+    ])
+    expect(added.prompts.some((p) => p.content === "My own instructions.")).toBe(replaced)
+  })
+
+test("a story preset's tool guidance starts from the default and is kept", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const refId = await admin((api) => Effect.map(api.CreatePreset({ label: "Guided" }), (ref) => ref.id))
+  await page.goto(`${server().url}/library/${refId}`)
+  await page.getByRole("tab", { name: "Replies" }).click()
+  await page
+    .getByRole("button", { name: /Tool guidance/ })
+    .first()
+    .click()
+  const section = page.locator("[data-tool-guidance]")
+  await expect(section).toContainText("The default is sent")
+  await expect(section.getByRole("textbox")).toHaveCount(0)
+  await expectLayout(page, info, "tool-guidance-default", { scope: "[data-tool-guidance]" })
+  await section.getByRole("button", { name: "Edit the default" }).click()
+  const box = section.getByRole("textbox")
+  await expect(box).toContainText("Before writing, you may use your tools when helpful.")
+  await expectLayout(page, info, "tool-guidance-own", { scope: "[data-tool-guidance]" })
+  await box.fill("Check the notes first.")
+  await saveRevision(page)
+  const doc = await docOf(refId)
+  expect(doc.prompts.find((p) => p.identifier === TOOL_GUIDANCE_PROMPT.identifier)?.content).toBe(
+    "Check the notes first."
+  )
+  expect(doc.order.some((e) => e.identifier === TOOL_GUIDANCE_PROMPT.identifier)).toBe(false)
+})

@@ -357,7 +357,7 @@ export const compose = (input: {
   // Stage handoffs, Workflow / stage instructions, and Workshop static instructions markers.
   relative("stageHandoffs")
   relative("agentInstructions")
-  relative("workshop:instructions")
+  for (const id of ["workshop:instructions", "workshop:facts", "workshop:side-chat"]) relative(id)
   const main = slots.get(index("main"))
   for (const { message, at } of input.beside) {
     if (at === "start") main!.unshift(message)

@@ -3,6 +3,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Type } from "@earendil-works/pi-ai"
 import type { VersionId } from "@dreamspan/shared/chat.ts"
+import { TOOL_GUIDANCE_PROMPT } from "@dreamspan/shared/agentInstructions.ts"
 import { agentInstructionsPrompt } from "@dreamspan/shared/presetOrder.ts"
 import { Effect } from "effect"
 import { DatabaseSync } from "node:sqlite"
@@ -157,6 +158,27 @@ describe("the Agent instructions prompt", () => {
       const last = body.messages.at(-1)!
       assert.isTrue(last.content.endsWith(`\n${agentInstructions(OFFERED, "send_message")}`), last.content)
       assert.notInclude(JSON.stringify(body.messages), "Check your notes first")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("the preset's own tool guidance replaces the default, before the app's reply contract", () =>
+    Effect.gen(function* () {
+      const guidance = (content: string) => ({
+        prompts: [
+          ...stPreset.prompts,
+          { ...agentInstructionsPrompt, marker: false, identifier: TOOL_GUIDANCE_PROMPT.identifier, content }
+        ],
+        order: stPreset.order
+      })
+      const body = yield* firstRequest(guidance("Check {{char}}'s notes first."))
+      const last = body.messages.at(-1)!.content
+      assert.match(last, /\nCheck .+'s notes first\.\n\nWhen you're ready, send the reply with send_message\./)
+      assert.notInclude(last, "{{char}}")
+      assert.notInclude(JSON.stringify(body.messages), "Before writing, you may use your tools")
+      // Empty, it's the default, byte for byte.
+      assert.strictEqual(JSON.stringify(yield* firstRequest(guidance("  "))), JSON.stringify(yield* firstRequest()))
+      // A plain reply never sends it.
+      assert.notInclude(JSON.stringify(yield* firstRequest(guidance("Check the notes."), false)), "Check the notes.")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 

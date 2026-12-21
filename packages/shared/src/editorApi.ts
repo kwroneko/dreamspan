@@ -238,7 +238,11 @@ export class EditorApi extends RpcGroup.make(
   }),
   /** An ordered prompt preset using the built-in document and safe override defaults. */
   Rpc.make("CreatePreset", {
-    payload: { label: LibraryLabel },
+    payload: {
+      label: LibraryLabel,
+      /** What it starts as; absent: the built-in story preset. */
+      base: Schema.optionalKey(Schema.Literals(["story", "workshop"]))
+    },
     success: LibraryRef,
     error: Schema.Union([NotFound, InvalidDocument, ServerError])
   }),

@@ -21,6 +21,8 @@ export interface WorkshopSeed {
   readonly doc: () => object
 }
 
+const SKILL_LISTS: ReadonlySet<string> = new Set(["skillsIndex", "cardSkills"])
+
 const assistant = {
   ...newCardDoc("Assistant"),
   description:
@@ -28,7 +30,8 @@ const assistant = {
   first_mes: "What would you like to work on, {{user}}?"
 }
 
-const preset = (): PresetDoc => {
+/** The Workshop preset as shipped: what a first workshop seeds and New preset can start from. */
+export const workshopPreset = (): PresetDoc => {
   const base = promptPreset(builtinPreset)
   const pieces = workshopPieces()
   return {
@@ -44,16 +47,17 @@ const preset = (): PresetDoc => {
       newestMessage,
       ...pieces.map((p) => p.prompt)
     ],
-    // The added pieces stay off until something fills them (§4.2): the seeded order sends what
-    // it sent before they existed.
+    // The skill lists stay off until the user wants them (§4.2). Workspace instructions are on and
+    // empty, which sends nothing until the user writes some.
     order: [
-      ...["main", "charDefinitions", "summaries", "chatHistory", "newestMessage"].map((identifier) => ({
-        identifier,
-        enabled: true
-      })),
-      ...pieces
-        .filter((p) => p.prompt.identifier !== "summaries")
-        .map((p) => ({ identifier: p.prompt.identifier, enabled: false }))
+      ...[
+        "main",
+        "charDefinitions",
+        ...pieces.map((p) => p.prompt.identifier).filter((id) => !SKILL_LISTS.has(id)),
+        "chatHistory",
+        "newestMessage"
+      ].map((identifier) => ({ identifier, enabled: true })),
+      ...[...SKILL_LISTS].map((identifier) => ({ identifier, enabled: false }))
     ],
     utility_prompts: { ...builtinPreset.utility_prompts, new_chat_prompt: "", new_group_chat_prompt: "" },
     prefill: { assistant: "", impersonation: "", continue: false, continue_postfix: "" }
@@ -80,9 +84,9 @@ export const workshopSeeds = makeRegistry<WorkshopSeed>([
     kind: "preset",
     order: 10,
     label: "Workshop",
-    originRef: "builtin:workshop-preset@3",
+    originRef: "builtin:workshop-preset@4",
     default: true,
-    doc: preset
+    doc: workshopPreset
   }
 ])
 

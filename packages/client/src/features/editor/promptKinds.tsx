@@ -11,6 +11,10 @@ const slots: Record<string, readonly [string, string]> = {
   main: ["Main", "The main instruction for the chat. A card's own prompt can replace it."],
   jailbreak: ["Post-history", "Instructions sent after the chat history. A card's own prompt can replace it."],
   nsfw: ["Auxiliary", "Additional instructions alongside the main prompt."],
+  workshopTurn: [
+    "Workshop turn",
+    "Replaces the app's default workshop instructions. Sent in every workshop reply, even when switched off here; delete it to stop."
+  ],
   enhanceDefinitions: ["Enhance definitions", "Instructions for expanding the character definitions."]
 }
 const markers: Record<string, readonly [string, IconName, string]> = {
@@ -23,6 +27,11 @@ const markers: Record<string, readonly [string, IconName, string]> = {
     "Stage handoffs",
     "insert",
     "Messages from earlier stages, normally placed just before stage instructions."
+  ],
+  workshopFacts: [
+    "Workshop capabilities",
+    "info",
+    "What is turned off, what asks you first and what can be undone. The app writes this for each reply."
   ],
   worldInfoBefore: ["World Info before", "insert-above", "Lorebook entries placed before the character definitions"],
   worldInfoAfter: ["World Info after", "insert-below", "Lorebook entries placed after the character definitions"],
@@ -67,6 +76,11 @@ const sourceHelp: Record<string, readonly [string, string, string?]> = {
     "handoffs addressed to this stage",
     "Choose recipients in Workflow → Stages.",
     "Place this below Chat history to preserve the KV cache across turns."
+  ],
+  workshopFacts: [
+    "what the assistant can do in this workshop",
+    "Change what it may do under the workshop's capabilities.",
+    "Always sent before the chat history: switched off or placed below it, it goes just above. Beside a story, it also says what the side chat covers."
   ],
   charDescription: [
     "each character's Description from their cards",

@@ -30,7 +30,14 @@ import {
   perFieldMarkers,
   presetOrder
 } from "@dreamspan/shared/presetOrder.ts"
-import { WORKSHOP_PIECE_IDS } from "@dreamspan/shared/workshopPreset.ts"
+import {
+  hasWorkshopSections,
+  WORKSHOP_PIECE_IDS,
+  WORKSHOP_TURN,
+  workshopFactsPrompt,
+  workshopSectionsAt,
+  workshopSectionsFor
+} from "@dreamspan/shared/workshopPreset.ts"
 import { CONDITION_LABELS, conditionOf, presetWarnings, TRIGGERS } from "@dreamspan/shared/presetConditions.ts"
 import { DIRECTION_PROMPT } from "@dreamspan/shared/endOfRequest.ts"
 import { type FieldPath, textField } from "@dreamspan/shared/editing.ts"
@@ -100,13 +107,17 @@ const conditionBadges = {
 const workflowMarkers = [stageHandoffsPrompt, agentInstructionsPrompt]
 const placement = (id: string) => workflowMarkers.find((m) => m.identifier === id)
 const switchHint = (entry: PromptOrderEntry, name: string) =>
-  placement(entry.identifier)
+  entry.identifier === workshopFactsPrompt.identifier
     ? entry.enabled
-      ? "Use default end-of-request placement."
-      : `Place ${name} here.`
-    : entry.enabled
-      ? `Stops sending ${name}.`
-      : `Sends ${name}.`
+      ? "Moves it to its default place, just above the chat history."
+      : `Places ${name} here.`
+    : placement(entry.identifier)
+      ? entry.enabled
+        ? "Use default end-of-request placement."
+        : `Place ${name} here.`
+      : entry.enabled
+        ? `Stops sending ${name}.`
+        : `Sends ${name}.`
 const NEW_PROMPT_HINT = "Adds a new prompt at the end of the list."
 const DEFINITIONS_LABEL = "Card definitions block"
 const DEFINITIONS_BUTTON = "Add definitions block"
@@ -1024,6 +1035,22 @@ export function PromptDocument({
       forbid_overrides: true
     })
   }
+  /** Adds the workshop sections together, after the card, behind the unsaved bar like any prompt. */
+  const addWorkshopSections = () => {
+    const sections = workshopSectionsFor(prompts)
+    const at = workshopSectionsAt(order)
+    sections.forEach(({ prompt }, i) =>
+      addPresetPrompt(store, prompt, [
+        ...order.slice(0, at),
+        ...sections.slice(0, i + 1).map((s) => ({ identifier: s.prompt.identifier, enabled: s.enabled })),
+        ...order.slice(at)
+      ])
+    )
+    const first = sections[0]?.prompt.identifier
+    if (first) jump(first, true)
+  }
+  const workshopTurn = prompts.some((p) => p.identifier === WORKSHOP_TURN)
+  const forWorkshop = workshopTurn || prompts.some((p) => WORKSHOP_PIECE_IDS.has(p.identifier))
   const hasOwnTurn = order.some((e) => e.identifier === ownTurnNotes.identifier)
   const hasDefinitions = order.some((e) => e.identifier === charDefinitions.identifier)
   const definitionsOn = order.some((e) => e.identifier === charDefinitions.identifier && e.enabled)
@@ -1305,7 +1332,35 @@ export function PromptDocument({
       </SortableList>
       {history >= 0 && afterHistory >= order.length && tailStarts}
       {!newestAfterTail && slot("Notes at the very end", (p) => p.mode === "section" && p.section === "tail_end")}
-      {!prompts.some((p) => WORKSHOP_PIECE_IDS.has(p.identifier)) &&
+      {forWorkshop && !hasWorkshopSections(prompts) && (
+        <Block
+          data-workshop-sections
+          data-prompt-type="placeholder"
+          className="prompt-placeholder my-1 flex min-h-10 flex-wrap items-center gap-2 px-3 py-2 text-sm"
+        >
+          <div className="min-w-0 flex-1 basis-44">
+            <span className="font-medium">Workshop sections</span>
+            <p className="text-xs leading-5 text-muted">
+              {workshopTurn
+                ? "The Workshop turn prompt replaces the app's instructions."
+                : "The app's default workshop instructions are sent."}
+            </p>
+          </div>
+          <Button
+            className="h-8! px-2!"
+            hint={
+              workshopTurn
+                ? "Adds the editable sections switched off, and the workshop's capabilities. Your Workshop turn prompt stays."
+                : "Replaces the default instructions with sections you can edit: autonomy, tool use, delegation and communication."
+            }
+            onClick={addWorkshopSections}
+          >
+            <Icon name="plus" />
+            Add sections
+          </Button>
+        </Block>
+      )}
+      {!forWorkshop &&
         workflowMarkers.map((marker) => {
           if (order.some((e) => e.identifier === marker.identifier)) return null
           const instructions = order.findIndex((e) => e.identifier === agentInstructionsPrompt.identifier)

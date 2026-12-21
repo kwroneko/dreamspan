@@ -193,9 +193,9 @@ function StageFields({ doc, stage, store }: StageProps) {
   const below = descendants(doc.stages, id)
   const anchor = doc.stages.find((s) => s.kind === "reply")?.id
   const targets = others.filter((s) => below.has(s.id) || stage.handoffs.some((h) => h.to === s.id))
-  const text = (key: "instructions" | "sendNudge", label: string, rows: number) =>
+  const text = (key: "instructions" | "sendNudge", label: string, rows: number, about?: string) =>
     store ? (
-      <TextField store={store} path={[...path, key]} label={label} rows={rows} />
+      <TextField store={store} path={[...path, key]} label={label} rows={rows} about={about} />
     ) : (
       <div>
         <h4 className="font-medium">{label}</h4>
@@ -352,7 +352,14 @@ function StageFields({ doc, stage, store }: StageProps) {
           />
         </Field>
       )}
-      {text("instructions", "Instructions", 6)}
+      {text(
+        "instructions",
+        "Instructions",
+        6,
+        reply && hasTools
+          ? "Replaces the default instructions for this stage. Leave it empty to send the preset's tool guidance (Replies → Tool guidance) and how to give the reply."
+          : undefined
+      )}
       {!reply && (
         <fieldset className="flex min-w-0 flex-col gap-3">
           <legend className="mb-2 font-medium">Handoffs</legend>
