@@ -31,7 +31,7 @@ import {
   perFieldMarkers,
   presetOrder
 } from "@dreamspan/shared/presetOrder.ts"
-import { isWorkshopPiece, WORKSHOP_TURN } from "@dreamspan/shared/workshopPreset.ts"
+import { isWorkshopPiece, isWorkshopSection, WORKSHOP_TURN } from "@dreamspan/shared/workshopPreset.ts"
 import { WorkshopInstructions } from "./WorkshopInstructions.tsx"
 import { CONDITION_LABELS, conditionOf, presetWarnings, TRIGGERS } from "@dreamspan/shared/presetConditions.ts"
 import { DIRECTION_PROMPT } from "@dreamspan/shared/endOfRequest.ts"
@@ -478,7 +478,7 @@ function PromptBlock({
   const landmark = entry.identifier === "chatHistory"
 
   const legacy = entry.identifier === WORKSHOP_TURN
-  const facts = prompt.dreamspan_workshop === "facts-v1"
+  const facts = isWorkshopSection(prompt) && prompt.dreamspan_workshop === "facts-v1"
   const sendSwitch = !legacy && entry.identifier !== "newestMessage" && (
     <Tooltip label={switchHint(entry, name, facts)}>
       <span className="inline-flex">
@@ -705,7 +705,7 @@ function PromptBlock({
               {first}
             </div>
           )}
-          {prompt.dreamspan_workshop === "section-v1" && (
+          {isWorkshopSection(prompt) && prompt.dreamspan_workshop === "section-v1" && (
             <p className="px-1 text-xs leading-5 text-muted">Workshop only</p>
           )}
           {legacy && (
@@ -1046,7 +1046,7 @@ export function PromptDocument({
     })
   }
   const forWorkshop = prompts.some((p) => p.identifier === WORKSHOP_TURN || isWorkshopPiece(p))
-  const factsId = prompts.find((p) => p.dreamspan_workshop === "facts-v1")?.identifier
+  const factsId = prompts.find((p) => isWorkshopSection(p) && p.dreamspan_workshop === "facts-v1")?.identifier
   const hasOwnTurn = order.some((e) => e.identifier === ownTurnNotes.identifier)
   const hasDefinitions = order.some((e) => e.identifier === charDefinitions.identifier)
   const definitionsOn = order.some((e) => e.identifier === charDefinitions.identifier && e.enabled)

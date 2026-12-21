@@ -8106,6 +8106,7 @@ const ReadOpsOwn = RpcGroup.make(
   }),
   Rpc.make("CacheWarmth", {
     payload: {
+      builtinWorkshop: Schema.optionalKey(Schema.Boolean),
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
@@ -8155,6 +8156,7 @@ const ReadOpsOwn = RpcGroup.make(
    */
   Rpc.make("NextRequest", {
     payload: {
+      builtinWorkshop: Schema.optionalKey(Schema.Boolean),
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),

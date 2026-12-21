@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 import { utilityMacros } from "@dreamspan/shared/macros/builtins/utility.ts"
 import { parse, type Node } from "@dreamspan/shared/macros/parse.ts"
+import { isWorkshopSection } from "@dreamspan/shared/workshopPreset.ts"
 import type { PresetPrompt } from "@dreamspan/shared/docs/preset.ts"
 import { AboutHint } from "../../ui/AboutHint.tsx"
 import { Icon, type IconName } from "../../ui/Icon.tsx"
@@ -53,7 +54,7 @@ const markers: Record<string, readonly [string, IconName, string]> = {
 
 /** A tagged facts marker may have a suffix when the preferred identifier was already in use. */
 export function markerSource(prompt: PresetPrompt) {
-  if (prompt.dreamspan_workshop === "facts-v1") return "workshopFacts"
+  if (isWorkshopSection(prompt) && prompt.dreamspan_workshop === "facts-v1") return "workshopFacts"
   return prompt.identifier === "workshopFacts" ? "" : prompt.identifier
 }
 

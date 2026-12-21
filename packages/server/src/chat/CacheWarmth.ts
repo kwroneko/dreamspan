@@ -10,6 +10,7 @@ import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Context, Effect, FiberSet, Layer, Option, type Scope } from "effect"
 import { ImageTokenCounts } from "./ImageTokenCounts.ts"
+import { ExecutionRegistry } from "../execution.ts"
 import { Reader } from "../db/Database.ts"
 import { Providers } from "../providers/Providers.ts"
 import { ChatHub } from "./ChatHub.ts"
@@ -67,6 +68,8 @@ export class CacheWarmth extends Context.Service<
     CacheWarmth,
     Effect.gen(function* () {
       const reader = yield* Reader
+      const execution = yield* Effect.serviceOption(ExecutionRegistry)
+      const builtinWorkshop = () => Option.isNone(execution) || execution.value.previewsWorkshopDefaults()
       const hub = yield* ChatHub
       const run = yield* FiberSet.runtime(yield* FiberSet.make())()
       const watched = new Map<ChatId, Watched>()
@@ -109,7 +112,7 @@ export class CacheWarmth extends Context.Service<
           return { uncounted, next: nextCost ? { ...rest, nextCost } : rest }
         })
       const estimate = (chatId: ChatId, entry: Watched) =>
-        reader.CacheWarmth({ userId: entry.userId, chatId }).pipe(
+        reader.CacheWarmth({ userId: entry.userId, chatId, builtinWorkshop: builtinWorkshop() }).pipe(
           Effect.flatMap((raw) => enrich(entry.userId, raw)),
           Effect.flatMap(({ uncounted, next }) =>
             Effect.gen(function* () {
@@ -263,7 +266,13 @@ export class CacheWarmth extends Context.Service<
                 })
               })
             // What to count is the server's own business (ImageTokenCounts).
-            const raw = yield* reader.CacheWarmth({ userId, chatId, leafSlotId, forkId })
+            const raw = yield* reader.CacheWarmth({
+              userId,
+              chatId,
+              leafSlotId,
+              forkId,
+              builtinWorkshop: builtinWorkshop()
+            })
             const { next } = yield* enrich(userId, raw)
             return next
           })

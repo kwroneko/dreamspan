@@ -1,7 +1,12 @@
 // Synthetic ST files through import, export and the same composition path as a real turn.
 import { replyContractText, toolGuidance } from "@dreamspan/shared/agentInstructions.ts"
 import type { LegacyPresetDoc } from "@dreamspan/shared/docs/preset.ts"
-import { convertToWorkshop, hasWorkshopSections, workshopDefaults } from "@dreamspan/shared/workshopPreset.ts"
+import {
+  WORKSHOP_PURPOSE,
+  convertToWorkshop,
+  hasWorkshopSections,
+  workshopDefaults
+} from "@dreamspan/shared/workshopPreset.ts"
 import { Effect } from "effect"
 import { expect, test } from "vitest"
 import { agentTool } from "../src/agent/subagents.ts"
@@ -9,7 +14,7 @@ import { rollDice } from "../src/agent/tools/dice.ts"
 import type { AgentAssembly } from "../src/assembler/types.ts"
 import { exportStPreset, importStPreset } from "../src/formats/preset.ts"
 import { assembleFixture } from "./support/assemblySources.ts"
-import { cardDoc } from "./support/docs.ts"
+import { cardDoc, presetDoc } from "./support/docs.ts"
 
 const imported = (ids: string[], enabled: boolean, condition?: string) =>
   importStPreset(
@@ -173,4 +178,54 @@ test("materialized Workshop sections stay out of stories and partial sets never 
   once(text, workshop.facts.capabilities)
   expect(text).not.toContain("You are the workshop assistant")
   expect(text).not.toContain("Read an item before you change it.")
+})
+
+test("an enabled conditional Main can miss a turn, and an override can keep the original purpose", async () => {
+  const base = presetDoc([
+    { identifier: "main", content: WORKSHOP_PURPOSE },
+    { identifier: "chatHistory", content: "" }
+  ])
+  const preset = {
+    ...base,
+    prompts: base.prompts.map((p) =>
+      p.identifier === "main"
+        ? { ...p, condition: "with_direction" as const, forbid_overrides: false, system_prompt: true }
+        : p
+    )
+  }
+  const agent = { ...workshop, instructions: "" }
+  for (const doc of [preset, convertToWorkshop(preset, [])]) {
+    once(await sent(doc, agent), "You are the workshop assistant")
+    const snapshot = await Effect.runPromise(
+      assembleFixture(
+        {
+          preset: doc,
+          cards: [{ entity: "mira", doc: cardDoc("Mira", { system_prompt: "Wrapper. {{original}}" }) }],
+          participants: ["mira"],
+          target: { speaker: "mira", direction: "Do the task." },
+          messages: [{ side: "user", content: "Hello." }]
+        },
+        { agent }
+      )
+    )
+    const text = snapshot.request.messages.map((m) => m.content).join("\n")
+    once(text, "Wrapper. You are the workshop assistant")
+    once(text, "You are the workshop assistant")
+  }
+})
+
+test("misplaced Workshop tags never take ownership of Main or workspace preferences", async () => {
+  const base = presetDoc([
+    { identifier: "main", content: "PRIOR_MAIN" },
+    { identifier: "workspaceInstructions", content: "MY_WORKSPACE" }
+  ])
+  const doc = roundTrip({
+    ...base,
+    prompts: base.prompts.map((p) => ({ ...p, dreamspan_workshop: "section-v1" as const }))
+  })
+  expect(hasWorkshopSections(doc.prompts)).toBe(false)
+  const rp = await sent(doc, story)
+  once(rp, "PRIOR_MAIN")
+  const text = await sent(doc, { ...workshop, instructions: "" })
+  for (const part of ["PRIOR_MAIN", "MY_WORKSPACE", "You are the workshop assistant"]) once(text, part)
 })

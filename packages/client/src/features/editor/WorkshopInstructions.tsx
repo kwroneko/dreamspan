@@ -2,6 +2,7 @@ import type { PresetPrompt, PromptOrderEntry } from "@dreamspan/shared/docs/pres
 import {
   WORKSHOP_TURN,
   hasWorkshopSections,
+  isWorkshopSection,
   workshopOverride,
   workshopSectionsFor
 } from "@dreamspan/shared/workshopPreset.ts"
@@ -105,7 +106,7 @@ export function WorkshopInstructions({
         onConfirm={() => {
           setConfirming(false)
           for (const prompt of prompts) {
-            if (prompt.dreamspan_workshop || prompt.identifier === override?.identifier)
+            if (isWorkshopSection(prompt) || prompt.identifier === override?.identifier)
               store.deletePrompt(prompt.identifier)
           }
         }}

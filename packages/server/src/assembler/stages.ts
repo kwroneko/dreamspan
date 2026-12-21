@@ -15,6 +15,7 @@ import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
 import { FINISH_POST, FINISH_PREP, FINISH_SIDECAR, ownToolGuidance } from "@dreamspan/shared/agentInstructions.ts"
 import {
   hasWorkshopSections,
+  isWorkshopSection,
   WORKSHOP_PURPOSE,
   WORKSHOP_TURN,
   workshopDefaults,
@@ -420,7 +421,7 @@ const presetStage: AssemblerStage = {
         !assembly.request.summaryJob?.workshop &&
         hasWorkshopSections(doc.prompts)
       ) {
-        const ids = new Set(doc.prompts.filter((p) => p.dreamspan_workshop).map((p) => p.identifier))
+        const ids = new Set(doc.prompts.filter(isWorkshopSection).map((p) => p.identifier))
         assembly.preset = {
           ...assembly.preset,
           doc: {
@@ -2763,17 +2764,30 @@ const composeStage = sync("compose", (assembly) => {
         const history = collection.findIndex((p) => p.identifier === "chatHistory")
         return history < 0 ? collection.length : history
       }
+      // Compare rendered text so a disabled Main never counts, while a card or
+      // note wrapping its {{original}} still supplies the purpose. A copied purpose
+      // also covers turns on which a conditional Main is absent.
+      const main = collection.find((p) => p.identifier === "main")
+      const purposeInMain = !!main?.content && main.content.includes(env.preview("workshop:purpose", WORKSHOP_PURPOSE))
+      if (sections && purposeInMain) {
+        const redundant = new Set(
+          doc.prompts
+            .filter(
+              (p) =>
+                isWorkshopSection(p) && p.dreamspan_workshop === "section-v1" && p.content.trim() === WORKSHOP_PURPOSE
+            )
+            .map((p) => p.identifier)
+        )
+        for (let i = collection.length - 1; i >= 0; i--) {
+          const p = collection[i]!
+          if (redundant.has(p.identifier) && p.piece !== null && assembly.pieces[p.piece]?.source.kind === "preset")
+            collection.splice(i, 1)
+        }
+      }
       let at = beforeHistory()
       if (override || (!sections && instructions)) {
         at = insert(at, "workshop:instructions", "Workshop instructions", override?.content ?? instructions)
       } else if (facts && !sections) {
-        // Keep each inherited source inspectable. An older Workshop seed may already
-        // supply the purpose in Main, unless it was disabled or replaced for this turn.
-        const purposeInMain =
-          doc.prompts.some((p) => p.identifier === "main" && p.content.trim() === WORKSHOP_PURPOSE) &&
-          collection.some(
-            (p) => p.identifier === "main" && p.piece !== null && assembly.pieces[p.piece]?.id === "preset:main"
-          )
         for (const { prompt } of workshopDefaults(purposeInMain)) {
           at = insert(
             at,
@@ -2785,7 +2799,9 @@ const composeStage = sync("compose", (assembly) => {
       }
       // A preset with only `workshopTurn` replaces everything, as it did before the facts were apart.
       if (facts && (sections || !override)) {
-        const id = doc.prompts.find((p) => p.dreamspan_workshop === "facts-v1" && p.marker)?.identifier
+        const id = doc.prompts.find(
+          (p) => isWorkshopSection(p) && p.dreamspan_workshop === "facts-v1" && p.marker
+        )?.identifier
         const marker = collection.findIndex((p) => !p.generated && p.identifier === id)
         if (marker >= 0 && marker < beforeHistory()) at = marker + 1
         if (facts.capabilities) at = insert(at, "workshop:facts", "Workshop capabilities", facts.capabilities)

@@ -133,7 +133,7 @@ describe("workshop preset conversion", () => {
   })
 
   it("only skips copying the purpose when Main already sends it, and respects pending deletions", () => {
-    const prompts = [prompt("main", WORKSHOP_PURPOSE)]
+    const prompts = [{ ...prompt("main", WORKSHOP_PURPOSE), forbid_overrides: true }]
     const ids = (enabled: boolean) =>
       workshopSectionsFor(prompts, [{ identifier: "main", enabled }], ["workshopTools"]).map((s) => s.prompt.identifier)
     expect(ids(true)).not.toContain("workshopPurpose")

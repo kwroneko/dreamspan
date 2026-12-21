@@ -32,6 +32,7 @@ import { Effect, Option, Queue, Schema, Semaphore, Stream } from "effect"
 import { ChatHub } from "../chat/ChatHub.ts"
 import { Generations } from "../chat/Generations.ts"
 import { Generator } from "../chat/Generator.ts"
+import { ExecutionRegistry } from "../execution.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import type { ChatSummaries } from "../db/forkSummaries.ts"
 import { shellCardsUpdate, shellForksUpdate } from "@dreamspan/shared/shellUpdates.ts"
@@ -293,6 +294,7 @@ export const drawGreeters = <E>(
  * a card source reads the file adding it would store, from the source's cache.
  */
 export const makeDraftPreviewHandlers = Effect.gen(function* () {
+  const execution = yield* Effect.serviceOption(ExecutionRegistry)
   const reader = yield* Reader
   const sources = yield* Effect.serviceOption(CardSources)
   return {
@@ -368,7 +370,13 @@ export const makeDraftPreviewHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         const { id } = yield* CurrentUser
         yield* reader.NextContextAccess({ userId: id, chatId, leafSlotId, forkId: forkId ?? null })
-        return yield* reader.NextRequest({ userId: id, chatId, leafSlotId, forkId: forkId ?? null })
+        return yield* reader.NextRequest({
+          userId: id,
+          chatId,
+          leafSlotId,
+          forkId: forkId ?? null,
+          builtinWorkshop: Option.isNone(execution) || execution.value.previewsWorkshopDefaults()
+        })
       }).pipe(internal("GetNextRequest")),
 
     GetChatCost: ({ chatId }) =>

@@ -127,12 +127,16 @@ const otherPieces = new Set(
     .map(({ prompt }) => prompt.identifier)
 )
 
-export const isWorkshopPiece = (prompt: PresetPrompt) =>
-  prompt.dreamspan_workshop !== undefined || otherPieces.has(prompt.identifier)
+// Imported metadata cannot turn a preset's essential slots or workspace preferences
+// into removable Workshop sections. Keep the same boundary in assembly and Restore.
+const protectedPrompts = new Set(["main", "workspaceInstructions", WORKSHOP_TURN, "chatHistory", "newestMessage"])
+export const isWorkshopSection = (prompt: PresetPrompt) =>
+  prompt.dreamspan_workshop !== undefined && !protectedPrompts.has(prompt.identifier)
+
+export const isWorkshopPiece = (prompt: PresetPrompt) => isWorkshopSection(prompt) || otherPieces.has(prompt.identifier)
 
 /** Only explicitly marked sections and the facts marker replace the default prose, even when off. */
-export const hasWorkshopSections = (prompts: ReadonlyArray<PresetPrompt>) =>
-  prompts.some((p) => p.dreamspan_workshop !== undefined)
+export const hasWorkshopSections = (prompts: ReadonlyArray<PresetPrompt>) => prompts.some(isWorkshopSection)
 
 export const workshopOverride = (prompts: ReadonlyArray<PresetPrompt>) =>
   prompts.find((p) => p.identifier === WORKSHOP_TURN && p.content.trim() !== "")
@@ -145,8 +149,14 @@ export const workshopAdditions = (
 ): ReadonlyArray<WorkshopPiece> => {
   const taken = new Set([...prompts.map((p) => p.identifier), ...reserved])
   const purposeInMain =
-    prompts.some((p) => p.identifier === "main" && p.content.trim() === WORKSHOP_PURPOSE) &&
-    order.some((e) => e.identifier === "main" && e.enabled)
+    prompts.some(
+      (p) =>
+        p.identifier === "main" &&
+        p.content.trim() === WORKSHOP_PURPOSE &&
+        (p.condition ?? "always") === "always" &&
+        p.injection_trigger.length === 0 &&
+        p.forbid_overrides
+    ) && order.some((e) => e.identifier === "main" && e.enabled)
   const sections = hasWorkshopSections(prompts)
   return workshopPieces(purposeInMain).flatMap((item) => {
     const { prompt } = item

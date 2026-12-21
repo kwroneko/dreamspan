@@ -84,6 +84,8 @@ export class ExecutionRegistry extends Context.Service<
     /** Who runs on a turn, what it sees and how its output is taken (spec/AGENTIC.md §6). */
     readonly chatKinds: Registry<ChatKindProfile>
     readonly orchestrationModes: Registry<OrchestrationMode>
+    /** A reader cannot execute a replacement planner or assume it supplies the shipped defaults. */
+    readonly previewsWorkshopDefaults: () => boolean
     /** The tools an agent turn may offer, with their effect classes (spec/AGENTIC.md §4). */
     readonly effectClasses: typeof rolloutEffectClasses
     readonly workshopCapabilities: typeof workshopCapabilities
@@ -145,6 +147,7 @@ export class ExecutionRegistry extends Context.Service<
           }
         }
       })
+      const builtinWorkshop = orchestrationModes.get(workshopMode.id)
       const validate = (tool: RolloutTool<never>) => {
         if (tool.id === "call_tool") throw new Error("call_tool is reserved for the tool-loading transport.")
         if (
@@ -246,6 +249,7 @@ export class ExecutionRegistry extends Context.Service<
         runCompactors,
         summaryTools,
         orchestrationModes,
+        previewsWorkshopDefaults: () => orchestrationModes.get(workshopMode.id)?.plan === builtinWorkshop?.plan,
         chatKinds,
         rolloutTools,
         effectClasses: rolloutEffectClasses,

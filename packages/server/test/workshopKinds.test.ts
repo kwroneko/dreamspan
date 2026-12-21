@@ -119,6 +119,9 @@ for (const workers of ["source", "bundle"] as const) {
         const sent = yield* posted(
           api.SendMessage({ chatId: chat.id, parentSlotId: null, branch: false, content: "Synthetic request." })
         )
+        const preview = yield* api.GetNextRequest({ chatId: chat.id, leafSlotId: sent.entry.slotId })
+        assert.isNotNull(preview)
+        assert.notInclude(JSON.stringify(preview?.messages), "Inherited from Workshop")
         const generated = yield* posted(
           api.Generate({ chatId: chat.id, parentSlotId: sent.entry.slotId, branch: false })
         )

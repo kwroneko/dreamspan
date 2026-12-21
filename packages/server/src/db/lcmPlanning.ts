@@ -632,6 +632,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             ORDER BY r.started_at DESC, r.id DESC LIMIT 1`
           const prevSnap = latestRollout
             ? yield* hydratePayloadValue<{
+                readonly agentAssembly?: ContextSnapshot["agentAssembly"]
                 readonly request?: {
                   readonly agent?: { readonly instructions?: string; readonly facts?: WorkshopFacts }
                 }
@@ -641,9 +642,10 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               )
             : null
           if (liveWorkshopPrefix) {
+            const saved = prevSnap?.agentAssembly ?? prevSnap?.request?.agent
             liveWorkshopAgent = {
-              instructions: prevSnap?.request?.agent?.instructions ?? "",
-              ...(prevSnap?.request?.agent?.facts ? { facts: prevSnap.request.agent.facts } : {}),
+              instructions: saved?.instructions ?? "",
+              ...(saved?.facts ? { facts: saved.facts } : {}),
               tools: prevSnap?.agent?.tools ?? []
             }
           } else {

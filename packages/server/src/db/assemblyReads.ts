@@ -79,7 +79,12 @@ import { unchanged } from "../assembler/scriptSources.ts"
 
 // Estimate and inspect the same inherited sections as dispatch. The tool offer and its
 // capability facts are only known at dispatch, so leave that part empty in the preview.
-const workshopPreview = { instructions: "", speakerCardOnly: false, workshop: true, facts: { capabilities: "" } }
+const workshopPreview = (kind: string, builtin = true) => ({
+  instructions: "",
+  speakerCardOnly: false,
+  workshop: true,
+  ...(builtin && chatKinds.get(kind)?.planner === "workshop" ? { facts: { capabilities: "" } } : {})
+})
 
 /** How many generating replies' prepared rewrites a worker keeps, and for how long unused. */
 const LIVE_MAX = 32
@@ -399,7 +404,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
     // The cache-warmth estimate (DESIGN §5.5): the chat's last request that reached its
     // provider and the next request's TTL eligibility and prefix at the end of the active path
     // compared up to its last breakpoint. Null when there's nothing to estimate.
-    CacheWarmth: ({ userId, chatId, leafSlotId, forkId }) =>
+    CacheWarmth: ({ userId, chatId, leafSlotId, forkId, builtinWorkshop }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ id: string; kind: string }>`
           SELECT id, kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
@@ -466,7 +471,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             frozen: {},
             random: Math.random,
             ...(warmOverrides && Object.keys(warmOverrides).length > 0 ? { thinkingOverrides: warmOverrides } : {}),
-            ...(isWorkshop ? { agent: workshopPreview } : {})
+            ...(isWorkshop ? { agent: workshopPreview(chat.kind, builtinWorkshop) } : {})
           })
           .pipe(
             Effect.provide(sources.layer),
@@ -827,7 +832,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
     // View request): assembled as `CacheWarmth` assembles it and counted as its `size` is, so the
     // two agree. Nothing is written and nothing leaves the worker. Null without a model, or when
     // it can't be assembled (`GetNextContext` says why).
-    NextRequest: ({ userId, chatId, leafSlotId, forkId }) =>
+    NextRequest: ({ userId, chatId, leafSlotId, forkId, builtinWorkshop }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ id: string; kind: string }>`
           SELECT id, kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
@@ -873,7 +878,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             frozen: {},
             random: Math.random,
             ...(nextOverrides && Object.keys(nextOverrides).length > 0 ? { thinkingOverrides: nextOverrides } : {}),
-            ...(isWorkshop ? { agent: workshopPreview } : {})
+            ...(isWorkshop ? { agent: workshopPreview(chat.kind, builtinWorkshop) } : {})
           })
           .pipe(
             Effect.provide(sources.layer),

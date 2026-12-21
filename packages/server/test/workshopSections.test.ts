@@ -6,9 +6,10 @@ import type { PresetDoc } from "@dreamspan/shared/docs/preset.ts"
 import { hasWorkshopSections, workshopDefaults } from "@dreamspan/shared/workshopPreset.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Stream } from "effect"
-import { Writer } from "../src/db/Database.ts"
+import { Reader, Writer } from "../src/db/Database.ts"
 import { workshopPreset } from "../src/db/workshopSeeds.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
+import { lcmServer } from "./support/lcmHarness.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
 
@@ -63,6 +64,8 @@ const fixture = Effect.gen(function* () {
       yield* eventually(() => events.length > 0)
       let leaf: SlotId = chat.activeLeafSlotId!
       return {
+        chatId: chat.id,
+        leaf: () => leaf,
         preview: () => api.GetNextRequest({ chatId: chat.id, leafSlotId: leaf }),
         turn: (content: string) =>
           Effect.gen(function* () {
@@ -195,6 +198,41 @@ describe("workshop sections", () => {
         places.toSorted((a, b) => a - b)
       )
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("same-model Workshop compaction retains inherited instructions and the reply's capability facts", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const { workshop, api } = yield* fixture
+      const story = yield* api.CreatePreset({ label: "Summary test" })
+      const preset = (yield* api.OpenEditor({ refId: story.id })).doc as unknown as PresetDoc
+      const { chatId, turn, leaf } = yield* workshop(preset)
+      yield* turn("A question for the Workshop.")
+      const userId = (yield* api.Whoami()).id
+      const reader = yield* Reader
+      const writer = yield* Writer
+      yield* api.ChangeLcmSettings({ chatId, change: { withPreset: "current" } })
+      // Enqueue a known range directly so thresholds and the background planner cannot race this check.
+      const path = yield* reader.GetPath({ userId, chatId, leafSlotId: leaf(), limit: 20 })
+      const inputs = path.entries.map((e) => ({
+        slotId: e.slotId,
+        versionId: e.version.id,
+        amendCount: e.version.rowVersion - 1
+      }))
+      yield* writer.EnqueueSummaries({
+        userId,
+        chatId,
+        leafSlotId: leaf(),
+        chunks: [{ target: 100, inputs }],
+        requestClass: "interactive"
+      })
+      const job = yield* writer.ClaimSummaryJob({ userId })
+      assert.isNotNull(job)
+      const built = yield* reader.AssembleSummary({ userId, jobId: job!.id, attempt: job!.epoch })
+      const snapshot = JSON.parse(built.snapshot) as { request: { messages: ReadonlyArray<Message> } }
+      const text = joined(snapshot.request.messages)
+      for (const part of ["You are the workshop assistant", ...Object.values(SECTION_TEXT), FACTS]) once(text, part)
+    }).pipe(Effect.scoped, Effect.provide(lcmServer(config).layer))
   })
 
   it.live("New preset can start as the shipped Workshop preset, apart from the user's own", () => {
