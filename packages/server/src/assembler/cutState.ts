@@ -9,10 +9,9 @@ export const loreAudienceOf = (assembly: Assembly) => {
   const audiences = Object.entries(need(assembly, "state").noteAudiences ?? {})
   if (!audiences.length) return undefined
   const agent = assembly.request.noteAgent
-  const access = audiences.sort(([a], [b]) => a.localeCompare(b)).map(([id, agents]) => [
-    id,
-    agent !== undefined && agents.includes(agent) ? agents.toSorted() : null
-  ])
+  const access = audiences
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, agents]) => [id, agent !== undefined && agents.includes(agent) ? agents.toSorted() : null])
   return createHash("sha256").update(JSON.stringify(access)).digest("hex")
 }
 

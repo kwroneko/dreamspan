@@ -11,7 +11,12 @@ import { fixtureSql } from "./support/lcmFixtures.ts"
 import { builtinModelSlot, builtinPresetSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { formatModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
-import { activeRunSummaries, validatedStageTranscript, withoutRunRequests, withRunRequest } from "../src/agent/compaction.ts"
+import {
+  activeRunSummaries,
+  validatedStageTranscript,
+  withoutRunRequests,
+  withRunRequest
+} from "../src/agent/compaction.ts"
 import { StepNotResumable } from "../src/agent/resume.ts"
 import { backgroundCheckpoint, planStagedResume, stagedStep } from "../src/agent/stageResume.ts"
 import { stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
@@ -44,15 +49,29 @@ const boundary = (stageId: string, kind: "reply" | "stage" = "stage") =>
   stageBoundaryMessage({ stageId, stageName: stageId, kind })
 
 describe("a stage's part of a turn's transcript", () => {
-  it("replays original work when text compaction used private notes or the live prefix",()=>{
-    const summary={role:"rpCompaction",story:true,from:1,through:2,content:"summary",timestamp:0} as const
-    for(const dependencies of [{noteInputs:["note"]},{prefixBound:true as const,noteInputs:[]},{}]){
-      const raw:AgentMessage[]=[{role:"rpRequest",timestamp:0},said("original"),{...summary,id:"s",...dependencies}]
-      const checked=validatedStageTranscript(raw,undefined)
+  it("replays original work when text compaction used private notes or the live prefix", () => {
+    const summary = {
+      role: "rpCompaction",
+      story: true,
+      from: 1,
+      through: 2,
+      content: "summary",
+      timestamp: 0
+    } as const
+    for (const dependencies of [{ noteInputs: ["note"] }, { prefixBound: true as const, noteInputs: [] }, {}]) {
+      const raw: AgentMessage[] = [
+        { role: "rpRequest", timestamp: 0 },
+        said("original"),
+        { ...summary, id: "s", ...dependencies }
+      ]
+      const checked = validatedStageTranscript(raw, undefined)
       assert.isEmpty(activeRunSummaries(checked))
-      assert.strictEqual(checked[1],raw[1])
+      assert.strictEqual(checked[1], raw[1])
     }
-    assert.lengthOf(activeRunSummaries(validatedStageTranscript([{...summary,id:"safe",noteInputs:[]}],undefined)),1)
+    assert.lengthOf(
+      activeRunSummaries(validatedStageTranscript([{ ...summary, id: "safe", noteInputs: [] }], undefined)),
+      1
+    )
   })
   it("moves a summary's span with the request it's kept without", () => {
     const request = { role: "rpRequest", timestamp: 0 } as const
@@ -66,7 +85,7 @@ describe("a stage's part of a turn's transcript", () => {
   })
 
   it("keeps both compaction spans and the last exchange in a standalone background checkpoint", () => {
-    const run:AgentMessage[] = [
+    const run: AgentMessage[] = [
       { role: "rpRequest", timestamp: 0, contract: "sidecar" },
       call("a", "edit_note"),
       result("a", "edit_note"),
@@ -78,8 +97,8 @@ describe("a stage's part of a turn's transcript", () => {
       result("c", "read_messages")
     ]
     assert.deepEqual(backgroundCheckpoint(JSON.stringify([...run, said("partial", "aborted")])), run)
-    const withSystem = [{role:"system",content:"Setup",timestamp:0}, ...run] as AgentMessage[]
-    assert.deepEqual(backgroundCheckpoint(JSON.stringify(withSystem)),withSystem)
+    const withSystem = [{ role: "system", content: "Setup", timestamp: 0 }, ...run] as AgentMessage[]
+    assert.deepEqual(backgroundCheckpoint(JSON.stringify(withSystem)), withSystem)
     assert.instanceOf(backgroundCheckpoint(JSON.stringify(run.slice(1))), StepNotResumable)
     assert.instanceOf(backgroundCheckpoint(JSON.stringify([...run, call("a", "edit_note")])), StepNotResumable)
   })
@@ -300,22 +319,28 @@ const setup = (doc: WorkflowDoc, receive?: (body: AnthropicBody) => Promise<void
           })
         })
         const at = { userId, chatId, slotId, versionId: version.id }
-        const assemble = (workflowKey: string, stageId = "reply", stageContinuity: "persistent" | "per_turn" = "persistent") =>
-          reader.AssembleContext({
-            ...at,
-            workflowKey,
-            now: Date.now(),
-            timeZone: "UTC",
-            frozen: null,
-            agent: {
-              instructions: "Synthetic.",
-              speakerCardOnly: false,
-              stageId,
-              stageContinuity,
-              stageKind: stageId === "reply" ? "reply" : "stage",
-              stagePosition: stageId === "reply" ? "reply" : "upstream"
-            }
-          }).pipe(Effect.map(({ snapshot }) => JSON.parse(snapshot) as ContextSnapshot))
+        const assemble = (
+          workflowKey: string,
+          stageId = "reply",
+          stageContinuity: "persistent" | "per_turn" = "persistent"
+        ) =>
+          reader
+            .AssembleContext({
+              ...at,
+              workflowKey,
+              now: Date.now(),
+              timeZone: "UTC",
+              frozen: null,
+              agent: {
+                instructions: "Synthetic.",
+                speakerCardOnly: false,
+                stageId,
+                stageContinuity,
+                stageKind: stageId === "reply" ? "reply" : "stage",
+                stagePosition: stageId === "reply" ? "reply" : "upstream"
+              }
+            })
+            .pipe(Effect.map(({ snapshot }) => JSON.parse(snapshot) as ContextSnapshot))
         return { at, assemble }
       })
     return { api, control, requests, start, userId, recorded, chainAt, target, writer }
@@ -398,7 +423,10 @@ describe("persistent stage replay", () => {
           assert.strictEqual(listed.last?.slotId, three.chain[2]!.slotId)
           const page = yield* api.ReadAgentHistory({ chatId, stageId: "dice", range: { _tag: "Bottom" } })
           const runs = page.turns.filter((t) => t.run !== null)
-          assert.deepEqual(runs.map((t) => !!t.run?.historicalOnly), [false, true, false, true])
+          assert.deepEqual(
+            runs.map((t) => !!t.run?.historicalOnly),
+            [false, true, false, true]
+          )
           const past = runs[1]!
           const tool = past.events.find((e) => e.kind === "tool")!
           const detail = yield* api.ReadAgentHistoryEvent({
@@ -474,15 +502,27 @@ describe("persistent stage replay", () => {
       const check = (expected: string, ...briefs: string[]) =>
         Effect.gen(function* () {
           const selected = (yield* material).sidecars?.filter((s) => s.selected)
-          assert.deepEqual(selected?.map((s) => s.rolloutId), [expected])
-          assert.deepEqual((yield* reader.FindStageRolloutChain(scope)).map((r) => r.rolloutId), [expected])
+          assert.deepEqual(
+            selected?.map((s) => s.rolloutId),
+            [expected]
+          )
+          assert.deepEqual(
+            (yield* reader.FindStageRolloutChain(scope)).map((r) => r.rolloutId),
+            [expected]
+          )
           const reminders = yield* reader.ListTurnReminders(scope)
-          assert.deepEqual(reminders.filter((r) => r.versionId === versionId).map((r) => r.content), briefs)
+          assert.deepEqual(
+            reminders.filter((r) => r.versionId === versionId).map((r) => r.content),
+            briefs
+          )
           const page = yield* api.ReadAgentHistory({ chatId, stageId, range: { _tag: "Bottom" } })
           const turn = page.turns.at(-1)!
           const latest = turn.attempts.at(-1)!
           assert.strictEqual(turn.run?.rolloutId, latest.status === "running" ? latest.rolloutId : expected)
-          assert.deepEqual(turn.attempts.filter((a) => a.selected).map((a) => a.rolloutId), [expected])
+          assert.deepEqual(
+            turn.attempts.filter((a) => a.selected).map((a) => a.rolloutId),
+            [expected]
+          )
         })
 
       const original = yield* launch
@@ -514,7 +554,10 @@ describe("persistent stage replay", () => {
       const empty = yield* launch
       assert.isTrue(yield* finish(empty))
       yield* check(empty)
-      assert.deepEqual((yield* reader.ListTurnReminders(scope)).map((r) => r.content), ["changed input"])
+      assert.deepEqual(
+        (yield* reader.ListTurnReminders(scope)).map((r) => r.content),
+        ["changed input"]
+      )
 
       // Continue inherits exactly one child. A new manual run starts on the new parent
       // while the carried attempt is still selected, and can stop without replacing it.
@@ -539,10 +582,13 @@ describe("persistent stage replay", () => {
       const page = yield* api.ReadAgentHistory({ chatId, stageId, range: { _tag: "Bottom" } })
       const turn = page.turns.at(-1)!
       assert.strictEqual(turn.run?.rolloutId, live)
-      assert.deepEqual(turn.attempts.filter((a) => a.versionId === local).map((a) => [a.rolloutId, a.selected]), [
-        [empty, true],
-        [live, false]
-      ])
+      assert.deepEqual(
+        turn.attempts.filter((a) => a.versionId === local).map((a) => [a.rolloutId, a.selected]),
+        [
+          [empty, true],
+          [live, false]
+        ]
+      )
       const selected = yield* api.ReadAgentHistoryTurn({ ...at, rolloutId: empty })
       assert.strictEqual(selected.run?.rolloutId, empty)
       assert.isFalse(selected.run?.hasRequest)
@@ -591,14 +637,19 @@ describe("persistent stage replay", () => {
       const prose = finished(first.events, continued.version.id)!.content
       assert.include(prose, "Then she waves.")
       const serialized = JSON.stringify(prose).slice(1, -1)
-      for (const [stageId, run] of [["dice", dice], ["", reply]] as const) {
+      for (const [stageId, run] of [
+        ["dice", dice],
+        ["", reply]
+      ] as const) {
         const chain = yield* chainAt(chatId, slotId, stageId)
         assert.lengthOf(chain, 1)
         assert.strictEqual(chain[0]!.versionId, continued.version.id)
         assert.strictEqual(chain[0]!.rolloutId, run!.rolloutId)
       }
       const history = (snap: ContextSnapshot) =>
-        JSON.stringify(snap.sources!.history.flatMap((w) => w.entries).find((e) => e.versionId === continued.version.id))
+        JSON.stringify(
+          snap.sources!.history.flatMap((w) => w.entries).find((e) => e.versionId === continued.version.id)
+        )
       const other = yield* target(chatId, slotId, first.characters[0]!.entityId)
       const otherDice = yield* other.assemble(key, "dice")
       const otherReply = yield* other.assemble(key)
@@ -676,7 +727,10 @@ describe("persistent stage replay", () => {
       const turn = state.turnCompactions![0]!
       assert.strictEqual(turn.versionId, continued.version.id)
       assert.strictEqual(turn.rolloutId, dice!.rolloutId)
-      assert.deepEqual(turn.events, [{ id: "run:one", preview: "First" }, { id: "run:two", preview: "" }])
+      assert.deepEqual(turn.events, [
+        { id: "run:one", preview: "First" },
+        { id: "run:two", preview: "" }
+      ])
       assert.isEmpty((yield* api.GetLcmState({ ...at, viewer: first.characters[0]!.entityId })).turnCompactions!)
       const attempt = { chatId, slotId, stageId: "dice", versionId: turn.versionId, rolloutId: turn.rolloutId }
       const event = { ...attempt, eventId: turn.events[0]!.id }

@@ -113,7 +113,8 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   ReadAgentHistoryEvent: "Not in W6's first exposures; read-only agent history query.",
   ListTurnReminders: "Not in W6's first exposures; read-only timeline notice query.",
   ListProviderCompactions: "Not in W6's first exposures; read-only Summaries UI query.",
-  ConvertProviderCompaction: "User-only destructive conversion from signed provider compaction to editable LCM summary.",
+  ConvertProviderCompaction:
+    "User-only destructive conversion from signed provider compaction to editable LCM summary.",
   ChangeMediaHosts: "User-only security, consent, account, credential or network configuration.",
   ClearRecentRemote: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   ClearSourceCache: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",

@@ -4,7 +4,14 @@ import { Schema } from "effect"
 import { describe, expect, it } from "vitest"
 import { getBuiltinWorkflow } from "../src/builtins/workflows.ts"
 import type { EntityId } from "../src/chat.ts"
-import { NoteAudience, noteAgentId, noteAgentsOf, receivesNote, sameAudience, WRITER_AGENT } from "../src/noteAudience.ts"
+import {
+  NoteAudience,
+  noteAgentId,
+  noteAgentsOf,
+  receivesNote,
+  sameAudience,
+  WRITER_AGENT
+} from "../src/noteAudience.ts"
 import { foldState, type FoldableEvent } from "../src/state.ts"
 
 const accepts = Schema.is(NoteAudience)

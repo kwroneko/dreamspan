@@ -357,7 +357,7 @@ const agentVersionResumer = Effect.gen(function* () {
         const deps = graph.byId[sc.stageId]?.effectiveAfter ?? []
         if (deps.some((dep) => graph.backgroundStages.some((bg) => bg.stage.id === dep) && !keptBackground.has(dep)))
           return yield* refuse(`Stage “${sc.stageName}” is missing a completed background dependency.`)
-        const transcript = backgroundCheckpoint(sc.transcript,sc.stageId)
+        const transcript = backgroundCheckpoint(sc.transcript, sc.stageId)
         if (transcript instanceof StepNotResumable) return yield* refuse(transcript.message)
         yield* checkCalls(sc.stageId, transcript, sc.rolloutId)
         backgrounds.push({ stageId: sc.stageId, sourceId: sc.rolloutId, rolloutId: uuidv7(), transcript })

@@ -86,12 +86,7 @@ import { unchanged } from "../assembler/scriptSources.ts"
 
 /** Freeze the prefix in the same read as the request. A later settings read can already
  * see a replaced background attempt. Include runs inherited from original versions on a fork. */
-const stageNativePrefix = (
-  sql: SqlClient.SqlClient,
-  snapshot: ContextSnapshot,
-  workflowKey: string,
-  stageId: string
-) =>
+const stageNativePrefix = (sql: SqlClient.SqlClient, snapshot: ContextSnapshot, workflowKey: string, stageId: string) =>
   Effect.gen(function* () {
     const { chatId, slotId, leafSlotId, contextView, viewer, viewerAliases, stretchViewers } = snapshot.inputs
     const path = leafSlotId === null ? [] : yield* activePathSlots(sql, chatId, leafSlotId)
@@ -100,7 +95,8 @@ const stageNativePrefix = (
     )
     const versions = path.flatMap((p) => (p.shownVersionId === null ? [] : [p.shownVersionId]))
     const stage = yield* stageInputStamp(sql, stageToken(workflowKey, stageId), versions)
-    const attempts = yield* sql`SELECT ${selectedStageRun(sql, stageId, workflowKey, "persistent", sql`sr.rollout_id`)} AS run
+    const attempts =
+      yield* sql`SELECT ${selectedStageRun(sql, stageId, workflowKey, "persistent", sql`sr.rollout_id`)} AS run
       FROM json_each(${JSON.stringify(versions)}) j JOIN versions v ON v.id = j.value
         JOIN versions o ON o.id = ${sql.literal(originalSql("v"))} ORDER BY j.key`
     const stamp = createHash("sha256")
@@ -327,9 +323,15 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
                 }
                 const inspection = yield* inspectionInputs(sql, userId, snapshot, assembler)
                 const stageId = agent?.stageKind === "stage" ? agent.stageId : ""
-                const noteInputs = persistent && agent && !agent.workshop
-                  ? yield* combinedNotes(sql,snapshot.noteInputs??[],snapshot.lcm?.selected.map(s=>s.id)??[],snapshot.request.providerCompaction?.id)
-                  : snapshot.noteInputs
+                const noteInputs =
+                  persistent && agent && !agent.workshop
+                    ? yield* combinedNotes(
+                        sql,
+                        snapshot.noteInputs ?? [],
+                        snapshot.lcm?.selected.map((s) => s.id) ?? [],
+                        snapshot.request.providerCompaction?.id
+                      )
+                    : snapshot.noteInputs
                 const prefix =
                   persistent &&
                   workflowKey &&
@@ -342,7 +344,12 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
                     : undefined
                 return {
                   snapshot: JSON.stringify(snapshot),
-                  generation: JSON.stringify({ ...generationOf(snapshot), inspection, stageNativePrefix: prefix, noteInputs: noteInputs??undefined }),
+                  generation: JSON.stringify({
+                    ...generationOf(snapshot),
+                    inspection,
+                    stageNativePrefix: prefix,
+                    noteInputs: noteInputs ?? undefined
+                  }),
                   used: usedEntries(snapshot),
                   message: (snapshot.sources?.target.depth ?? 0) + 1,
                   ...(loreDecision ? { loreDecision } : {})
@@ -558,7 +565,11 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
                 yield* displayThrough(sql, chatId, yield* viewAt(sql, chatId, leaf), leaf),
                 undefined,
                 warmWorkflowInfo
-                  ? { stageId: "", workflowKey: warmWorkflowInfo.workflowKey, persistent: warmContinuity === "persistent" }
+                  ? {
+                      stageId: "",
+                      workflowKey: warmWorkflowInfo.workflowKey,
+                      persistent: warmContinuity === "persistent"
+                    }
                   : undefined
               )
             : undefined

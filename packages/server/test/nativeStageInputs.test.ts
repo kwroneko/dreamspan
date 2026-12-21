@@ -100,7 +100,10 @@ lcmTest("inline compaction pins the requested stage, including Writer, before wa
     const chained = yield* assemble("research")
     assert.isNotNull(yield* save(chained, parent!.id))
     assert.isNotNull(yield* save(reply))
-    assert.deepEqual((yield* active(research)).map((r) => r.coveredPrefixHash), ["provider-hash", "provider-hash"])
+    assert.deepEqual(
+      (yield* active(research)).map((r) => r.coveredPrefixHash),
+      ["provider-hash", "provider-hash"]
+    )
     yield* attempt
     assert.isEmpty(yield* active(research))
     assert.isNull(yield* save(first))

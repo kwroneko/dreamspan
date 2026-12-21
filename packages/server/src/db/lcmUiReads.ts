@@ -97,7 +97,11 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
   ) {
     const token = agentToken(identities)
     const own = token && identities ? yield* agentOwn(userId, chatId, leaf, token, identities) : []
-    const blocked = yield* blockedSummaries(sql, [...summaries, ...own], yield* noteAccessAt(sql, chatId, leaf, identities))
+    const blocked = yield* blockedSummaries(
+      sql,
+      [...summaries, ...own],
+      yield* noteAccessAt(sql, chatId, leaf, identities)
+    )
     if (identities === undefined) return summaries.filter((s) => !blocked.has(s.id))
     const firstMissed = yield* firstUnknownPosition(sql, chatId, leaf, identities)
     const fork = yield* viewAt(sql, chatId, leaf)
@@ -109,7 +113,14 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
       kept.push(summary)
     }
     if (token === undefined) return kept
-    return yield* agentRows(sql, chatId, leaf, token, kept, own.filter((s) => !blocked.has(s.id)))
+    return yield* agentRows(
+      sql,
+      chatId,
+      leaf,
+      token,
+      kept,
+      own.filter((s) => !blocked.has(s.id))
+    )
   })
 
   /**
@@ -400,10 +411,13 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
         const stretchViews = (yield* stretchOnPath(sql, chatId, leafSlotId)) ? { stretchViews: true } : {}
         // A disabled Writer can have busy followers. Use job states without assembling
         // every other agent or reading its text on each refresh of the story.
-        const work=new Map<string,{stageId:string;active:boolean;failed:boolean}>()
+        const work = new Map<string, { stageId: string; active: boolean; failed: boolean }>()
         if (!stageId) {
-          const selectedFork=yield* viewAt(sql,chatId,leafSlotId)
-          const rows=yield* sql<{audience_json:string;status:string}>`${pathSegments(sql,chatId,leafSlotId,null)}
+          const selectedFork = yield* viewAt(sql, chatId, leafSlotId)
+          const rows = yield* sql<{
+            audience_json: string
+            status: string
+          }>`${pathSegments(sql, chatId, leafSlotId, null)}
             SELECT DISTINCT j.audience_json, j.status FROM summarization_jobs j
             JOIN slots s ON s.id=j.last_slot_id
             WHERE j.chat_id=${chatId} AND (j.fork_id IS NULL OR j.fork_id=${selectedFork})
@@ -414,25 +428,27 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
                  AND fixed.first_slot_id=j.first_slot_id AND fixed.audience_json=j.audience_json
                  AND fixed.status IN ('complete','truncated') AND fixed.sealed=1 AND fixed.created_at>=j.updated_at
               ))`
-          if(rows.length){
-            const state=yield* stageStateAt(sql,chatId,leafSlotId)
-            for(const row of rows){
-              const ids=audienceIds(row.audience_json)
-              const owner=agentToken(ids)
-              if(!owner || !state.workflowBinding)continue
-              const id=tokenStage(owner)
-              if(!id || stageToken(state.workflowBinding.ref,id)!==owner || !stageLcmState(state,id).lcm?.enabled)continue
-              if(characterIds(ids)?.some(c=>!identities?.includes(c)))continue
-              const item=work.get(id)??{stageId:id,active:false,failed:false}
-              if(row.status==="failed")item.failed=true
-              else item.active=true
-              work.set(id,item)
+          if (rows.length) {
+            const state = yield* stageStateAt(sql, chatId, leafSlotId)
+            for (const row of rows) {
+              const ids = audienceIds(row.audience_json)
+              const owner = agentToken(ids)
+              if (!owner || !state.workflowBinding) continue
+              const id = tokenStage(owner)
+              if (!id || stageToken(state.workflowBinding.ref, id) !== owner || !stageLcmState(state, id).lcm?.enabled)
+                continue
+              if (characterIds(ids)?.some((c) => !identities?.includes(c))) continue
+              const item = work.get(id) ?? { stageId: id, active: false, failed: false }
+              if (row.status === "failed") item.failed = true
+              else item.active = true
+              work.set(id, item)
             }
           }
         }
-        const activity=work.size?{agentWork:[...work.values()]}:{}
+        const activity = work.size ? { agentWork: [...work.values()] } : {}
         if (!enabled)
-          return new LcmState({...activity,
+          return new LcmState({
+            ...activity,
             chatId,
             leafSlotId,
             enabled,
@@ -604,7 +620,8 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
               )
             : []
         }
-        return new LcmState({...activity,
+        return new LcmState({
+          ...activity,
           chatId,
           leafSlotId,
           enabled,

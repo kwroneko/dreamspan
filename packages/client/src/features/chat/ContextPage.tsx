@@ -523,7 +523,9 @@ function Message({
                     : message.thinking.signed
                       ? "Signed thinking"
                       : "Thinking sent"}
-                  {message.thinking.tokens !== undefined && message.thinking.tokens !== null && message.thinking.tokens > 0
+                  {message.thinking.tokens !== undefined &&
+                  message.thinking.tokens !== null &&
+                  message.thinking.tokens > 0
                     ? ` · ~${counted(message.thinking.tokens, "token")}`
                     : ""}
                 </Badge>

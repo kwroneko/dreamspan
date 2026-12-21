@@ -141,26 +141,41 @@ test("a chat with one agent has no agent tabs or audiences", async ({ page }) =>
   await expect(block).toBeVisible()
 })
 
-test("an agent's summary tab and history browser share the branch and agent across reloads",async({page})=>{
-  await apiLogin(page.request,server(),ADMIN.handle,ADMIN.password)
-  const chat=await admin(api=>Effect.gen(function*(){
-    const chat=yield* api.CreateChat({title:"Research at the harbour"})
-    const workflow=yield* api.CreateWorkflow({label:"Harbour research",doc:{...crew,stages:crew.stages.map(stage=>stage.kind==="reply"?stage:{...stage,continuity:"persistent" as const})}})
-    yield* api.ChangeCast({chatId:chat.id,slotId:null,change:{_tag:"Workflow",ref:workflow.id}})
-    yield* api.SendMessage({chatId:chat.id,parentSlotId:null,branch:false,content:"The harbour clock struck twelve."})
-    return chat
-  }))
+test("an agent's summary tab and history browser share the branch and agent across reloads", async ({ page }) => {
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  const chat = await admin((api) =>
+    Effect.gen(function* () {
+      const chat = yield* api.CreateChat({ title: "Research at the harbour" })
+      const workflow = yield* api.CreateWorkflow({
+        label: "Harbour research",
+        doc: {
+          ...crew,
+          stages: crew.stages.map((stage) =>
+            stage.kind === "reply" ? stage : { ...stage, continuity: "persistent" as const }
+          )
+        }
+      })
+      yield* api.ChangeCast({ chatId: chat.id, slotId: null, change: { _tag: "Workflow", ref: workflow.id } })
+      yield* api.SendMessage({
+        chatId: chat.id,
+        parentSlotId: null,
+        branch: false,
+        content: "The harbour clock struck twelve."
+      })
+      return chat
+    })
+  )
   await page.goto(`${server().url}/chats/${chat.id}`)
-  const panel=await openPanel(page,"Summaries")
-  await panel.getByTestId("summary-stages").getByText("Researcher",{exact:true}).click()
+  const panel = await openPanel(page, "Summaries")
+  await panel.getByTestId("summary-stages").getByText("Researcher", { exact: true }).click()
   await expect(page).toHaveURL(/summaryStage=researcher/)
-  const history=panel.getByRole("link",{name:/Agent history/})
-  await expect(history).toHaveAttribute("href",/summaryStage=researcher/)
-  await page.goto(new URL((await history.getAttribute("href"))!,page.url()).href)
-  await expect(page.getByText("The harbour clock struck twelve.",{exact:true}).first()).toBeVisible()
+  const history = panel.getByRole("link", { name: /Agent history/ })
+  await expect(history).toHaveAttribute("href", /summaryStage=researcher/)
+  await page.goto(new URL((await history.getAttribute("href"))!, page.url()).href)
+  await expect(page.getByText("The harbour clock struck twelve.", { exact: true }).first()).toBeVisible()
   await page.reload()
-  await expect(page.getByText("Researcher",{exact:true}).first()).toBeVisible()
-  await page.getByText("Summaries",{exact:true}).first().click()
+  await expect(page.getByText("Researcher", { exact: true }).first()).toBeVisible()
+  await page.getByText("Summaries", { exact: true }).first().click()
   await expect(page.getByText("Nothing is summarized yet")).toBeVisible()
   await expect(page).toHaveURL(/summaryStage=researcher/)
 })

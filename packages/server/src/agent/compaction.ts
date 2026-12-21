@@ -257,7 +257,8 @@ export const validatedStageTranscript = (messages: readonly AgentMessage[], stam
     if (m.role !== "rpCompaction" || m.invalidated) return m
     // Text made from the assembled prompt, or influenced by notes, is local to this run.
     // After a restart or audience edit, fall back to the original exchanges at the same indexes.
-    if (!m.nativeCompaction) return m.story && (m.prefixBound || m.noteInputs?.length !== 0) ? {...m,invalidated:true} : m
+    if (!m.nativeCompaction)
+      return m.story && (m.prefixBound || m.noteInputs?.length !== 0) ? { ...m, invalidated: true } : m
     if (
       stamp &&
       m.story &&

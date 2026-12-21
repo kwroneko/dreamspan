@@ -603,7 +603,8 @@ export const cloneRolloutPayload = (
     const keepSent = input.keepSentContext ?? input.sentContextOverride === undefined
 
     if (
-      !input.deferSnapshot && input.snapshotOverride === undefined &&
+      !input.deferSnapshot &&
+      input.snapshotOverride === undefined &&
       input.mutateSnapshot === undefined &&
       (keepSent || input.sentContextOverride == null)
     ) {
@@ -639,10 +640,10 @@ export const cloneRolloutPayload = (
     let snapMeta: string | null = source.snapshot_meta_json
     const newChunks: Array<RawChunkEntry> = []
 
-    if(input.deferSnapshot){
-      snapJson=null
-      snapBlob=null
-      snapMeta=null
+    if (input.deferSnapshot) {
+      snapJson = null
+      snapBlob = null
+      snapMeta = null
     } else if (input.snapshotOverride !== undefined && input.snapshotOverride !== null) {
       const encoded = encodePayloadJson(input.snapshotOverride)
       newChunks.push(...encoded.chunks)

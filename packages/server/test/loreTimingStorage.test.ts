@@ -183,7 +183,10 @@ describe("lorebook activation receipts in the selected history", () => {
   it.live("a manual rerun includes audience changes at the reply slot", () =>
     Effect.gen(function* () {
       const { chat, create, state, append, build, save, writer, userId } = yield* fixture()
-      const { entityId: note } = yield* create("note", "Plan", { ...newChatNote(chat.id, "Plan"), content: "SECRET_PLAN_42" })
+      const { entityId: note } = yield* create("note", "Plan", {
+        ...newChatNote(chat.id, "Plan"),
+        content: "SECRET_PLAN_42"
+      })
       yield* state({ key: "note.activate", value: { note } })
       const root = yield* append(null, "dog")
       const reply = yield* append(root.slotId, "", true)

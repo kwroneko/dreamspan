@@ -1910,16 +1910,16 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     // A queued run, a tool approval and the provider's own queues/retries can all
     // outlive consent. Resolve the same live picks for the child's entire lifetime.
     const consent = authorize
-      ? Effect.map(authorize, (ok) => ok ? null : "Detached task access was withdrawn.")
+      ? Effect.map(authorize, (ok) => (ok ? null : "Detached task access was withdrawn."))
       : childModels(ctx, host).pipe(
-      Effect.map((at) =>
-        at === null
-          ? "The app couldn't read which models subagents may use. Try again."
-          : generation.model && allowedEntry(at, host, generation.model)
-            ? null
-            : `${handle}'s model is no longer allowed for subagents in this chat.`
-      )
-    )
+          Effect.map((at) =>
+            at === null
+              ? "The app couldn't read which models subagents may use. Try again."
+              : generation.model && allowedEntry(at, host, generation.model)
+                ? null
+                : `${handle}'s model is no longer allowed for subagents in this chat.`
+          )
+        )
     const validateSend = Effect.gen(function* () {
       const refusal = yield* consent
       if (refusal) return refusal

@@ -401,7 +401,16 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
         WHERE id = ${rolloutId}`
           return yield* readSummary(sql, userId, id)
         }).pipe(inJobFork(sql, jobId), transaction(sql, "CompleteSummary")),
-      EditSummary: ({ userId, summaryId: named, forkId, stageId, workflow, content, expectedRowVersion, commitDraft }) =>
+      EditSummary: ({
+        userId,
+        summaryId: named,
+        forkId,
+        stageId,
+        workflow,
+        content,
+        expectedRowVersion,
+        commitDraft
+      }) =>
         Effect.gen(function* () {
           const { before } = yield* writable(userId, named, expectedRowVersion, stageId)
           if (workflow !== undefined) yield* checkSummaryWorkflow(sql, before.chatId, forkId, workflow)
@@ -439,7 +448,15 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
         }).pipe(inSummaryFork(sql, userId, named, forkId), transaction(sql, "EditSummary")),
       // Picks a swipe (spec/LCM-SWIPES.md §4.1): any revision of any row of the summary's group,
       // read as the swipe it belongs to, shown with this fork's amendment of it.
-      SelectSummaryRevision: ({ userId, summaryId, forkId, stageId, workflow, revisionId: named, expectedRowVersion }) =>
+      SelectSummaryRevision: ({
+        userId,
+        summaryId,
+        forkId,
+        stageId,
+        workflow,
+        revisionId: named,
+        expectedRowVersion
+      }) =>
         Effect.gen(function* () {
           const { before, revisionOf } = yield* writable(userId, summaryId, expectedRowVersion, stageId)
           const group = (yield* swipeGroupOf(sql, before.id))!

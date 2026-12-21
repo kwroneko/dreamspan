@@ -2,13 +2,13 @@ import { createHash } from "node:crypto"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { tokenStage } from "@dreamspan/shared/agentAudience.ts"
-import {originalSql} from "./forkState.ts"
+import { originalSql } from "./forkState.ts"
 import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 
 /** Summary selectors use the workflow ref. Recorded runs use its stable library entity.
  * Revisions of the same ref keep their history. Built-in refs are already their own keys. */
-export const recordedWorkflow = (sql:SqlClient.SqlClient,token:string) => {
-  const [ref]=JSON.parse(token.slice("@agent:".length)) as [string,string]
+export const recordedWorkflow = (sql: SqlClient.SqlClient, token: string) => {
+  const [ref] = JSON.parse(token.slice("@agent:".length)) as [string, string]
   return sql`coalesce((SELECT entity_id FROM entity_refs WHERE id=${ref}),${ref})`
 }
 
@@ -17,7 +17,7 @@ export const recordedWorkflow = (sql:SqlClient.SqlClient,token:string) => {
 export const stageInputStamp = (sql: SqlClient.SqlClient, token: string, versions: readonly string[]) =>
   Effect.gen(function* () {
     const stage = tokenStage(token)
-    const workflow=recordedWorkflow(sql,token)
+    const workflow = recordedWorkflow(sql, token)
     const rows = yield* sql`SELECT v.id, r.rollout_id,r.workflow_key, r.continuity, r.history_start_slot_id,
       (SELECT json_group_array(json_array(t.id,t.kind,t.content) ORDER BY t.created_at,t.id)
         FROM turn_reminders t WHERE t.chat_id=s.chat_id AND t.version_id=v.id AND t.slot_id=v.slot_id AND t.stage_id=${stage}

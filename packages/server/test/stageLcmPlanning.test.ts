@@ -1,4 +1,4 @@
-import {recordResearch} from "./support/stageFixture.ts"
+import { recordResearch } from "./support/stageFixture.ts"
 import { assert } from "@effect/vitest"
 import { Effect } from "effect"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
@@ -43,13 +43,13 @@ const setup = (server: Parameters<typeof lcmHarness>[0]) =>
     const audience = JSON.stringify([stageToken(wf.id, "research")])
     const plan = yield* h.reader.PlanSummaries({ ...position, reason: "reply" })
     assert.include(plan.views ?? [], audience)
-    return { h, position, audience, rows, chat, userId,ref:wf.id }
+    return { h, position, audience, rows, chat, userId, ref: wf.id }
   })
 lcmTest("a stage plans separately and its summary sees its own cues even when the job predates the binding", (server) =>
   Effect.gen(function* () {
-    const { h, position, audience, rows, chat, userId,ref } = yield* setup(server)
+    const { h, position, audience, rows, chat, userId, ref } = yield* setup(server)
     const source = rows[1]!
-    yield* recordResearch(h.dataDir,chat.id,ref,[source])
+    yield* recordResearch(h.dataDir, chat.id, ref, [source])
     yield* fixtureSql(
       h.dataDir,
       ["research", "other"].map((stage) => ({
@@ -107,7 +107,7 @@ lcmTest("a private parent can condense inherited parts and becomes stale when a 
       { sql: "SELECT id FROM summaries WHERE level=2 AND status='complete' AND audience_json=?", params: [audience] }
     ])
     assert.lengthOf(parents!, 1)
-    const parent = () => h.reader.GetSummary({ userId, stageId:"research",summaryId: parents![0]!.id as typeof a.id })
+    const parent = () => h.reader.GetSummary({ userId, stageId: "research", summaryId: parents![0]!.id as typeof a.id })
     assert.isTrue((yield* parent()).fresh)
     yield* fixtureSql(h.dataDir, [
       {
@@ -215,7 +215,7 @@ lcmTest(
   "an interactive wait pins newly available coverage even when it removes the need for any job",
   (server) =>
     Effect.gen(function* () {
-      const { h, position, audience, rows, chat, userId, ref:workflowKey } = yield* setup(server)
+      const { h, position, audience, rows, chat, userId, ref: workflowKey } = yield* setup(server)
       const first = yield* h.reader.PlanSummaries({ ...position, reason: "reply", audience })
       yield* h.writer.SaveLcmMaintenance({ ...position, audience, pins: first.maintenancePins! })
       for (let n = 0; n < 24; n++) yield* h.append("The moon shone. ".repeat(85))
@@ -232,7 +232,10 @@ lcmTest(
       assert.isNotEmpty(before.chunks)
       yield* h.summarizer.beforeReply({ ...at, stage: { workflowKey, stageId: "research" } })
       const state = yield* h.reader.GetLcmState({ ...at, stageId: "research" })
-      assert.deepStrictEqual(state.layer.map((s) => [s.id, s.revisionId]), [[shared.id, shared.revisionId]])
+      assert.deepStrictEqual(
+        state.layer.map((s) => [s.id, s.revisionId]),
+        [[shared.id, shared.revisionId]]
+      )
       const [paid] = yield* fixtureSql(h.dataDir, [
         { sql: "SELECT id FROM summarization_jobs WHERE chat_id=? AND audience_json=?", params: [chat.id, audience] }
       ])

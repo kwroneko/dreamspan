@@ -1332,8 +1332,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
         const snapshot = JSON.parse(material.snapshot) as {
           readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool> }
           readonly workflow?: {
-            readonly ref?:string
-            readonly key?:string
+            readonly ref?: string
+            readonly key?: string
             readonly stages?: ReadonlyArray<{
               readonly id: string
               readonly name: string
@@ -1352,12 +1352,14 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           json ? (JSON.parse(json) as ReadonlyArray<AgentMessage>) : []
         /** The background results a swipe keeps, one per stage: a later failed attempt isn't one. */
         const backgroundOf = (kept: typeof sidecarList, copies: Readonly<Record<string, string>>) =>
-          kept.filter((sc) => sc.selected).map((sc) => ({
-            rolloutId: copies[sc.rolloutId]!,
-            stageId: sc.stageId,
-            stageName: sc.stageName,
-            messages: parseTranscript(sc.transcript)
-          }))
+          kept
+            .filter((sc) => sc.selected)
+            .map((sc) => ({
+              rolloutId: copies[sc.rolloutId]!,
+              stageId: sc.stageId,
+              stageName: sc.stageName,
+              messages: parseTranscript(sc.transcript)
+            }))
         const filterImages = (droppedMediaIds: ReadonlySet<string>) => {
           if (source.images === undefined || droppedMediaIds.size === 0) return source.images
           return source.images.filter((img) => !droppedMediaIds.has(img.mediaId))
@@ -1393,17 +1395,38 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
         const speakerEntityId = yield* speakerNow(id, chatId, before, source.speakerEntityId)
 
         // A cloned child has no running fiber. Never create an unfinishable swipe.
-        if (sidecarList.some(sc=>sc.status==="running" || sc.status==="created") ||
-          (Option.isSome(sidecars) && sidecars.value.liveIn(chatId).some(sc=>sc.versionId===versionId)))
-          return yield* new GenerationUnavailable({message:"Wait for the background stages to finish or stop them before changing this turn."})
-        const saved=snapshot.workflow
-        const plan = saved?.key && saved.stages ? {key:saved.key,stages:saved.stages} : undefined
-        if(action!=="delete_stage" && (usesStageBoundaries || saved || sidecarList.length)){
-          const binding=foldState(yield* reader.StateEventsAt({userId:id,chatId,slotId:before.parentSlotId,forkId:forkId??null})).workflowBinding
-          const current=yield* reader.ReadStoryWorkflow({userId:id,...(binding?{workflowBinding:{ref:binding.ref,...(binding.revision?{revision:binding.revision as RevisionId}:{})}}:{})})
-          if(!plan || !compatiblePlan(saved,current.workflowKey,current.workflowRef,current.doc) ||
-             sidecarList.some(sc=>sc.selected && sc.workflowKey && sc.workflowKey!==current.workflowKey))
-            return yield* new GenerationUnavailable({message:"Restore the original workflow and its stages before reusing this turn’s work."})
+        if (
+          sidecarList.some((sc) => sc.status === "running" || sc.status === "created") ||
+          (Option.isSome(sidecars) && sidecars.value.liveIn(chatId).some((sc) => sc.versionId === versionId))
+        )
+          return yield* new GenerationUnavailable({
+            message: "Wait for the background stages to finish or stop them before changing this turn."
+          })
+        const saved = snapshot.workflow
+        const plan = saved?.key && saved.stages ? { key: saved.key, stages: saved.stages } : undefined
+        if (action !== "delete_stage" && (usesStageBoundaries || saved || sidecarList.length)) {
+          const binding = foldState(
+            yield* reader.StateEventsAt({ userId: id, chatId, slotId: before.parentSlotId, forkId: forkId ?? null })
+          ).workflowBinding
+          const current = yield* reader.ReadStoryWorkflow({
+            userId: id,
+            ...(binding
+              ? {
+                  workflowBinding: {
+                    ref: binding.ref,
+                    ...(binding.revision ? { revision: binding.revision as RevisionId } : {})
+                  }
+                }
+              : {})
+          })
+          if (
+            !plan ||
+            !compatiblePlan(saved, current.workflowKey, current.workflowRef, current.doc) ||
+            sidecarList.some((sc) => sc.selected && sc.workflowKey && sc.workflowKey !== current.workflowKey)
+          )
+            return yield* new GenerationUnavailable({
+              message: "Restore the original workflow and its stages before reusing this turn’s work."
+            })
         }
 
         // Build stage dependency edges (preferring snapshot's own workflow graph, falling back to sent stages or active branch workflow).
@@ -1616,7 +1639,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             forkId: added.forkId,
             ...(model ? { model } : {}),
             splitSwipe: {
-              ...(plan?{workflow:plan}:{}),
+              ...(plan ? { workflow: plan } : {}),
               mode: "rewrite_keep_upstream",
               rolloutId: newRolloutId,
               keptMessages,
@@ -1759,7 +1782,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             forkId: added.forkId,
             ...(model ? { model } : {}),
             splitSwipe: {
-              ...(plan?{workflow:plan}:{}),
+              ...(plan ? { workflow: plan } : {}),
               mode: isReplyTarget ? "rewrite_keep_upstream" : "rerun_upstream",
               targetStageId,
               keptStageIds,
@@ -1968,7 +1991,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
               ...(source.replySections ? { sections: source.replySections } : {})
             },
             splitSwipe: {
-              ...(plan?{workflow:plan}:{}),
+              ...(plan ? { workflow: plan } : {}),
               mode: "rerun_stage",
               targetStageId,
               rolloutId: newRolloutId,

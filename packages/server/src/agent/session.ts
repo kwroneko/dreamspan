@@ -2140,7 +2140,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     reserve: reply,
                     window: windowFor(activeModel, reply),
                     stage: { ...run.persistentStage, noteInputs: generation.noteInputs },
-                  stagePrefix: countedRequest === generation.request ? stagePrefix : undefined,
+                    stagePrefix: countedRequest === generation.request ? stagePrefix : undefined,
                     leafSlotId: generation.leafSlotId as import("@dreamspan/shared/chat.ts").SlotId | null
                   }),
                   { signal }

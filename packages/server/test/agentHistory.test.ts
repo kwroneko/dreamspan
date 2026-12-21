@@ -216,7 +216,10 @@ describe("agent history", () => {
 
         // Hidden thinking disappears from the list and direct event reads. Tool ids stay unchanged.
         yield* api.SetThinkingHidden({ versionId: reply.versionId, part: "reasoning", hidden: true })
-        for (const [stageId, original] of [["", reply], ["research", research]] as const) {
+        for (const [stageId, original] of [
+          ["", reply],
+          ["research", research]
+        ] as const) {
           const hidden = (yield* read(stageId)).turns.at(-1)!
           assert.isTrue(hidden.reasoningHidden)
           assert.notInclude(kinds(hidden), "thinking")
@@ -270,7 +273,12 @@ describe("agent history", () => {
       })
       assert.notStrictEqual(copy.id, entry.version.id)
       const window = yield* api.ReadPath({ chatId, forkId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 1 })
-      yield* api.WriteVersion({ slotId, forkId, content: "Selected", expectedRowVersion: window.entries[0]!.rowVersion })
+      yield* api.WriteVersion({
+        slotId,
+        forkId,
+        content: "Selected",
+        expectedRowVersion: window.entries[0]!.rowVersion
+      })
       const at = { chatId, forkId, slotId, stageId: "" }
       const old = yield* api.ReadAgentHistoryTurn({ ...at, versionId: copy.id })
       assert.strictEqual(event(old, "story").text, "Branch copy")
@@ -288,7 +296,8 @@ describe("agent history", () => {
       const chat = yield* api.CreateChat({ title: "Long" })
       const writer = yield* Writer
       const user = yield* api.Whoami()
-      const inputs: Array<{ slotId: HistoryTurn["slotId"]; versionId: HistoryTurn["versionId"]; amendCount: number }> = []
+      const inputs: Array<{ slotId: HistoryTurn["slotId"]; versionId: HistoryTurn["versionId"]; amendCount: number }> =
+        []
       let parent = null as HistoryTurn["slotId"] | null
       const slots: Array<HistoryTurn["slotId"]> = []
       for (let i = 0; i < 40; i++) {

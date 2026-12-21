@@ -60,8 +60,7 @@ const previewForkNotes = Effect.fnUntraced(function* (
   const events = (rows: typeof thenRows) =>
     rows.map((row) => decodeEvent({ scope: row.scope, data: { key: row.key, value: JSON.parse(row.value_json) } }))
   const earlier = new Set(thenRows.map((row) => row.id))
-  const noteKey = (key: string) =>
-    ["note.binding", "note.activate", "note.deactivate", "note.audience"].includes(key)
+  const noteKey = (key: string) => ["note.binding", "note.activate", "note.deactivate", "note.audience"].includes(key)
   const thenEvents = events(thenRows)
   // Agent effects remain causal. Only human changes after the point can be carried back.
   const nowEvents = events(
@@ -75,10 +74,7 @@ const previewForkNotes = Effect.fnUntraced(function* (
   const nowSwitches = noteSwitches(nowEvents)
   const changed = new Set(
     nowRows.flatMap((row) =>
-      !earlier.has(row.id) &&
-      row.origin === "user" &&
-      row.version_id === null &&
-      noteKey(row.key)
+      !earlier.has(row.id) && row.origin === "user" && row.version_id === null && noteKey(row.key)
         ? [(JSON.parse(row.value_json) as { note: string }).note]
         : []
     )

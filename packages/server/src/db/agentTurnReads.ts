@@ -498,7 +498,10 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
         yield* sidecarsOf(versions.flatMap((v) => [v.rollout_id, v.local_id].filter((id) => id !== null))),
         (s) => s.parent
       )
-      const records = yield* recordsOf(chatId, versions.map((v) => v.id))
+      const records = yield* recordsOf(
+        chatId,
+        versions.map((v) => v.id)
+      )
       const byVersion = Map.groupBy(records, (r) => r.version_id)
       // Continue inherits only recorded children. Manual attempts belong to the
       // continuation's own parent, even while the old attempt is still in use.
@@ -634,9 +637,9 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
               }
             : null)
         if (ranAs !== null) {
-          const record = byVersion.get(ranAs.versionId)?.find(
-            (r) => r.rollout_id === ranAs.rolloutId && r.stage_id === stageId
-          )
+          const record = byVersion
+            .get(ranAs.versionId)
+            ?.find((r) => r.rollout_id === ranAs.rolloutId && r.stage_id === stageId)
           const current = record !== undefined && native.matches(record)
           const meta = metaOf(stages, stageId)
           run = {
@@ -659,7 +662,14 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
           if (segment !== null) {
             const eligible = current && record.continuity === "persistent" && shown.id === slot.visibleVersionId
             work.push(
-              ...workOf(segment, tools, run.status !== "running", shown.id, reasoningHidden, eligible ? native.allowed : null)
+              ...workOf(
+                segment,
+                tools,
+                run.status !== "running",
+                shown.id,
+                reasoningHidden,
+                eligible ? native.allowed : null
+              )
             )
           }
         }
@@ -720,7 +730,13 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
           })
         }
         const background: Array<Handoff> = []
-        if (ownsReminders && briefsNeeded && run !== null && run.continuity !== "persistent" && shown.rollout_id !== null) {
+        if (
+          ownsReminders &&
+          briefsNeeded &&
+          run !== null &&
+          run.continuity !== "persistent" &&
+          shown.rollout_id !== null
+        ) {
           for (const s of children) {
             if (selectedChild(shown.id, s.stageId, children) !== s.id) continue
             const recipient = stageId || reply?.stageId || "reply"

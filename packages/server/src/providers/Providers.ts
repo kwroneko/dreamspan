@@ -38,7 +38,13 @@ import type {
 } from "@earendil-works/pi-ai"
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript"
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate"
-import { excludeRoutesForTarget, type ChatId, type ForkId, type SlotId, type VersionId } from "@dreamspan/shared/chat.ts"
+import {
+  excludeRoutesForTarget,
+  type ChatId,
+  type ForkId,
+  type SlotId,
+  type VersionId
+} from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import {
@@ -1434,10 +1440,7 @@ export const layer = (options: ProvidersOptions = {}) =>
        * Resolves a connection's effective wire dialect, base URL, stream adapter, and auth
        * transport for one model on a multi-dialect router (OpenRouter, UnoRouter, InferHub, NagaAI).
        */
-      const prepareForModel = (
-        prepared: Prepared,
-        model: Pick<Model, "key" | "upstream" | "overrides">
-      ): Prepared => {
+      const prepareForModel = (prepared: Prepared, model: Pick<Model, "key" | "upstream" | "overrides">): Prepared => {
         const effectiveApi = resolveEffectiveWireApi({
           provider: prepared.provider,
           kind: prepared.kind.id,
@@ -3382,10 +3385,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                       : withCompaction.payload
                   const mergedCompactionPrefixes =
                     options.compactionPrefixes || withCompaction.compactionPrefixes
-                      ? new Map([
-                          ...(options.compactionPrefixes ?? []),
-                          ...(withCompaction.compactionPrefixes ?? [])
-                        ])
+                      ? new Map([...(options.compactionPrefixes ?? []), ...(withCompaction.compactionPrefixes ?? [])])
                       : undefined
                   state.compactionPrefixes = mergedCompactionPrefixes
                   // Last: signed thinking the provider would refuse is left out (thinkingBinding.ts).
@@ -5503,8 +5503,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                   let serializedPayload: Record<string, unknown> = { ...(req.payload ?? {}) }
                   if (req.context) {
                     const piModel = yield* Effect.tryPromise({
-                      try: () =>
-                        buildPiModel(prepared, model, effective, registry.thinkingBindings.list(), false),
+                      try: () => buildPiModel(prepared, model, effective, registry.thinkingBindings.list(), false),
                       catch: (error) => providerError("unknown", `could not prepare compaction model: ${String(error)}`)
                     })
                     const CAPTURE_SENTINEL = Symbol("compact-payload-capture")

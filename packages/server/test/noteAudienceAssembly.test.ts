@@ -65,7 +65,10 @@ describe("a restricted note", () => {
   })
   it("stays out when the request names no agent, a shared summary with notes included", async () => {
     expect(text(await build(fixture))).not.toContain("PACING PLAN")
-    const withNotes = { ...fixture, events: [...fixture.events!, at({ key: "lcm.settings", value: { enabled: true, withNotes: true } })] }
+    const withNotes = {
+      ...fixture,
+      events: [...fixture.events!, at({ key: "lcm.settings", value: { enabled: true, withNotes: true } })]
+    }
     const summary = text(await build(withNotes, { summarizing: true }))
     expect(summary).toContain("HARBOUR FACTS")
     expect(summary).not.toContain("PACING PLAN")
@@ -89,7 +92,11 @@ describe("a restricted note", () => {
 describe("indirect effects of an excluded note", () => {
   it("replaces a card field for its agent only", async () => {
     const fixture = chat({
-      notes: [note("cover", "Aria is a smuggler.", { replaces: { kind: "card_field", field: "description", card: "aria" as never } })],
+      notes: [
+        note("cover", "Aria is a smuggler.", {
+          replaces: { kind: "card_field", field: "description", card: "aria" as never }
+        })
+      ],
       events: [on("cover"), audience("cover", [RESEARCHER])]
     })
     const researcher = await build(fixture, { noteAgent: RESEARCHER })
@@ -129,7 +136,14 @@ describe("indirect effects of an excluded note", () => {
         note("reader", "Key {{getvar::key}}{{setvar::copy::{{getvar::key}}}}"),
         note("world", "{{getvar::key}}{{setvar::sky::BLUE}}World {{getvar::sky}}")
       ],
-      events: [on("cover"), on("plan"), on("reader"), on("world"), audience("cover", ["main"]), audience("plan", ["main"])]
+      events: [
+        on("cover"),
+        on("plan"),
+        on("reader"),
+        on("world"),
+        audience("cover", ["main"]),
+        audience("plan", ["main"])
+      ]
     })
     const writer = await build(fixture, { noteAgent: "main" })
     expect(text(writer)).toContain("Plan QUIET")
@@ -146,9 +160,11 @@ describe("indirect effects of an excluded note", () => {
         { side: "assistant", content: "Seen: {{description}}", speaker: "aria", macroMode: "template" },
         { side: "user", content: "Any ships?" }
       ],
-      notes: [note("cover", "{{setvar::key::OBSIDIAN}}Key {{getvar::key}}", {
-        replaces: { kind: "card_field", field: "description", card: "aria" as never }
-      })],
+      notes: [
+        note("cover", "{{setvar::key::OBSIDIAN}}Key {{getvar::key}}", {
+          replaces: { kind: "card_field", field: "description", card: "aria" as never }
+        })
+      ],
       events: [on("cover"), audience("cover", ["main"])]
     })
     const writer = await build(fixture, { noteAgent: "main" })
@@ -172,9 +188,11 @@ describe("indirect effects of an excluded note", () => {
   it("drops lore pinned by an in-place replacement once that replacement is gone", async () => {
     const events = [attached, at({ key: "lorebook.below_history", value: { on: false } })]
     const fixture = chat({
-      notes: [note("cover", "the obsidian key", {
-        replaces: { kind: "card_field", field: "description", card: "aria" as never }
-      })],
+      notes: [
+        note("cover", "the obsidian key", {
+          replaces: { kind: "card_field", field: "description", card: "aria" as never }
+        })
+      ],
       events: [...events, on("cover")],
       lorebooks
     })

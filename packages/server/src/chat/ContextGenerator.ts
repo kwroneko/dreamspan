@@ -141,7 +141,10 @@ export const layer = Layer.effect(
               )
             : null
         })
-        .pipe(Effect.asVoid, Effect.catch((error) => Effect.logError(`closing rollout ${rolloutId} failed`, error)))
+        .pipe(
+          Effect.asVoid,
+          Effect.catch((error) => Effect.logError(`closing rollout ${rolloutId} failed`, error))
+        )
 
     const emptyAfterPrefill = (
       request: GenerationRequest,
@@ -1414,7 +1417,11 @@ export const layer = Layer.effect(
           /** Waits, before a stage is assembled, for the summaries of its own history alone. */
           const stagePartialBatch = (stage: WorkflowStage) => {
             const reads = summariesReadBy(stage)
-            return reads !== "story" ? waitForSummaries(reads) : persistentStages ? storyWait : Effect.succeed(partialBatch)
+            return reads !== "story"
+              ? waitForSummaries(reads)
+              : persistentStages
+                ? storyWait
+                : Effect.succeed(partialBatch)
           }
           const replyStageContinuity = stageContinuityOf(replyStage)
           const replyStageThinkingOverride = stageThinkingOverrideOf(replyStage)
@@ -1506,7 +1513,7 @@ export const layer = Layer.effect(
                   now: assemblyNow,
                   timeZone: "UTC",
                   frozen: null,
-                  partialBatch:plainPartialBatch,
+                  partialBatch: plainPartialBatch,
                   workflowKey,
                   ...(replyPlainThinkingOverrides ? { thinkingOverrides: replyPlainThinkingOverrides } : {}),
                   ...(replyModelChoice ? { model: replyModelChoice } : {}),
@@ -2236,9 +2243,7 @@ export const layer = Layer.effect(
                   ...(stThinkingOverride.mode !== undefined
                     ? { stageThinkingMode: stThinkingOverride.mode, stageThinkingLastN: stThinkingOverride.lastN! }
                     : {}),
-                  ...(stagePendingHandoffs.length > 0
-                    ? { pendingReminders: stagePendingHandoffs }
-                    : {}),
+                  ...(stagePendingHandoffs.length > 0 ? { pendingReminders: stagePendingHandoffs } : {}),
                   allowPrefill: false,
                   speakerCardOnly: state.cardsRotation === true,
                   splitPhase: stagePhase === "prep" ? "prep" : "post",
@@ -2861,9 +2866,7 @@ export const layer = Layer.effect(
                           stageThinkingLastN: replyThinkingOverride.lastN!
                         }
                       : {}),
-                    ...(replyPendingHandoffs.length > 0
-                      ? { pendingReminders: replyPendingHandoffs }
-                      : {}),
+                    ...(replyPendingHandoffs.length > 0 ? { pendingReminders: replyPendingHandoffs } : {}),
                     allowPrefill: !replyHasTools,
                     splitPhase: "write",
                     ...(effectiveDoc.working_budget !== undefined

@@ -2,7 +2,14 @@ import { DEFAULT_WORKFLOW_REF } from "@dreamspan/shared/builtins/workflows.ts"
 import { Effect } from "effect"
 import type { SqlClient, Statement } from "effect/sql"
 import type { HistoryStart, WireContext } from "../assembler/types.ts"
-import { displayLength, displayPositionSql, displaySlots, type PathPiece, positionOf, slotPlace } from "./displayPath.ts"
+import {
+  displayLength,
+  displayPositionSql,
+  displaySlots,
+  type PathPiece,
+  positionOf,
+  slotPlace
+} from "./displayPath.ts"
 import { originalSql, shownIn, shownVersionDeletedIn, slotDeletedIn, viewAt } from "./forkState.ts"
 import { hasVersionPayload } from "./libraryAttachments.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
@@ -162,10 +169,12 @@ const previousStageStart = (
       ? displaySlots(sql, shown.pieces, 0, displayLength(shown.pieces) - 1)
       : pathSegments(sql, chatId, leaf, null)
     const position = (alias: string) =>
-      sql.literal(shown
-        ? displayPositionSql(alias)
-        : `(SELECT ${alias}.depth FROM segments g
-             WHERE g.chain_id = ${alias}.chain_id AND ${alias}.depth BETWEEN g.lo AND g.hi)`)
+      sql.literal(
+        shown
+          ? displayPositionSql(alias)
+          : `(SELECT ${alias}.depth FROM segments g
+             WHERE g.chain_id = ${alias}.chain_id AND ${alias}.depth BETWEEN g.lo AND g.hi)`
+      )
     const start = sql`CASE WHEN sr.history_depth IS NOT NULL THEN sr.history_start_slot_id ELSE r.history_start_slot_id END`
     const candidate = (offset: number) => sql<HistoryStartRow & { rollout_id: string; workflow_key: string | null }>`
       ${path}

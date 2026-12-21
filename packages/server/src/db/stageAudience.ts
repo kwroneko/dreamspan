@@ -1,4 +1,4 @@
-import {noteAgentId} from "@dreamspan/shared/noteAudience.ts"
+import { noteAgentId } from "@dreamspan/shared/noteAudience.ts"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { agentToken, stageToken, tokenStage } from "@dreamspan/shared/agentAudience.ts"
@@ -15,8 +15,8 @@ import type { LayerView } from "./lcmLayer.ts"
 import { stateEventsThrough } from "./stateRead.ts"
 import { activePathSlots } from "./thinkingPreservation.ts"
 import { resolveStateWorkflow } from "./workflowReads.ts"
-import {recordedWorkflow} from "./stageInputs.ts"
-import {originalSql} from "./forkState.ts"
+import { recordedWorkflow } from "./stageInputs.ts"
+import { originalSql } from "./forkState.ts"
 
 export const stageStateAt = (sql: SqlClient.SqlClient, chatId: string, leaf: string | null) =>
   Effect.gen(function* () {
@@ -38,14 +38,14 @@ export const stageContexts = (sql: SqlClient.SqlClient, userId: UserId, state: C
     if (!workflow) return []
     const { doc, resolvedSlots, workflowRef } = workflow
     const plan = planWorkflowStages(doc)
-    const defaults=(yield* readDefaults(sql,userId)).lcm
+    const defaults = (yield* readDefaults(sql, userId)).lcm
     return doc.stages
       .filter((s) => s.enabled)
       .map((stage) => {
         const stageId = stage.kind === "reply" ? "" : stage.id
         const token = stageToken(workflowRef, stageId)
         const model = resolvedSlots.models[stage.modelSlot]?.models[0]
-        const current = stageLcmState(state, stageId, {model, defaults})
+        const current = stageLcmState(state, stageId, { model, defaults })
         const preset = resolvedSlots.presets[stage.presetSlot]?.preset
         const bg = plan.backgroundStages.find((p) => p.stage.id === stage.id)
         const agent: AgentAssembly = {
@@ -70,8 +70,9 @@ export const stageContexts = (sql: SqlClient.SqlClient, userId: UserId, state: C
           instructions: stage.instructions
         }
         return {
-          agent, workflowKey:workflow.workflowKey,
-          noteAgent:noteAgentId(workflowRef,stage),
+          agent,
+          workflowKey: workflow.workflowKey,
+          noteAgent: noteAgentId(workflowRef, stage),
           stageId,
           token,
           stage,
@@ -105,7 +106,7 @@ export const firstStagePosition = (sql: SqlClient.SqlClient, chatId: string, lea
     const ids = path.flatMap((row) => (row.visibleVersionId ? [row.visibleVersionId] : []))
     if (!ids.length) return null
     const stageId = tokenStage(token)
-    const workflow=recordedWorkflow(sql,token)
+    const workflow = recordedWorkflow(sql, token)
     const [row] = yield* sql<{ id: string }>`SELECT v.id FROM json_each(${JSON.stringify(ids)}) AS chosen
       CROSS JOIN versions v ON v.id=chosen.value
       WHERE EXISTS (SELECT 1 FROM turn_reminders t WHERE t.chat_id=${chatId} AND t.slot_id=v.slot_id AND t.version_id=v.id AND t.stage_id=${stageId}

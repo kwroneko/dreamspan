@@ -351,9 +351,8 @@ function useLive(turns: ReadonlyArray<HistoryTurn>, stageId: string, afterReply:
             const id = turn.versionId
             const steps =
               source === "sidecar"
-                ? get(liveSidecar(id)).find(
-                    (s) => (s.stageId ?? "sidecar") === stageId && s.status === "running"
-                  )?.steps
+                ? get(liveSidecar(id)).find((s) => (s.stageId ?? "sidecar") === stageId && s.status === "running")
+                    ?.steps
                 : get(liveSteps(id))
             const reply =
               stageId === ""
@@ -386,7 +385,13 @@ function History({
     () =>
       new HistoryReader((range) =>
         session.call((client) =>
-          client("ReadAgentHistory", { chatId: session.id, forkId: fork, stageId, range, ...(viewer ? { viewer } : {}) })
+          client("ReadAgentHistory", {
+            chatId: session.id,
+            forkId: fork,
+            stageId,
+            range,
+            ...(viewer ? { viewer } : {})
+          })
         )
       ),
     [session, fork, stageId, viewer]
@@ -436,13 +441,14 @@ function History({
     () =>
       attempt === null
         ? view.turns
-        : view.turns.map((turn) =>
-            attempt.slotId === turn.slotId ? { ...attempt, attempts: turn.attempts } : turn
-          ),
+        : view.turns.map((turn) => (attempt.slotId === turn.slotId ? { ...attempt, attempts: turn.attempts } : turn)),
     [view.turns, attempt]
   )
   const turns = useLive(inspected, stageId, agent?.position === "downstream" || agent?.position === "background")
-  const through = chat.lcmShown===stageId && chat.lcmStage===stageId ? chat.lcm?.cursorPosition ?? chat.lcm?.cursorDepth ?? -1 : -1
+  const through =
+    chat.lcmShown === stageId && chat.lcmStage === stageId
+      ? (chat.lcm?.cursorPosition ?? chat.lcm?.cursorDepth ?? -1)
+      : -1
   const rows = useMemo(
     () =>
       historyRows(turns, {
@@ -1005,7 +1011,7 @@ function Summaries({ session, stageId, fork }: { session: ChatSession; stageId: 
         <EmptyState title="No messages on this branch yet" />
       </div>
     )
-  if(view.lcmStage===stageId && view.lcmError)return <ErrorAlert error={view.lcmError}/>
+  if (view.lcmStage === stageId && view.lcmError) return <ErrorAlert error={view.lcmError} />
   if (lcm === null || own === null)
     return (
       <div className="px-4">
@@ -1021,7 +1027,7 @@ function Summaries({ session, stageId, fork }: { session: ChatSession; stageId: 
     <div data-agent-summaries="" className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4">
       <div className="mx-auto flex max-w-3xl flex-col gap-3">
         <ErrorAlert error={own.error} />
-        <HistoryBudget session={session} stageId={stageId}/>
+        <HistoryBudget session={session} stageId={stageId} />
 
         <TurnWorkSummaries session={session} stageId={stageId} turns={lcm.turnCompactions} />
         {lcm.layer.length === 0 && compactions.length === 0 && !lcm.turnCompactions?.length && (
@@ -1045,8 +1051,15 @@ function Summaries({ session, stageId, fork }: { session: ChatSession; stageId: 
                 <h2 className="text-sm font-semibold">{rangeText(summary.from, summary.to)}</h2>
                 <Badge>Level {summary.level}</Badge>
                 {summary.inherited && <Badge>Shared with chat</Badge>}
-                <LinkButton href={history} onOpen={()=>open(history)} variant="ghost" className={linkClass}
-                  hint="Open the agent’s history at the start of this summary.">Covered turns</LinkButton>
+                <LinkButton
+                  href={history}
+                  onOpen={() => open(history)}
+                  variant="ghost"
+                  className={linkClass}
+                  hint="Open the agent’s history at the start of this summary."
+                >
+                  Covered turns
+                </LinkButton>
                 {!summary.fresh && <Badge tone="warning">Out of date</Badge>}
                 <div className="ml-auto flex flex-wrap items-center gap-1">
                   {summary.origin === "generated" && (

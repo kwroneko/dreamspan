@@ -241,10 +241,11 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
                 : slotOnPath(sql, chatId, leafSlotId, slot)
             let covered = false
             for (const owner of owners) {
-              if(!allowed(owner.notes) || !(yield* ownerShown(owner.last_slot_id)) || !(yield* valid(owner.id))) continue
-              const summary=yield* readSummary(sql,userId,owner.id,undefined,undefined,shown??undefined)
-              if(summary.fresh && summary.status!=="superseded"){
-                covered=true
+              if (!allowed(owner.notes) || !(yield* ownerShown(owner.last_slot_id)) || !(yield* valid(owner.id)))
+                continue
+              const summary = yield* readSummary(sql, userId, owner.id, undefined, undefined, shown ?? undefined)
+              if (summary.fresh && summary.status !== "superseded") {
+                covered = true
                 break
               }
             }
@@ -697,7 +698,7 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
           SELECT c.owner_user_id,c.id,f.id,f.tip_slot_id,json_extract(b.payload_json,'$.stageToken')
           FROM jobs b JOIN chats c ON c.id=json_extract(b.payload_json,'$.chatId')
           JOIN forks f ON f.chat_id=c.id AND f.id=coalesce(json_extract(b.payload_json,'$.forkId'),c.current_fork_id)
-          WHERE b.kind='lcm-backfill' AND b.status='processing' AND ${listed(sql,"c")} AND f.deleted_at IS NULL
+          WHERE b.kind='lcm-backfill' AND b.status='processing' AND ${listed(sql, "c")} AND f.deleted_at IS NULL
           AND f.tip_slot_id IS NOT NULL AND json_extract(b.payload_json,'$.stageToken') IS NOT NULL
           AND NOT json_extract(b.payload_json,'$.armed') AND NOT json_extract(b.payload_json,'$.paused')
           AND NOT json_extract(b.payload_json,'$.capped')`

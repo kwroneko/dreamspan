@@ -2397,26 +2397,18 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
       })
   },
   ListTurnReminders: {
-    probe: (actor, owner) =>
-      refused(actor.api.ListTurnReminders({ chatId: owner.chat.chatId }), "NotFound")
+    probe: (actor, owner) => refused(actor.api.ListTurnReminders({ chatId: owner.chat.chatId }), "NotFound")
   },
   ListProviderCompactions: {
-    probe: (actor, owner) =>
-      refused(actor.api.ListProviderCompactions({ chatId: owner.chat.chatId }), "NotFound")
+    probe: (actor, owner) => refused(actor.api.ListProviderCompactions({ chatId: owner.chat.chatId }), "NotFound")
   },
   ConvertProviderCompaction: {
     probe: (actor, owner) =>
-      refused(
-        actor.api.ConvertProviderCompaction({ chatId: owner.chat.chatId, compactionId: "missing" }),
-        "NotFound"
-      )
+      refused(actor.api.ConvertProviderCompaction({ chatId: owner.chat.chatId, compactionId: "missing" }), "NotFound")
   },
   MoveNoteToTail: {
     probe: (actor, owner) =>
-      refused(
-        actor.api.MoveNoteToTail({ chatId: owner.chat.chatId, entityId: owner.editor.noteEntityId }),
-        "NotFound"
-      )
+      refused(actor.api.MoveNoteToTail({ chatId: owner.chat.chatId, entityId: owner.editor.noteEntityId }), "NotFound")
   },
   SelectVersion: {
     probe: (actor, owner) =>
@@ -6812,7 +6804,10 @@ layer(Layer.effect(Parties, seed).pipe(Layer.provide(serverLayer(config, slowGen
   it.effect("rejects foreign ProjectInstructions reads, grants and revocations on an active Workshop", () =>
     Effect.gen(function* () {
       const { alice, bob } = yield* Parties
-      for (const [actor, owner] of [[alice, bob], [bob, alice]] as const) {
+      for (const [actor, owner] of [
+        [alice, bob],
+        [bob, alice]
+      ] as const) {
         const chat = yield* owner.api.CreateWorkshop({})
         const at = { chatId: chat.id, slotId: null, forkId: null }
         const folder = joinPath(config.dataDir, "files", owner.user.id)
@@ -6832,7 +6827,6 @@ layer(Layer.effect(Parties, seed).pipe(Layer.provide(serverLayer(config, slowGen
           "NotFound"
         )
         assert.deepStrictEqual(yield* owner.api.ListProjectInstructions(at), saved)
-
       }
     })
   )

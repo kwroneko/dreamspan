@@ -38,8 +38,13 @@ export interface SavedPlan {
   readonly ref?: string | undefined
   readonly stages?: ReadonlyArray<ResumedStage> | undefined
 }
-export function compatiblePlan(saved:SavedPlan|undefined,key:string,ref:string,doc:WorkflowDoc) {
-  return !!saved?.stages?.length && saved.key===key && (!saved.ref || saved.ref===ref) && matchesStageGraph(saved.stages,doc)
+export function compatiblePlan(saved: SavedPlan | undefined, key: string, ref: string, doc: WorkflowDoc) {
+  return (
+    !!saved?.stages?.length &&
+    saved.key === key &&
+    (!saved.ref || saved.ref === ref) &&
+    matchesStageGraph(saved.stages, doc)
+  )
 }
 
 /** Compare the saved graph before preparing a swipe and again before dispatch. Names may change. */
@@ -108,17 +113,24 @@ export const stageFinished = (messages: ReadonlyArray<AgentMessage>): boolean =>
 }
 
 /** Standalone backgrounds already include their kickoff. Keep summary indexes in that coordinate system. */
-export const backgroundCheckpoint = (json: string | null,stageId?:string): ReadonlyArray<AgentMessage> | StepNotResumable => {
+export const backgroundCheckpoint = (
+  json: string | null,
+  stageId?: string
+): ReadonlyArray<AgentMessage> | StepNotResumable => {
   try {
     let messages = JSON.parse(json ?? "null") as Array<AgentMessage>
     // The session strips the kickoff and indexes summaries relative to the stage's own messages.
-    if(Array.isArray(messages) && (messages[0]?.role as string)==="rpStage"){
-      const parts=sliceTranscriptStages(messages)
-      if(parts.length!==1 || parts[0]?.stageId!==stageId) return new StepNotResumable("The background stage does not match the saved attempt.")
-      messages=withRunRequest({role:"rpRequest",contract:"sidecar",timestamp:0},parts[0]!.messages)
+    if (Array.isArray(messages) && (messages[0]?.role as string) === "rpStage") {
+      const parts = sliceTranscriptStages(messages)
+      if (parts.length !== 1 || parts[0]?.stageId !== stageId)
+        return new StepNotResumable("The background stage does not match the saved attempt.")
+      messages = withRunRequest({ role: "rpRequest", contract: "sidecar", timestamp: 0 }, parts[0]!.messages)
     }
     // Pi can persist a leading system message. Preserve it so compaction spans retain their indices.
-    if (!Array.isArray(messages) || (messages.length && messages.find(m=>m.role!=="system")?.role !== "rpRequest"))
+    if (
+      !Array.isArray(messages) ||
+      (messages.length && messages.find((m) => m.role !== "system")?.role !== "rpRequest")
+    )
       return new StepNotResumable("The background stage has no reliable starting point.")
     if (!registerCalls(new Set(), messages)) return new StepNotResumable(DUPLICATE_CALL)
     if (!messages.length || stageFinished(messages)) return messages

@@ -1,4 +1,4 @@
-import {recordResearch} from "./support/stageFixture.ts"
+import { recordResearch } from "./support/stageFixture.ts"
 import { assert } from "@effect/vitest"
 import { Effect } from "effect"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
@@ -51,8 +51,7 @@ const setup = (server: Parameters<typeof lcmHarness>[0]) =>
       change: { _tag: "Workflow", ref: wf.id }
     })
     const token = (stage: string) => stageToken(wf.id, stage)
-    const status = (stageId: string) =>
-      h.reader.GetBackfill({ userId, chatId: chat.id, forkId: at.forkId, stageId })
+    const status = (stageId: string) => h.reader.GetBackfill({ userId, chatId: chat.id, forkId: at.forkId, stageId })
     const enable = (stageId: string) => h.writer.EnableLcm({ ...position, stageId, choice: "scratch", approved })
     const open = (
       rolloutId: string,
@@ -93,8 +92,8 @@ const addCues = (h: Effect.Success<ReturnType<typeof lcmHarness>>, stageId: stri
 
 lcmTest("offers count only the selected history's cues and approval cannot move between stages", (server) =>
   Effect.gen(function* () {
-    const { h, at, status, token,ref } = yield* setup(server)
-    yield* recordResearch(h.dataDir,at.chatId,ref,h.rows)
+    const { h, at, status, token, ref } = yield* setup(server)
+    yield* recordResearch(h.dataDir, at.chatId, ref, h.rows)
     assert.isNull(yield* h.api.GetLcmBackfill(at))
     yield* addCues(h, "research", 150)
     const research = { ...at, stageId: "research" }
@@ -134,9 +133,9 @@ lcmTest("pausing, driving, resetting and finishing affect only one workflow hist
         ]
       })
     }
-    const activity=yield* h.reader.GetLcmState(position)
-    assert.deepEqual(activity.agentWork?.map(i=>i.stageId).sort(),["research","review"])
-    assert.isTrue(activity.agentWork!.every(i=>i.active && !i.failed))
+    const activity = yield* h.reader.GetLcmState(position)
+    assert.deepEqual(activity.agentWork?.map((i) => i.stageId).sort(), ["research", "review"])
+    assert.isTrue(activity.agentWork!.every((i) => i.active && !i.failed))
     yield* h.writer.SetBackfill({ ...key, action: "drive", stageId: "research" })
     yield* h.writer.SetBackfill({ ...key, action: "pause", stageId: "research" })
     assert.isNull(yield* h.writer.ClaimSummaryJob({ userId }))
@@ -150,7 +149,13 @@ lcmTest("pausing, driving, resetting and finishing affect only one workflow hist
     assert.strictEqual((yield* status("research"))?.capTokens, 300)
     assert.isTrue((yield* status("research"))?.drive)
     const restart = yield* h.writer.ResetSummaryJobs()
-    assert.deepEqual(restart.filter(r=>r.chatId===chatId && r.stageToken).map(r=>r.stageToken).sort(),[token("research"),token("")].sort())
+    assert.deepEqual(
+      restart
+        .filter((r) => r.chatId === chatId && r.stageToken)
+        .map((r) => r.stageToken)
+        .sort(),
+      [token("research"), token("")].sort()
+    )
     yield* h.writer.SetBackfill({ ...key, backfillToken: token("research"), action: "finish" })
     assert.strictEqual((yield* status("research"))?.state, "done")
     assert.strictEqual((yield* status(""))?.state, "running")
@@ -161,7 +166,10 @@ lcmTest("pausing, driving, resetting and finishing affect only one workflow hist
         params: [chatId]
       }
     ])
-    assert.deepStrictEqual(ordinary!.map((r) => r.status), ["processing"])
+    assert.deepStrictEqual(
+      ordinary!.map((r) => r.status),
+      ["processing"]
+    )
   }).pipe(Effect.scoped)
 )
 
@@ -181,7 +189,14 @@ lcmTest("a stage's character views and judge share its cap through retries and C
           {
             sql: `INSERT INTO summarization_jobs(id,chat_id,fork_id,level,first_slot_id,last_slot_id,status,
               target_token_count,audience_json,created_at,updated_at) VALUES(?,?,?,1,?,?,'pending',100,?,1,1)`,
-            params: [jobId, chatId, forkId, leafSlotId, leafSlotId, JSON.stringify(["character", token(stageId)].sort())]
+            params: [
+              jobId,
+              chatId,
+              forkId,
+              leafSlotId,
+              leafSlotId,
+              JSON.stringify(["character", token(stageId)].sort())
+            ]
           },
           {
             sql: `INSERT INTO rollouts(id,chat_id,fork_id,kind,status,role,request_class,created_at,updated_at)
@@ -274,8 +289,8 @@ lcmTest("in-run summaries and their judges spend only their stage's allowance on
 
 lcmTest("Follow the Writer previews and approves the inherited model and sizes before removing overrides", (server) =>
   Effect.gen(function* () {
-    const { h, at, status,ref } = yield* setup(server)
-    yield* recordResearch(h.dataDir,at.chatId,ref,h.rows)
+    const { h, at, status, ref } = yield* setup(server)
+    yield* recordResearch(h.dataDir, at.chatId, ref, h.rows)
     const stageId = "research"
     const agent = { ...at, stageId }
     yield* addCues(h, stageId, 150)
@@ -310,8 +325,8 @@ lcmTest("Follow the Writer previews and approves the inherited model and sizes b
 
 lcmTest("Main revalidates each follower's price and atomically arms independent allowances", (server) =>
   Effect.gen(function* () {
-    const { h, at, position, status, token, approved,ref } = yield* setup(server)
-    for (const stage of ["research","review"]) yield* recordResearch(h.dataDir,at.chatId,ref,h.rows,stage)
+    const { h, at, position, status, token, approved, ref } = yield* setup(server)
+    for (const stage of ["research", "review"]) yield* recordResearch(h.dataDir, at.chatId, ref, h.rows, stage)
     const { chatId } = at
     yield* h.api.ChangeLcmSettings({ chatId, change: { enabled: false } })
     yield* h.api.ChangeLcmSettings({ chatId, stageId: "research", change: { summarizer: h.fallback } })
@@ -328,7 +343,10 @@ lcmTest("Main revalidates each follower's price and atomically arms independent 
     yield* price(1)
     const preview = Effect.map(h.api.GetLcmEnableOffer(at), (offer) => offer.fromScratch)
     const single = yield* preview
-    assert.deepStrictEqual(single.followers?.map((e) => e.stageToken), [token("research")])
+    assert.deepStrictEqual(
+      single.followers?.map((e) => e.stageToken),
+      [token("research")]
+    )
     assert.isUndefined((yield* h.api.GetLcmEnableOffer({ ...at, reset: true })).fromScratch.followers)
     yield* h.api.ChangeLcmSettings({ chatId, stageId: "review", change: { enabled: null } })
     const enable = { ...at, choice: "scratch" } as const
@@ -336,7 +354,10 @@ lcmTest("Main revalidates each follower's price and atomically arms independent 
     assert.instanceOf(changed, LcmEstimateChanged)
     const both = yield* preview
     assert.strictEqual(both.l1Jobs, 0)
-    assert.deepStrictEqual(both.followers?.map((e) => e.name), ["research", "review"])
+    assert.deepStrictEqual(
+      both.followers?.map((e) => e.name),
+      ["research", "review"]
+    )
     assert.isAbove(both.followers![0]!.cost!.amount, 0)
     yield* price(1000)
     const stale = yield* Effect.flip(h.api.EnableLcm({ ...enable, approved: both }))
@@ -376,7 +397,10 @@ lcmTest("Main previews one shared pass for per-turn stages beside a persistent W
     yield* h.api.ChangeLcmSettings({ chatId: at.chatId, stageId: "research", change: { enabled: true } })
     const { fromScratch } = yield* h.api.GetLcmEnableOffer(at)
     assert.strictEqual(fromScratch.stageToken, stageToken(wf.id, ""))
-    assert.deepStrictEqual(fromScratch.followers?.map((e) => e.name), ["Shared story"])
+    assert.deepStrictEqual(
+      fromScratch.followers?.map((e) => e.name),
+      ["Shared story"]
+    )
     assert.isUndefined(fromScratch.followers![0]!.stageToken)
   }).pipe(Effect.scoped)
 )
@@ -391,7 +415,10 @@ lcmTest("followers reuse the eligible imported prefix and need no allowance when
     const offer = yield* h.api.GetLcmEnableOffer(at)
     assert.lengthOf(offer.fromScratch.followers!, 2)
     for (const history of offer.fromScratch.followers!) assert.isAbove(history.l1Jobs, 0)
-    assert.deepStrictEqual(offer.adopted!.followers?.map((e) => e.l1Jobs), [0, 0])
+    assert.deepStrictEqual(
+      offer.adopted!.followers?.map((e) => e.l1Jobs),
+      [0, 0]
+    )
     yield* h.api.EnableLcm({ ...at, choice: "adopt", approved: offer.adopted! })
     const shared = (yield* h.api.GetLcmState(at)).layer[0]!
     for (const stageId of ["research", "review"]) {

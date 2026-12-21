@@ -69,7 +69,13 @@ const toolCall = (id: string, name: string, args: unknown) => [
   "[DONE]"
 ]
 
-const makeNote = (userId: UserId, title: string, content: string, owner: { chat: ChatId } | { card: EntityId }, fields = {}) =>
+const makeNote = (
+  userId: UserId,
+  title: string,
+  content: string,
+  owner: { chat: ChatId } | { card: EntityId },
+  fields = {}
+) =>
   Effect.flatMap(Writer, (writer) =>
     writer.CreateEntity({
       userId,
@@ -115,7 +121,8 @@ describe("the stages of a workflow", () => {
               const done = messages.filter((m) => m.role === "tool")
               if (done.length === 0) requests.push({ who, text })
               const answer = () => {
-                if (who === "writer") return sse(res, [chunk({ role: "assistant", content: "Mira nods." }, "stop"), "[DONE]"])
+                if (who === "writer")
+                  return sse(res, [chunk({ role: "assistant", content: "Mira nods." }, "stop"), "[DONE]"])
                 const next = who === "researcher" ? script[done.length] : undefined
                 if (next) return sse(res, toolCall(`c_${done.length}`, next[0], next[1]))
                 if (who === "researcher") results.push(...done.map((m) => JSON.stringify(m.content)))
@@ -348,7 +355,9 @@ layer(serverLayer(testConfig()), { excludeTestServices: true, timeout: "120 seco
       const doc = crew("Archivist")
       yield* save({
         ...doc,
-        stages: doc.stages.filter((s) => s.id !== "researcher").map((s) => ({ ...s, after: s.after.filter((a) => a !== "researcher") }))
+        stages: doc.stages
+          .filter((s) => s.id !== "researcher")
+          .map((s) => ({ ...s, after: s.after.filter((a) => a !== "researcher") }))
       })
       const gone = yield* h.shown(note)
       assert.deepStrictEqual(gone.agents, [h.researcher])
@@ -384,10 +393,16 @@ layer(serverLayer(testConfig()), { excludeTestServices: true, timeout: "120 seco
   it.effect("the replacement of a moved passage reaches every agent, whatever is asked", () =>
     Effect.gen(function* () {
       const h = yield* setup
-      const note = (yield* makeNote(h.userId, "Rest", "x", { card: h.card.entityId }, {
-        move_group: "g",
-        replaces: { kind: "card_field", field: "description" }
-      })).entityId
+      const note = (yield* makeNote(
+        h.userId,
+        "Rest",
+        "x",
+        { card: h.card.entityId },
+        {
+          move_group: "g",
+          replaces: { kind: "card_field", field: "description" }
+        }
+      )).entityId
       assert.strictEqual(yield* outcome(h.audience(note, ["main"])), "EditRefused")
       assert.isNull((yield* h.shown(note)).agents)
     })

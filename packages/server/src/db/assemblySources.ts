@@ -647,7 +647,8 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           view,
           true,
           compactionScope,
-          settings.summaryBefore?.noteAudiences ?? noteAudiences ?? leaf, leaf
+          settings.summaryBefore?.noteAudiences ?? noteAudiences ?? leaf,
+          leaf
         ).pipe(
           Effect.map((layer) =>
             settings.condense
@@ -827,10 +828,9 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         // speaker identity. A shared context with a separate thread join has no stored viewer.
         const viewer = sql`json_extract(${sql.literal(sqlSnapshotMeta("stagePayload"))}, '$.inputs.viewer')`
         const ids = stageView?.identities
-        const visible =
-          !ids?.length
-            ? sql`${viewer} IS NULL`
-            : sql`v.speaker_entity_id IN ${sql.in(ids)}
+        const visible = !ids?.length
+          ? sql`${viewer} IS NULL`
+          : sql`v.speaker_entity_id IN ${sql.in(ids)}
                 AND ${stageView?.stretch ? sql`${viewer} IS NULL` : sql`${viewer} IN ${sql.in(ids)}`}`
         const stageJoins = scoped
           ? sql`LEFT JOIN stage_rollouts sr ON sr.stage_id = ${stageId} AND sr.chat_id = ${chatId}
@@ -1015,7 +1015,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                     }
                   }
                 }
-                const replay = storyAgent ? validatedStageTranscript(stageTranscript,undefined) : stageTranscript
+                const replay = storyAgent ? validatedStageTranscript(stageTranscript, undefined) : stageTranscript
                 const trace = workshopHistory(replay, posted, {
                   ...(nativeScopeKey !== undefined ? { nativeScopeKey } : {}),
                   ...(!validNative ? { ignoreNativeCompaction: true } : {})

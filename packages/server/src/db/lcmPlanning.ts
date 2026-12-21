@@ -1,4 +1,4 @@
-import {isStretchView} from "./knowers.ts"
+import { isStretchView } from "./knowers.ts"
 import { blockedSummaries, combinedNotes, excludedNotes, noteAccess, noteAudiencesAt } from "./lcmNotes.ts"
 import { summaryTip } from "./lcmStage.ts"
 import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
@@ -124,7 +124,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
     sources: ReturnType<typeof sqlSources>,
     slots: readonly LcmSlot[],
     model: NonNullable<Effect.Success<ReturnType<typeof resolveSummaryModel>>["model"]>,
-    reply: boolean, identities?:readonly string[]
+    reply: boolean,
+    identities?: readonly string[]
   ) =>
     Effect.gen(function* () {
       const count = yield* prepareTextTokens(assembler.textCounters.list(), model)
@@ -134,7 +135,14 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
       while (leaf && leaf !== after) {
         const at: string = leaf
         const window = yield* Effect.flatMap(AssemblySources, (s) =>
-          s.history(at, 32, after, compactionScopeForModel(model),{identities:identities??null,...(isStretchView(identities)?{stretch:true as const}:{})},false)
+          s.history(
+            at,
+            32,
+            after,
+            compactionScopeForModel(model),
+            { identities: identities ?? null, ...(isStretchView(identities) ? { stretch: true as const } : {}) },
+            false
+          )
         ).pipe(Effect.provide(sources.layer))
         for (const entry of window.entries) {
           const trace = entry.workshopHistory
@@ -180,7 +188,10 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               cut: leafSlotId,
               stageKind: context.stage.kind,
               stageId: context.stageId,
-              workflowKey:context!.workflowKey, afterReply:context!.agent.stagePosition==="downstream" || context!.agent.stagePosition==="background_post", persistentHistory: true,
+              workflowKey: context!.workflowKey,
+              afterReply:
+                context!.agent.stagePosition === "downstream" || context!.agent.stagePosition === "background_post",
+              persistentHistory: true,
               ...(context.preset ? { presetOverride: context.preset } : {})
             })
           : ordinary
@@ -232,7 +243,9 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const row = yield* backfillOf(sql, chatId, fork, token)
         const live = row?.status === "processing" ? row : null
         const stopped = live
-          ? live.paused || live.capped || overCap(live, yield* spentSince(sql, chatId, live.startedAt, live.forkId, token))
+          ? live.paused ||
+            live.capped ||
+            overCap(live, yield* spentSince(sql, chatId, live.startedAt, live.forkId, token))
           : false
         const progress = live ? { armed: live.armed, held: stopped, drive: live.drive } : null
         // Enabling waits for the next reply; startup and a finished job's pass do not begin it.
@@ -302,9 +315,10 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           }
           // Account for a valid mid-run native compaction recorded on a Workshop turn after
           // `layer.cursorDepth` so LCM does not re-summarize turns already folded into it.
-          const midRun = context || !isWorkshop
-            ? null
-            : yield* findValidMidRunCompactionOnPath(sql, fullPath, scope, layer.cursorDepth)
+          const midRun =
+            context || !isWorkshop
+              ? null
+              : yield* findValidMidRunCompactionOnPath(sql, fullPath, scope, layer.cursorDepth)
           if (midRun && midRun.precedingSlotId !== null && midRun.precedingPosition > layer.cursorDepth) {
             layer = {
               ...layer,
@@ -325,12 +339,12 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         )
         const costedStory = yield* costed(userId, chatId, readPath, replyModel ?? usable)
         const path = context
-          ? yield* stageCosts(sources, costedStory, replyModel ?? usable, !context.stageId,identities)
+          ? yield* stageCosts(sources, costedStory, replyModel ?? usable, !context.stageId, identities)
           : costedStory
         const onPath = new Set<string>(path.map((s) => s.id))
         // Condensations and refreshes can be entirely before the raw window.
-        if (jobs.some(j=>!onPath.has(j.lastSlotId)))
-          for(const row of yield* activePathSlots(sql,chatId,leafSlotId)) onPath.add(row.slotId)
+        if (jobs.some((j) => !onPath.has(j.lastSlotId)))
+          for (const row of yield* activePathSlots(sql, chatId, leafSlotId)) onPath.add(row.slotId)
         const active = jobs.filter((j) => onPath.has(j.lastSlotId))
         const built = yield* planningContext(
           assembler,
@@ -342,13 +356,17 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 cut: leafSlotId,
                 stageKind: context.stage.kind,
                 stageId: context.stageId,
-                workflowKey:context!.workflowKey, afterReply:context!.agent.stagePosition==="downstream" || context!.agent.stagePosition==="background_post", persistentHistory: true,
+                workflowKey: context!.workflowKey,
+                afterReply:
+                  context!.agent.stagePosition === "downstream" || context!.agent.stagePosition === "background_post",
+                persistentHistory: true,
                 modelOverride: context.model,
                 ...(context.preset ? { presetOverride: context.preset } : {})
               }).layer
             : sources.layer,
           usable,
-          context?.agent,context?.noteAgent
+          context?.agent,
+          context?.noteAgent
         )
         // Recent messages kept as written (DESIGN §8): their pair as the assembly fitted it to the
         // history allowance. A full-band chunk starts at the fitted maximum.
@@ -424,18 +442,19 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           audience === null || token
             ? layer
             : { summaries: layer.summaries.filter((s) => (s.audience ? audienceKey(s.audience) : null) === audience) }
-        const maintenance = reason === "reply" || reason === "completion"
-          ? yield* maintain(sql, userId, chatId, leafSlotId, ownLayer, {
-              ...(audience === null ? {} : { audience }),
-              planner: maintenancePlanner,
-              reason,
-              fanout: state.lcm.fanout,
-              condenseTarget: state.lcm.condenseTarget,
-              leafTarget: resolveLcm(state.lcm, defaults.lcm).leafTarget,
-              clipTokens: Math.max(1, Math.floor(leafInput * 1.5)),
-              budget: built.lcm?.layerBudget ?? { target: Number.MAX_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER }
-            })
-          : { condensations: [], refresh: [], flagged: [] }
+        const maintenance =
+          reason === "reply" || reason === "completion"
+            ? yield* maintain(sql, userId, chatId, leafSlotId, ownLayer, {
+                ...(audience === null ? {} : { audience }),
+                planner: maintenancePlanner,
+                reason,
+                fanout: state.lcm.fanout,
+                condenseTarget: state.lcm.condenseTarget,
+                leafTarget: resolveLcm(state.lcm, defaults.lcm).leafTarget,
+                clipTokens: Math.max(1, Math.floor(leafInput * 1.5)),
+                budget: built.lcm?.layerBudget ?? { target: Number.MAX_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER }
+              })
+            : { condensations: [], refresh: [], flagged: [] }
         const cost = slotCost
         const total = raw.reduce((n, s) => n + cost(s), 0)
         const triggerFraction = isWorkshop ? WORKSHOP_AFTER_REPLY_TRIGGER : undefined
@@ -483,7 +502,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           const [sharedLive] = yield* sql<{ n: number }>`SELECT count(*) AS n FROM summarization_jobs j
             WHERE j.chat_id = ${chatId} AND (j.fork_id IS NULL OR j.fork_id = ${fork}) AND j.audience_json IS ${token ? audienceKey([token]) : null}
               AND j.status IN ('pending', 'processing') AND j.last_slot_id IN ${sql.in(path.map((s) => s.id))}`
-          if ((sharedLive?.n ?? 0) > 0) return { ...result, backfill: progress && {...progress,settled:false} }
+          if ((sharedLive?.n ?? 0) > 0) return { ...result, backfill: progress && { ...progress, settled: false } }
         }
         const shown = (yield* pathView(sql, chatId, leafSlotId)) ?? undefined
         const held = yield* failedHold(sql, userId, chatId, path, shown, audience)
@@ -582,7 +601,10 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           ? {
               stageKind: context.stage.kind,
               stageId: context.stageId,
-              workflowKey:context!.workflowKey, afterReply:context!.agent.stagePosition==="downstream" || context!.agent.stagePosition==="background_post", persistentHistory: true as const,
+              workflowKey: context!.workflowKey,
+              afterReply:
+                context!.agent.stagePosition === "downstream" || context!.agent.stagePosition === "background_post",
+              persistentHistory: true as const,
               ...(context.preset ? { presetOverride: context.preset } : {})
             }
           : {}
@@ -686,7 +708,11 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const useNativeCompaction = effectiveProviderCompaction(settings.providerCompaction, thinkingMode)
         const [replyModel, summaryModel] = yield* Effect.all([
           Effect.flatMap(AssemblySources, (base) => base.model(state.modelBindings[""] ?? null)).pipe(
-            Effect.provide(job.modelJson?sqlSources(sql,{userId,chatId:job.chatId,next:true,cut:job.lastSlotId}).layer:baseSources.layer),
+            Effect.provide(
+              job.modelJson
+                ? sqlSources(sql, { userId, chatId: job.chatId, next: true, cut: job.lastSlotId }).layer
+                : baseSources.layer
+            ),
             Effect.orElseSucceed(() => null)
           ),
           Effect.flatMap(AssemblySources, (base) => resolveSummaryModel(base, state.modelBindings)).pipe(
@@ -743,7 +769,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                   model
                     ? Effect.map(
                         context
-                          ? stageCosts(sources, chain, model, !context.stageId,identities)
+                          ? stageCosts(sources, chain, model, !context.stageId, identities)
                           : costed(userId, job.chatId, chain, model),
                         (slots) => slots.reduce((n, s) => n + slotCost(s), 0)
                       )
@@ -903,7 +929,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             ...(context
               ? {
                   agent: context.agent,
-                  noteAgent:context.noteAgent,
+                  noteAgent: context.noteAgent,
                   stageSummaryState: {
                     workflowBinding: state.workflowBinding!,
                     modelBindings: state.modelBindings,

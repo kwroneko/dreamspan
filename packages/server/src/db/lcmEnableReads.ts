@@ -1,4 +1,4 @@
-import {isStretchView} from "./knowers.ts"
+import { isStretchView } from "./knowers.ts"
 import { agentToken } from "@dreamspan/shared/agentAudience.ts"
 import { compactionScopeForModel, selectActiveCompaction } from "../providers/compaction.ts"
 import { workshopMessageCost } from "../agent/workshopHistory.ts"
@@ -167,7 +167,9 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
         // has none to resolve.
         const workflow = chatState.workflowBinding ? yield* resolveStateWorkflow(sql, userId, chatState) : null
         const agents = workflow ? persistentAgents(workflow.doc) : []
-        const context = (yield* stageContexts(sql, userId, chatState)).find(c=>c.stageId===stageId && c.stage.continuity==="persistent")
+        const context = (yield* stageContexts(sql, userId, chatState)).find(
+          (c) => c.stageId === stageId && c.stage.continuity === "persistent"
+        )
         const agent = context?.stage
         if (stageId !== MAIN_STAGE && !agent) return yield* new NotFound({ entity: "workflow agent", id: stageId })
         const agentModel = agent ? (workflow!.resolvedSlots.models[agent.modelSlot]?.models[0] ?? null) : null
@@ -180,7 +182,10 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
               Effect.provide(
                 sqlSources(sql, {
                   ...at0,
-                  workflowKey:context!.workflowKey, afterReply:context!.agent.stagePosition==="downstream" || context!.agent.stagePosition==="background_post", persistentHistory: true,
+                  workflowKey: context!.workflowKey,
+                  afterReply:
+                    context!.agent.stagePosition === "downstream" || context!.agent.stagePosition === "background_post",
+                  persistentHistory: true,
                   stageId,
                   stageKind: agent.kind,
                   ...(agentPreset ? { presetOverride: agentPreset } : {})
@@ -201,7 +206,14 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
             : event({ key: "model.unbind", value: {} }, scope)
         const forced: ReadonlyArray<PositionedEvent> = [
           event({ key: "lcm.settings", value: { ...state.lcm, enabled: true } }),
-          ...(stageId ? [event({key:"lcm.stage_settings",value:{workflow:stateWorkflowRef(chatState),stageId,enabled:true}} as FoldableEvent["data"])] : []),
+          ...(stageId
+            ? [
+                event({
+                  key: "lcm.stage_settings",
+                  value: { workflow: stateWorkflowRef(chatState), stageId, enabled: true }
+                } as FoldableEvent["data"])
+              ]
+            : []),
           ...(agent
             ? [
                 model(null, state.modelBindings[""]),
@@ -235,7 +247,14 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           ?.thinkingPreservation
         const thinking = !stageThinking || stageThinking === "inherit" ? chatThinking.mode : stageThinking
         const snapshot = yield* assembler
-          .assemble({ now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random, noteAgent: context?.noteAgent ?? WRITER_AGENT, ...(context ? {agent: context.agent} : {}) })
+          .assemble({
+            now: Date.now(),
+            timeZone: "UTC",
+            frozen: {},
+            random: Math.random,
+            noteAgent: context?.noteAgent ?? WRITER_AGENT,
+            ...(context ? { agent: context.agent } : {})
+          })
           .pipe(
             Effect.provide(layer),
             Effect.catchTag("AssemblyFailed", () => Effect.succeed(null))
@@ -448,7 +467,8 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
                   stageKind: context.stage.kind,
                   stageId,
                   workflowKey: context.workflowKey,
-                  afterReply: context.agent.stagePosition === "downstream" || context.agent.stagePosition === "background_post",
+                  afterReply:
+                    context.agent.stagePosition === "downstream" || context.agent.stagePosition === "background_post",
                   persistentHistory: true,
                   ...(context.preset ? { presetOverride: context.preset } : {})
                 }).layer
@@ -526,7 +546,14 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
             // A due agent can advance past its pinned prefix by reusing fresh shared coverage.
             if (token && ids && !reset) {
               const reusable = yield* selectSummaryLayer(
-                sql, userId, chatId, leafSlotId, false, { identities: ids, adoptShared: true }, true, scope
+                sql,
+                userId,
+                chatId,
+                leafSlotId,
+                false,
+                { identities: ids, adoptShared: true },
+                true,
+                scope
               )
               if (reusable.cursorDepth > current.cursorDepth) return reusable
             }
@@ -670,7 +697,14 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
             let leaf: string | null = leafSlotId
             while (leaf && leaf !== stop) {
               const at: string = leaf
-              const window: import("../assembler/types.ts").HistoryWindow = yield* base.history(at, 32, stop, scope, {identities:identities??null,...(isStretchView(identities)?{stretch:true as const}:{})},false)
+              const window: import("../assembler/types.ts").HistoryWindow = yield* base.history(
+                at,
+                32,
+                stop,
+                scope,
+                { identities: identities ?? null, ...(isStretchView(identities) ? { stretch: true as const } : {}) },
+                false
+              )
               for (const entry of window.entries) {
                 if (!visible.has(entry.versionId)) continue
                 tokens += entry.reminders?.reduce((n, r) => n + count(r.content) + 3, 0) ?? 0
@@ -782,9 +816,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           }
         }
         // Without the imported summary, the run is shown and summarized with the rest.
-        const fromScratch = withViews(
-          yield* work(covered, adoptable ? lastRow.depth : -1, layerTokens(sizes))
-        )
+        const fromScratch = withViews(yield* work(covered, adoptable ? lastRow.depth : -1, layerTokens(sizes)))
         // An imported summary is a shared child only before divergence and for
         // readers who may receive the note it came from.
         if (adoptable && token) {

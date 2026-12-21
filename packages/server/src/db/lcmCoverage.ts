@@ -20,7 +20,13 @@ export const completedCoverage = (
 ) =>
   Effect.gen(function* () {
     const allowed = yield* noteAccessAt(sql, chatId, leaf, audience ? audienceIds(audience) : undefined)
-    const rows = yield* sql<{ id: string; first_slot_id: string; last_slot_id: string; slot_count: number; note_ids_json: string | null }>`
+    const rows = yield* sql<{
+      id: string
+      first_slot_id: string
+      last_slot_id: string
+      slot_count: number
+      note_ids_json: string | null
+    }>`
       SELECT s.id,s.first_slot_id,s.last_slot_id,s.slot_count,s.note_ids_json FROM json_each(${JSON.stringify(path.map((s) => s.id))}) p
         CROSS JOIN summaries s INDEXED BY summaries_first_slot ON s.first_slot_id=p.value
         JOIN chats c ON c.id=s.chat_id
@@ -34,9 +40,8 @@ export const completedCoverage = (
       if (!allowed(row.note_ids_json) || first < 0 || !(yield* valid(row.id))) continue
       const chain = path.slice(first, first + row.slot_count)
       if (chain.length !== row.slot_count || chain.at(-1)?.id !== row.last_slot_id) continue
-      const summary=yield* readSummary(sql,userId,row.id,undefined,undefined,view)
-      if(summary.fresh && summary.status!=="superseded")
-        for (const slot of chain) covered.add(slot.id)
+      const summary = yield* readSummary(sql, userId, row.id, undefined, undefined, view)
+      if (summary.fresh && summary.status !== "superseded") for (const slot of chain) covered.add(slot.id)
     }
     return covered
   })

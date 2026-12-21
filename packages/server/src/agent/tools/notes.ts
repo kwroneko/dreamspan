@@ -125,9 +125,7 @@ export const notesAt = (context: NotesPosition) =>
       context.everyAudience === true || receivesNote(state.noteAudiences, note, context.noteAgent)
     // A moved passage's notes switch together, so an agent that doesn't receive all of them changes none.
     const groupOf = (note: NoteView) =>
-      note.card !== null && typeof note.doc["move_group"] === "string"
-        ? `${note.card}:${note.doc["move_group"]}`
-        : null
+      note.card !== null && typeof note.doc["move_group"] === "string" ? `${note.card}:${note.doc["move_group"]}` : null
     const withheld = notes.filter((note) => !received(note))
     const withheldGroups = new Set(withheld.map(groupOf).filter((group) => group !== null))
     return {

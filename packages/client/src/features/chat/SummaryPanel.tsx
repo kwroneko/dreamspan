@@ -550,11 +550,15 @@ export function SummariesTab({ session, view, focus, onJump, onEnable }: PanelPr
   const settings = hasSettings && open
   const [visited, setVisited] = useState(settings)
   if (settings && !visited) setVisited(true)
-  const {hasWorkflowHistory}=useContext(WorkflowTurnContext)
+  const { hasWorkflowHistory } = useContext(WorkflowTurnContext)
   return (
     <>
       <SummaryStageTabs session={session} />
-      {hasWorkflowHistory&&<div className="shrink-0 px-3 pt-1"><OpenAgentHistory session={session} stageId={view.lcmStage} /></div>}
+      {hasWorkflowHistory && (
+        <div className="shrink-0 px-3 pt-1">
+          <OpenAgentHistory session={session} stageId={view.lcmStage} />
+        </div>
+      )}
       {hasSettings && (
         <div className="shrink-0 px-4 pt-3 pb-2">
           <Segmented
@@ -976,7 +980,8 @@ export function SummaryPanel({
           </ul>
         </section>
       ) : (
-        !lcm.turnCompactions?.length && !lcm.runSummaries?.length && (
+        !lcm.turnCompactions?.length &&
+        !lcm.runSummaries?.length && (
           <p className="text-sm text-muted">
             Nothing is summarized yet. Summaries appear as the chat outgrows what the model is sent.
           </p>

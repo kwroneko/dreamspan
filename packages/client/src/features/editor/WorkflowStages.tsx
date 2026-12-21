@@ -8,10 +8,7 @@ import {
   type StageHandoffMode,
   type WorkflowOutputContract
 } from "@dreamspan/shared/docs/workflow.ts"
-import type {
-  ContinuityMode,
-  StageThinkingPreservation
-} from "@dreamspan/shared/thinkingPreservation.ts"
+import type { ContinuityMode, StageThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
 import { AppClient } from "../../rpc.ts"
 import { Button } from "../../ui/Button.tsx"

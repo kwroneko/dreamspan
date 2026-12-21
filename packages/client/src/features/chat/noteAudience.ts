@@ -61,11 +61,7 @@ export const audienceView = (
       return { id, name: known?.workflow ? `${name} (${known.workflow})` : name }
     })
   const label =
-    here.length === 0
-      ? "No agent here"
-      : here.length <= 2
-        ? here.join(", ")
-        : `${here[0]} + ${here.length - 1} more`
+    here.length === 0 ? "No agent here" : here.length <= 2 ? here.join(", ") : `${here[0]} + ${here.length - 1} more`
   return { label, full: [...here, ...gone.map(({ name }) => name)].join(", "), gone, nobody: here.length === 0 }
 }
 

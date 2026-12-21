@@ -5,7 +5,7 @@ import { localTextEncoding } from "../providers/localTextModels.ts"
 import type { ContinuousSnapshot } from "../agent/continuity.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
 import { textDisplay } from "./textDisplay.ts"
-import { stageContexts,stageStateAt } from "./stageAudience.ts"
+import { stageContexts, stageStateAt } from "./stageAudience.ts"
 import { inFork } from "./forkState.ts"
 import { selectSummaryLayer } from "./lcmLayer.ts"
 import { tokensOf } from "../assembler/st.ts"
@@ -1078,15 +1078,22 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       const current = new Map<string, { readonly revisionId: string; readonly fresh: boolean }>()
       if (activeSnapshot?.lcm?.selected.length)
         yield* Effect.gen(function* () {
-          const {leafSlotId,viewer,viewerAliases} = activeSnapshot.inputs
-          const state = yield* stageStateAt(sql,chatId,leafSlotId)
+          const { leafSlotId, viewer, viewerAliases } = activeSnapshot.inputs
+          const state = yield* stageStateAt(sql, chatId, leafSlotId)
           const assembly = activeSnapshot.agentAssembly
-          const stageId = assembly?.stageKind==="stage" ? assembly.stageId : ""
-          const context = (yield* stageContexts(sql,userId,state)).find(c=>c.stageId===stageId)
-          const persistent = context?.stage.continuity==="persistent" ? context : undefined
-          const identities = [...(viewer ? viewerAliases ?? [viewer] : []), ...(persistent ? [persistent.token] : [])]
+          const stageId = assembly?.stageKind === "stage" ? assembly.stageId : ""
+          const context = (yield* stageContexts(sql, userId, state)).find((c) => c.stageId === stageId)
+          const persistent = context?.stage.continuity === "persistent" ? context : undefined
+          const identities = [...(viewer ? (viewerAliases ?? [viewer]) : []), ...(persistent ? [persistent.token] : [])]
           if ((persistent?.state ?? state).lcm?.enabled)
-            for (const summary of (yield* selectSummaryLayer(sql,userId,chatId,leafSlotId,true,identities.length?{identities}:undefined)).summaries)
+            for (const summary of (yield* selectSummaryLayer(
+              sql,
+              userId,
+              chatId,
+              leafSlotId,
+              true,
+              identities.length ? { identities } : undefined
+            )).summaries)
               current.set(summary.id, summary)
         }).pipe(inFork(sql, chatId, row.fork_id, activeSnapshot.inputs.leafSlotId))
       const separateContext = activeSnapshot ? yield* separateContextOf(sql, activeSnapshot) : undefined

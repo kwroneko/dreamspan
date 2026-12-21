@@ -1110,7 +1110,7 @@ export const makeLcmReadHandlers = Effect.gen(function* () {
       }).pipe(query("GetSummaryRevisionRequest")),
     GetSummary: ({ userId, summaryId, forkId, stageId, workflow }) =>
       Effect.gen(function* () {
-        yield* requireReadable(sql,userId,summaryId,stageId)
+        yield* requireReadable(sql, userId, summaryId, stageId)
         const summary = yield* readSummary(sql, userId, summaryId)
         if (workflow !== undefined) yield* checkSummaryWorkflow(sql, summary.chatId, forkId, workflow)
         return summary

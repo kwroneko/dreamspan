@@ -91,7 +91,11 @@ lcmTest("an agent follows Main live, keeps what it sets, and never changes Main"
     assert.deepStrictEqual(follows.stage!.customized, [])
     assert.isNotNull(follows.fitted)
 
-    yield* h.api.ChangeLcmSettings({ chatId, stageId: "research", change: { tail: "Keep the findings.", when: "next-reply" } })
+    yield* h.api.ChangeLcmSettings({
+      chatId,
+      stageId: "research",
+      change: { tail: "Keep the findings.", when: "next-reply" }
+    })
     // A change of Main reaches what the agent didn't set, and only that.
     yield* h.api.ChangeLcmSettings({ chatId, change: { leafTarget: 250, tail: "Main's words." } })
     const own = yield* read("research")

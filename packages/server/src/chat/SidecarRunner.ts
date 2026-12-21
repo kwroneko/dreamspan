@@ -10,7 +10,7 @@ import { NotFound } from "@dreamspan/shared/errors.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
-import {compatiblePlan,type SavedPlan} from "../agent/stageResume.ts"
+import { compatiblePlan, type SavedPlan } from "../agent/stageResume.ts"
 import { noteAgentId } from "@dreamspan/shared/noteAudience.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
@@ -893,8 +893,8 @@ export class SidecarRunner extends Context.Service<
           }
 
           const { state, workflowData, plan } = resolved
-          const saved=(JSON.parse(material.snapshot) as {workflow?:SavedPlan}).workflow
-          const mayReplay=compatiblePlan(saved,workflowData.workflowKey,workflowData.workflowRef,workflowData.doc)
+          const saved = (JSON.parse(material.snapshot) as { workflow?: SavedPlan }).workflow
+          const mayReplay = compatiblePlan(saved, workflowData.workflowKey, workflowData.workflowRef, workflowData.doc)
           const resolvedSlots = JSON.parse(workflowData.resolvedSlotsJson) as ResolvedWorkflowSlots
           const thinkingLastN = resolveThinkingPreservation(
             false,
@@ -937,7 +937,7 @@ export class SidecarRunner extends Context.Service<
               // ignore malformed transcript
             }
           }
-          for (const sc of mayReplay ? material.sidecars ?? [] : []) {
+          for (const sc of mayReplay ? (material.sidecars ?? []) : []) {
             // A later attempt that failed or was stopped doesn't stand for its stage.
             if (!sc.selected || !sc.transcript || parentStageIds.has(sc.stageId)) continue
             try {
@@ -1047,7 +1047,13 @@ export class SidecarRunner extends Context.Service<
                   ...(thinking && thinking !== "inherit"
                     ? { stageThinkingMode: thinking, stageThinkingLastN: bg.stage.thinkingLastN ?? thinkingLastN }
                     : {}),
-                  summaries: persistent ? { workflowKey: workflowData.workflowRef, stageId: bg.stage.id, speaker: replySpeaker(state, version.speakerEntityId) } : "story",
+                  summaries: persistent
+                    ? {
+                        workflowKey: workflowData.workflowRef,
+                        stageId: bg.stage.id,
+                        speaker: replySpeaker(state, version.speakerEntityId)
+                      }
+                    : "story",
                   model: stageModel,
                   ...(stagePreset ? { preset: stagePreset } : {}),
                   defaultImageModel: null,

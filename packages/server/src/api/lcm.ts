@@ -87,7 +87,10 @@ const lcmShared = Effect.gen(function* () {
           : null
       return { ...measured, cost }
     })
-  const priced = (id: UserId, { followers, ...counts }: BackfillBasis["fromScratch"]): Effect.Effect<BackfillEstimate> =>
+  const priced = (
+    id: UserId,
+    { followers, ...counts }: BackfillBasis["fromScratch"]
+  ): Effect.Effect<BackfillEstimate> =>
     Effect.gen(function* () {
       const current = yield* priceHistory(id, counts)
       if (!followers?.length) return current
@@ -360,7 +363,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
         // "Summarize now" and Continue are the clicks that plan; the pool runs what they make.
         if (action !== "pause")
           yield* summarizer.planNow(
-            { userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}), stageId:stageId??"" },
+            { userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}), stageId: stageId ?? "" },
             "completion"
           )
         yield* changed(chatId, id)
@@ -597,7 +600,7 @@ export const makeResetSummariesHandlers = Effect.gen(function* () {
         yield* summarizer.stop(done.stopped)
         if (approved!.l1Jobs + approved!.condensations > 0)
           yield* summarizer.planNow(
-            { userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}), stageId:stageId??"" },
+            { userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}), stageId: stageId ?? "" },
             "completion"
           )
         hub.publish(chatId, { _tag: "State" })

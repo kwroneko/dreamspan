@@ -478,9 +478,7 @@ export function NotesTab({
   }
   return (
     <div ref={root} className="flex flex-col gap-3">
-      {audiences.shared && (
-        <NoteAgentTabs agents={audiences.agents} value={agent?.id ?? ALL_NOTES} onChange={setTab} />
-      )}
+      {audiences.shared && <NoteAgentTabs agents={audiences.agents} value={agent?.id ?? ALL_NOTES} onChange={setTab} />}
       <AsyncView atom={atom} loading="Loading the notes…">
         {(notes) => {
           // Every cast card has a group, with notes or not, then any other card a note belongs to.

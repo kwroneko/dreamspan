@@ -665,7 +665,9 @@ export const workshopCompactor: RunCompactor = {
             model: settings.model.key,
             changes: settings.changes,
             ...story,
-            ...(input.stage && (liveFits || active.some(s=>s.prefixBound || s.nativeCompaction)) ? {prefixBound:true as const} : {}),
+            ...(input.stage && (liveFits || active.some((s) => s.prefixBound || s.nativeCompaction))
+              ? { prefixBound: true as const }
+              : {}),
             timestamp: Date.now()
           }
         }

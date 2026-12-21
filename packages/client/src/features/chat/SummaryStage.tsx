@@ -25,9 +25,7 @@ export function StageOfUrl({ session }: { session: ChatSession }) {
   const [raw, setRaw] = usePlaceParam(SUMMARY_STAGE_PARAM, "")
   const stage = agents === null ? null : stageOfUrl(raw, agents)
   usePlaceNotice(
-    stage !== null && raw !== stage
-      ? "This agent is unavailable on this branch. Showing the Writer’s summaries."
-      : null
+    stage !== null && raw !== stage ? "This agent is unavailable on this branch. Showing the Writer’s summaries." : null
   )
   useEffect(() => {
     if (stage === null) return
@@ -56,21 +54,37 @@ export function useSummaryStage(session: ChatSession) {
 /** Over the Summaries tab: the Writer, then each agent. */
 export function SummaryStageTabs({ session }: { session: ChatSession }) {
   const { agents, stage, choose } = useSummaryStage(session)
-  const main=useSyncExternalStore(session.subscribe,()=>session.snapshot().mainLcm)
+  const main = useSyncExternalStore(session.subscribe, () => session.snapshot().mainLcm)
   if (agents.length === 0) return null
-  const badge=(active=false,failed=false)=>active||failed?(
-    <span className={failed?"text-xs text-danger":"text-xs text-muted"} role="status">{active?"Summarizing…":"Failed"}</span>
-  ):undefined
+  const badge = (active = false, failed = false) =>
+    active || failed ? (
+      <span className={failed ? "text-xs text-danger" : "text-xs text-muted"} role="status">
+        {active ? "Summarizing…" : "Failed"}
+      </span>
+    ) : undefined
   return (
     <div data-testid="summary-stages" className="shrink-0 px-4 pt-2">
       <TabRow
         label="Whose summaries"
         tabs={[
           // `writer:` can't be a stage's id: ids are plain slugs.
-          { value: "writer:", label: "Writer", description: WRITER, after:badge(main?.jobs.some(j=>j.status!=="failed"),!!main?.failed.length || main?.jobs.some(j=>j.status==="failed")) },
+          {
+            value: "writer:",
+            label: "Writer",
+            description: WRITER,
+            after: badge(
+              main?.jobs.some((j) => j.status !== "failed"),
+              !!main?.failed.length || main?.jobs.some((j) => j.status === "failed")
+            )
+          },
           ...agents.map((agent) => {
-            const work=main?.agentWork?.find(i=>i.stageId===agent.id)
-            return { value: agent.id, label: agent.name, description: about(agent),after:badge(work?.active,work?.failed) }
+            const work = main?.agentWork?.find((i) => i.stageId === agent.id)
+            return {
+              value: agent.id,
+              label: agent.name,
+              description: about(agent),
+              after: badge(work?.active, work?.failed)
+            }
           })
         ]}
         value={stage === MAIN_STAGE ? "writer:" : stage}

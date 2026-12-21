@@ -17,12 +17,19 @@ export const planningContext = Effect.fnUntraced(function* (
   layer: Layer.Layer<AssemblySources>,
   fallback: ModelInput,
   agent?: import("../assembler/types.ts").AgentAssembly,
-  noteAgent:string=WRITER_AGENT
+  noteAgent: string = WRITER_AGENT
 ) {
   return yield* Effect.gen(function* () {
     const base = yield* AssemblySources
     return yield* assembler
-      .assemble({ noteAgent,...(agent ? { agent } : {}), now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random })
+      .assemble({
+        noteAgent,
+        ...(agent ? { agent } : {}),
+        now: Date.now(),
+        timeZone: "UTC",
+        frozen: {},
+        random: Math.random
+      })
       .pipe(
         Effect.provideService(AssemblySources, {
           ...base,
@@ -84,7 +91,9 @@ export const summaryChunkBudget = Effect.fnUntraced(function* ({
         frozen: {},
         random: Math.random,
         summarizing: true,
-        ...(reply.agentAssembly?.stageContinuity==="persistent"&&reply.noteAgent ? {noteAgent:reply.noteAgent}:{}),
+        ...(reply.agentAssembly?.stageContinuity === "persistent" && reply.noteAgent
+          ? { noteAgent: reply.noteAgent }
+          : {}),
         ...(reply.agentAssembly?.stageContinuity === "persistent" ? { agent: reply.agentAssembly } : {}),
         summaryInstruction: { target },
         summaryJob: {

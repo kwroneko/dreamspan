@@ -81,7 +81,7 @@ export function useNoteAudiences({
     const id = note.ref.id
     const queue = writes.current
     const leaf = session.snapshot().leafSlotId
-    const currentBranch = () => queue===writes.current && session.snapshot().forkId===fork
+    const currentBranch = () => queue === writes.current && session.snapshot().forkId === fork
     if (!currentBranch()) return
     const settle = (map: ReadonlyMap<string, number>) => {
       const left = (map.get(id) ?? 1) - 1

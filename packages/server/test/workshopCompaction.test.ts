@@ -253,7 +253,9 @@ const compactionSetup = (summaryWindow: number, stageId?: string) => {
       providers,
       request: { userId: "synthetic", chatId: "workshop" } as never,
       ...(instructions ? { instructions } : {}),
-      ...(tasks ? { taskTail: (): AgentMessage => ({ role: "rpApp", content: tasks, tasks: true, timestamp: 0 }) } : {}),
+      ...(tasks
+        ? { taskTail: (): AgentMessage => ({ role: "rpApp", content: tasks, tasks: true, timestamp: 0 }) }
+        : {}),
       rolloutId: "synthetic-run",
       ...(stageId === undefined ? {} : { stage: { workflowRef: "workflow", stageId, stageName: "Writer" } }),
       model: { context: 8192 } as never,
@@ -281,7 +283,10 @@ it.effect("every text chunk of the persistent Writer uses its workflow's summary
     ])
     yield* compact().pipe(Effect.provideService(SummaryChecks, checks))
     assert.isAbove(sent.length, 1)
-    assert.deepStrictEqual(judged, sent.map(() => stageToken("workflow", "")))
+    assert.deepStrictEqual(
+      judged,
+      sent.map(() => stageToken("workflow", ""))
+    )
     for (const request of sent)
       assert.deepStrictEqual(request.attribution, {
         purpose: "summarize",

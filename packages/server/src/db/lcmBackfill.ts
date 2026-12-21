@@ -280,5 +280,4 @@ const liveFor = (job: string) => `SELECT 1 FROM jobs bf WHERE bf.kind = '${BACKF
 export const heldSql = (job: string) =>
   `EXISTS (${liveFor(job)} AND (json_extract(bf.payload_json, '$.paused') = 1 OR json_extract(bf.payload_json, '$.capped') = 1))`
 
-export const drivenSql = (job: string) =>
-  `EXISTS (${liveFor(job)} AND json_extract(bf.payload_json, '$.drive') = 1)`
+export const drivenSql = (job: string) => `EXISTS (${liveFor(job)} AND json_extract(bf.payload_json, '$.drive') = 1)`

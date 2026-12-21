@@ -613,7 +613,9 @@ const summarizedChat = async () => {
   return { chatId, forkId: forkId as never, ids, opening, shared, own }
 }
 
-test("agent history shows the linked character's summaries and keeps that character on both links", async ({ page }) => {
+test("agent history shows the linked character's summaries and keeps that character on both links", async ({
+  page
+}) => {
   await look(page, 1440, "light")
   const { chatId, ids, own, shared } = await summarizedChat()
   await page.goto(`${server().url}/chats/${chatId}/history?view=summaries&summariesOf=${ids.wren}`)

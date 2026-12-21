@@ -23,13 +23,13 @@ export const makeAgentHistoryHandlers = Effect.gen(function* () {
   const userId = Effect.map(CurrentUser, (u) => u.id)
   return {
     ListHistoryAgents: ({ forkId, ...input }: Branch) =>
-      Effect.flatMap(userId, (id) =>
-        reader.RanAgents({ ...input, userId: id, forkId: forkId ?? null })
-      ).pipe(internal("ListHistoryAgents")),
+      Effect.flatMap(userId, (id) => reader.RanAgents({ ...input, userId: id, forkId: forkId ?? null })).pipe(
+        internal("ListHistoryAgents")
+      ),
     ReadAgentHistory: ({ forkId, ...input }: Branch & { readonly stageId: string; readonly range: HistoryRange }) =>
-      Effect.flatMap(userId, (id) =>
-        reader.ReadAgentHistory({ ...input, userId: id, forkId: forkId ?? null })
-      ).pipe(internal("ReadAgentHistory")),
+      Effect.flatMap(userId, (id) => reader.ReadAgentHistory({ ...input, userId: id, forkId: forkId ?? null })).pipe(
+        internal("ReadAgentHistory")
+      ),
     ReadAgentHistoryTurn: ({ forkId, ...input }: AttemptInput) =>
       Effect.flatMap(userId, (id) =>
         reader.ReadAgentHistoryTurn({ ...input, userId: id, forkId: forkId ?? null })

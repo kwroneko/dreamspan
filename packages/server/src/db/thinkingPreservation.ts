@@ -185,9 +185,20 @@ const validPrior = (sql: SqlClient.SqlClient, chatId: string, token: string, pri
       // Shared history is inherited at a particular revision, independent of later story edits.
       const owner = persistentToken(summary.audience)
       if (!owner) {
-        const group = yield* swipeGroupOf(sql,pin.id)
-        const fork = yield* viewAt(sql,chatId,null)
-        if (!group || !fork || (yield* existingCopy(sql,chat.owner_user_id,fork,group.root,audienceKey([...(summary.audience??[]),token])))) return false
+        const group = yield* swipeGroupOf(sql, pin.id)
+        const fork = yield* viewAt(sql, chatId, null)
+        if (
+          !group ||
+          !fork ||
+          (yield* existingCopy(
+            sql,
+            chat.owner_user_id,
+            fork,
+            group.root,
+            audienceKey([...(summary.audience ?? []), token])
+          ))
+        )
+          return false
       }
       if (!owner && summary.revisionId !== pin.revision)
         summary = yield* readSummary(sql, chat.owner_user_id, pin.id, pin.revision)
@@ -329,8 +340,13 @@ export const validCompactionsOnPath = (
         // Every chained result covers the entire prefix, including its parent's private inputs.
         if (meta.stamp !== (yield* inlineStageStamp(sql, row.stage_id, path.slice(0, last.index + 1)))) continue
         if (!(yield* validPrior(sql, chatId, row.stage_id, meta.prior))) continue
-        valid.push({ ...row, status: row.converted_here ? "converted" : row.status, covered_prefix_hash: meta.hash, prior: meta.prior })
-      } else valid.push(row.converted_here ? {...row,status:"converted"}:row)
+        valid.push({
+          ...row,
+          status: row.converted_here ? "converted" : row.status,
+          covered_prefix_hash: meta.hash,
+          prior: meta.prior
+        })
+      } else valid.push(row.converted_here ? { ...row, status: "converted" } : row)
     }
     return valid
   })
@@ -596,9 +612,11 @@ export const commitStageRun = (
     yield* ownedChat(sql, userId, chatId)
     const [run] = yield* sql`
       SELECT 1 FROM versions v JOIN rollouts r ON r.id = ${rolloutId} AND r.chat_id = ${chatId}
-      WHERE v.id = ${versionId} AND r.status = 'running' AND ${sidecar
-        ? sql`r.role = 'sidecar' AND r.spawned_by_rollout_id = v.rollout_id AND r.agent_handle = ${stageId}`
-        : sql`r.id = v.rollout_id`}`
+      WHERE v.id = ${versionId} AND r.status = 'running' AND ${
+        sidecar
+          ? sql`r.role = 'sidecar' AND r.spawned_by_rollout_id = v.rollout_id AND r.agent_handle = ${stageId}`
+          : sql`r.id = v.rollout_id`
+      }`
     if (!run) return false
     const current = yield* stageSelection(sql, pin)
     if (!current || current.stamp !== pin.stamp) return false
@@ -848,8 +866,8 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
               if (!current) return yield* refused("The preceding agent summaries changed during compaction")
             }
           }
-          const validInputs = inputs.filter((i): i is { slotId: SlotId; versionId: VersionId; amendCount: number } =>
-            i.versionId !== null
+          const validInputs = inputs.filter(
+            (i): i is { slotId: SlotId; versionId: VersionId; amendCount: number } => i.versionId !== null
           )
           if (validInputs.length === 0) return yield* refused("Compaction job has no visible message inputs")
           let effectiveFirstSlotId: string = job.first_slot_id
@@ -901,8 +919,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             const uncoveredBefore = path.slice(0, jFirstIdx).some((p) => p.visibleVersionId !== null)
             if (uncoveredBefore) {
               // A version's rollout holds every stage's work: what was compacted there may be another's.
-              if (stageId !== "")
-                return yield* refused("A stage's provider compaction must continue that stage's own")
+              if (stageId !== "") return yield* refused("A stage's provider compaction must continue that stage's own")
               const midRun = yield* findValidMidRunCompactionOnPath(sql, path, scopeKey, -1, {
                 sameScopeOnly: true,
                 slotId: job.first_slot_id

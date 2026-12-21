@@ -328,7 +328,7 @@ function HistorySearchPair({
             chatId: session.id,
             forkId,
             search,
-            ...(stageId ? {stageId} : {}),
+            ...(stageId ? { stageId } : {}),
             ...(cursor ? { cursor } : {}),
             ...(viewer ? { viewer } : {}),
             ...(separate ? { trackSummaries: true } : {})
@@ -430,7 +430,7 @@ function HistorySearchPair({
         applications: [
           {
             ...target,
-            ...(stageId ? {stageId} : {}),
+            ...(stageId ? { stageId } : {}),
             summariesIncluded: !one && search.summaries && !skipped.targets.size && !skipped.matches.size,
             ...(separate ? { summaryIds } : {}),
             edits: edits.map(({ kind, targetId, beforeId, before, after }) => ({

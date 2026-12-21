@@ -36,7 +36,11 @@ const stage = (id: string, extra: Partial<WorkflowStage> = {}): WorkflowStage =>
 /** Eight messages, the first two summarized for the chat; Research and Critic keep histories, Prep doesn't. */
 const setup = (server: Parameters<typeof lcmHarness>[0], persistentWriter = false, withNotes = false) =>
   Effect.gen(function* () {
-    const h = yield* lcmHarness(server, { messages: 8, settings: { withNotes }, summarizer: () => ({ text: "The road runs on." }) })
+    const h = yield* lcmHarness(server, {
+      messages: 8,
+      settings: { withNotes },
+      summarizer: () => ({ text: "The road runs on." })
+    })
     const workflow = yield* h.api.CreateWorkflow({
       label: "Agents",
       doc: {
@@ -377,7 +381,10 @@ lcmTest("a late manual attempt exposes the originals under an edited story copy"
       content: "Research's edit.",
       commitDraft: null
     })
-    assert.deepEqual((yield* layer("research")).map((s) => s.id), [summary.id])
+    assert.deepEqual(
+      (yield* layer("research")).map((s) => s.id),
+      [summary.id]
+    )
     const rolloutId = uuidv7()
     yield* fixtureSql(h.dataDir, [
       {
@@ -386,7 +393,12 @@ lcmTest("a late manual attempt exposes the originals under an edited story copy"
         params: [rolloutId, h.chat.id]
       }
     ])
-    yield* fixtureSql(h.dataDir,[{sql:"INSERT INTO stage_rollouts(chat_id,slot_id,version_id,stage_id,rollout_id,continuity,created_at) VALUES (?,?,?,'research',?,'persistent',1)",params:[h.chat.id,h.rows[1]!.slotId,h.rows[1]!.version.id,rolloutId]}])
+    yield* fixtureSql(h.dataDir, [
+      {
+        sql: "INSERT INTO stage_rollouts(chat_id,slot_id,version_id,stage_id,rollout_id,continuity,created_at) VALUES (?,?,?,'research',?,'persistent',1)",
+        params: [h.chat.id, h.rows[1]!.slotId, h.rows[1]!.version.id, rolloutId]
+      }
+    ])
     const stale = yield* h.api.GetSummary({ summaryId: summary.id, forkId: main, stageId: "research" })
     assert.isFalse(stale.fresh)
     assert.isEmpty(yield* layer("research"))
@@ -499,13 +511,28 @@ lcmTest("copies follow the exact source group and character even over identical 
     const { h, main, leafSlotId, layer } = yield* setup(server)
     const [shared] = yield* layer()
     const base = { chatId: h.chat.id, forkId: main, stageId: "research" }
-    const card=(label:string)=>Effect.map(h.writer.CreateEntity({userId:h.userId,kind:"card",label,subtitle:"",doc:cardDoc(label),schemaVersion:1,origin:"user",sourcePath:null}),c=>c.entityId)
-    const wren=yield* card("Wren")
-    const mira=yield* card("Mira")
-    yield* fixtureSql(h.dataDir,[{
-      sql:"UPDATE version_records SET cast_json=? WHERE slot_id IN (SELECT id FROM slots WHERE chat_id=?)",
-      params:[JSON.stringify([wren,mira]),h.chat.id]
-    }])
+    const card = (label: string) =>
+      Effect.map(
+        h.writer.CreateEntity({
+          userId: h.userId,
+          kind: "card",
+          label,
+          subtitle: "",
+          doc: cardDoc(label),
+          schemaVersion: 1,
+          origin: "user",
+          sourcePath: null
+        }),
+        (c) => c.entityId
+      )
+    const wren = yield* card("Wren")
+    const mira = yield* card("Mira")
+    yield* fixtureSql(h.dataDir, [
+      {
+        sql: "UPDATE version_records SET cast_json=? WHERE slot_id IN (SELECT id FROM slots WHERE chat_id=?)",
+        params: [JSON.stringify([wren, mira]), h.chat.id]
+      }
+    ])
     for (const [id, character] of [
       ["one", wren],
       ["two", mira],
@@ -625,7 +652,10 @@ lcmTest("retargeting a note removes only dependent coverage and rebuilds an earl
     }
     yield* route([`${ref}/critic`])
     for (const stage of [undefined, "research"])
-      assert.deepEqual((yield* layer(stage)).map((s) => s.id), [clean!.id])
+      assert.deepEqual(
+        (yield* layer(stage)).map((s) => s.id),
+        [clean!.id]
+      )
     assert.strictEqual((yield* layer("critic")).at(-1)!.level, 2)
     // The old leaf is still fresh by message lineage. It must not block a replacement job.
     const retry = yield* h.enqueue(2, 3)
@@ -657,7 +687,10 @@ lcmTest("native compactions and their converted text follow the same note audien
     assert.lengthOf(yield* h.api.ListProviderCompactions(at), 1)
     yield* route(["main"])
     assert.isEmpty(yield* h.api.ListProviderCompactions(at))
-    assert.deepEqual((yield* layer("research")).map((s) => s.id), (yield* layer()).map((s) => s.id))
+    assert.deepEqual(
+      (yield* layer("research")).map((s) => s.id),
+      (yield* layer()).map((s) => s.id)
+    )
   })
 )
 
@@ -678,29 +711,38 @@ lcmTest("a target-slot edit screens both the manual stage's summary pins and its
       payloadJson: "{}"
     })
     const target = h.rows[7]!
-    const rerun = (versionId = target.version.id) => h.reader.AssembleContext({
-      ...base,
-      slotId: target.slotId,
-      versionId,
-      includeVersionState: true,
-      noteAgent: `${ref}/research`,
-      now: Date.now(),
-      timeZone: "UTC",
-      frozen: null,
-      agent: {
-        stageId: "research",
-        stageKind: "stage",
-        stageContinuity: "persistent",
-        instructions: "Review the story.",
-        speakerCardOnly: false
-      }
-    }).pipe(Effect.map(({ snapshot }) => JSON.parse(snapshot) as ContextSnapshot))
+    const rerun = (versionId = target.version.id) =>
+      h.reader
+        .AssembleContext({
+          ...base,
+          slotId: target.slotId,
+          versionId,
+          includeVersionState: true,
+          noteAgent: `${ref}/research`,
+          now: Date.now(),
+          timeZone: "UTC",
+          frozen: null,
+          agent: {
+            stageId: "research",
+            stageKind: "stage",
+            stageContinuity: "persistent",
+            instructions: "Review the story.",
+            speakerCardOnly: false
+          }
+        })
+        .pipe(Effect.map(({ snapshot }) => JSON.parse(snapshot) as ContextSnapshot))
     const before = yield* rerun()
-    assert.deepEqual(before.sources!.lcm!.summaries.map((s) => s.id), [clean!.id, affected!.id])
+    assert.deepEqual(
+      before.sources!.lcm!.summaries.map((s) => s.id),
+      [clean!.id, affected!.id]
+    )
     assert.include(JSON.stringify(before.request), "NATIVE LEDGER")
     yield* route(["main"])
     const after = yield* rerun()
-    assert.deepEqual(after.sources!.lcm!.summaries.map((s) => s.id), [clean!.id])
+    assert.deepEqual(
+      after.sources!.lcm!.summaries.map((s) => s.id),
+      [clean!.id]
+    )
     assert.isEmpty(after.sources!.providerCompactions!)
     assert.notInclude(JSON.stringify(after.request), "LEDGER")
     assert.notInclude(JSON.stringify(after.request), "Message 7.")
@@ -721,7 +763,10 @@ lcmTest("a target-slot edit screens both the manual stage's summary pins and its
       })
     })
     const alternate = yield* rerun(swipe.id)
-    assert.deepEqual(alternate.lcm!.selected.map((s) => s.id), [clean!.id])
+    assert.deepEqual(
+      alternate.lcm!.selected.map((s) => s.id),
+      [clean!.id]
+    )
     assert.notInclude(JSON.stringify(alternate.request), "LEDGER")
     // The predecessor lookup is separately dispatched with the old planning leaf.
     const predecessors = h.reader.FindActiveProviderCompactions({
@@ -731,7 +776,10 @@ lcmTest("a target-slot edit screens both the manual stage's summary pins and its
     })
     assert.isEmpty(yield* predecessors)
     yield* route([`${ref}/research`])
-    assert.deepEqual((yield* predecessors).map((r) => r.id), [native!.id])
+    assert.deepEqual(
+      (yield* predecessors).map((r) => r.id),
+      [native!.id]
+    )
     assert.include(JSON.stringify((yield* rerun(swipe.id)).request), "NATIVE LEDGER")
   })
 )
@@ -753,14 +801,19 @@ lcmTest("a retry refreshes note access on its own fork while preserving the orig
     const before = JSON.parse((yield* h.reader.AssembleSummary(first)).snapshot) as ContextSnapshot
     assert.include(JSON.stringify(before.request), "THE HIDDEN LEDGER")
     assert.deepEqual(before.summaryJob!.noteInputs, [note])
-    assert.deepEqual(before.lcm!.selected.map((s) => s.id), [clean!.id, affected!.id])
+    assert.deepEqual(
+      before.lcm!.selected.map((s) => s.id),
+      [clean!.id, affected!.id]
+    )
     // Pin a prefix with the old permissions, as a job triggered by a reply would.
     // Unknown inputs on an older prefix remain unknown on the new summary too.
     const pin = (prefix: ReturnType<typeof takeSummaryPrefix>) =>
-      fixtureSql(h.dataDir, [{
-        sql: "UPDATE summarization_jobs SET prefix_json=? WHERE id=?",
-        params: [JSON.stringify(prefix), queued.id]
-      }])
+      fixtureSql(h.dataDir, [
+        {
+          sql: "UPDATE summarization_jobs SET prefix_json=? WHERE id=?",
+          params: [JSON.stringify(prefix), queued.id]
+        }
+      ])
     const prefix = takeSummaryPrefix(before)
     const { noteInputs: _notes, ...legacy } = prefix
     yield* pin(legacy)
@@ -778,7 +831,10 @@ lcmTest("a retry refreshes note access on its own fork while preserving the orig
     assert.deepEqual(after.summaryJob!.excludedNotes, [note])
     assert.deepEqual(after.summaryJob!.noteInputs, [])
     assert.isUndefined(after.summaryJob!.prefix)
-    assert.deepEqual(after.lcm!.selected.map((s) => s.id), [clean!.id])
+    assert.deepEqual(
+      after.lcm!.selected.map((s) => s.id),
+      [clean!.id]
+    )
     assert.notInclude(JSON.stringify(after.request), "THE HIDDEN LEDGER")
     assert.notInclude(JSON.stringify(after.request), "LATER TURN")
   })
@@ -834,7 +890,10 @@ lcmTest("in-run boundaries follow only the recorded attempt and its note audienc
     yield* attempt("Superseded")
     yield* attempt("Recorded")
     const markers = (stage = "research") => Effect.map(state(stage), (s) => s.turnCompactions ?? [])
-    assert.deepEqual((yield* markers()).flatMap((t) => t.events.map((e) => e.preview)), ["Recorded"])
+    assert.deepEqual(
+      (yield* markers()).flatMap((t) => t.events.map((e) => e.preview)),
+      ["Recorded"]
+    )
     assert.isEmpty(yield* markers("critic"))
     yield* route(["main"])
     assert.isEmpty(yield* markers())

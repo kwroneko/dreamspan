@@ -305,9 +305,7 @@ function SummaryRow({
     const load = async () => {
       setError(null)
       if (summary.level > 1) {
-        const result = await session.call((client) =>
-          client("GetSummary", { ...target, summaryId: summary.id })
-        )
+        const result = await session.call((client) => client("GetSummary", { ...target, summaryId: summary.id }))
         if (!live) return
         if (!result.ok) return setError(result.error.message)
         const results = await Promise.all(

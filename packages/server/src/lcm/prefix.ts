@@ -26,7 +26,8 @@ export const takeSummaryPrefix = (snapshot: ContextSnapshot): SummaryPrefix => {
     frozen: snapshot.frozen,
     // Older replies did not distinguish a read from a lookup. Keep their source ids as
     // conservative dependencies, including historical card lookups.
-    noteInputs: snapshot.noteInputs ?? snapshot.sources?.notes?.flatMap((read) => read.found.map((n) => n.entity)) ?? [],
+    noteInputs:
+      snapshot.noteInputs ?? snapshot.sources?.notes?.flatMap((read) => read.found.map((n) => n.entity)) ?? [],
     ...(snapshot.notesWithheld ? { notesWithheld: snapshot.notesWithheld } : {}),
     request: {
       ...request,

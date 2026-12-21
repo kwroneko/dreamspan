@@ -77,12 +77,23 @@ lcmTest("checkpoints and native prefixes follow the selected persistent attempt,
       continuity: "persistent" | "per_turn" = "persistent",
       slotId = turn.slotId
     ) =>
-      fixtureSql(h.dataDir, [{
-        sql: `INSERT OR REPLACE INTO stage_rollouts(chat_id,slot_id,version_id,stage_id,rollout_id,workflow_key,
+      fixtureSql(h.dataDir, [
+        {
+          sql: `INSERT OR REPLACE INTO stage_rollouts(chat_id,slot_id,version_id,stage_id,rollout_id,workflow_key,
         continuity,history_start_slot_id,history_start_depth,history_depth,created_at)
         VALUES(?,?,?,?,?,'wf',?,?,?,3,1)`,
-        params:[chatId,slotId,versionId,stageId,rolloutId,continuity,slotId===turn.slotId?h.rows[depth]!.slotId:slotId,depth]
-      }])
+          params: [
+            chatId,
+            slotId,
+            versionId,
+            stageId,
+            rolloutId,
+            continuity,
+            slotId === turn.slotId ? h.rows[depth]!.slotId : slotId,
+            depth
+          ]
+        }
+      ])
     const addRollout = (id: string, slotId = turn.slotId) =>
       fixtureSql(h.dataDir, [
         {
@@ -108,11 +119,19 @@ lcmTest("checkpoints and native prefixes follow the selected persistent attempt,
       yield* record(stageId, "c", turn.version.id, 0, "per_turn")
       assert.isNull((yield* assemble(stageId)).start)
       yield* writer.SelectVersion({
-        userId, forkId, slotId: turn.slotId, expectedVersionId: turn.version.id, versionId: alternate.id
+        userId,
+        forkId,
+        slotId: turn.slotId,
+        expectedVersionId: turn.version.id,
+        versionId: alternate.id
       })
       assert.strictEqual((yield* assemble(stageId)).start?.slotId, h.rows[1]!.slotId)
       yield* writer.SelectVersion({
-        userId, forkId, slotId: turn.slotId, expectedVersionId: alternate.id, versionId: turn.version.id
+        userId,
+        forkId,
+        slotId: turn.slotId,
+        expectedVersionId: alternate.id,
+        versionId: turn.version.id
       })
     }
     const anchor = yield* reader.GetSlot({ userId, slotId: turn.slotId, forkId })
@@ -125,22 +144,38 @@ lcmTest("checkpoints and native prefixes follow the selected persistent attempt,
       body: { _tag: "Write", speaker: null, content: "Inserted checkpoint" }
     })
     yield* addRollout("insert", inserted.slotId)
-    yield* record("scout","insert",inserted.version.id,3,"persistent",inserted.slotId)
+    yield* record("scout", "insert", inserted.version.id, 3, "persistent", inserted.slotId)
     assert.strictEqual((yield* assemble("scout")).start?.slotId, inserted.slotId)
     yield* record("", "a", turn.version.id, 0)
     const before = yield* assemble("")
     yield* writer.RecordTurnReminders({
-      userId, chatId, slotId: h.rows[0]!.slotId, versionId: h.rows[0]!.version.id, stageId: "",
+      userId,
+      chatId,
+      slotId: h.rows[0]!.slotId,
+      versionId: h.rows[0]!.version.id,
+      stageId: "",
       reminders: [{ kind: "ephemeral_tail", content: "Keep me" }]
     })
     assert.notStrictEqual((yield* assemble("")).stamp, before.stamp)
     const marker = {
-      role: "rpCompaction", id: "private", from: 1, through: 2, timestamp: 0, story: true, content: "PRIVATE",
+      role: "rpCompaction",
+      id: "private",
+      from: 1,
+      through: 2,
+      timestamp: 0,
+      story: true,
+      content: "PRIVATE",
       nativeCompaction: {
-        scopeKey: "other", providerKind: "anthropic", format: "anthropic_compaction", payloadJson: "{}",
-        coveredPrefixHash: null, tokenCount: 1,
+        scopeKey: "other",
+        providerKind: "anthropic",
+        format: "anthropic_compaction",
+        payloadJson: "{}",
+        coveredPrefixHash: null,
+        tokenCount: 1,
         coveredInputs: h.rows.slice(0, 2).map((row) => ({
-          slotId: row.slotId, versionId: row.version.id, amendCount: 0
+          slotId: row.slotId,
+          versionId: row.version.id,
+          amendCount: 0
         }))
       }
     }
@@ -148,19 +183,29 @@ lcmTest("checkpoints and native prefixes follow the selected persistent attempt,
       { sql: "UPDATE versions SET rollout_id='a' WHERE id=?", params: [turn.version.id] },
       {
         sql: "UPDATE rollout_payloads SET transcript_json=? WHERE rollout_id='a'",
-        params: [JSON.stringify([
-          { role: "rpRequest", timestamp: 0 },
-          { role: "assistant", content: [{ type: "text", text: "Original" }], stopReason: "stop", timestamp: 0 },
-          marker
-        ])]
+        params: [
+          JSON.stringify([
+            { role: "rpRequest", timestamp: 0 },
+            { role: "assistant", content: [{ type: "text", text: "Original" }], stopReason: "stop", timestamp: 0 },
+            marker
+          ])
+        ]
       }
     ])
     const replay = yield* assemble("")
     assert.isUndefined(replay.request.providerCompaction)
     assert.notInclude(JSON.stringify(replay.request), "PRIVATE")
     const remaining = yield* reader.ListTurnReminders({
-      userId, chatId, forkId, leafSlotId: target.slotId, stageId: "", afterCompaction: true
+      userId,
+      chatId,
+      forkId,
+      leafSlotId: target.slotId,
+      stageId: "",
+      afterCompaction: true
     })
-    assert.deepEqual(remaining.map((r) => r.content), ["Keep me"])
+    assert.deepEqual(
+      remaining.map((r) => r.content),
+      ["Keep me"]
+    )
   })
 )

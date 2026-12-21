@@ -78,7 +78,7 @@ type Position = {
  * characters' views, with the agents named (`all`: every one). `agent`: that persistent stage alone.
  */
 type Targets =
-  | {readonly _tag: 'Selected'; readonly stageId:string}
+  | { readonly _tag: "Selected"; readonly stageId: string }
   | { readonly _tag: "Story"; readonly agents: ReadonlySet<string> | "all" }
   | { readonly _tag: "Agent"; readonly token: string }
 
@@ -103,7 +103,10 @@ export class Summarizer extends Context.Service<
     /** Runs a job this caller claimed to its outcome: completed, retried, failed or released. */
     readonly runJob: (job: SummaryJob) => Effect.Effect<void>
     /** Plans and enqueues now, as after a reply; the jobs it made. */
-    readonly planNow: (position: Position & {stageId?:string}, reason?: PlanReason) => Effect.Effect<ReadonlyArray<SummaryJob>>
+    readonly planNow: (
+      position: Position & { stageId?: string },
+      reason?: PlanReason
+    ) => Effect.Effect<ReadonlyArray<SummaryJob>>
     /**
      * Enqueues the job answering a click's request (`AskSummaryNow`: › or Retry) now, for the pool to
      * claim first: `started`; `held` (the chat's summarizing is paused or at its cap); `no_model` or
@@ -571,17 +574,31 @@ export function makeSummarizer(pool: boolean) {
         const when = reason ? { reason } : {}
         const p = yield* reader.PlanSummaries({ ...position, ...when })
         const backfill = (action: "begin" | "finish", token: string | null) =>
-          writer.SetBackfill({ userId: position.userId, chatId: position.chatId, forkId: position.forkId ?? null, action, backfillToken: token })
-            .pipe(Effect.catch(() => Effect.void), Effect.andThen(changed(position.chatId)))
-        const story = targets._tag === "Story" || (targets._tag==="Selected" && !targets.stageId && !p.views?.some(v=>audienceAgent(v) && isWriterToken(audienceAgent(v)!)))
+          writer
+            .SetBackfill({
+              userId: position.userId,
+              chatId: position.chatId,
+              forkId: position.forkId ?? null,
+              action,
+              backfillToken: token
+            })
+            .pipe(
+              Effect.catch(() => Effect.void),
+              Effect.andThen(changed(position.chatId))
+            )
+        const story =
+          targets._tag === "Story" ||
+          (targets._tag === "Selected" &&
+            !targets.stageId &&
+            !p.views?.some((v) => audienceAgent(v) && isWriterToken(audienceAgent(v)!)))
         if (story && p.enabled && p.maintenancePins && reason === "reply")
           yield* writer.SaveLcmMaintenance({ ...position, pins: p.maintenancePins })
         if (!p.enabled) return p
         const held = p.backfill?.held === true
-        const progress = new Map<string|null,boolean>()
+        const progress = new Map<string | null, boolean>()
         if (story && p.backfill) {
-          if (p.backfill.armed && reason === "reply") yield* backfill("begin",null)
-          progress.set(null,!held && p.backfill.settled)
+          if (p.backfill.armed && reason === "reply") yield* backfill("begin", null)
+          progress.set(null, !held && p.backfill.settled)
         }
 
         /** Enqueues what one history's plan has due: all of it, or only what was asked for. */
@@ -606,9 +623,11 @@ export function makeSummarizer(pool: boolean) {
         // per character that missed something, after the shared one, and per persistent stage with work
         // to plan for. A stage's settings, timing and backfill are its own plan's: the story's may be off.
         const planned = (token: string) =>
-          targets._tag==="Selected" ? tokenStage(token)===targets.stageId :
-          targets._tag === "Agent" ? token === targets.token :
-            targets.agents === "all" || targets.agents.has(token) || isWriterToken(token)
+          targets._tag === "Selected"
+            ? tokenStage(token) === targets.stageId
+            : targets._tag === "Agent"
+              ? token === targets.token
+              : targets.agents === "all" || targets.agents.has(token) || isWriterToken(token)
         const viewJobs: Array<(typeof made)[number]> = []
         const begun = new Set<string>()
         for (const audience of p.views ?? []) {
@@ -622,20 +641,23 @@ export function makeSummarizer(pool: boolean) {
                 yield* backfill("begin", token)
                 begun.add(token)
               }
-              progress.set(token, progress.get(token)!==false && !v.backfill.held && v.backfill.settled)
+              progress.set(token, progress.get(token) !== false && !v.backfill.held && v.backfill.settled)
               if (v.backfill.held) return
             }
             if (v.maintenancePins && reason === "reply")
               yield* writer.SaveLcmMaintenance({ ...position, pins: v.maintenancePins, audience })
-            const added = yield* enqueue(v, v.spendAhead || v.backfill?.drive===true, audience)
-            if (added.length) progress.set(token,false)
+            const added = yield* enqueue(v, v.spendAhead || v.backfill?.drive === true, audience)
+            if (added.length) progress.set(token, false)
             viewJobs.push(...added)
-          }).pipe(Effect.catchTag(["AssemblyFailed", "NotFound"], (error) => {
-            progress.set(token,false)
-            return Effect.logWarning("LCM planning failed for a workflow view", error)
-          }))
+          }).pipe(
+            Effect.catchTag(["AssemblyFailed", "NotFound"], (error) => {
+              progress.set(token, false)
+              return Effect.logWarning("LCM planning failed for a workflow view", error)
+            })
+          )
         }
-        for(const [token,settled] of progress) if(settled && (token || !made.length)) yield* backfill("finish",token)
+        for (const [token, settled] of progress)
+          if (settled && (token || !made.length)) yield* backfill("finish", token)
         const jobs = [...made, ...viewJobs]
         if (jobs.length) yield* changed(position.chatId)
         if (pool && jobs.some((j) => j.status === "complete")) schedule(position, "completion", targets)
@@ -672,7 +694,7 @@ export function makeSummarizer(pool: boolean) {
       schedule(
         { userId: p.userId, chatId: p.chatId, leafSlotId: p.leafSlotId, ...(p.forkId ? { forkId: p.forkId } : {}) },
         "completion",
-        p.stageToken ? {_tag:"Agent",token:p.stageToken} : undefined
+        p.stageToken ? { _tag: "Agent", token: p.stageToken } : undefined
       )
     }
     if (pool)
@@ -823,7 +845,13 @@ export function makeSummarizer(pool: boolean) {
     return Summarizer.of({
       runJob: (job) => safe(run(job)),
       planNow: (position, reason = "reply") =>
-        plan(position, reason, position.stageId===undefined ? { _tag: "Story", agents: "all" } : {_tag:"Selected",stageId:position.stageId}).pipe(
+        plan(
+          position,
+          reason,
+          position.stageId === undefined
+            ? { _tag: "Story", agents: "all" }
+            : { _tag: "Selected", stageId: position.stageId }
+        ).pipe(
           Effect.map((p) => p.jobs),
           Effect.orDie
         ),
