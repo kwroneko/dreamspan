@@ -232,6 +232,8 @@ All reads and writes go through `packages/server/src/db/ops.ts` (never SQLite on
   - **Downstream / background workflow stages** (Image Gen, HUD Sync): Run after Reply without touching Reply's prefix, so they stay `Per-turn reset` + `Constructed` and work seamlessly alongside an `Append-Only` Reply stage in Phase 2.
 
 ### 8.2 Phase 3 — Multi-Stage Persistent Workflow Agents (Dedicated Follow-Up Design) **[P / O]**
+**Follow-up (2026-12-21).** Stage transcript replay shipped. Independent compaction timelines and their UI remain outstanding. See [Persistent workflow agents](PERSISTENT-AGENTS.md) for the current design.
+
 Deferred to a dedicated follow-up design pass so it reuses Phase 1's append-only agent loop and scope-keyed compaction without delaying Workshops or single-stage RP:
 - All three axes (`Continuity`, `Context discipline`, `Thinking preservation`) apply cleanly per stage in [WorkflowStage](../packages/shared/src/docs/workflow.ts#L89-L112).
 - A **Persistent** workflow stage runs as an independent role agent (its own tool history, continuity, and compaction timeline; never sees other stages' tool calls or thinking).

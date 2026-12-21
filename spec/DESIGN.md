@@ -1025,6 +1025,9 @@ Tools that “change a card” during RP create notes replacing its fields, incl
 **Phase 4 design** (2026-11-05): [spec/AGENTIC.md](AGENTIC.md); its build units are its §11. Entries below marked unbuilt Phase 4 point to its sections.
 
 ### 7.1 Timeline vs. rollouts
+
+**Persistent workflow agents (2026-12-21).** [Independent summaries and the agent history browser](PERSISTENT-AGENTS.md) records the owner's decisions and proposed implementation. Each persistent agent compacts its own full history. The story remains common, with a choice of whose summary coverage to display.
+
 - **[D]** (owner, 2026-11-06, on “Narrator with tools”) “That's just how things work by default?” The modes leave This chat in favour of independent Context, Tools, Cards and Who replies settings. **Built** for shared context (chatsettings); ARCHITECTURE §16. Separate contexts remain unbuilt.
 - **[D]** The chat timeline exists independently of agent rollouts. A rollout forks from the timeline, produces output, and ends. Different agents with separate contexts can contribute to the same chat, and agentic and non-agentic chatting share one representation.
 - **[D]** Orchestration modes are configurable, and there will be more than two:
