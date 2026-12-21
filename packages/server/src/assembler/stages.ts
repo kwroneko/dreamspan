@@ -808,6 +808,12 @@ const historyStage: AssemblerStage = {
             }
           : undefined
       assembly.previousHistoryStart = yield* sources.historyStart(historyLeafOf(target), viewerScope)
+      const stretch = assembly.knowledge?.stretch
+      const stageView =
+        viewerScope ??
+        (stretch && (stretch.stored || stretch.ranges?.length)
+          ? { identities: stretch.aliases ?? [stretch.viewer], stretch: true as const }
+          : undefined)
       assembly.historyRevision = yield* sources.historyRevision(
         historyLeafOf(target),
         assembly.previousHistoryStart?.depth ?? 0
@@ -832,7 +838,13 @@ const historyStage: AssemblerStage = {
         leaf !== assembly.lcm?.cursor &&
         (tokens < budget || depth < (assembly.loreScanDepth ?? 0))
       ) {
-        const read = yield* sources.history(leaf, HISTORY_WINDOW, assembly.lcm?.cursor ?? undefined, nativeScopeKey)
+        const read = yield* sources.history(
+          leaf,
+          HISTORY_WINDOW,
+          assembly.lcm?.cursor ?? undefined,
+          nativeScopeKey,
+          stageView
+        )
         // In a separate context, what the speaker missed is left out before the budget counts it.
         const window = { ...read, entries: yield* withoutUnknown(assembly, read.entries) }
         windows.push(window.entries)

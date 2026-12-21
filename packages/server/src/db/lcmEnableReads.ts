@@ -1,3 +1,4 @@
+import {isStretchView} from "./knowers.ts"
 import { agentToken } from "@dreamspan/shared/agentAudience.ts"
 import { compactionScopeForModel, selectActiveCompaction } from "../providers/compaction.ts"
 import { workshopMessageCost } from "../agent/workshopHistory.ts"
@@ -636,7 +637,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
             let leaf: string | null = leafSlotId
             while (leaf && leaf !== stop) {
               const at: string = leaf
-              const window: import("../assembler/types.ts").HistoryWindow = yield* base.history(at, 32, stop, scope, false)
+              const window: import("../assembler/types.ts").HistoryWindow = yield* base.history(at, 32, stop, scope, {identities:identities??null,...(isStretchView(identities)?{stretch:true as const}:{})},false)
               for (const entry of window.entries) {
                 if (!visible.has(entry.versionId)) continue
                 tokens += entry.reminders?.reduce((n, r) => n + count(r.content) + 3, 0) ?? 0

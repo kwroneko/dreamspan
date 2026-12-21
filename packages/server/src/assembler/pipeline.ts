@@ -110,6 +110,8 @@ export class AssemblySources extends Context.Service<
       limit: number,
       after?: string,
       nativeScopeKey?: string | null,
+      /** Restrict private stage records before pinning this window. Null is the unfiltered narrator view. */
+      stageView?: { readonly identities: ReadonlyArray<string> | null; readonly stretch?: true },
       recordPins?: boolean
     ) => Effect.Effect<HistoryWindow, SourceError>
     /** Each card as a participant uses it: its binding, else this chat's override, else its upstream. */

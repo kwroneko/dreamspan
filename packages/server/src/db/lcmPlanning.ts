@@ -1,3 +1,4 @@
+import {isStretchView} from "./knowers.ts"
 import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
 import { stageInputStamp } from "./stageInputs.ts"
 import { firstStagePosition, stageContexts, stageStateAt } from "./stageAudience.ts"
@@ -121,7 +122,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
     sources: ReturnType<typeof sqlSources>,
     slots: readonly LcmSlot[],
     model: NonNullable<Effect.Success<ReturnType<typeof resolveSummaryModel>>["model"]>,
-    reply: boolean
+    reply: boolean, identities?:readonly string[]
   ) =>
     Effect.gen(function* () {
       const count = yield* prepareTextTokens(assembler.textCounters.list(), model)
@@ -131,7 +132,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
       while (leaf && leaf !== after) {
         const at: string = leaf
         const window = yield* Effect.flatMap(AssemblySources, (s) =>
-          s.history(at, 32, after, compactionScopeForModel(model), false)
+          s.history(at, 32, after, compactionScopeForModel(model),{identities:identities??null,...(isStretchView(identities)?{stretch:true as const}:{})},false)
         ).pipe(Effect.provide(sources.layer))
         for (const entry of window.entries) {
           const trace = entry.workshopHistory
@@ -320,7 +321,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         )
         const costedStory = yield* costed(userId, chatId, readPath, replyModel ?? usable)
         const path = context
-          ? yield* stageCosts(sources, costedStory, replyModel ?? usable, !context.stageId)
+          ? yield* stageCosts(sources, costedStory, replyModel ?? usable, !context.stageId,identities)
           : costedStory
         const onPath = new Set<string>(path.map((s) => s.id))
         // Condensations and refreshes can be entirely before the raw window.
@@ -712,7 +713,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const liveReplyCompaction =
           !transcriptSummary && liveCompactionPrefix && useNativeCompaction && onDemandNativeSupported
         const sources =
-          liveWorkshopPrefix || liveReplyCompaction
+          // A story's shared compaction cannot read private reminders through Workshop history.
+          liveWorkshopPrefix
             ? sqlSources(sql, {
                 userId,
                 chatId: job.chatId,
@@ -738,7 +740,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                   model
                     ? Effect.map(
                         context
-                          ? stageCosts(sources, chain, model, !context.stageId)
+                          ? stageCosts(sources, chain, model, !context.stageId,identities)
                           : costed(userId, job.chatId, chain, model),
                         (slots) => slots.reduce((n, s) => n + slotCost(s), 0)
                       )

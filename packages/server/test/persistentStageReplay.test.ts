@@ -2,7 +2,8 @@
 // from (spec/PERSISTENT-AGENTS.md). Synthetic workflows against a fake provider.
 import { assert, describe, it } from "@effect/vitest"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
-import type { ChatId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
+import { type ChatId, type EntityId, NewVersion, type SlotId, type VersionId } from "@dreamspan/shared/chat.ts"
+import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect } from "effect"
 import { builtinModelSlot, builtinPresetSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
@@ -11,6 +12,7 @@ import { formatModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
 import { withoutRunRequests, withRunRequest } from "../src/agent/compaction.ts"
 import { planStagedResume } from "../src/agent/stageResume.ts"
 import { stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
+import type { ContextSnapshot } from "../src/assembler/types.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { enforcingAnthropic, type AnthropicBody } from "./support/enforcingAnthropic.ts"
@@ -135,7 +137,7 @@ const DICE = "SYNTHETIC_DICE_STAGE"
 const setup = (doc: WorkflowDoc) =>
   Effect.gen(function* () {
     const requests: Array<AnthropicBody> = []
-    const control = { failAfterRoll: false }
+    const control = { failAfterRoll: false, text: "Mira looks up." }
     let rolls = 0
     // Text can follow a tool's result, so this run's roll is the last call made, not the last message.
     const rolledNow = (body: AnthropicBody) => {
@@ -144,7 +146,7 @@ const setup = (doc: WorkflowDoc) =>
     }
     const fake = enforcingAnthropic({
       reply: (body) => {
-        if (!JSON.stringify(body).includes(DICE)) return { thinking: "Reply thought.", text: "Mira looks up." }
+        if (!JSON.stringify(body).includes(DICE)) return { thinking: "Reply thought.", text: control.text }
         requests.push(body)
         if (rolledNow(body)) return { thinking: "Done.", call: { name: "finish_stage", input: { brief: "BRIEF." } } }
         rolls++
@@ -170,13 +172,20 @@ const setup = (doc: WorkflowDoc) =>
     )
     const api = yield* client()
     const wf = yield* api.CreateWorkflow({ label: "Synthetic", doc })
-    const start = (failing = false) => {
+    const start = (failing = false, separate = false) => {
       control.failAfterRoll = failing
       return generateReply(api, {
         connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
         modelKey: "claude-opus-5-5",
         model: { tools: true },
         content: "Look around.",
+        ...(separate
+          ? {
+              characters: ["Wren"],
+              auto: { speaker: "Mira" },
+              state: [{ key: "context.per_speaker" as const, value: "separate" }]
+            }
+          : {}),
         before: (c) =>
           Effect.gen(function* () {
             const connection = (yield* api.ListConnections())[0]!.id
@@ -208,7 +217,44 @@ const setup = (doc: WorkflowDoc) =>
         }
         return yield* Effect.die(new Error("the stage's run was never recorded"))
       })
-    return { api, control, requests, start, userId, recorded }
+    const writer = yield* Writer
+    const target = (chatId: ChatId, parentSlotId: SlotId, speakerEntityId: EntityId) =>
+      Effect.gen(function* () {
+        const { slotId, version } = yield* writer.AppendMessage({
+          userId,
+          chatId,
+          parentSlotId,
+          branch: false,
+          commitDraft: null,
+          version: new NewVersion({
+            speakerEntityId,
+            writer: "model",
+            content: "",
+            status: "generating",
+            macroMode: "verbatim",
+            origin: "generated"
+          })
+        })
+        const at = { userId, chatId, slotId, versionId: version.id }
+        const assemble = (workflowKey: string, stageId = "reply", stageContinuity: "persistent" | "per_turn" = "persistent") =>
+          reader.AssembleContext({
+            ...at,
+            workflowKey,
+            now: Date.now(),
+            timeZone: "UTC",
+            frozen: null,
+            agent: {
+              instructions: "Synthetic.",
+              speakerCardOnly: false,
+              stageId,
+              stageContinuity,
+              stageKind: stageId === "reply" ? "reply" : "stage",
+              stagePosition: stageId === "reply" ? "reply" : "upstream"
+            }
+          }).pipe(Effect.map(({ snapshot }) => JSON.parse(snapshot) as ContextSnapshot))
+        return { at, assemble }
+      })
+    return { api, control, requests, start, userId, recorded, chainAt, target, writer }
   })
 
 /** The rolls a request shows as calls the stage made. */
@@ -283,6 +329,121 @@ describe("persistent stage replay", () => {
           assert.deepEqual(rollsIn(four.body), ["ROLL_3"])
         }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
     )
+
+  it.live("keeps the original stages across Continue and pins their private work only for their viewer", () =>
+    Effect.gen(function* () {
+      const { api, control, start, chainAt, target, writer, userId } = yield* setup(
+        workflow([
+          stage({
+            id: "dice",
+            name: "Dice",
+            continuity: "persistent",
+            builtinTools: ["roll_dice"],
+            instructions: DICE,
+            handoffs: [{ to: "reply", mode: "required" }]
+          }),
+          stage({ id: "reply", name: "Reply", kind: "reply", after: ["dice"], continuity: "persistent" })
+        ])
+      )
+      const first = yield* start(false, true)
+      const chatId = first.chat.id
+      const path = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+      const original = path.entries.at(-1)!
+      const slotId = original.slotId
+      const [dice] = yield* chainAt(chatId, slotId, "dice")
+      const [reply] = yield* chainAt(chatId, slotId, "")
+      const key = reply!.workflowKey!
+      yield* writer.RecordTurnReminders({
+        userId,
+        chatId,
+        slotId,
+        versionId: original.version.id,
+        stageId: "dice",
+        reminders: [{ kind: "custom", content: "PRIVATE_CUE" }]
+      })
+      control.text = " Then she waves."
+      const continued = yield* api.ContinueVersion({
+        versionId: original.version.id,
+        expectedRowVersion: original.rowVersion
+      })
+      yield* eventually(() => finished(first.events, continued.version.id)?.status === "complete")
+      const prose = finished(first.events, continued.version.id)!.content
+      assert.include(prose, "Then she waves.")
+      const serialized = JSON.stringify(prose).slice(1, -1)
+      for (const [stageId, run] of [["dice", dice], ["", reply]] as const) {
+        const chain = yield* chainAt(chatId, slotId, stageId)
+        assert.lengthOf(chain, 1)
+        assert.strictEqual(chain[0]!.versionId, continued.version.id)
+        assert.strictEqual(chain[0]!.rolloutId, run!.rolloutId)
+      }
+      const history = (snap: ContextSnapshot) =>
+        JSON.stringify(snap.sources!.history.flatMap((w) => w.entries).find((e) => e.versionId === continued.version.id))
+      const other = yield* target(chatId, slotId, first.characters[0]!.entityId)
+      const otherDice = yield* other.assemble(key, "dice")
+      const otherReply = yield* other.assemble(key)
+      assert.include(JSON.stringify(otherReply.request), serialized)
+      assert.notInclude(history(otherDice), "ROLL_1")
+      assert.notInclude(history(otherDice), "PRIVATE_CUE")
+      assert.notInclude(history(otherReply), "BRIEF.")
+      assert.notInclude(history(otherReply), "workshopHistory")
+      yield* writer.SaveGeneration({
+        userId,
+        versionId: other.at.versionId,
+        content: "Wren waits.",
+        status: "complete",
+        error: null
+      })
+      const own = yield* target(chatId, other.at.slotId, first.mira.entityId)
+      const ownDice = yield* own.assemble(key, "dice")
+      const ownReply = yield* own.assemble(key)
+      assert.include(history(ownDice), "ROLL_1")
+      assert.include(history(ownDice), "PRIVATE_CUE")
+      assert.include(history(ownReply), "BRIEF.")
+      assert.include(JSON.stringify(ownReply.request), serialized)
+      assert.notInclude(history(yield* own.assemble(key, "reply", "per_turn")), "BRIEF.")
+      assert.notInclude(history(yield* own.assemble("unrelated", "dice")), "PRIVATE_CUE")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("proves an old Writer from its frozen continuity and pinned binding, never from today's workflow", () =>
+    Effect.gen(function* () {
+      const { start, chainAt, target, writer } = yield* setup(
+        workflow([stage({ id: "reply", name: "Reply", kind: "reply", continuity: "persistent" })])
+      )
+      const first = yield* start()
+      const chatId = first.chat.id
+      const [reply] = yield* chainAt(chatId, first.version.slotId, "")
+      const key = reply!.workflowKey!
+      let parent = first.version.slotId
+      for (const marker of ["PROVEN_WRITER", "PER_TURN", "UNKNOWN_WORKFLOW"]) {
+        const { at, assemble } = yield* target(chatId, parent, first.mira.entityId)
+        const snap = yield* assemble(key, "reply", marker === "PER_TURN" ? "per_turn" : "persistent")
+        const rolloutId = uuidv7()
+        yield* writer.StartRollout({
+          ...at,
+          rolloutId,
+          leafSlotId: parent,
+          connectionId: first.connection.id,
+          modelId: first.model.id,
+          snapshot: JSON.stringify(marker === "UNKNOWN_WORKFLOW" ? { ...snap, sources: undefined } : snap),
+          transcript: JSON.stringify([call(marker, "roll_dice"), result(marker, "roll_dice"), said("A nod.")]),
+          issues: [],
+          variables: [],
+          frozenMessages: []
+        })
+        const identity = { userId: at.userId, versionId: at.versionId, error: null }
+        yield* writer.SaveGeneration({ ...identity, content: "A nod.", status: "complete" })
+        yield* writer.FinishRollout({ ...identity, rolloutId, status: "completed" })
+        parent = at.slotId
+      }
+      const next = yield* target(chatId, parent, first.mira.entityId)
+      const history = JSON.stringify((yield* next.assemble(key)).sources!.history)
+      assert.include(history, "PROVEN_WRITER")
+      assert.notInclude(history, "PER_TURN")
+      assert.notInclude(history, "UNKNOWN_WORKFLOW")
+      assert.notInclude(JSON.stringify((yield* next.assemble("unrelated")).sources!.history), "PROVEN_WRITER")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
 
   it.live("resumes a stopped turn at the stage it stopped in, from that stage's own steps", () =>
     Effect.gen(function* () {

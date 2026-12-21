@@ -1544,7 +1544,8 @@ export const layer = Layer.effect(
                   Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
                 )
             const { assembled, generation, decisionsOff } = yield* checkpointAndDecideLore(assemblePlain)
-            yield* persistSnapshotReminders(JSON.parse(assembled.snapshot) as ContextSnapshot, "")
+            // Continue appends to the selected reply. Keep the Writer's original run and reminders.
+            if (!request.initial) yield* persistSnapshotReminders(JSON.parse(assembled.snapshot) as ContextSnapshot, "")
             const { model } = generation
             if (model === null)
               return yield* new GenerationFailed({
@@ -1556,7 +1557,7 @@ export const layer = Layer.effect(
               ? `${assembled.snapshot.slice(0, -1)},"decisionsOff":${JSON.stringify(decisionsOff)}}`
               : assembled.snapshot
             yield* openRollout({ rolloutId, generation, model, snapshotJson })
-            yield* recordRun(replyStage, rolloutId, null)
+            if (!request.initial) yield* recordRun(replyStage, rolloutId, null)
             const output = outputStrategy.create({
               prefix: model.prefill === "tool_schema" ? generation.request.prefill : null,
               request,

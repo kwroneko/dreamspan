@@ -808,12 +808,16 @@ export const makeWriteHandlers = (bin: Bin) =>
               }
             }
           }
-          // Each stage still made the run it made: only the reply's text was edited (spec/PERSISTENT-AGENTS.md).
-          if (source && !workshop && version.origin === "edited")
+          // Continue appends prose in a fresh plain rollout. Its earlier stages still belong to
+          // the selected version, pointing at their original runs (including background runs).
+          if (source && !workshop && inheritSourceState)
             yield* carryStageRecords(sql, {
               sourceVersionId: source.id,
               targetVersionId: inserted.id,
-              rolloutOf: (id) => (id === source.rollout_id ? (clonedRolloutId ?? undefined) : id),
+              ...(version.origin === "generated" && source.rollout_id
+                ? { continuing: { chatId: slot.chat_id, rolloutId: source.rollout_id } }
+                : {}),
+              rolloutOf: (id) => (id === source.rollout_id ? (clonedRolloutId ?? id) : id),
               keeps: () => true,
               now
             })
