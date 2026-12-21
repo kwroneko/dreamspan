@@ -9,19 +9,38 @@ import { pathOnlyImage } from "./attachments.ts"
 /** Images every request carries at most when the model doesn't say (DESIGN §10.2a). */
 export const DEFAULT_MAX_IMAGES = 4
 
-/**
- * The images of `messages` a request to a model taking at most `max` sends: the newest ones,
- * as `${message}:${image}` positions. Replies, summaries and the stage below count the same.
- */
-export const newestImages = (messages: ReadonlyArray<Pick<RequestMessage, "images">>, max: number) => {
+export type ImageMessage = Pick<RequestMessage, "images" | "workshopMessage"> & {
+  readonly workshopHistory?: ReadonlyArray<NonNullable<RequestMessage["workshopMessage"]>>
+}
+
+// History is still grouped by reply during admission, then expanded to one workshopMessage
+// per turn. Both forms spend the same slots as ordinary attachments in final request order.
+export const traceImages = (message: ImageMessage) => {
+  const trace = message.workshopHistory ?? (message.workshopMessage ? [message.workshopMessage] : [])
+  let count = 0
+  for (const turn of trace)
+    if (typeof turn.content !== "string")
+      for (const part of turn.content) if (part.type === "image") count++
+  return count
+}
+
+export const imageSelection = (messages: ReadonlyArray<ImageMessage>, max: number) => {
   const kept = new Set<string>()
+  const traceCounts = new Map<number, number>()
   let left = Math.max(0, Math.floor(max))
   for (let m = messages.length - 1; m >= 0 && left > 0; m--) {
-    const images = messages[m]!.images ?? []
+    const message = messages[m]!
+    const count = Math.min(left, traceImages(message))
+    if (count) traceCounts.set(m, count)
+    left -= count
+    const images = message.images ?? []
     for (let i = images.length - 1; i >= 0 && left > 0; i--, left--) kept.add(`${m}:${i}`)
   }
-  return kept
+  return { kept, traceCounts }
 }
+
+/** The ordinary attachments to hydrate, as message:image positions. */
+export const newestImages = (messages: ReadonlyArray<ImageMessage>, max: number) => imageSelection(messages, max).kept
 
 /**
  * The history images a request message carries, in order, with the version each is of: those

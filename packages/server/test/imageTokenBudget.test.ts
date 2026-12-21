@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest"
 import type { CardDoc } from "@dreamspan/shared/docs/card.ts"
 import { importCard } from "../src/formats/cardImport.ts"
 import { importStPreset } from "../src/formats/preset.ts"
+import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
+import type { WorkshopMessage } from "../src/agent/workshopHistory.ts"
+import { limitImageEstimates } from "../src/assembler/imageTokens.ts"
 import { tokensOf } from "../src/assembler/st.ts"
 import { defaultLeafPlanner, slotCost } from "../src/lcm/planning.ts"
 import type { LcmSlot } from "../src/db/lcmPath.ts"
@@ -64,6 +67,27 @@ const sentText = (snapshot: ContextSnapshot) =>
     .map((m) => /message (\d+)/.exec(m.content)![1])
 
 describe("images in the context budget", () => {
+  it("shares the historical image budget with tool results in final request order", () => {
+    const shot: WorkshopMessage = {
+      role: "toolResult",
+      toolName: "capture",
+      toolCallId: "shot",
+      timestamp: 0,
+      isError: false,
+      content: [{ type: "image", mimeType: "image/png", data: "A".repeat(8192) }]
+    }
+    const trace = { content: "", workshopHistory: [shot, shot] }
+    const user = { content: "", images: [{ mediaId: "m", estimate: { basis: "counted" as const, tokens: 73 } }] }
+    const cost = (messages: Array<typeof trace | typeof user>, max: number) =>
+      limitImageEstimates(messages, max).reduce((n, m) => n + tokensOf(m), 0)
+    expect(tokensOf(trace)).toBe(6 + 2 * budgetTokens(undefined))
+    expect(cost([user, trace], 1)).toBe(6 + budgetTokens(undefined))
+    expect(cost([trace, user], 1)).toBe(6 + 73)
+    expect(cost([trace, user], 2)).toBe(6 + 73 + budgetTokens(undefined))
+    expect(cost([trace], 0)).toBe(6)
+    expect(shot.content).toHaveLength(1)
+  })
+
   it("counts the images dispatch sends when Newest message is placed before History", async () => {
     const f = fixture(history([3, 19]), { maxImages: 1 })
     const snapshot = await assembled({

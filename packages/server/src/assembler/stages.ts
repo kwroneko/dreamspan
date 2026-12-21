@@ -66,7 +66,7 @@ import { Effect, type Scope } from "effect"
 import { loreActivationStage, lorebooksStage } from "./loreStages.ts"
 import { SUMMARY_HISTORY, summaryOnPath as selectSummary } from "./summary.ts"
 import { cachePrefixDigests, placeBreakpoints, summaryLevelOf } from "./breakpoints.ts"
-import { DEFAULT_MAX_IMAGES, imagesStage, messageImagesOf } from "./images.ts"
+import { DEFAULT_MAX_IMAGES, imagesStage, messageImagesOf, traceImages } from "./images.ts"
 import { reasoningReplayStage } from "./reasoningReplay.ts"
 import { attachmentLines } from "./attachments.ts"
 import { attachedElements, inlineLimit } from "../agent/libraryView.ts"
@@ -2869,10 +2869,10 @@ const composeStage = sync("compose", (assembly) => {
     const messages = all.filter((message) => message.content)
     const processed = postProcess(doc.squash ? squash(messages) : messages, doc.postprocess, postNames)
     const tokens = (messages: ReadonlyArray<StMessage>) =>
-      limitImageEstimates(messages, assembly.model?.maxImages ?? DEFAULT_MAX_IMAGES).reduce(
-        (sum, message) => sum + countMessage(message),
-        0
-      )
+      limitImageEstimates(
+        messages,
+        assembly.model?.vision === false ? 0 : (assembly.model?.maxImages ?? DEFAULT_MAX_IMAGES)
+      ).reduce((sum, message) => sum + countMessage(message), 0)
     return 3 + Math.max(tokens(all), tokens(processed))
   }
   const fixedCost = cost(candidate(projected.length, Number.POSITIVE_INFINITY, false, false, false))
@@ -3187,7 +3187,7 @@ const composeStage = sync("compose", (assembly) => {
   // The outer cut already admits the whole image-aware candidate in final request order.
   // ST's inner chronological cut cannot repeat that decision when Newest message moves:
   // the image it would charge can be the one dispatch leaves out by the last-N limit.
-  const imageHistory = lines.some((line) => line.images?.length)
+  const imageHistory = lines.some((line) => line.images?.length || traceImages(line) > 0)
   const admitted = candidate(start, imageHistory ? Number.POSITIVE_INFINITY : budget)
   if (imageHistory && cost(admitted) > contextMaximum)
     throw new AssemblyFailed({
@@ -3786,7 +3786,10 @@ const requestStage = sync("request", (assembly) => {
     names: assembly.postNames ?? { user: "", char: "", group: [] },
     ...(assembly.endsWithEnd ? { endMessage: true as const } : {})
   }
-  const imageCount = assembly.result.messages.reduce((n, m) => n + (m.images?.length ?? 0), 0)
+  const imageCount = assembly.result.messages.reduce(
+    (n, m) => n + (m.images?.length ?? 0) + (assembly.model?.vision === false ? 0 : traceImages(m)),
+    0
+  )
   if (imageCount && assembly.model?.vision === false)
     assembly.issues.push({
       kind: "images_unsupported",

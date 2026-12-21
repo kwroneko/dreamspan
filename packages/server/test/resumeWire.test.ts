@@ -5,6 +5,9 @@ import { describe, expect, it } from "vitest"
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai"
 import type { AssembledRequest, ModelInput } from "../src/assembler/types.ts"
 import { providerRequest, rolloutPrefix, type ProviderRequest } from "../src/assembler/wire.ts"
+import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
+import { hasImageBlocks, limitImages } from "../src/providers/images.ts"
+import { rolloutBudget } from "../src/agent/rolloutBudget.ts"
 import { liveSuffix } from "../src/agent/messages.ts"
 import { forTarget, rolloutRequest } from "../src/agent/wire.ts"
 
@@ -231,6 +234,51 @@ describe("tool results' images", () => {
     if (message.role !== "toolResult") throw new Error("expected a tool result")
     const [short] = liveSuffix([{ ...message, details: { sentText: "shorter" } }])
     expect(short?.content).toEqual([{ type: "text", text: "shorter" }, image("AAAA")])
+  })
+
+  it("budgets only admitted images and keeps image-shaped tool arguments as text", () => {
+    const ordinary = { mediaId: "m", estimate: { basis: "counted" as const, tokens: 73 } }
+    const user = { role: "user" as const, content: "attached", images: [ordinary] }
+    const request = { ...saved, messages: [user, ...saved.messages] }
+    const call: AssistantMessage = {
+      ...turn,
+      content: [
+        {
+          type: "toolCall",
+          name: "draw",
+          id: "last",
+          arguments: { type: "image", data: "ordinary argument", nested: [{ type: "image_url", url: "also text" }] }
+        }
+      ]
+    }
+    const history = [call, shot("last", "BBBB")]
+    for (const api of ["openai-completions", "anthropic-messages"]) {
+      const target = { ...model, api, maxImages: 1 }
+      const limited = rolloutBudget(target, request, history, [])
+      expect(limited.imageTokens).toBe(budgetTokens(undefined))
+      expect(limited.messagesText).toContain("ordinary argument")
+      expect(limited.messagesText).toContain("also text")
+      expect(limited.messagesText).not.toContain("BBBB")
+      expect(rolloutBudget({ ...target, vision: false }, request, history, []).imageTokens).toBe(0)
+      const all = rolloutBudget({ ...target, maxImages: 3 }, request, history, [])
+      expect(all.imageTokens).toBe(73 + 2 * budgetTokens(undefined))
+      expect(all.messagesText).not.toContain("AAAA")
+      expect(all.messagesText).not.toContain("BBBB")
+      const latest = rolloutBudget(target, request, [...history, { role: "rpUser", message: user, timestamp: 0 }], [])
+      expect(latest.imageTokens).toBe(73)
+    }
+  })
+
+  it("leaves image-shaped arguments intact in the provider's final limit pass", () => {
+    const args = { parts: [image("argument"), { type: "image_url", image_url: { url: "field" } }] }
+    const calls = [
+      { type: "toolCall", arguments: args },
+      { type: "tool_use", input: args },
+      { functionCall: { args } }
+    ]
+    expect(hasImageBlocks(calls)).toBe(false)
+    expect(limitImages([image("actual"), ...calls], 1)).toEqual([image("actual"), ...calls])
+    expect(limitImages([image("actual"), ...calls], 0)).toEqual(calls)
   })
 
   it("are left out for a model that can't see them, and stay in the result on other APIs", () => {
