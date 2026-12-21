@@ -234,6 +234,7 @@ export const extractSnapshotMeta = (parsed: unknown): string => {
 
   if (isRecord(parsed.subagent)) {
     const subagent: Record<string, unknown> = {}
+    if (parsed.subagent.detached === true) subagent.detached = true
     if (parsed.subagent.versionId !== undefined) subagent.versionId = parsed.subagent.versionId
     if (isRecord(parsed.subagent.workspace) && parsed.subagent.workspace.copy !== undefined) {
       subagent.workspace = { copy: parsed.subagent.workspace.copy }

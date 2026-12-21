@@ -32,6 +32,7 @@ import { makeEditorReadHandlers } from "./editorReads.ts"
 import { makeImportReadHandlers } from "./importReads.ts"
 import { makeInspectorReadHandlers } from "./inspectorReads.ts"
 import { makeAgentReadHandlers } from "./agentReads.ts"
+import { makeDetachedReadHandlers } from "./detachedWork.ts"
 import { makeSubagentReadHandlers } from "./subagents.ts"
 import { makeSubagentSettingReadHandlers } from "./subagentSettings.ts"
 import { makeMessageSearchHandlers } from "./messageSearch.ts"
@@ -108,6 +109,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                 makeFileVersionReadHandlers,
                 makeFileShareReadHandlers,
                 makeWorkingFolderReadHandlers,
+                makeDetachedReadHandlers,
                 makeSubagentReadHandlers,
                 makeSubagentSettingReadHandlers,
                 makePersonaLockReadHandlers,
@@ -146,6 +148,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                 fileVersions,
                 fileShares,
                 workingFolders,
+                detached,
                 subagents,
                 subagentSettings,
                 personaLocks,
@@ -193,6 +196,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                         ...workingFolders,
                         ...personaLocks,
                         ...blindChats,
+                        ...detached,
                         ...subagents,
                         ...subagentSettings
                       })

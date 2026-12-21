@@ -40,6 +40,7 @@ declare module "@earendil-works/pi-agent-core" {
        * A background subagent's report (spec/SUBAGENTS.md §3.2): the call that started it, so a
        * resumed run knows which reports it still waits for.
        */
+      readonly detachedReport?: string
       readonly report?: { readonly callId: string; readonly handle: string }
       /** A background subagent's progress note (§4), by its handle. */
       readonly progress?: string

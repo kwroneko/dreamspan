@@ -50,6 +50,7 @@ import { forkCapabilities, inheritContext, inheritanceParameters, type Inheritan
 import { LOAD_SKILL, TOOL_SEARCH, loadSkillDescription, skillsFor, type Skill } from "./toolLoading.ts"
 import { loadingWireFor } from "./loadingPlan.ts"
 import { makeControlTools } from "./subagentControls.ts"
+import { detachedAllowed, detachedGrant, detachedStarted } from "./detachedWork.ts"
 import { Mailbox } from "./mailbox.ts"
 import { codeType, generalType, researchType } from "./subagentTypesPart.ts"
 import { FILE_TOOLS, type ApproveCopy, type SubagentWorkspaces } from "./tools/files.ts"
@@ -378,6 +379,7 @@ interface AgentArgs extends Inheritance {
   readonly name?: string
   readonly model?: string
   readonly context?: string
+  readonly detached?: boolean
   readonly background?: boolean
   readonly copy?: boolean
 }
@@ -549,7 +551,8 @@ const description = (
 const parametersFor = (
   entries?: ReadonlyArray<SubagentModelEntry>,
   background = false,
-  types: ReadonlyArray<SubagentType> = workshopTypes
+  types: ReadonlyArray<SubagentType> = workshopTypes,
+  detached = false
 ) =>
   Type.Object({
     type: Type.String({
@@ -590,6 +593,16 @@ const parametersFor = (
           background: Type.Optional(
             Type.Boolean({
               description: "True: return at once and carry on; its report reaches you later. Absent: wait for it."
+            })
+          )
+        }
+      : {}),
+    ...(detached
+      ? {
+          detached: Type.Optional(
+            Type.Boolean({
+              description:
+                "Explicitly let a self-contained task outlive this reply. Task text and report_progress only. No external actions, other tools, copies, forks or follow-ups. Its report arrives on a later reply. Omit for normal joined work."
             })
           )
         }
@@ -695,6 +708,7 @@ const already = (
     if (prior.value === null) return null
     // A subagent another run started under this id (a cut call's): this call starts its own.
     if (!same) return prior.value.spawnedBy === ctx.rolloutId ? refuse(REUSED) : null
+    if (prior.value.row.detached) return detachedStarted(prior.value.row)
     if (background && host.background) {
       const found = prior.value
       host.background(
@@ -914,11 +928,19 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
     if (!host) return refuse("A subagent can't start subagents of its own.")
     const { userId, chatId, reader, writer } = ctx
     // Only where the run can wait for its report (§3.2); elsewhere it runs as the call.
-    const background = args.background === true && host.background !== undefined
+    const background = args.detached !== true && args.background === true && host.background !== undefined
     const before = yield* already(ctx, host, background)
     if (before !== null) return before
     const kind = host.run.kind ?? ""
     const { input } = host
+    const execution = yield* executionRegistry
+    const detached = args.detached === true
+    if (detached) {
+      if (kind !== "workshop" || !host.run.detachedScope || !(yield* detachedGrant(ctx, execution)))
+        return refuse("Detached work requires both subagent permissions to be Allowed in this workshop.")
+      if (args.context === "fork" || args.copy || args.inherit_skills?.length || args.references?.length)
+        return refuse("Detached work takes task text only.")
+    }
     // The chat's subagent models now (§5.1): a model turned off since the reply started isn't used.
     // With them, the user's types now (§10): a type turned off since isn't started.
     const at = yield* modelsAt({
@@ -930,7 +952,6 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
       ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
     })
     if (at === null) return refuse("The app couldn't read which models subagents may use. Try again.")
-    const execution = yield* executionRegistry
     const types = offeredTypes(execution.subagentTypes.list(), at.types, kind)
     const type = types.find((t) => t.id === args.type)
     if (!type)
@@ -943,7 +964,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
     const aliases = at.entries.map((e) => e.alias)
     if (aliases.length === 0) return refuse("No model is allowed for subagents in this chat. Do the task yourself.")
     const wanted = typeof args.model === "string" && args.model.trim() ? args.model.trim().toLowerCase() : undefined
-    const context = args.context ?? type.context ?? "task"
+    const context = detached ? "task" : (args.context ?? type.context ?? "task")
     if (context !== "task" && context !== "fork") return refuse("`context` is task or fork.")
     const fork = context === "fork"
     // A fork runs on the reply's own model (§2.3): another model can't read the reply's cache.
@@ -990,20 +1011,26 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
             })
         : {}
     const helperHasMcp = Object.values(helperMcp).some(Boolean)
-    const { tools, frozen, skills } = yield* childTools(
-      ctx,
-      host,
-      (tool) =>
-        mayUse(type, tool) ||
-        (type.id === "helper" &&
-          ((tool.mcp !== undefined && helperMcp[tool.mcp.connection] === true) ||
-            (helperHasMcp && tool.id === READ_RESULT))),
-      !fork
-    )
+    const { tools, frozen, skills } = detached
+      ? {
+          skills: [],
+          tools: [progressTool as RolloutTool<never>],
+          frozen: [frozenTool(progressTool as RolloutTool<never>)]
+        }
+      : yield* childTools(
+          ctx,
+          host,
+          (tool) =>
+            mayUse(type, tool) ||
+            (type.id === "helper" &&
+              ((tool.mcp !== undefined && helperMcp[tool.mcp.connection] === true) ||
+                (helperHasMcp && tool.id === READ_RESULT))),
+          !fork
+        )
     const inheritance = inheritContext(args, fork, skills, execution.skills)
     if ("error" in inheritance) return refuse(inheritance.error)
     // A copy costs time and room: never made for a call the reply's count or spend would refuse.
-    if (wantsCopyOf(type, args.copy)) {
+    if (!detached && wantsCopyOf(type, args.copy)) {
       const room = yield* reader
         .SubagentStartRoom({
           userId,
@@ -1015,7 +1042,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
       if (Option.isSome(room) && room.value !== null) return refuse(startRefused(room.value))
     }
     // Where it works on files (§3.3): the reply's folder, or its own copy of it, made now.
-    const placed = yield* placeFor(ctx, host, type, tools, args.copy)
+    const placed = detached ? null : yield* placeFor(ctx, host, type, tools, args.copy)
     if (typeof placed === "string") return refuse(placed)
     const workspace = placed ?? undefined
     // A copy made for it goes again, whatever ends this call (a refusal, a stop), unless its run
@@ -1027,11 +1054,15 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
     }
     const date = new Date().toISOString().slice(0, 10)
     // A fork's request is the reply's own, sent with the reply's tool definitions (§2.3).
+    const instructions = detached
+      ? type.instructions +
+        "\n\nThis task is detached. Work only from the supplied text. Your only tool is report_progress. Finish with a plain text report."
+      : type.instructions
     const request: AssembledRequest = fork
       ? input.generation.request
       : {
           messages: [
-            { role: "system", content: type.instructions },
+            { role: "system", content: instructions },
             {
               role: "user",
               content: `Today is ${date}.${workspace ? `\n\n${workspaceLine(workspace)}` : ""}${inheritance.text}\n\nYour task:\n${task}`
@@ -1062,7 +1093,8 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
       alias: entry.alias,
       model: model.key,
       ...(effort ? { effort } : {}),
-      instructions: type.instructions,
+      instructions,
+      ...(detached ? { detached: true } : {}),
       context,
       // All of its wire, so a resumed or continued fork places its breakpoints as this run does.
       ...(forkWire ? { fork: forkWire } : {}),
@@ -1118,6 +1150,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
         model: model.key,
         ...(effort ? { effort } : {}),
         status: "running",
+        ...(detached ? { detached: true } : {}),
         steps: [],
         count: 0,
         ms: null,
@@ -1159,6 +1192,16 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
     }
     // From here its run settles its copy (§3.3), when it ends or is stopped.
     handed = true
+    if (detached) {
+      host.show(start.row)
+      // No callback into the parent stream after the tool returns.
+      const independent = { ...host, show: () => {} }
+      yield* runChild(ctx, independent, start).pipe(
+        Effect.scoped,
+        Effect.forkIn(host.run.detachedScope!, { startImmediately: true })
+      )
+      return detachedStarted(start.row)
+    }
     if (!background) return yield* runChild(ctx, host, start)
     // In the background (§3.2): the call returns now, and the report reaches the reply later.
     host.background!(
@@ -1166,7 +1209,11 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
       runChild(ctx, host, start).pipe(Effect.map((out) => reportOf(ctx, start.row, out)))
     )
     return started(start.row)
-  }).pipe(Effect.scoped)
+  }).pipe(
+    Effect.scoped,
+    // Keep creation and transfer to the generator scope together across a parent Stop.
+    (launch) => (args.detached === true ? Effect.uninterruptible(launch) : launch)
+  )
 
 /** Why a reply can't start another subagent, as the assistant reads it. */
 const startRefused = (refused: "limit" | "spent" | "nested" | "not_running") =>
@@ -1478,6 +1525,8 @@ const preparePriorSubagent = (
   continuation?: SubagentType
 ) =>
   Effect.gen(function* () {
+    if (snapshot.subagent?.detached)
+      return { ok: false as const, error: "Detached tasks cannot be resumed or continued." }
     const fork = forkOf(snapshot)
     const workspace = yield* placeAgain(ctx, host, snapshot.subagent?.workspace)
     if (typeof workspace === "string") return { ok: false as const, error: workspace }
@@ -1604,6 +1653,10 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       ...(input.request.forkId ? { forkId: input.request.forkId } : {}),
       ...(input.request.storyAt ? { storyAt: input.request.storyAt } : {})
     }
+    const authorize =
+      start.row.detached && generation.model
+        ? detachedAllowed(ctx, generation.model, start.row.type, execution)
+        : undefined
     const childRun: AgentRun = {
       plan: { strategy: "agent", tools: tools.map((t) => t.id), contract: "final_text", turnCap: caps.requests },
       mode: "subagent",
@@ -1632,10 +1685,12 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       // Its library questions are the reply's (spec/WORKSHOP-CARDS.md §2.4): the reply's answers cover it.
       ...(run.sight ? { sight: (context, onWaiting) => sight(context, paused(onWaiting)) } : {}),
       subagent: {
+        ...(authorize ? { authorize } : {}),
         writeNow: WRITE_REPORT,
         beforeNextRequest: (signal) => limitCheck(signal),
         // Between summary requests too: one request can summarize in many (§6.2).
-        beforeSummary: (signal) => limitCheck(signal, false).then(() => !atLimit),
+        beforeSummary: async (signal) =>
+          (!authorize || (await runPromise(authorize))) && (await limitCheck(signal, false).then(() => !atLimit)),
         stopping: () => atLimit,
         onProgress: progress,
         ...(start.workspace
@@ -1813,6 +1868,20 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     const child = Effect.gen(function* () {
       // Carried on with its resumed reply: a dangling message to it is in its mailbox first (§8).
       if (start.ready) yield* start.ready
+      if (authorize) {
+        // Check queued work and long in-flight calls as well as request boundaries.
+        yield* Effect.forkScoped(
+          Effect.gen(function* () {
+            while (true) {
+              yield* Effect.sleep("1 second")
+              if (!(yield* authorize)) {
+                live.fiber?.interruptUnsafe()
+                return
+              }
+            }
+          })
+        )
+      }
       yield* enter(ctx.rolloutId, start.limits.runConcurrent, queued)
       yield* enter(userId, start.limits.accountConcurrent, queued)
       if (row.status === "queued") {
@@ -1844,7 +1913,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
           .FinishRollout({
             userId,
             rolloutId,
-            versionId: null,
+            versionId: start.row.detached ? ctx.versionId : null,
             status: Exit.isSuccess(exit) ? "completed" : Cause.hasInterruptsOnly(exit.cause) ? "stopped" : "failed",
             error: Exit.isFailure(exit)
               ? Cause.hasInterruptsOnly(exit.cause) && atLimit && !stopped
@@ -1892,6 +1961,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
         )
       )
     )
+    if (start.row.detached) return detachedStarted(start.row)
     const status = Exit.isSuccess(exit)
       ? "done"
       : Cause.hasInterruptsOnly(exit.cause)
@@ -1977,6 +2047,10 @@ export const agentTool: RolloutTool<AgentArgs> = {
   titleField: "task",
   description: description(),
   parameters: parametersFor(),
+  validateArguments: (args) =>
+    typeof args === "object" && args !== null && "detached" in args && typeof args.detached !== "boolean"
+      ? "Use a boolean for detached."
+      : undefined,
   // The chat's subagent models, listed for the assistant where the run starts (§5.1); none: not offered.
   offerFor: (context) =>
     Effect.gen(function* () {
@@ -1990,7 +2064,12 @@ export const agentTool: RolloutTool<AgentArgs> = {
       return {
         ...agentTool,
         description: description(at?.entries, background, types),
-        parameters: parametersFor(at?.entries, background, types)
+        parameters: parametersFor(
+          at?.entries,
+          background,
+          types,
+          context.kind === "workshop" && (yield* detachedGrant(context, context.execution))
+        )
       } as RolloutTool<never>
     }),
   describe: (ctx, args) =>
@@ -2000,7 +2079,7 @@ export const agentTool: RolloutTool<AgentArgs> = {
       const registered = Option.isSome(registry) ? registry.value.subagentTypes.list() : builtinSubagentTypes
       const type = typesFor(registered, at?.types).find((t) => t.id === args.type)
       const alias = typeof args.model === "string" && args.model.trim() ? args.model.trim().toLowerCase() : undefined
-      const fork = (args.context ?? type?.context) === "fork"
+      const fork = !args.detached && (args.context ?? type?.context) === "fork"
       // As the call will run (runSubagent): a fork naming no model runs on the chat's own.
       const entry = at
         ? fork && alias === undefined
@@ -2016,9 +2095,10 @@ export const agentTool: RolloutTool<AgentArgs> = {
             ? [{ label: "Installed skills", value: args.inherit_skills.join(", ") }]
             : []),
           ...(args.references?.length ? [{ label: "References", value: args.references.join("\n") }] : []),
+          ...(args.detached ? [{ label: "Duration", value: "May continue after this reply" }] : []),
           ...(args.name ? [{ label: "Name", value: String(args.name) }] : []),
           ...(fork ? [{ label: "Sees", value: "This conversation, then the task" }] : []),
-          ...(type?.isolation
+          ...(!args.detached && type?.isolation
             ? [
                 {
                   label: "Works in",
@@ -2145,7 +2225,7 @@ const resumeBackground = (ctx: ToolContext, tool: RolloutTool<never>, args: unkn
     const prior = yield* reader
       .FindSubagent({ userId, rolloutId: ctx.rolloutId, toolCallId: ctx.toolCallId })
       .pipe(Effect.orElseSucceed(() => null))
-    if (prior === null) return
+    if (prior === null || prior.row.detached) return
     const receipt = yield* reader
       .RolloutToolReceipt({ userId, rolloutId: ctx.rolloutId, toolCallId: ctx.toolCallId })
       .pipe(Effect.orElseSucceed(() => null))
@@ -2332,6 +2412,7 @@ const messageSubagent = (ctx: ToolContext, args: MessageArgs): Effect.Effect<Too
     if (found.value === "ambiguous")
       return refuse(`More than one subagent matches ${name}. Use a unique handle or name.`)
     if (found.value === null) return refuse(`No subagent ${name} in this conversation.`)
+    if (found.value.row.detached) return refuse("Detached tasks cannot accept messages or follow-ups.")
     // Being carried on with the resumed reply: the message goes to the run that carries it on.
     const pending = carrying.get(found.value.rolloutId)
     if (pending) {

@@ -7873,6 +7873,18 @@ const ReadOpsOwn = RpcGroup.make(
     success: Schema.String,
     error: Schema.Union([NotFound, StorageError, AssemblyFailed])
   }),
+  Rpc.make("DetachedPosition", {
+    payload: { userId: UserId, rolloutId: Schema.String, versionId: VersionId },
+    success: Schema.NullOr(Schema.Struct({ forkId: ForkId, leafSlotId: SlotId })),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("DetachedReports", {
+    payload: { userId: UserId, rolloutId: Schema.String },
+    success: Schema.Array(
+      Schema.Struct({ id: Schema.String, handle: Schema.String, status: Schema.String, text: Schema.String })
+    ),
+    error: Schema.Union([NotFound, StorageError])
+  }),
   /**
    * What a subagent has spent (§6.2): its requests, tokens and priced cost, and what its run's
    * subagents have cost together (`unpriced`: requests the ledger couldn't price).

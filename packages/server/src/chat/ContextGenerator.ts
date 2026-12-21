@@ -100,6 +100,7 @@ const serverFailure = (operation: string) => (error: unknown) =>
 export const layer = Layer.effect(
   Generator,
   Effect.gen(function* () {
+    const detachedScope = yield* Effect.scope
     const execution = yield* executionRegistry
     const summaries = yield* Summarizer
     const reader = yield* Reader
@@ -339,6 +340,7 @@ export const layer = Layer.effect(
               : {}),
             checkpoints: (snapshot as ContinuousSnapshot).continuity?.breakpoints ?? [],
             recentPrefix: ((snapshot as ContinuousSnapshot).continuity?.prefix ?? snapshot).lcm?.measure?.recentNow,
+            detachedScope,
             allowsOutside: profile.allowsOutside,
             tools,
             offered: frozen.tools,
@@ -1116,6 +1118,7 @@ export const layer = Layer.effect(
                       ...(snapshotSendNudge === undefined ? {} : { sendNudge: snapshotSendNudge }),
                       mode: planned.mode,
                       recentPrefix: snapshotRecentPrefix,
+                      detachedScope,
                       allowsOutside: profile.allowsOutside,
                       tools: offer.tools,
                       offered: frozenTools,

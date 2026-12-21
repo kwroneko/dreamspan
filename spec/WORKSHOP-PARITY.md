@@ -24,7 +24,7 @@ B1. A handle identifies one child across ordinary Workshop turns. A completed ch
 
 B2. Let the parent list agents, inspect status, wait for a particular child and cancel it. Keep automatic delivery and user Stop. Show effective capabilities to forks. Fresh children may inherit selected trusted instructions and references without copying the conversation. Support skill loading within the child's restricted tools and approval policy. Provide useful budget information for a long fork. Account for repeated cached input separately from new work and real cost. Preserve a hard spend ceiling. Evaluate native compaction in forks without losing the parent boundary.
 
-B3. Explicit detached work may outlive the parent's reply. Default background calls still join it. Expose status, cancellation, progress and terminal reports, deliver once to the right branch and handle restart and revocation. No automatic external actions or authority escalation. Keep single-level delegation.
+B3. **Implemented 2026-12-21, obsolete as a proposal.** See ARCHITECTURE.md §16, “Detached Workshop tasks”. Explicit detached work may outlive the parent's reply. Default background calls still join it. Expose status, cancellation, progress and terminal reports, deliver once to the right branch and handle restart and revocation. No automatic external actions or authority escalation. Keep single-level delegation.
 
 ## C. Shared parallel tool execution
 

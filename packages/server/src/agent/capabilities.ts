@@ -280,6 +280,15 @@ export const workshopCapabilities = makeRegistry<CapabilityEntry>([
     example: "Starts a helper to look through your cards for every lighthouse keeper and sum them up."
   },
   {
+    id: "subagents.detached",
+    order: 93,
+    label: "Let subagents finish after the reply",
+    explanation:
+      "When Start subagents is Allowed, separate tasks can keep using the selected model after the reply ends. They can only work from the supplied text and report progress. Stop them in Steps. Reports reach the next reply on this branch.",
+    modes: ["off", "allow"],
+    alongside: "subagents"
+  },
+  {
     // spec/TOOL-LOADING.md §6: a card's skills are its author's words, so they're shown first.
     id: "skills.card",
     order: 95,
@@ -325,6 +334,7 @@ export const capabilityDefaults = makeRegistry<{ readonly id: string; readonly m
   { id: COMMANDS_UNSANDBOXED, mode: "off" },
   // spec/SUBAGENTS.md §13: decided as a recommendation, not asked.
   { id: "subagents", mode: "allow" },
+  { id: "subagents.detached", mode: "off" },
   { id: "chats.read", mode: "ask" },
   { id: "generate", mode: "ask" },
   { id: "network", mode: "ask" },

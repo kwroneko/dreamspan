@@ -7,7 +7,7 @@
 // under that call's step, the same way (spec/SUBAGENTS.md §3.2, §4).
 import type { SubagentRow, SubagentStatus } from "@dreamspan/shared/agent.ts"
 import { Link } from "@tanstack/react-router"
-import { useId, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import { ErrorAlert, useAction } from "../../../actions.tsx"
 import { Button } from "../../../ui/Button.tsx"
 import { Icon } from "../../../ui/Icon.tsx"
@@ -56,13 +56,55 @@ const subagentModel = (row: SubagentRow) =>
     row.effort ? ` · ${effortLabel(row.effort)} effort` : ""
   }`
 
-export function SubagentPanel({ step, version, session }: StepActionProps) {
-  const row = step.subagent
+const isActive = (row: SubagentRow) => ["running", "waiting", "queued"].includes(row.status)
+
+export function SubagentPanel(props: StepActionProps) {
+  const row = props.step.subagent
+  if (!row) return null
+  return row.detached && isActive(row) ? (
+    <DetachedPanel key={row.rolloutId} {...props} initial={row} />
+  ) : (
+    <Panel {...props} row={row} />
+  )
+}
+
+// The parent stream and its cached Steps may both have ended. Only poll while
+// this row is mounted and the job is live. A failed refresh keeps Stop available.
+function DetachedPanel({ initial, ...props }: StepActionProps & { initial: SubagentRow }) {
+  const [row, setRow] = useState(initial)
+  const {
+    session,
+    version: { id: versionId }
+  } = props
+  useEffect(() => {
+    let closed = false
+    let timer: ReturnType<typeof setTimeout>
+    const update = async () => {
+      const result = await session.call((client) => client("GetRolloutSteps", { versionId }))
+      if (closed) return
+      if (result.ok) {
+        const step = result.value.find((s) => s.kind === "tool" && s.subagent?.rolloutId === initial.rolloutId)
+        if (step?.kind === "tool" && step.subagent) {
+          setRow(step.subagent)
+          if (!isActive(step.subagent)) return
+        }
+      }
+      timer = setTimeout(update, result.ok ? 1500 : 5000)
+    }
+    void update()
+    return () => {
+      closed = true
+      clearTimeout(timer)
+    }
+  }, [session, versionId, initial.rolloutId])
+  return <Panel {...props} row={row} />
+}
+
+function Panel({ row, version, session }: StepActionProps & { row: SubagentRow }) {
   const [open, setOpen] = useState(false)
   const action = useAction()
   const id = useId()
-  if (!row) return null
-  const live = row.status === "running" || row.status === "waiting" || row.status === "queued"
+  const live = isActive(row)
   // A call of its waiting for the user shows even while the row is folded (spec/SUBAGENTS.md §6.1).
   const asking = (row.steps ?? []).flatMap((child, i) =>
     child.kind === "tool" && child.status === "waiting" ? [{ child, i }] : []
@@ -94,6 +136,11 @@ export function SubagentPanel({ step, version, session }: StepActionProps) {
               <span className="block text-muted">
                 {subagentModel(row)} · {subagentFacts(row)}
               </span>
+              {row.detached && (
+                <span className="block text-muted" data-subagent-detached="">
+                  Detached · {row.handle} · {live ? "Can continue after this reply" : "Report in Steps"}
+                </span>
+              )}
               {row.background && (
                 <span className="block text-muted" data-subagent-background="">
                   In the background
@@ -133,7 +180,11 @@ export function SubagentPanel({ step, version, session }: StepActionProps) {
               variant="ghost"
               className="h-7 px-2 text-xs"
               pending={action.pending}
-              hint="Stops this subagent. The assistant gets what it has so far and carries on."
+              hint={
+                row.detached
+                  ? "Stop this detached task."
+                  : "Stops this subagent. The assistant gets what it has so far and carries on."
+              }
               onClick={stop}
             >
               Stop
@@ -179,6 +230,12 @@ export function SubagentPanel({ step, version, session }: StepActionProps) {
             <span className="font-medium text-text">Task: </span>
             {row.task}
           </p>
+          {row.detached && !live && (
+            <p className="whitespace-pre-wrap text-text [overflow-wrap:anywhere]" data-subagent-report="">
+              <span className="font-medium">{row.status === "done" ? "Report" : "Partial report"} </span>
+              {row.report || "No report was written."}
+            </p>
+          )}
           {(row.steps ?? []).length === 0 ? (
             <p className="text-muted">{live ? "No steps yet." : "It took no steps."}</p>
           ) : (

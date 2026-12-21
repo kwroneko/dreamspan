@@ -180,7 +180,10 @@ export const SubagentRow = Schema.Struct({
   resumed: Schema.optionalKey(Schema.Boolean),
   /** Its latest `report_progress` line: "Read 12 of 40 files" (spec/SUBAGENTS.md §4). */
   progress: Schema.optionalKey(Schema.String),
-  /** It works in the background: the reply goes on, and its report reaches the reply later (§3.2). */
+  /** Independent task and its terminal report, read from its own rollout. */
+  detached: Schema.optionalKey(Schema.Boolean),
+  report: Schema.optionalKey(Schema.String),
+  /** The reply waits for its report before finishing (§3.2). */
   background: Schema.optionalKey(Schema.Boolean),
   /** It carries a finished subagent on with the assistant's message (`message_agent`, §4). */
   continued: Schema.optionalKey(Schema.Boolean),

@@ -62,6 +62,7 @@ export interface SubagentModelEntry {
 }
 
 export interface SubagentModelsAt {
+  readonly same?: { readonly connectionId: string; readonly modelId: string }
   readonly entries: ReadonlyArray<SubagentModelEntry>
   readonly limits: ResolvedLimits
   /** The user's subagent types and changes (§10), as stored. */
@@ -168,7 +169,12 @@ export const makeSubagentSettingReadHandlers = Effect.gen(function* () {
           listed.push(model)
           entries.push(entry(pick, rows.get(pick)!, model.key, yield* effortsOf(sql, model), model))
         }
-        const at: SubagentModelsAt = { entries, limits: resolveLimits(limits), types }
+        const at: SubagentModelsAt = {
+          ...(chatModel ? { same: { connectionId: chatModel.connectionId, modelId: chatModel.modelId } } : {}),
+          entries,
+          limits: resolveLimits(limits),
+          types
+        }
         return JSON.stringify(at)
       }).pipe(inFork(sql, chatId, forkId, leafSlotId), query("SubagentModelsAt")),
 

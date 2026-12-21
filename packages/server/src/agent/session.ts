@@ -1,3 +1,4 @@
+import { detachedReports } from "./detachedWork.ts"
 import { workshopBlocks } from "./workshopBlocks.ts"
 import { placedSteps } from "./steps.ts"
 import { toolData, toolDataPage, toolDataParts, TOOL_RESULT_CHARS } from "./toolData.ts"
@@ -116,6 +117,7 @@ import { resolveEffectiveWireApi } from "@dreamspan/shared/providerWire.ts"
 export interface AgentRun {
   /** Live user-approved files, never stored in the frozen prefix or the agent transcript. */
   readonly projectInstructions?: Effect.Effect<string | null>
+  readonly detachedScope?: import("effect").Scope.Scope
   readonly allowsOutside?: boolean
   readonly checkpoints?: ReadonlyArray<number>
   /** Verbatim history already inside the frozen prefix, counted by assembly. */
@@ -166,6 +168,7 @@ export interface AgentRun {
    * reply's is (SA7).
    */
   readonly subagent?: {
+    readonly authorize?: Effect.Effect<boolean>
     readonly writeNow: string
     /**
      * Asked at each request boundary (spec/SUBAGENTS.md §6.2): a harness message to add before
@@ -1956,6 +1959,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               ]
         },
         prepareRequest: async ({ context }, signal) => {
+          if (run.subagent?.authorize && !(await runPromise(run.subagent.authorize, { signal }))) {
+            failure = new GenerationFailed({ class: "unavailable", message: "Detached work is no longer allowed." })
+            throw failure
+          }
           const tools = declaredTools(
             countedTools(
               frozen,
@@ -2459,7 +2466,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         const own = seed.slice(historical)
         const reported = new Set(
           own.flatMap((m) =>
-            m.role === "rpApp" && (m as { report?: { callId: string } }).report
+            m.role === "rpApp" && !m.detachedReport && (m as { report?: { callId: string } }).report
               ? [(m as { report: { callId: string } }).report.callId]
               : []
           )
@@ -2582,6 +2589,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         const mail = mailbox.drain()
         if (mail.length > 0) agent.state.messages = [...agent.state.messages, ...mail]
         return mail.length > 0
+      }
+      if (workshop && !seed && run.kind === "workshop" && run.detachedScope) {
+        for (const message of yield* detachedReports(run.reader, request.userId, rolloutId)) mailbox.post(message)
       }
       if (deliver()) yield* Effect.promise(() => flush())
       // A run stopped while it waited for its subagents' reports (§3.2) waits again first.

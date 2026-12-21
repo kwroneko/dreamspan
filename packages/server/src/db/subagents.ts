@@ -65,6 +65,7 @@ export interface SubagentSnapshot {
   /** The parent's message that holds the call: where the child's chat state goes (§8). */
   readonly versionId?: string
   /** It ran in the background: the reply went on, and its report came later (§3.2). */
+  readonly detached?: boolean
   readonly background?: boolean
   /** It carries a finished subagent on with the parent's message (`message_agent`, §4). */
   readonly continued?: boolean
@@ -449,6 +450,7 @@ const rowOf = (r: ChildRecord, earlier: ReadonlyArray<ChildRecord> = []): Subage
     cost: running ? null : costOf([r, ...earlier]),
     ...(earlier.length > 0 ? { resumed: true } : {}),
     ...(line ? { progress: line } : {}),
+    ...(sub?.detached ? { detached: true, ...(!running ? { report: lastText(messages) ?? "" } : {}) } : {}),
     ...(sub?.background ? { background: true } : {}),
     ...(sub?.continued ? { continued: true } : {}),
     ...(sub?.context === "fork" ? { forked: true } : {}),

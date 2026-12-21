@@ -332,6 +332,7 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
       // A setting shown with the capability it belongs to (Internet from commands, with Run commands).
       for (const entry of execution.workshopCapabilities.list())
         if (entry.alongside && offered.has(entry.alongside)) offered.add(entry.id)
+      if (kind !== "workshop") offered.delete("subagents.detached")
       // Never offered to other accounts, nor where the server doesn't allow it.
       if (!unsandboxed || !files.unsandboxedAllowed) offered.delete(COMMANDS_UNSANDBOXED)
       // A kind that loads some of its tools as it goes may load a card's skills (spec/TOOL-LOADING.md §6).
