@@ -20,7 +20,7 @@ import { foldState } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import { viewedJoin } from "../../assembler/mergeKnowledge.ts"
 import type { MergeRow } from "../../assembler/types.ts"
-import type { RolloutTool, ToolContext, ToolOutput } from "../tools.ts"
+import { parallelRead, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
 
 /** One message as the tools show it: its number on the path (from 1), who wrote it, its text. */
 interface PathMessage {
@@ -671,6 +671,7 @@ const wrapHistory = <A>(part: import("../../../../plugin-api/src/server.ts").Sto
   ...part,
   parameters: part.parameters as RolloutTool["parameters"],
   snapshot: historySnapshot,
+  [parallelRead]: true,
   execute: (context, args) => safely(part.id, part.execute(historyContextV1(context), args))
 })
 const searchChat = wrapHistory(searchChatPart)

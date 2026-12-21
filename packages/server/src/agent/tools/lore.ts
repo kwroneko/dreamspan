@@ -3,7 +3,7 @@
 // Output is budgeted so broad searches return excerpts instead of flooding the rollout transcript.
 import { Type } from "@earendil-works/pi-ai"
 import { Effect } from "effect"
-import type { RolloutTool } from "../tools.ts"
+import { parallelRead, type RolloutTool } from "../tools.ts"
 import { safely } from "./history.ts"
 
 /** Query results exceeding this char cap switch to compact title + excerpt lines so rollouts stay lean. */
@@ -57,6 +57,7 @@ export const lookupLore: RolloutTool<{
   label: "Looked up the lore",
   explanation: "Look up lorebook entries",
   effect: "read",
+  [parallelRead]: true,
   description:
     "Search lorebooks by `query`, list titles (`list: true`), or read full text via `entry` / `entries`. Broad searches return compact excerpts when large.",
   parameters: Type.Object({
@@ -69,23 +70,27 @@ export const lookupLore: RolloutTool<{
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Max hits (5 search, 30 list)." }))
   }),
   summarize: ({ query, entry, entries, list }) =>
-    entry ?? (entries?.length ? entries.join(", ") : query ?? (list ? "titles" : "")),
+    entry ?? (entries?.length ? entries.join(", ") : (query ?? (list ? "titles" : ""))),
   execute: (context, { query, entry, entries: requestedEntries, list, limit }) =>
     safely(
       "lookup_lore",
       Effect.gen(function* () {
         const cleanQuery = query?.trim() || null
         const cleanEntry = entry?.trim() || null
-        const cleanBatch = (requestedEntries ?? []).map((s) => s.trim()).filter((s) => s.length > 0).slice(0, 10)
+        const cleanBatch = (requestedEntries ?? [])
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0)
+          .slice(0, 10)
         const isExplicitRead = cleanEntry !== null || cleanBatch.length > 0
         if (!cleanQuery && !isExplicitRead && list !== true)
           return { text: "Pass `query`, `entry`, `entries`, or `list: true`.", isError: true }
 
-        const effectiveLimit = list === true && !isExplicitRead && !cleanQuery
-          ? Math.min(limit ?? 30, 50)
-          : isExplicitRead
-            ? Math.max(cleanBatch.length + (cleanEntry ? 1 : 0), 10)
-            : Math.min(limit ?? 5, 10)
+        const effectiveLimit =
+          list === true && !isExplicitRead && !cleanQuery
+            ? Math.min(limit ?? 30, 50)
+            : isExplicitRead
+              ? Math.max(cleanBatch.length + (cleanEntry ? 1 : 0), 10)
+              : Math.min(limit ?? 5, 10)
 
         const { books, total, entries } = yield* context.reader.LookupLore({
           userId: context.userId,
@@ -98,7 +103,7 @@ export const lookupLore: RolloutTool<{
         })
         if (books === 0) return { text: "This story has no lorebooks." }
         if (entries.length === 0) {
-          const what = cleanEntry ?? (cleanBatch.length ? cleanBatch.join(", ") : cleanQuery ?? "any")
+          const what = cleanEntry ?? (cleanBatch.length ? cleanBatch.join(", ") : (cleanQuery ?? "any"))
           return { text: `No lorebook entry matches “${what}”.` }
         }
 

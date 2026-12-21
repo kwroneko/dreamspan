@@ -35,7 +35,7 @@ interface Body {
 }
 
 const TRIGGER = "Workshop task:"
-const call = (name: string, args: unknown, id: string) => [
+const call = (name: string, args: unknown, id: string, ...more: Array<string>) => [
   {
     id: "cmpl-tool",
     object: "chat.completion.chunk",
@@ -45,7 +45,12 @@ const call = (name: string, args: unknown, id: string) => [
         index: 0,
         delta: {
           role: "assistant",
-          tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } }]
+          tool_calls: [id, ...more].map((id, index) => ({
+            index,
+            id,
+            type: "function",
+            function: { name, arguments: JSON.stringify(args) }
+          }))
         },
         finish_reason: null
       }
@@ -174,6 +179,36 @@ const toolMessages = (requests: ReadonlyArray<Recorded>) =>
     .flatMap((r) => (r.body as unknown as Body).messages.filter((m) => m.role === "tool"))
 
 describe("workshop approvals", () => {
+  it.live("independent file reads ask one at a time and recheck a grant changed during the group", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const { api, chat, events, mock } = yield* workshop((request, res) => {
+        const { messages } = request.body as unknown as Body
+        if (!JSON.stringify(messages).includes(TRIGGER) || messages.at(-1)?.role === "tool")
+          return sse(res, completionChunks(["Done."], {}))
+        sse(res, call("list_files", {}, "first", "second", "third"))
+      })
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "files", mode: "ask" })
+      const id = yield* task(api, chat, "List the folder three times.")
+      const first = yield* awaitApproval(events, id, "first")
+      assert.isUndefined(waitingFor(events, id, "second"))
+      yield* answer(api, first, "deny")
+      yield* awaitApproval(events, id, "second")
+      assert.isUndefined(waitingFor(events, id, "third"))
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "files", mode: "off" })
+      yield* eventually(() => finished(events, id) !== undefined)
+      const entries = (yield* api.GetRunTranscript({ versionId: id })).entries
+      assert.deepStrictEqual(
+        entries.flatMap((e) => (e.role === "toolResult" ? [e.isError] : [])),
+        [true, true, true]
+      )
+      assert.deepStrictEqual(
+        toolMessages(mock.requests()).map((m) => m.tool_call_id),
+        ["first", "second", "third"]
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
   it.live("Resume sends an older unwrapped result byte for byte without reformatting it", () => {
     const config = testConfig()
     return Effect.gen(function* () {

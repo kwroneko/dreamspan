@@ -10,7 +10,7 @@ import type { VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { Effect, Stream } from "effect"
 import type { ServerResponse } from "node:http"
-import type { RolloutTool } from "../src/agent/tools.ts"
+import { parallelRead, type RolloutTool } from "../src/agent/tools.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
@@ -489,6 +489,156 @@ describe("audit: a stop midway", () => {
       assert.deepStrictEqual(again, first)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
+
+  it.live("bounds independent RP reads and preserves failures and barriers in a mixed response", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const completed: Array<string> = [],
+        barriers: Array<string> = []
+      let active = 0,
+        peak = 0,
+        state = 0
+      const read: RolloutTool<{ topic: string }> = {
+        ...lookup().tool,
+        [parallelRead]: true,
+        execute: ({ toolCallId: id }) =>
+          Effect.gen(function* () {
+            peak = Math.max(peak, ++active)
+            // Force the first four to meet, then finish in reverse.
+            const waitFor = new Map([
+              ["a", "b"],
+              ["b", "c"],
+              ["c", "d"]
+            ]).get(id)
+            if (waitFor) yield* eventually(() => completed.includes(waitFor), 3000)
+            active--
+            completed.push(id)
+            if (id === "b") return yield* Effect.die(new Error("synthetic read failure"))
+            return { text: id + state }
+          })
+      }
+      const barrier = (write: boolean) =>
+        Effect.sync(() => {
+          barriers.push(completed.join("") + ":" + active)
+          if (write) state++
+          return { text: write ? "changed" : "ordinary" }
+        })
+      // Even an accidentally inherited opt-in must never overlap a state change.
+      const write: RolloutTool<{ topic: string }> = {
+        ...read,
+        id: "change_state",
+        effect: "chat_state",
+        execute: () => barrier(true)
+      }
+      const ordinary = { ...lookup("ordinary").tool, execute: () => barrier(false) }
+      yield* agentWith([read, write, ordinary] as Array<RolloutTool<never>>)
+      const ids = ["a", "b", "c", "d", "e", "write", "f", "ordinary", "bad", "g"]
+      const mock = yield* mockOf((request, res) =>
+        sse(
+          res,
+          results(request.body as unknown as Body)
+            ? completionChunks(["Done."], {})
+            : toolCalls(
+                ids.map((id) => [
+                  id === "write" ? write.id : id === "ordinary" ? ordinary.id : read.id,
+                  id === "bad" ? {} : { topic: id },
+                  id
+                ])
+              )
+        )
+      )
+      const api = yield* client()
+      const { version } = yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+        model: {},
+        state: agentOn
+      })
+      assert.strictEqual(version.content, "Done.")
+      assert.strictEqual(peak, 4)
+      assert.deepStrictEqual(barriers, ["dcbae:0", "dcbaef:0"])
+      assert.strictEqual(completed.join(""), "dcbaefg")
+      const wire = bodies(mock.requests())[1]!.messages.filter((m) => m.role === "tool")
+      assert.deepStrictEqual(
+        wire.map((m) => m.tool_call_id),
+        ids
+      )
+      assert.deepStrictEqual(
+        wire.slice(0, 7).map((m) => m.content),
+        ["a0", "The tool failed.", "c0", "d0", "e0", "changed", "f1"]
+      )
+      const transcript = yield* api.GetRunTranscript({ versionId: version.id })
+      assert.deepStrictEqual(
+        transcript.entries.flatMap((e) => (e.role === "toolResult" && e.isError ? [e.tool] : [])),
+        [read.id, read.id]
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live(
+    "Stop interrupts every active read and Resume overlaps only the unfinished group before its ordered tail",
+    () => {
+      const config = testConfig()
+      return Effect.gen(function* () {
+        const prefix = lookup("prefix"),
+          tail = lookup("tail")
+        const started: Array<string> = [],
+          interrupted: Array<string> = []
+        const read: RolloutTool<{ topic: string }> = {
+          ...lookup().tool,
+          [parallelRead]: true,
+          execute: ({ toolCallId }) =>
+            Effect.gen(function* () {
+              started.push(toolCallId)
+              if (started.length <= 2)
+                return yield* Effect.never.pipe(Effect.ensuring(Effect.sync(() => interrupted.push(toolCallId))))
+              yield* eventually(() => started.length === 4, 3000)
+              return { text: toolCallId }
+            })
+        }
+        yield* agentWith([prefix.tool, read, tail.tool] as Array<RolloutTool<never>>)
+        const mock = yield* mockOf((request, res) =>
+          sse(
+            res,
+            results(request.body as unknown as Body)
+              ? completionChunks(["Done."], {})
+              : toolCalls([
+                  ["prefix", { topic: "p" }, "p"],
+                  ["look_up", { topic: "one" }, "one"],
+                  ["look_up", { topic: "two" }, "two"],
+                  ["tail", { topic: "t" }, "t"]
+                ])
+          )
+        )
+        const api = yield* client()
+        const events: Array<ChatEvent> = []
+        yield* Effect.forkScoped(
+          generateReply(api, {
+            connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+            model: {},
+            state: agentOn,
+            events
+          })
+        )
+        const stopped = yield* stopWhen(api, events, () => started.length === 2)
+        assert.deepStrictEqual(interrupted.sort(), ["one", "two"])
+        assert.strictEqual(tail.runs(), 0)
+        const resumed = yield* resume(api, events, stopped.id)
+        assert.strictEqual(resumed.content, "Done.")
+        assert.strictEqual(prefix.runs(), 1)
+        assert.strictEqual(tail.runs(), 1)
+        assert.deepStrictEqual(started, ["one", "two", "one", "two"])
+        const wire = bodies(mock.requests())[1]!.messages.filter((m) => m.role === "tool")
+        assert.deepStrictEqual(
+          wire.map((m) => m.tool_call_id),
+          ["p", "one", "two", "t"]
+        )
+        assert.deepStrictEqual(
+          wire.slice(1, 3).map((m) => m.content),
+          ["one", "two"]
+        )
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
+  )
 
   it.live("during the second of two calls in one turn: the first keeps its result, the second runs again", () => {
     const config = testConfig()

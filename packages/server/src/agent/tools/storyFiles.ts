@@ -9,7 +9,7 @@ import { Effect } from "effect"
 import { accountEnv } from "../../files/environment.ts"
 import { extractPdf, formatPdfOutline, formatPdfPages, parsePageSpec, searchPdf } from "../../files/pdfReader.ts"
 import { FilePathRefused, listFolder, readRegularFile, segmentsOf } from "../../files/safePath.ts"
-import type { RolloutTool, ToolContext, ToolOutput } from "../tools.ts"
+import { parallelRead, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
 import { safely } from "./history.ts"
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024
@@ -158,6 +158,7 @@ export const makeStoryFileTools = (deps: {
     label: "Listed reference files",
     explanation: "List files in the attached read-only reference folder",
     effect: "read",
+    [parallelRead]: true,
     offerFor: offerWhenAttached(() => refListFiles as RolloutTool<never>),
     description: "List files/folders in the chat's read-only reference folder.",
     parameters: Type.Object({
@@ -215,6 +216,7 @@ export const makeStoryFileTools = (deps: {
     label: "Read a reference file",
     explanation: "Read text, PDFs, or images from the attached read-only reference folder",
     effect: "read",
+    [parallelRead]: true,
     offerFor: offerWhenAttached(() => refReadFile as RolloutTool<never>),
     description:
       "Read a file from the reference folder: text/Markdown lines (`offset`/`limit`), PDF (`outline=true` or `pages='1-5'`), or image (vision).",
@@ -324,6 +326,7 @@ export const makeStoryFileTools = (deps: {
       label: "Searched reference files",
       explanation: "Search text and PDFs in the attached read-only reference folder",
       effect: "read",
+      [parallelRead]: true,
       offerFor: offerWhenAttached(() => refSearchFiles as RolloutTool<never>),
       description: "Search text/Markdown/JSON/PDF files in the reference folder for all words (case-insensitive).",
       parameters: Type.Object({

@@ -10,7 +10,7 @@ import { Effect } from "effect"
 import type { ImageGenerationMeta } from "../../db/ops.ts"
 import type { ImageAspectRatio, ImageGenReference, ImageReferenceRole } from "../../providers/imageGen.ts"
 import { savedToolResult } from "../toolData.ts"
-import type { BoundImageModel, RolloutTool, ToolContext, ToolOutput } from "../tools.ts"
+import { parallelRead, type BoundImageModel, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
 
 const VALID_BUILTIN_ASPECT_RATIOS = new Set<ImageAspectRatio>(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"])
 
@@ -76,6 +76,7 @@ const listAssetsTool: RolloutTool<Static<typeof listAssetsParams>> = {
   id: "list_assets",
   label: "Listed visual assets",
   effect: "read",
+  [parallelRead]: true,
   explanation:
     "List cast card portraits/CCv3 assets, saved backgrounds/assets with descriptions, and recent chat images.",
   description:
@@ -142,6 +143,7 @@ export const inspectImageTool: RolloutTool<Static<typeof inspectImageParams>> = 
   id: "inspect_image",
   label: "Inspected an image",
   effect: "read",
+  [parallelRead]: true,
   explanation: "Load a card portrait, background, or chat image by mediaId into vision context on demand.",
   description:
     "View an image by its mediaId (from list_assets, <story_assets>, or an earlier tool call) and inspect its stored generation prompt & settings (model, aspect ratio, seed, negative prompt, references) so you can verify visual details or create variations.",

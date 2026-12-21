@@ -9,6 +9,7 @@ import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { Chat, VersionId } from "@dreamspan/shared/chat.ts"
 import type { ModelOverrides } from "@dreamspan/shared/providers.ts"
 import { Effect, Stream } from "effect"
+import { ExecutionRegistry, toolForKind } from "../src/execution.ts"
 import { Reader } from "../src/db/Database.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished } from "./support/generation.ts"
@@ -18,7 +19,7 @@ import { completionChunks, sse, startMockProvider } from "./support/mockProvider
 type Api = Effect.Success<ReturnType<typeof client>>
 type Wire = { role: string; content?: unknown; tool_call_id?: string }
 
-const call = (name: string, args: unknown, id: string) => [
+const call = (name: string, args: unknown, id: string, ...more: Array<string>) => [
   {
     id: "ctx",
     object: "chat.completion.chunk",
@@ -28,7 +29,12 @@ const call = (name: string, args: unknown, id: string) => [
         index: 0,
         delta: {
           role: "assistant",
-          tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } }]
+          tool_calls: [id, ...more].map((id, index) => ({
+            index,
+            id,
+            type: "function",
+            function: { name, arguments: JSON.stringify(args) }
+          }))
         },
         finish_reason: null
       }
@@ -110,6 +116,63 @@ const filler = (seed: number, words: number) =>
   Array.from({ length: words }, (_, i) => `w${((i + seed) * 7919) % 10007}`).join(" ")
 
 describe("workshop context", () => {
+  it.live("parallel workshop reads spend the result budget in call order even when the last finishes first", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const registry = yield* ExecutionRegistry
+      const search = toolForKind(registry, "workshop", "search_chat")!
+      const finishedReads: Array<string> = []
+      const ids = ["first", "second", "third"]
+      yield* registry.kindTools.register({
+        id: "workshop:search_chat",
+        tool: {
+          ...search,
+          execute: ({ toolCallId: id }) =>
+            Effect.gen(function* () {
+              const next = ids[ids.indexOf(id) + 1]
+              if (next) yield* eventually(() => finishedReads.includes(next), 3000)
+              finishedReads.push(id)
+              return { text: id + " " + filler(23, 10000) + " end " + id }
+            })
+        }
+      })
+      const planner = registry.orchestrationModes.get("workshop")!
+      yield* registry.orchestrationModes.register({
+        ...planner,
+        plan: (input) => ({ ...planner.plan(input), tools: ["search_chat", "read_run"], contract: "final_text" })
+      })
+      const mock = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startMockProvider((request, res) => {
+            const messages = request.body!.messages as Array<Wire>
+            if (messages.at(-1)?.role === "tool") return sse(res, completionChunks(["Done."], {}))
+            sse(res, call("search_chat", { query: "synthetic" }, ids[0]!, ...ids.slice(1)))
+          })
+        ),
+        (m) => Effect.promise(() => m.close())
+      )
+      const api = yield* client()
+      yield* useModel(api, `${mock.url}/v1`, { context: 16_384, maxOutput: 2_000 })
+      const chat = yield* api.CreateWorkshop({})
+      const events = yield* watch(api, chat)
+      const reply = yield* turn(api, chat, events, "Run three searches.")
+      assert.deepStrictEqual(finishedReads, ["third", "second", "first"])
+      const opening = mock.requests().at(-1)!.body!.messages as Array<Wire>
+      const results = opening.filter((m) => m.role === "tool")
+      assert.deepStrictEqual(
+        results.map((m) => m.tool_call_id),
+        ids
+      )
+      assert.include(text(results[0]!.content), "first w")
+      assert.isAbove(text(results[0]!.content).length, 1000)
+      for (const [index, result] of results.entries()) assert.include(text(result.content), "from_step=" + (index + 1))
+      assert.isBelow(text(results[2]!.content).length, 300)
+      const transcript = yield* api.GetRunTranscript({ versionId: reply.id })
+      const full = transcript.entries.flatMap((e) => (e.role === "toolResult" ? [e.text] : []))
+      for (const [index, id] of ids.entries()) assert.include(full[index], " end " + id)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
   it.live("uses the model's window and a quarter-window reply reserve with a reconstructed next turn", () => {
     const config = testConfig()
     return Effect.gen(function* () {

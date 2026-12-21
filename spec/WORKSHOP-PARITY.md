@@ -26,6 +26,8 @@ B3. Explicit detached work may outlive the parent's reply. Default background ca
 
 ## C. Shared parallel tool execution
 
+**Status** Implemented 2026-12-21 and obsolete as a proposal. See ARCHITECTURE.md §16, “Parallel reads” and “Scheduling and recovery”.
+
 All agent sessions including Workshop, children, RP helpers and workflow stages can overlap independent calls in one model response. Declare concurrency safety explicitly. Default unknown tools to ordered execution. Bound concurrency and preserve provider result order and tool IDs. Serialize dependent operations, approvals where required, state mutations, terminal calls and unclassified plugins. A read classification alone is insufficient, for example generation can incur cost. Account for aggregate result budgets deterministically. Test overlap with barriers, reverse completion, errors, cancellation, Resume and mixed batches.
 
 ## D. Editable prompting

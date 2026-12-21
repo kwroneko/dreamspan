@@ -240,7 +240,13 @@ export interface ToolOutput {
 
 export type WorkshopStoryRead = "positioned" | "conversation" | "library" | "account" | "refused"
 
+/** Host-only opt-in. Plugin descriptors and frozen model offers cannot supply symbol keys. */
+export const parallelRead = Symbol("parallelRead")
+
 export interface RolloutTool<A = never> {
+  /** Independent, repeatable, no metered work or dependency on sibling results.
+   * Snapshot and permit run serially. The body must not ask for approval. */
+  readonly [parallelRead]?: true
   /** Shipped implementation, used only by the authenticated editable-copy catalog. */
   readonly source?: string
   /** Declares how a workshop tool reads story facts; deliberately not sent to the model. */

@@ -82,7 +82,7 @@ import {
   type CapabilityRegistries
 } from "../capabilities.ts"
 import { forkStart } from "../messages.ts"
-import { ToolInputRefused, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
+import { parallelRead, ToolInputRefused, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
 import type { Formats } from "../../importer/Formats.ts"
 import { CARD_FILE_BYTES, makeCardFileTools } from "./cardFiles.ts"
 import { EXPORT_LAST_FILE_NUMBER, makeLibraryExportTool } from "./libraryExport.ts"
@@ -256,8 +256,8 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 const isBinary = (bytes: Buffer) => bytes.subarray(0, 8192).includes(0)
 const readKey = (full: string) => `files:read:${full}`
 const CWD_KEY = "files:cwd"
-/** The call's account, kept in the run's cache by `wrap` for the checks that need its role. */
-const ACTOR_KEY = "files:actor"
+/** A concurrent call must never supply another call's role. */
+const actors = new WeakMap<ToolContext, User>()
 const STORED_KEY = "files:stored"
 type WorkshopFolderState = NonNullable<ChatState["workshopFolder"]>
 
@@ -399,7 +399,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
    */
   const hostPlace = (ctx: ToolContext) =>
     Effect.gen(function* () {
-      const actor = ctx.cache.get(ACTOR_KEY) as User | undefined
+      const actor = actors.get(ctx)
       if (!deps.hostFolders || actor?.role !== "admin") return null
       const stored = yield* storedFolder(ctx)
       if (!stored?.host) return null
@@ -458,7 +458,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
   const proof = (ctx: ToolContext, capability: string, use?: "import" | "portrait" | "background") =>
     Effect.gen(function* () {
       const actor = yield* authorize(ctx, capability, use)
-      ctx.cache.set(ACTOR_KEY, actor)
+      actors.set(ctx, actor)
       const env = accountEnv(deps, actor.id)
       yield* attempt(() => prepareAccount(env))
       return { actor, env }
@@ -632,6 +632,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
     label: "Read a file",
     capability: "files",
     effect: "read",
+    [parallelRead]: true,
     replyTool: false,
     storyRead: "account",
     titleField: "path",
@@ -712,6 +713,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
     label: "Listed files",
     capability: "files",
     effect: "read",
+    [parallelRead]: true,
     replyTool: false,
     storyRead: "account",
     titleField: "path",
@@ -795,6 +797,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
     label: "Searched files",
     capability: "files",
     effect: "read",
+    [parallelRead]: true,
     replyTool: false,
     storyRead: "account",
     titleField: "pattern",
@@ -1706,7 +1709,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
    */
   const unsandboxedFor = (ctx: ToolContext) =>
     Effect.gen(function* () {
-      const actor = ctx.cache.get(ACTOR_KEY) as User | undefined
+      const actor = actors.get(ctx)
       if (deps.allowUnsandboxed !== true || actor?.role !== "admin") return null
       if (!(yield* unsandboxedGranted(ctx.userId, ctx.chatId))) return null
       return deps.sandboxes.list().find((sandbox) => sandbox.unsandboxed) ?? null
