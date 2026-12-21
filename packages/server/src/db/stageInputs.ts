@@ -19,7 +19,7 @@ export const stageInputStamp = (sql: SqlClient.SqlClient, token: string, version
     const stage = tokenStage(token)
     const workflow = recordedWorkflow(sql, token)
     const rows = yield* sql`SELECT v.id, r.rollout_id,r.workflow_key, r.continuity, r.history_start_slot_id,
-      (SELECT json_group_array(json_array(t.id,t.kind,t.content) ORDER BY t.created_at,t.id)
+      (SELECT json_group_array(json_array(t.id,t.kind,t.content,t.meta_json) ORDER BY t.created_at,t.id)
         FROM turn_reminders t WHERE t.chat_id=s.chat_id AND t.version_id=v.id AND t.slot_id=v.slot_id AND t.stage_id=${stage}
           AND (r.rollout_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM stage_rollouts other WHERE other.version_id=v.id AND other.stage_id=${stage}))) AS reminders
     FROM json_each(${JSON.stringify(versions)}) j

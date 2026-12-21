@@ -4,7 +4,7 @@ import { compactionScopeForModel, selectActiveCompaction } from "../providers/co
 import { workshopMessageCost } from "../agent/workshopHistory.ts"
 import { estimateImage } from "../assembler/imageTokens.ts"
 import { enabledStageFields, enableFollowers, type EnableContext } from "./lcmEnableTargets.ts"
-import { noteAccessAt } from "./lcmNotes.ts"
+import { excludedNotes, noteAccessAt } from "./lcmNotes.ts"
 import { firstStagePosition, stageContexts } from "./stageAudience.ts"
 import { ownedBy } from "./lcmStage.ts"
 import { backlogChunk, planningContext, summaryChunkBudget } from "./lcmModelBudget.ts"
@@ -694,6 +694,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
               }))
             })
             const stop = slots[0]!.previous ?? undefined
+            const excluded = excludedNotes(state.noteAudiences, context?.noteAgent)
             let leaf: string | null = leafSlotId
             while (leaf && leaf !== stop) {
               const at: string = leaf
@@ -703,7 +704,8 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
                 stop,
                 scope,
                 { identities: identities ?? null, ...(isStretchView(identities) ? { stretch: true as const } : {}) },
-                false
+                false,
+                (notes) => !notes.some((id) => excluded.includes(id))
               )
               for (const entry of window.entries) {
                 if (!visible.has(entry.versionId)) continue

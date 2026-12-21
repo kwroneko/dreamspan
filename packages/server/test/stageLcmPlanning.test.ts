@@ -4,12 +4,14 @@ import { Effect } from "effect"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
 import { WORKFLOW_SCHEMA_VERSION } from "@dreamspan/shared/docs/workflow.ts"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
+import { newChatNote } from "@dreamspan/shared/editing.ts"
+import type { ContextSnapshot } from "../src/assembler/types.ts"
 import { lcmHarness, lcmTest } from "./support/lcmHarness.ts"
 import { completeFixture, fixtureSql } from "./support/lcmFixtures.ts"
 
-const setup = (server: Parameters<typeof lcmHarness>[0]) =>
+const setup = (server: Parameters<typeof lcmHarness>[0], withNotes = false) =>
   Effect.gen(function* () {
-    const h = yield* lcmHarness(server, { messages: 14, settings: { withPreset: "raw", fanout: 3 } })
+    const h = yield* lcmHarness(server, { messages: 14, settings: { withPreset: "raw", fanout: 3, withNotes } })
     const { chat, userId, rows } = h
     const wf = yield* h.api.CreateWorkflow({
       label: "Scoped planning",
@@ -76,6 +78,104 @@ lcmTest("a stage plans separately and its summary sees its own cues even when th
     const sent = JSON.stringify(JSON.parse(built.snapshot).request.messages)
     assert.include(sent, "SYNTHETIC-research")
     assert.notInclude(sent, "SYNTHETIC-other")
+  })
+)
+
+lcmTest("revoking a cue's note screens replay, a stage summary and its descendants", (server) =>
+  Effect.gen(function* () {
+    const { h, position, audience, rows, chat, userId, ref } = yield* setup(server, true)
+    const { entityId: note } = yield* h.writer.CreateEntity({
+      userId,
+      kind: "note",
+      label: "Ledger",
+      subtitle: "",
+      schemaVersion: 1,
+      origin: "user",
+      sourcePath: null,
+      doc: { ...newChatNote(chat.id, "Ledger"), content: "THE LEDGER" } as never
+    })
+    // The note is off. Only a historical cue can supply its text or its dependency.
+    const turn = rows[1]!
+    yield* recordResearch(h.dataDir, chat.id, ref, [turn])
+    const [runs] = yield* fixtureSql(h.dataDir, [
+      { sql: "SELECT workflow_key FROM stage_rollouts WHERE version_id=?", params: [turn.version.id] }
+    ])
+    yield* h.writer.RecordTurnReminders({
+      userId,
+      chatId: chat.id,
+      slotId: turn.slotId,
+      versionId: turn.version.id,
+      stageId: "research",
+      reminders: [
+        {
+          kind: "turn_cue",
+          dedupeKey: "turn_cue:next",
+          content: "Recall THE LEDGER",
+          metaJson: JSON.stringify({ noteInputs: [note] })
+        },
+        { kind: "turn_cue", dedupeKey: "turn_cue:legacy", content: "UNTRACKED" },
+        { kind: "turn_cue", dedupeKey: "stage_cue:research", content: "PUBLIC CUE" }
+      ]
+    })
+    const replay = () =>
+      h.reader.AssembleContext({
+        ...position,
+        slotId: position.leafSlotId,
+        versionId: rows.at(-1)!.version.id,
+        includeVersionState: true,
+        workflowKey: String(runs![0]!.workflow_key),
+        noteAgent: `${ref}/research`,
+        now: 1,
+        timeZone: "UTC",
+        frozen: null,
+        agent: {
+          workflowRef: ref,
+          stageId: "research",
+          stageKind: "stage",
+          stageContinuity: "persistent",
+          instructions: "",
+          speakerCardOnly: false
+        }
+      }).pipe(Effect.map(({ snapshot }) => JSON.parse(snapshot) as ContextSnapshot))
+    const inputs = rows.map((r) => ({ slotId: r.slotId, versionId: r.version.id, amendCount: 0 }))
+    const enqueue = (start: number) =>
+      h.writer.EnqueueSummaries({
+        ...position,
+        audience,
+        requestClass: "interactive",
+        chunks: [{ target: 100, inputs: inputs.slice(start, start + 2) }]
+      })
+    const layer = () => h.reader.GetLcmState({ ...position, stageId: "research" }).pipe(Effect.map((s) => s.layer))
+    const before = yield* replay()
+    assert.include(JSON.stringify(before.request), "Recall THE LEDGER")
+    assert.notInclude(JSON.stringify(before), "UNTRACKED")
+    assert.deepEqual(before.noteInputs, [note])
+    for (const start of [0, 2]) {
+      yield* enqueue(start)
+      yield* h.runNext
+      if (start === 0) assert.include(JSON.stringify(h.mock.requests().at(-1)!.body), "Recall THE LEDGER")
+    }
+    const children = (yield* layer()).map((s) => s.id)
+    assert.lengthOf(children, 2)
+    yield* h.writer.EnqueueCondensations({
+      ...position,
+      audience,
+      requestClass: "interactive",
+      jobs: [{ level: 2, children, target: 100, eager: false }]
+    })
+    yield* h.runNext
+    assert.strictEqual((yield* layer())[0]!.level, 2)
+    yield* h.writer.SetNoteAudience({ ...position, slotId: position.leafSlotId, note, agents: ["main"] })
+    assert.isEmpty(yield* layer())
+    const after = yield* replay()
+    assert.notInclude(JSON.stringify(after), "Recall THE LEDGER")
+    assert.include(JSON.stringify(after.request), "PUBLIC CUE")
+    yield* enqueue(0)
+    const job = (yield* h.writer.ClaimSummaryJob({ userId }))!
+    const rebuilt = yield* h.reader.AssembleSummary({ userId, jobId: job.id, attempt: job.epoch })
+    assert.notInclude(rebuilt.snapshot, "Recall THE LEDGER")
+    assert.include(rebuilt.snapshot, "PUBLIC CUE")
+    assert.deepEqual((JSON.parse(rebuilt.snapshot) as ContextSnapshot).summaryJob!.noteInputs, [])
   })
 )
 

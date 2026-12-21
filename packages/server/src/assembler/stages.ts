@@ -267,6 +267,10 @@ const resolvedThinking = (assembly: Assembly) => {
 
 const REPLY_BOUND_REMINDERS = new Set(["stage_handoff", "direction", "turn_cue", "ephemeral_tail"])
 
+// A preset can read notes through a field, variable or {{summary}}. Capture the same
+// conservative inputs as the request, before adding dependencies from replayed turns.
+const reminderMeta = (assembly: Assembly) => JSON.stringify({ noteInputs: [...(assembly.noteInputs ?? [])].sort() })
+
 const REMINDER_KIND_ORDER: Readonly<Record<string, number>> = {
   stage_handoff: 0,
   turn_cue: 1,
@@ -848,6 +852,13 @@ const historyStage: AssemblerStage = {
         return (nativeScopeKey !== null && nc.scopeKey === nativeScopeKey) || Boolean(nc.contentText?.trim())
       }
       let hitMidRunCompaction = false
+      const allowReminder = (notes: readonly string[]) =>
+        !assembly.omitNotes &&
+        notes.every(
+          (entity) =>
+            !assembly.request.summaryJob?.excludedNotes?.includes(entity) &&
+            receivesNote(need(assembly, "state").noteAudiences, { entity, doc: {} }, assembly.request.noteAgent)
+        )
       while (
         leaf !== null &&
         leaf !== assembly.lcm?.cursor &&
@@ -858,7 +869,9 @@ const historyStage: AssemblerStage = {
           HISTORY_WINDOW,
           assembly.lcm?.cursor ?? undefined,
           nativeScopeKey,
-          stageView
+          stageView,
+          true,
+          allowReminder
         )
         // In a separate context, what the speaker missed is left out before the budget counts it.
         const window = { ...read, entries: yield* withoutUnknown(assembly, read.entries) }
@@ -1805,6 +1818,9 @@ const chatLine = (
       { kind: "assembler", what: "Turn reminders" },
       rendered
     )
+    assembly.pieces[reminderPiece]!.reminderNotes = baseReminders.flatMap((r) =>
+      r.kind === "ephemeral_tail" ? [] : (r.noteInputs ?? [])
+    )
     if (projected.role === "user") {
       text = text ? `${text}\n\n${rendered}` : rendered
       pieces.push(reminderPiece)
@@ -1822,6 +1838,9 @@ const chatLine = (
         `ephemeral-tail:${projected.entry.versionId}`,
         { kind: "assembler", what: "Cleared turn tail" },
         tailContent
+      )
+      assembly.pieces[tailPiece]!.reminderNotes = baseReminders.flatMap((r) =>
+        r.kind === "ephemeral_tail" ? (r.noteInputs ?? []) : []
       )
       ephemeralTailReminder = { content: tailContent, piece: tailPiece }
     }
@@ -3896,7 +3915,8 @@ const messagesStage = sync("messages", (assembly) => {
           kind: "ephemeral_tail",
           dedupeKey: "ephemeral_tail",
           title: "Ephemeral tail",
-          content: ephemeralText
+          content: ephemeralText,
+          metaJson: reminderMeta(assembly)
         })
       }
     }
@@ -4021,6 +4041,7 @@ const requestStage = sync("request", (assembly) => {
     })
   const mark = (piece: number, i: number) => {
     const record = assembly.pieces[piece]!
+    for (const id of record.reminderNotes ?? []) (assembly.noteInputs ??= new Set<string>()).add(id)
     if (!record.messages.includes(i)) record.messages.push(i)
     for (const part of record.parts ?? []) mark(part, i)
   }
@@ -4203,7 +4224,13 @@ const appendOnlyRemindersStage: AssemblerStage = {
               !trailingReminders.some((r) => r.kind === "turn_cue" && r.dedupeKey === dedupeKey) &&
               !pending.some((r) => r.kind === "turn_cue" && r.dedupeKey === dedupeKey)
             ) {
-              pending.push({ kind: "turn_cue", dedupeKey, title: "Turn cue", content: rendered })
+              pending.push({
+                kind: "turn_cue",
+                dedupeKey,
+                title: "Turn cue",
+                content: rendered,
+                metaJson: reminderMeta(assembly)
+              })
             }
           }
         }

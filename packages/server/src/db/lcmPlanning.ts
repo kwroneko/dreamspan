@@ -125,6 +125,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
     slots: readonly LcmSlot[],
     model: NonNullable<Effect.Success<ReturnType<typeof resolveSummaryModel>>["model"]>,
     reply: boolean,
+    excluded: readonly string[],
     identities?: readonly string[]
   ) =>
     Effect.gen(function* () {
@@ -141,7 +142,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             after,
             compactionScopeForModel(model),
             { identities: identities ?? null, ...(isStretchView(identities) ? { stretch: true as const } : {}) },
-            false
+            false,
+            (notes) => !notes.some((id) => excluded.includes(id))
           )
         ).pipe(Effect.provide(sources.layer))
         for (const entry of window.entries) {
@@ -339,7 +341,14 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         )
         const costedStory = yield* costed(userId, chatId, readPath, replyModel ?? usable)
         const path = context
-          ? yield* stageCosts(sources, costedStory, replyModel ?? usable, !context.stageId, identities)
+          ? yield* stageCosts(
+              sources,
+              costedStory,
+              replyModel ?? usable,
+              !context.stageId,
+              excludedNotes(state.noteAudiences, context.noteAgent),
+              identities
+            )
           : costedStory
         const onPath = new Set<string>(path.map((s) => s.id))
         // Condensations and refreshes can be entirely before the raw window.
@@ -769,7 +778,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                   model
                     ? Effect.map(
                         context
-                          ? stageCosts(sources, chain, model, !context.stageId, identities)
+                          ? stageCosts(sources, chain, model, !context.stageId, excluded, identities)
                           : costed(userId, job.chatId, chain, model),
                         (slots) => slots.reduce((n, s) => n + slotCost(s), 0)
                       )

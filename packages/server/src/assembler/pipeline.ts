@@ -113,7 +113,9 @@ export class AssemblySources extends Context.Service<
       nativeScopeKey?: string | null,
       /** Restrict private stage records before pinning this window. Null is the unfiltered narrator view. */
       stageView?: { readonly identities: ReadonlyArray<string> | null; readonly stretch?: true },
-      recordPins?: boolean
+      recordPins?: boolean,
+      /** Check saved preset text before it becomes part of the frozen history. */
+      allowReminder?: (notes: readonly string[]) => boolean
     ) => Effect.Effect<HistoryWindow, SourceError>
     /** Each card as a participant uses it: its binding, else this chat's override, else its upstream. */
     readonly cards: (

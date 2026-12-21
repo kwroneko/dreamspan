@@ -15,7 +15,7 @@ import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { Schema } from "effect"
 
 /** Bump whenever identical inputs would assemble differently. Missing means version 0. */
-export const ASSEMBLER_VERSION = 98
+export const ASSEMBLER_VERSION = 99
 
 export type Role = "system" | "user" | "assistant"
 
@@ -108,6 +108,8 @@ export interface LorebookInput {
 
 /** One piece of the context: a prompt, a card field, a message, as it was sent. */
 export interface Piece {
+  /** Notes behind a replayed reminder, counted only if the piece reaches the request. */
+  reminderNotes?: readonly string[]
   /** The prompt-order slot filled by this root piece, before wire transformations. */
   marker?: string
   readonly id: string
@@ -672,6 +674,7 @@ export interface ContextSnapshot {
 
 /** A reminder computed during append-only assembly that ContextGenerator persists into `turn_reminders`. */
 export interface PendingPersistReminder {
+  readonly metaJson?: string
   readonly kind: import("@dreamspan/shared/thinkingPreservation.ts").TurnReminderKind
   readonly dedupeKey: string | null
   readonly title: string | null
@@ -978,6 +981,8 @@ export interface MergeRow {
 
 /** An immutable per-turn reminder persisted in `turn_reminders` for append-only context modes. */
 export interface PersistedTurnReminder {
+  /** Preset cues and cleared tails retain the notes available at expansion. */
+  readonly noteInputs?: readonly string[] | null
   readonly id: string
   readonly kind: import("@dreamspan/shared/thinkingPreservation.ts").TurnReminderKind
   readonly title: string | null

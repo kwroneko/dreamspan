@@ -61,6 +61,7 @@ import {
   type ModelInput,
   type CardInput,
   type HistoryEntry,
+  type PersistedTurnReminder,
   type HistoryLibraryItem,
   type HistoryMerge,
   type NoteInput,
@@ -800,7 +801,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         return kept.map(({ scope, data, depth }): PositionedEvent => ({ depth, event: { scope, data } }))
       }),
 
-    history: (leaf, limit, after, nativeScopeKey, stageView, recordPins = true) =>
+    history: (leaf, limit, after, nativeScopeKey, stageView, recordPins = true, allowReminder) =>
       Effect.gen(function* () {
         const selected = yield* shown(leaf, "s")
         const fork = yield* viewAt(sql, chatId, leaf)
@@ -894,8 +895,9 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
               (SELECT va.media_id, va.kind, va.name, va.path, m.mime, m.byte_size FROM version_attachments va
                 JOIN media_assets m ON m.id = va.media_id WHERE va.version_id=v.id AND va.path IS NOT NULL ORDER BY va.ordinal) a) AS attachments_json,
             ${libraryDocuments(sql)} AS library_json,
-            (SELECT json_group_array(json_object('id', r.id, 'kind', r.kind, 'title', r.title, 'content', r.content, 'dedupeKey', r.dedupe_key))
-              FROM (SELECT id, kind, title, content, dedupe_key FROM turn_reminders
+            (SELECT json_group_array(json_object('id', r.id, 'kind', r.kind, 'title', r.title, 'content', r.content,
+                'dedupeKey', r.dedupe_key, 'noteInputs', r.meta_json -> 'noteInputs'))
+              FROM (SELECT id, kind, title, content, dedupe_key, meta_json FROM turn_reminders
                 WHERE chat_id = ${chatId} AND slot_id = s.id
                   AND version_id = ${scoped ? sql`coalesce(sr.version_id, v.id)` : sql`v.id`}
                   AND stage_id = ${stageId} AND ${reminderFilter}
@@ -959,6 +961,19 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         const hasNativeMidRun =
           settings.workshopHistory && visibleRows.some((r) => r.workshop_transcript?.includes('"nativeCompaction"'))
         const pathBeforeSlots = hasNativeMidRun ? yield* activePathSlots(sql, chatId, leaf) : null
+        const remindersOf = (json: string) => {
+          if (json === "[]") return {}
+          const reminders = (JSON.parse(json) as PersistedTurnReminder[]).filter((r) => {
+            if (Array.isArray(r.noteInputs)) return !r.noteInputs.length || allowReminder?.(r.noteInputs) === true
+            // Legacy story nudges and cleared tails have no proof of their inputs. Never
+            // turn one into a new summary with a falsely empty set of dependencies.
+            return (
+              settings.workshopHistory ||
+              !(r.kind === "ephemeral_tail" || (r.kind === "turn_cue" && r.dedupeKey?.startsWith("turn_cue:")))
+            )
+          })
+          return reminders.length ? { reminders } : {}
+        }
         const read = visibleRows.map((row): HistoryEntry & { amends: number } => ({
           slotId: row.slot_id,
           versionId: row.version_id,
@@ -1037,7 +1052,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           ...(row.images_json !== "[]" ? { images: JSON.parse(row.images_json) } : {}),
           ...(row.attachments_json !== "[]" ? { attachments: JSON.parse(row.attachments_json) } : {}),
           ...(row.library_json !== "[]" ? { library: JSON.parse(row.library_json) } : {}),
-          ...(row.reminders_json === "[]" ? {} : { reminders: JSON.parse(row.reminders_json) }),
+          ...remindersOf(row.reminders_json),
           macroMode: row.macro_mode,
           frozen: row.frozen_macros === null ? null : (JSON.parse(row.frozen_macros) as Record<string, string>),
           written: row.written === 1,

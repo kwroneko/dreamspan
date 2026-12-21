@@ -1029,12 +1029,7 @@ export const layer = Layer.effect(
                     slotId,
                     versionId,
                     stageId: "",
-                    reminders: replyBound.map((r) => ({
-                      kind: r.kind,
-                      dedupeKey: r.dedupeKey,
-                      title: r.title,
-                      content: r.content
-                    }))
+                    reminders: replyBound
                   })
                   .pipe(Effect.ignore)
               }
