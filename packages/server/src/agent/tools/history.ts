@@ -1,3 +1,4 @@
+import { characterIds } from "@dreamspan/shared/agentAudience.ts"
 import { dataEnvelope, escapeToolData } from "../toolData.ts"
 import { line } from "./historyPart.ts"
 import {
@@ -623,7 +624,8 @@ const summaryTree = (context: ToolContext) =>
         leafSlotId: context.leafSlotId,
         // A separate context's character reads its own view's layer (unit C7); one read whole
         // its stretch view's where a separate join is on the path (TH7).
-        ...(view === null ? {} : { viewer: view.identities[0]! as EntityId })
+        ...(view === null ? {} : { viewer: view.identities[0]! as EntityId }),
+        ...(context.stageId ? { stageId: context.stageId } : {})
       })
       if (!state.enabled) return joined
       const nodes: Array<SummaryNode> = []
@@ -644,7 +646,12 @@ const summaryTree = (context: ToolContext) =>
         })
         for (const id of children)
           queue.push(
-            yield* context.reader.GetSummary({ userId: context.userId, forkId: context.forkId, summaryId: id })
+            yield* context.reader.GetSummary({
+              userId: context.userId,
+              forkId: context.forkId,
+              summaryId: id,
+              ...(context.stageId ? { stageId: context.stageId } : {})
+            })
           )
       }
       if (view === null) return [...nodes, ...joined]
@@ -654,11 +661,13 @@ const summaryTree = (context: ToolContext) =>
       const viewers = [...view.identities, ...(view.stretch ? [STRETCH_VIEW] : [])]
       const missed = [...read.missed]
       return [
-        ...nodes.filter((s) =>
-          s.audience === undefined
+        ...nodes.filter((s) => {
+          // The reader gives no other agent's; who the character is decides the rest.
+          const audience = characterIds(s.audience)
+          return audience === undefined
             ? s.fresh && !missed.some((n) => n >= s.from && n <= s.to)
-            : s.audience.every((id) => viewers.includes(id))
-        ),
+            : audience.every((id) => viewers.includes(id))
+        }),
         ...joined
       ]
     })

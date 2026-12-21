@@ -35,7 +35,8 @@ export const audienceIds = (key: string) => JSON.parse(key) as ReadonlyArray<str
  * The rows of `summaries` or `summarization_jobs` (alias `alias`) a view reads: the shared ones,
  * and those whose audience is among its identities (a summary written before a card replacement
  * stays its successor's). No identities: the shared rows only. A stretch view reads only its
- * kind's own rows, never a separate context's, which left out more.
+ * kind's own rows, never a separate context's, which left out more. An agent's rows for no one
+ * character (its copy of a shared one, db/lcmStage.ts) are read as the shared ones are.
  */
 export const audienceScope = (sql: SqlClient.SqlClient, alias: string, identities?: ReadonlyArray<string>) =>
   identities === undefined
@@ -43,7 +44,8 @@ export const audienceScope = (sql: SqlClient.SqlClient, alias: string, identitie
     : isStretchView(identities)
       ? sql`(${sql.literal(alias)}.audience_json IS NULL OR (NOT EXISTS (SELECT 1 FROM json_each(${sql.literal(alias)}.audience_json) a
         WHERE a.value NOT IN (SELECT value FROM json_each(${JSON.stringify([...identities])})))
-          AND EXISTS (SELECT 1 FROM json_each(${sql.literal(alias)}.audience_json) a WHERE a.value = ${STRETCH_VIEW})))`
+          AND (EXISTS (SELECT 1 FROM json_each(${sql.literal(alias)}.audience_json) a WHERE a.value = ${STRETCH_VIEW})
+            OR NOT EXISTS (SELECT 1 FROM json_each(${sql.literal(alias)}.audience_json) a WHERE substr(a.value, 1, 7) <> '@agent:'))))`
       : sql`(${sql.literal(alias)}.audience_json IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(${sql.literal(alias)}.audience_json) a
         WHERE a.value NOT IN (SELECT value FROM json_each(${JSON.stringify([...identities])}))))`
 

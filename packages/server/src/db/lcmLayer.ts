@@ -1,5 +1,6 @@
 import { firstStagePosition } from "./stageAudience.ts"
 import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
+import {displacedByOwn} from "./lcmStage.ts"
 import { pathSegments } from "./pathSegments.ts"
 import { summaryChoices } from "./lcmFork.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
@@ -336,13 +337,12 @@ const selectLayer = (
         continue
       found.push(summary)
     }
-    const ownFrom = token
-      ? found.reduce((from, s) => (agentToken(s.audience) ? Math.min(s.from, from) : from), Infinity)
-      : Infinity
     const ending = new Map<number, Array<Summary>>()
-    for (const summary of shown ? seamStale(found, shown.pieces, shown.end + 1, extend) : found) {
-      if (token && excludeDeletedInputs && !summary.fresh) continue
-      if (token && !agentToken(summary.audience) && summary.to >= ownFrom) continue
+    // An agent's own summary stands in place of the chat's over the same messages (db/lcmStage.ts).
+    const displaced = agentToken(view?.identities) ? yield* displacedByOwn(sql, found) : new Set<string>()
+    const usable = displaced.size ? found.filter((s) => !displaced.has(s.id)) : found
+    for (const summary of shown ? seamStale(usable, shown.pieces, shown.end + 1, extend) : usable) {
+      if(token&&excludeDeletedInputs&&!summary.fresh)continue
       const options = ending.get(summary.to) ?? []
       options.push(summary)
       ending.set(summary.to, options)

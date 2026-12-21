@@ -53,6 +53,11 @@ export interface ToolContext {
   readonly viewers: ReadonlyArray<string> | null
   /** Own-turn notes follow the speaker even in shared history. */
   readonly speaker?: string | null
+  /**
+   * The workflow stage the run is, by `stage.id`; absent or "": the reply. The summary tools read
+   * its history alone, whatever id a call gives (spec/PERSISTENT-AGENTS.md §7).
+   */
+  readonly stageId?: string
   readonly reader: Reader["Service"]
   /** The run's model accepts images. */
   readonly vision?: boolean

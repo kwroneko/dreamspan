@@ -1,3 +1,4 @@
+import { requireReadable } from "./lcmStage.ts"
 import { factRowCharacters } from "./lcmFactWeight.ts"
 import { factStore } from "./lcmFactStore.ts"
 import { lineageCache } from "./lcmLineageCache.ts"
@@ -1086,7 +1087,10 @@ export const makeLcmReadHandlers = Effect.gen(function* () {
         if (!revision) return yield* new NotFound({ entity: "summary revision", id: revisionId })
         return yield* details(userId, revision.summary_id, revisionId)
       }).pipe(query("GetSummaryRevisionRequest")),
-    GetSummary: ({ userId, summaryId, forkId }) =>
-      readSummary(sql, userId, summaryId).pipe(inSummaryFork(sql, userId, summaryId, forkId), query("GetSummary"))
+    GetSummary: ({ userId, summaryId, forkId, stageId }) =>
+      Effect.andThen(requireReadable(sql, userId, summaryId, stageId), readSummary(sql, userId, summaryId)).pipe(
+        inSummaryFork(sql, userId, summaryId, forkId),
+        query("GetSummary")
+      )
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
 })

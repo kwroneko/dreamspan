@@ -2315,6 +2315,7 @@ export const layer = Layer.effect(
                 forkId: forkId ?? null,
                 leafSlotId: stageGen.leafSlotId as SlotId | null,
                 viewers: stageGen.viewers,
+                stageId: stage.id,
                 rolloutId,
                 toolCallId: "",
                 cache: new Map(),

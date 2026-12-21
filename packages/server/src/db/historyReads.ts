@@ -24,6 +24,11 @@ import { displayEndOf } from "./displayPath.ts"
 import { withoutPurged } from "./stateRefs.ts"
 import { query } from "./tx.ts"
 import { audienceScope, firstUnknownPosition, inputsKnown, viewerAudience } from "./lcmAudience.ts"
+import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
+import type { Summary } from "@dreamspan/shared/lcm.ts"
+import { agentRows, ownedBy, stageScope } from "./lcmStage.ts"
+import { pathView } from "./lcmDisplay.ts"
+import { readSummary } from "./lcmReads.ts"
 import type { ReadOps } from "./ops.ts"
 import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 
@@ -39,16 +44,40 @@ export const makeHistoryReadHandlers = Effect.gen(function* () {
       return yield* pathPieces(sql, chatId, forkId, tipSlotId)
     })
   return {
-    PreviewHistory: ({ userId, chatId, forkId, search, cursor, viewer, allViews, trackSummaries }) =>
+    PreviewHistory: ({ userId, chatId, forkId, search, cursor, viewer, stageId, allViews, trackSummaries }) =>
       Effect.gen(function* () {
         const fork = yield* historyFork(sql, userId, chatId, forkId)
         // Summaries kept per view (unit C7): the shared ones, and a named character's own.
-        const identities =
+        const character =
           viewer === undefined
             ? undefined
             : fork.tip_slot_id === null
               ? [viewer]
               : (yield* viewerAudience(sql, chatId, fork.tip_slot_id, viewer)).identities
+        // And a persistent agent's own, with the shared ones it still uses (db/lcmStage.ts).
+        const identities =
+          fork.tip_slot_id === null || allViews === true
+            ? character
+            : (yield* stageScope(
+                sql,
+                userId,
+                chatId,
+                fork.tip_slot_id,
+                stageId,
+                character && { identities: character }
+              ))?.identities
+        const token = agentToken(identities)
+        const shownPath = token === undefined ? null : yield* pathView(sql, chatId, fork.tip_slot_id)
+        const read = (id: string) => readSummary(sql, userId, id, undefined, undefined, shownPath ?? undefined)
+        // The agent's own on this path, which decide the shared ones it no longer uses.
+        const own: Array<Summary> = []
+        if (token !== undefined)
+          for (const row of yield* sql<{ id: string }>`SELECT s.id FROM summaries s WHERE s.chat_id=${chatId}
+            AND s.sealed=1 AND s.status IN ('complete','truncated') AND ${ownedBy(sql, "s", token)}`)
+            if (yield* historyCurrent(sql, fork, { kind: "summary_revision", targetId: row.id })) {
+              const summary = yield* read(row.id)
+              if (summary.status !== "superseded") own.push(summary)
+            }
         // A character's view lists its own summaries, the shared ones ending before its first
         // missed message, and of those only the ones it knew every input of: never a summary
         // that could hold a scene it wasn't present for.
@@ -62,7 +91,7 @@ export const makeHistoryReadHandlers = Effect.gen(function* () {
             ? sql`1`
             : unknownFrom === null
               ? audienceScope(sql, "s", identities)
-              : sql`${audienceScope(sql, "s", identities)} AND (s.audience_json IS NOT NULL OR ${sql.literal(pieces === null ? "b.depth" : displayPositionSql("b"))} < ${unknownFrom})`
+              : sql`${audienceScope(sql, "s", identities)} AND (${characterIds(identities) === undefined ? sql`s.audience_json IS NOT NULL` : sql`EXISTS (SELECT 1 FROM json_each(s.audience_json) m WHERE substr(m.value, 1, 7) <> '@agent:')`} OR ${sql.literal(pieces === null ? "b.depth" : displayPositionSql("b"))} < ${unknownFrom})`
         // With insertions, the windows, hits and cursor are positions on the display path.
         // Validate patterns even when the scope is empty.
         yield* scanHistory([], search)
@@ -155,6 +184,11 @@ export const makeHistoryReadHandlers = Effect.gen(function* () {
               !(yield* inputsKnown(sql, row.targetId, identities, fork.id))
             )
               continue
+            if (kind === "summary_revision" && token !== undefined) {
+              const summary = yield* read(row.targetId)
+              if (summary.status === "superseded") continue
+              if (!(yield* agentRows(sql, chatId, fork.tip_slot_id!, token, [summary], own)).length) continue
+            }
             if (kind === "summary_revision") summaryIds.push(row.targetId)
             if (!result.matches.length) continue
             hits.push({ ...row, kind, after: result.after, matches: result.matches, selected: row.selected === 1 })
@@ -179,10 +213,7 @@ export const makeHistoryReadHandlers = Effect.gen(function* () {
           }
         }
         return { hits, ...tracked(), next: null }
-      }).pipe(
-        (effect) => (viewer === undefined ? effect : inFork(sql, chatId, forkId, null)(effect)),
-        query("PreviewHistory")
-      ),
+      }).pipe(inFork(sql, chatId, forkId, null), query("PreviewHistory")),
     ListHistoryEdits: ({ userId, chatId, forkId }) =>
       Effect.gen(function* () {
         const fork = yield* historyFork(sql, userId, chatId, forkId)

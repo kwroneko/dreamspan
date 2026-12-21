@@ -4,11 +4,7 @@ import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { ChatId, EntityId, ForkId, PathEntry, SlotId, ThinkingPart, VersionId } from "./chat.ts"
 import { NotFound, ServerError } from "./errors.ts"
-import {
-  ProviderCompactionView,
-  ThinkingPreservationChange,
-  TurnReminder
-} from "./thinkingPreservation.ts"
+import { ProviderCompactionView, ThinkingPreservationChange, TurnReminder } from "./thinkingPreservation.ts"
 
 export class ThinkingApi extends RpcGroup.make(
   /**
@@ -58,7 +54,12 @@ export class ThinkingApi extends RpcGroup.make(
   }),
   /** Converts a readable signed provider compaction into a normal editable LCM summary (strips signature). */
   Rpc.make("ConvertProviderCompaction", {
-    payload: { chatId: ChatId, compactionId: Schema.String },
+    payload: {
+      chatId: ChatId,
+      compactionId: Schema.String,
+      /** The persistent agent it was made for (`stage.id`); absent or "": the Writer. */
+      stageId: Schema.optionalKey(Schema.String)
+    },
     success: Schema.Struct({ summaryId: Schema.String, revisionId: Schema.String }),
     error: Schema.Union([NotFound, ServerError])
   }),

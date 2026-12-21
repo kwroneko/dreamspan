@@ -23,12 +23,17 @@ import { shownIn } from "./forkState.ts"
 import {
   audienceIds,
   audienceScope,
+  characterIds,
   firstUnknownPosition,
   stretchOnPath,
   inputsKnown,
   knownVersions,
   viewerAudience
 } from "./lcmAudience.ts"
+import { agentToken } from "@dreamspan/shared/agentAudience.ts"
+import { stageLcmState } from "@dreamspan/shared/stageLcm.ts"
+import { stageStateAt } from "./stageAudience.ts"
+import { agentRows, ownedBy, requireReadable, stageScope } from "./lcmStage.ts"
 
 /** Most summaries one coverage read returns: far more than a window of 500 messages needs. */
 const MAX_COVERAGE = 600
@@ -44,9 +49,44 @@ const owned = (sql: SqlClient.SqlClient, userId: UserId, chatId: string, leafSlo
 export const makeLcmUiReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
 
+  /** The identities a list reads as: the named character's, and the agent's when it has its own history. */
+  const identitiesFor = (
+    userId: UserId,
+    chatId: string,
+    leaf: string,
+    viewer: string | undefined,
+    stageId: string | undefined
+  ) =>
+    Effect.gen(function* () {
+      const view =
+        viewer === undefined ? undefined : { identities: (yield* viewerAudience(sql, chatId, leaf, viewer)).identities }
+      return (yield* stageScope(sql, userId, chatId, leaf, stageId, view))?.identities
+    })
+
+  /** An agent's own finished summaries on the path to `leaf` that this fork uses: a few per chat. */
+  const agentOwn = (userId: UserId, chatId: string, leaf: string, token: string) =>
+    Effect.gen(function* () {
+      const shown = yield* pathView(sql, chatId, leaf)
+      const rows = yield* sql<{ id: string }>`WITH RECURSIVE path(id) AS (
+        SELECT ${leaf} UNION ALL SELECT s.parent_slot_id FROM slots s JOIN path p ON p.id=s.id WHERE s.parent_slot_id IS NOT NULL
+      ) SELECT s.id FROM summaries s WHERE s.chat_id=${chatId} AND s.sealed=1 AND s.status IN ('complete','truncated')
+        AND ${ownedBy(sql, "s", token)}
+        AND s.last_slot_id IN (SELECT id FROM path ${shown ? sql`UNION SELECT value FROM json_each(${insertedOnPath(shown)})` : sql``})`
+      const memo = new Map<string, Summary>()
+      const read = yield* Effect.forEach(rows, ({ id }) =>
+        readSummary(sql, userId, id, undefined, memo, shown ?? undefined)
+      )
+      return yield* onViewedPath(
+        userId,
+        read.filter((s) => s.status !== "superseded"),
+        shown
+      )
+    })
+
   /** Every view read observes the same boundary as its selected layer, including ids and errors. */
-  const forViewer = Effect.fnUntraced(function* (
-    summaries: ReadonlyArray<Summary>,
+  const forViewer = Effect.fnUntraced(function* <S extends Summary>(
+    userId: UserId,
+    summaries: ReadonlyArray<S>,
     chatId: string,
     leaf: string,
     identities?: ReadonlyArray<string>
@@ -54,13 +94,15 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
     if (identities === undefined) return summaries
     const firstMissed = yield* firstUnknownPosition(sql, chatId, leaf, identities)
     const fork = yield* viewAt(sql, chatId, leaf)
-    const kept: Array<Summary> = []
+    const kept: Array<S> = []
     for (const summary of summaries) {
-      if (!summary.audience && firstMissed !== null && summary.to - 1 >= firstMissed) continue
+      if (!characterIds(summary.audience) && firstMissed !== null && summary.to - 1 >= firstMissed) continue
       if (!summary.fresh && !(yield* inputsKnown(sql, summary.id, identities, fork))) continue
       kept.push(summary)
     }
-    return kept
+    const token = agentToken(identities)
+    if (token === undefined) return kept
+    return yield* agentRows(sql, chatId, leaf, token, kept, yield* agentOwn(userId, chatId, leaf, token))
   })
 
   /**
@@ -103,7 +145,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
       return { swipes, writing }
     })
 
-  const toRows = (summaries: ReadonlyArray<Summary>, withContent: boolean) =>
+  const toRows = (summaries: ReadonlyArray<Summary>, withContent: boolean, token?: string) =>
     Effect.gen(function* () {
       const { swipes, writing } = yield* extras(summaries, summaries[0]?.chatId ?? "")
       return summaries.map((s): LcmSummary => ({
@@ -129,6 +171,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
         ...(writing.has(s.id) ? { writing: writing.get(s.id)! } : {}),
         content: withContent ? s.content : null,
         ...(s.audience ? { audience: s.audience } : {}),
+        ...(token !== undefined && agentToken(s.audience) === undefined ? { inherited: true } : {}),
         children: s.children.map((c) => c.summaryId)
       }))
     })
@@ -149,7 +192,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
           const s = yield* readSummary(sql, userId, row.id, undefined, memo, shown ?? undefined)
           if (s.fresh) ranges.push({ ...s, createdAt: row.created_at })
         }
-      const visible = new Set((yield* forViewer(ranges, chatId, leaf, identities)).map((s) => s.id))
+      const visible = new Set((yield* forViewer(userId, ranges, chatId, leaf, identities)).map((s) => s.id))
       return ranges.filter((s) => visible.has(s.id))
     })
   const resolved = (
@@ -235,8 +278,9 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
   })
 
   return {
-    ListSummaryRevisions: ({ userId, summaryId, forkId }) =>
+    ListSummaryRevisions: ({ userId, summaryId, forkId, stageId }) =>
       Effect.gen(function* () {
+        yield* requireReadable(sql, userId, summaryId, stageId)
         const initial = yield* readSummary(sql, userId, summaryId)
         const choices = new Map((yield* summaryChoices(sql, initial.chatId)).map((c) => [c.summary_id, c.chosen_id]))
         let id: string = summaryId
@@ -276,8 +320,9 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
     // A summary's swipes in the fork (spec/LCM-SWIPES.md §4.1, §7): every swipe of its group in
     // the order written, each with the text this fork shows for it (its amendment here, or, for
     // the swipe shown, the shown text), its row's figures and its generation's requests.
-    ListSummarySwipes: ({ userId, summaryId, forkId }) =>
+    ListSummarySwipes: ({ userId, summaryId, forkId, stageId }) =>
       Effect.gen(function* () {
+        yield* requireReadable(sql, userId, summaryId, stageId)
         const shown = yield* readSummary(sql, userId, summaryId)
         const fork = yield* viewAt(sql, shown.chatId, null)
         const rows = yield* sql<{
@@ -326,17 +371,20 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
         }))
       }).pipe(inSummaryFork(sql, userId, summaryId, forkId), query("ListSummarySwipes")),
 
-    GetLcmState: ({ userId, chatId, leafSlotId, forkId, viewer }) =>
+    GetLcmState: ({ userId, chatId, leafSlotId, forkId, viewer, stageId }) =>
       Effect.gen(function* () {
         yield* owned(sql, userId, chatId, leafSlotId)
-        // A character's separate context (unit C7): the shared rows and its own.
-        const identities =
-          viewer === undefined ? undefined : (yield* viewerAudience(sql, chatId, leafSlotId, viewer)).identities
+        // A character's separate context (unit C7), or a persistent agent's: the shared rows and its own.
+        const identities = yield* identitiesFor(userId, chatId, leafSlotId, viewer, stageId)
+        const token = agentToken(identities)
         const [settings] = yield* sql<{
           enabled: number | null
         }>`SELECT json_extract(value_json, '$.enabled') AS enabled FROM state_events e
           WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'lcm.settings' AND ${eventApplies(sql, yield* viewAt(sql, chatId, leafSlotId), "e")} ORDER BY seq DESC LIMIT 1`
-        const enabled = settings?.enabled === 1
+        const enabled =
+          token !== undefined && stageId
+            ? stageLcmState(yield* stageStateAt(sql, chatId, leafSlotId), stageId).lcm?.enabled === true
+            : settings?.enabled === 1
         // Characters with summaries of their own in a shared context (spec/THREADS.md §7.3).
         const stretchViews = (yield* stretchOnPath(sql, chatId, leafSlotId)) ? { stretchViews: true } : {}
         if (!enabled)
@@ -364,7 +412,8 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
           last_slot_id: string
           created_at: number
         }>`SELECT s.id, s.last_slot_id, s.created_at FROM summaries s
-          WHERE s.chat_id = ${chatId} AND s.status = 'failed' AND s.sealed = 1 AND ${audienceScope(sql, "s", identities)}`
+          WHERE s.chat_id = ${chatId} AND s.status = 'failed' AND s.sealed = 1 AND ${audienceScope(sql, "s", identities)}
+            AND ${ownedBy(sql, "s", token)}`
         const fork = yield* viewAt(sql, chatId, leafSlotId)
         const rawJobs = yield* sql<{
           id: string
@@ -385,7 +434,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
             a.chain_id AS first_chain, b.chain_id AS last_chain
           FROM summarization_jobs j JOIN slots a ON a.id = j.first_slot_id JOIN slots b ON b.id = j.last_slot_id
           WHERE j.chat_id = ${chatId} AND (j.fork_id IS NULL OR j.fork_id=${fork}) AND j.status IN ('pending', 'processing', 'failed')
-            AND ${audienceScope(sql, "j", identities)}
+            AND ${audienceScope(sql, "j", identities)} AND ${ownedBy(sql, "j", token)}
           ORDER BY a.depth, j.level, j.id`
         // A job's range as positions (zero-based, as depths are): its ends' depths without insertions.
         const jobRows = shown
@@ -427,6 +476,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
         )
         // A failure Reset summaries retired in this fork is no longer shown there.
         const allFailed = yield* forViewer(
+          userId,
           pathFailed.filter((s) => s.status !== "superseded"),
           chatId,
           leafSlotId,
@@ -514,9 +564,9 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
           chatId,
           leafSlotId,
           enabled,
-          layer: yield* toRows(layer.summaries, true),
+          layer: yield* toRows(layer.summaries, true, token),
           ...(runSummaries ? { runSummaries } : {}),
-          failed: yield* toRows(failed, true),
+          failed: yield* toRows(failed, true, token),
           jobs: jobIds.map((j): LcmJob => ({
             id: j.id,
             level: j.level,
@@ -549,12 +599,12 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
       fromPosition,
       toPosition,
       includeResolved,
-      viewer
+      viewer,
+      stageId
     }) =>
       Effect.gen(function* () {
         yield* owned(sql, userId, chatId, leafSlotId)
-        const identities =
-          viewer === undefined ? undefined : (yield* viewerAudience(sql, chatId, leafSlotId, viewer)).identities
+        const identities = yield* identitiesFor(userId, chatId, leafSlotId, viewer, stageId)
         const shown = yield* pathView(sql, chatId, leafSlotId)
         const ids = shown
           ? yield* coverageInDisplay(
@@ -582,13 +632,14 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
           yield* Effect.forEach(ids, ({ id }) => readSummary(sql, userId, id, undefined, memo, shown ?? undefined)),
           shown
         )
-        const summaries = yield* forViewer(pathSummaries, chatId, leafSlotId, identities)
+        const summaries = yield* forViewer(userId, pathSummaries, chatId, leafSlotId, identities)
         const fresh = summaries.some((s) => s.status === "failed")
           ? yield* freshRanges(userId, chatId, leafSlotId, identities)
           : []
         const rows = yield* toRows(
           summaries.filter((s) => s.status !== "superseded"),
-          false
+          false,
+          agentToken(identities)
         )
         return new LcmCoverage({
           leafSlotId,

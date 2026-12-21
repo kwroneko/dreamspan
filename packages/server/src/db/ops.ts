@@ -1400,7 +1400,9 @@ const WriteOpsChatOwn = RpcGroup.make(
       Schema.Struct({
         ...historyWriteRpcs[0].payloadSchema.fields,
         userId: UserId,
-        prepared: Schema.optionalKey(Schema.String)
+        prepared: Schema.optionalKey(Schema.String),
+        /** Edits every history's summaries, agents' too, as `PreviewHistory`'s: a rename; the server's own. */
+        allViews: Schema.optionalKey(Schema.Boolean)
       })
     )
     .setError(Schema.Union([NotFound, HistoryRejected, StorageError])),
@@ -5645,7 +5647,8 @@ const ThinkingPreservationWriteOps = RpcGroup.make(
     payload: {
       userId: UserId,
       chatId: ChatId,
-      compactionId: Schema.String
+      compactionId: Schema.String,
+      stageId: Schema.optionalKey(Schema.String)
     },
     success: Schema.Struct({ summaryId: Schema.String, revisionId: Schema.String }),
     error: Schema.Union([NotFound, StorageError])

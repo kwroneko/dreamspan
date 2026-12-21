@@ -1,6 +1,9 @@
 // Storage operations for Thinking Preservation, immutable per-turn reminders, provider-native
 // compactions, and per-stage persistent workflow rollout chains (spec/THINKING-PRESERVATION.md).
 // Runs inside the database writer/reader workers; never touches SQLite on the main thread.
+import { agentToken } from "@dreamspan/shared/agentAudience.ts"
+import { audienceKey } from "./lcmAudience.ts"
+import { stageScope } from "./lcmStage.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import type { ChatId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
@@ -728,12 +731,15 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           return toCompactionView(row!)
         }).pipe(transaction(sql, "RecordInlineProviderCompaction")),
 
-      ConvertProviderCompaction: ({ userId, chatId, compactionId }) =>
+      ConvertProviderCompaction: ({ userId, chatId, compactionId, stageId }) =>
         Effect.gen(function* () {
           yield* ownedChat(sql, userId, chatId)
+          const token = agentToken((yield* stageScope(sql, userId, chatId, null, stageId))?.identities)
           const [row] = yield* sql<CompactionRow>`
             SELECT * FROM provider_compactions WHERE id = ${compactionId} AND chat_id = ${chatId}`
-          if (!row) return yield* new NotFound({ entity: "provider compaction", id: compactionId })
+          // Another history's, or one from before agents had identities, is not this one's to convert.
+          if (!row || (stageId && token === undefined) || row.stage_id !== (token ?? ""))
+            return yield* new NotFound({ entity: "provider compaction", id: compactionId })
           if (row.status !== "active")
             return yield* new StorageError({
               operation: "ConvertProviderCompaction",
@@ -747,7 +753,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
               message: "Opaque encrypted compactions have no readable summary text to convert."
             })
           const path = yield* activePathSlots(sql, chatId, row.last_slot_id)
-          const validRows = yield* validCompactionsOnPath(sql, chatId, path, { activeOnly: true })
+          const validRows = yield* validCompactionsOnPath(sql, chatId, path, { stageId: token ?? "", activeOnly: true })
           if (!validRows.some((r) => r.id === compactionId))
             return yield* new StorageError({
               operation: "ConvertProviderCompaction",
@@ -784,7 +790,8 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             batch_id: null,
             created_at: now,
             images_json: null,
-            audience_json: null,
+            // What an agent's compaction read is the agent's: its summary is never the chat's.
+            audience_json: token === undefined ? null : audienceKey([token]),
             input_token_count: row.input_tokens ?? null,
             swipe_of: null,
             swipe_pinned: 0
@@ -867,9 +874,9 @@ export const makeThinkingPreservationReadHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* ownedChat(sql, userId, chatId)
         const path = yield* activePathSlots(sql, chatId, leafSlotId ?? null)
-        const rows = yield* validCompactionsOnPath(sql, chatId, path, {
-          ...(stageId !== undefined ? { stageId } : {})
-        })
+        // One history's only: an agent's under its own member, never a bare stage id's.
+        const scope = yield* stageScope(sql, userId, chatId, leafSlotId ?? null, stageId)
+        const rows = yield* validCompactionsOnPath(sql, chatId, path, { stageId: agentToken(scope?.identities) ?? "" })
         return rows.map(toCompactionView)
       }).pipe(inFork(sql, chatId, forkId ?? null, leafSlotId ?? null), query("ListProviderCompactions")),
 

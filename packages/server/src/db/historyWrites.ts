@@ -5,6 +5,7 @@ import { FoldableEvent, branchOwned } from "@dreamspan/shared/state.ts"
 import { checkStateReferences } from "./stateRefs.ts"
 import { HistoryRejected, type HistoryEdit } from "@dreamspan/shared/historyApi.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
+import type { UserId } from "@dreamspan/shared/domain.ts"
 import { NotFound } from "@dreamspan/shared/errors.ts"
 import { Effect, Schema } from "effect"
 import { SqlClient } from "effect/sql"
@@ -13,6 +14,9 @@ import { undoPresenceCorrection } from "./presenceCorrection.ts"
 import { onForkPath } from "./forks.ts"
 import { historyCurrent, historyFork } from "./historyShared.ts"
 import { recordHistoryReduction, recordReduction } from "./historyChanges.ts"
+import { inFork } from "./forkState.ts"
+import { copyToAgent, existingCopy, requireReadable, summaryTarget } from "./lcmStage.ts"
+import { readSummary } from "./lcmReads.ts"
 import { transaction } from "./tx.ts"
 import type { WriteOps } from "./ops.ts"
 import { copyLibrary } from "./libraryAttachments.ts"
@@ -72,9 +76,67 @@ export const makeHistoryWriteHandlers = Effect.gen(function* () {
         )
     }
   })
+  /**
+   * The application over the summaries its history may change: another agent's are NotFound, and
+   * for a named agent each of the chat's is copied to it first (db/lcmStage.ts), lower levels
+   * before those condensed from them, and the edit made in the copy.
+   */
+  const inHistoryOf = <
+    A extends {
+      readonly stageId?: string
+      readonly summaryIds?: ReadonlyArray<string>
+      readonly edits: ReadonlyArray<HistoryEdit>
+    }
+  >(
+    userId: UserId,
+    fork: { readonly id: string; readonly chat_id: string; readonly tip_slot_id: string | null },
+    application: A
+  ) =>
+    Effect.gen(function* () {
+      const targets = application.edits.filter((e) => e.kind === "summary_revision")
+      if (!application.stageId) {
+        for (const edit of targets) yield* requireReadable(sql, userId, edit.targetId, undefined)
+        return application
+      }
+      const stale = () =>
+        new HistoryRejected({ message: "History changed since the preview. Search again before replacing." })
+      const inherited: Array<{ edit: HistoryEdit; level: number; token: string }> = []
+      for (const edit of targets) {
+        const target = yield* summaryTarget(sql, userId, edit.targetId, application.stageId)
+        if (!target.inherited) continue
+        const current = yield* historyCurrent(sql, fork, edit)
+        if (!current) return yield* new NotFound({ entity: "history target", id: edit.targetId })
+        if (
+          current.id !== edit.beforeId ||
+          current.content !== edit.before ||
+          (yield* existingCopy(sql, userId, edit.targetId, target.token!)) !== undefined
+        )
+          return yield* stale()
+        const { level } = yield* readSummary(sql, userId, edit.targetId)
+        inherited.push({ edit, level, token: target.token! })
+      }
+      if (!inherited.length) return application
+      const copied = new Map<string, { readonly id: string; readonly revisionId: string }>()
+      for (const { edit, token } of inherited.sort((a, b) => a.level - b.level)) {
+        if (copied.has(edit.targetId))
+          return yield* new HistoryRejected({ message: "A batch contains the same target twice." })
+        copied.set(edit.targetId, yield* copyToAgent(sql, userId, edit.targetId, token, copied))
+      }
+      return {
+        ...application,
+        // The searched original keeps its text, so a message changed with it leaves it out of date.
+        ...(application.summaryIds === undefined
+          ? {}
+          : { summaryIds: application.summaryIds.map((id) => copied.get(id)?.id ?? id) }),
+        edits: application.edits.map((edit) => {
+          const copy = edit.kind === "summary_revision" ? copied.get(edit.targetId) : undefined
+          return copy ? { ...edit, targetId: copy.id, beforeId: copy.revisionId } : edit
+        })
+      }
+    })
   const handlers = {
     PrepareHistoryEdits: (input) => prepareHistoryStage(sql, bulk, input).pipe(transaction(sql, "PrepareHistoryEdits")),
-    ApplyHistoryEdits: ({ userId, title, groupId: existingGroup, applications, prepared }) =>
+    ApplyHistoryEdits: ({ userId, title, groupId: existingGroup, applications, prepared, allViews }) =>
       Effect.gen(function* () {
         if (applications.reduce((n, a) => n + a.edits.length, 0) > 10000)
           return yield* new HistoryRejected({ message: "Too many edits in one batch; narrow the search." })
@@ -88,9 +150,13 @@ export const makeHistoryWriteHandlers = Effect.gen(function* () {
         const changesetIds: string[] = []
         const copies = new Map<string, string>()
         const seen = new Set<string>()
-        for (const application of applications) {
-          const { chatId, forkId, edits } = application
+        for (const asked of applications) {
+          const { chatId, forkId } = asked
           const fork = yield* historyFork(sql, userId, chatId, forkId)
+          const application = allViews
+            ? asked
+            : yield* inHistoryOf(userId, fork, asked).pipe(inFork(sql, chatId, forkId, null))
+          const { edits } = application
           const applicationId = plan?.token ?? uuidv7()
           if (!edits.length) continue
           // One application per fork, even when a panel adds later replacements to its group.

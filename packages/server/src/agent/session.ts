@@ -233,6 +233,8 @@ export interface AgentRun {
    * blocking multi-stage runs so duplicate provider `toolCallId`s never collide across stages).
    */
   readonly receiptScope?: string
+  /** A helper's: the workflow stage that spawned it, whose history it may read and no other's. */
+  readonly historyStage?: string
   /** Per-turn mutex serializing `chat_state` tool executions across concurrent parallel waves / sidecars. */
   readonly chatStateMutex?: Semaphore.Semaphore
   /** Generalized multi-stage workflow execution descriptor (spec/WORKFLOWS.md §5). */
@@ -1561,6 +1563,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         leafSlotId: generation.leafSlotId as import("@dreamspan/shared/chat.ts").SlotId | null,
         viewers: generation.viewers,
         speaker: generation.speaker ?? null,
+        ...(run.stageRun?.role === "stage"
+          ? { stageId: run.stageRun.stage.stageId }
+          : run.historyStage
+            ? { stageId: run.historyStage }
+            : {}),
         ...(request.storyAt === undefined ? {} : { storyAt: request.storyAt }),
         offer: {
           kind: run.kind ?? "",

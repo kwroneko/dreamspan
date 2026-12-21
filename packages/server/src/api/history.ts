@@ -75,6 +75,7 @@ export const makeHistoryHandlers = Effect.gen(function* () {
       yield* writer.ApplyHistoryEdits(
         yield* prepareHistory(writer, {
           userId: user.id,
+          allViews: true,
           title: `Rename ${params.oldName} to ${params.newName}`.slice(0, 200),
           applications
         })

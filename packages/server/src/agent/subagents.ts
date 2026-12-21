@@ -1718,6 +1718,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
           }
         : { offered: frozen }),
       ...(run.kind ? { kind: run.kind } : {}),
+      ...(ctx.stageId ? { historyStage: ctx.stageId } : {}),
       ...(run.allowsOutside !== undefined ? { allowsOutside: run.allowsOutside } : {}),
       reader: run.reader,
       writer: run.writer,

@@ -105,7 +105,7 @@ lcmTest("a private parent can condense inherited parts and becomes stale when a 
       { sql: "SELECT id FROM summaries WHERE level=2 AND status='complete' AND audience_json=?", params: [audience] }
     ])
     assert.lengthOf(parents!, 1)
-    const parent = () => h.reader.GetSummary({ userId, summaryId: parents![0]!.id as typeof a.id })
+    const parent = () => h.reader.GetSummary({ userId, stageId:"research",summaryId: parents![0]!.id as typeof a.id })
     assert.isTrue((yield* parent()).fresh)
     yield* fixtureSql(h.dataDir, [
       {

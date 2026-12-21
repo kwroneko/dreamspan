@@ -58,6 +58,11 @@ const HistoryPreview = Schema.Struct({
 const HistoryApplication = Schema.Struct({
   chatId: ChatId,
   forkId: ForkId,
+  /**
+   * The persistent agent whose summaries were searched: its edits of the chat's summaries are
+   * made in copies of its own. Absent: the chat's summaries are edited as they are.
+   */
+  stageId: Schema.optionalKey(LcmStageId),
   summariesIncluded: Schema.optionalKey(Schema.Boolean),
   /** When present, preserve inputs only for these searched summaries. Omitted by all-view renames. */
   summaryIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(10000))),

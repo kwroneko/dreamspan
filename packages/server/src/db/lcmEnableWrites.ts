@@ -1,3 +1,5 @@
+import { agentToken } from "@dreamspan/shared/agentAudience.ts"
+import { ownedBy, stageScope } from "./lcmStage.ts"
 import { requireSummaries } from "./chatKindPolicy.ts"
 import { eventApplies, forkAt } from "./forkState.ts"
 // Enabling LCM on a chat and holding its backfill to what the user approved (spec/LCM.md §2.7,
@@ -319,7 +321,9 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
         }).pipe(inFork(sql, chatId, forkId, leafSlotId), transaction(sql, "EnableLcm")),
 
       // Reset summaries (DESIGN §8): this fork's view only. Rows stay for the forks that select them.
-      ResetSummaries: ({ userId, chatId, leafSlotId, forkId, approved }) =>
+      // One history's alone (spec/PERSISTENT-AGENTS.md §4): an agent's reset retires its own
+      // summaries, its copies among them, and leaves it the chat's; the chat's leaves the agents'.
+      ResetSummaries: ({ userId, chatId, leafSlotId, forkId, stageId, approved }) =>
         Effect.gen(function* () {
           yield* ownedChat(userId, chatId, leafSlotId)
           yield* requireSummaries(sql, chatId)
@@ -327,13 +331,15 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           const [tip] = yield* sql<{ tip: string | null }>`SELECT tip_slot_id AS tip FROM forks WHERE id = ${fork}`
           // The whole branch: its tip's path, else the leaf's, with the slots it shows inserted.
           const leaf = tip?.tip ?? leafSlotId
+          const token = agentToken((yield* stageScope(sql, userId, chatId, leaf, stageId))?.identities)
+          if (stageId && token === undefined) return yield* new NotFound({ entity: "workflow agent", id: stageId })
           const shown = yield* pathView(sql, chatId, leaf)
           const summaries = yield* sql<{ id: string; first_slot_id: string }>`${pathSegments(sql, chatId, leaf, null)},
             path(id) AS MATERIALIZED (
               SELECT p.id FROM segments g CROSS JOIN slots p ON p.chain_id = g.chain_id AND p.depth BETWEEN g.lo AND g.hi
             ) SELECT s.id, s.first_slot_id FROM ${shown ? sql`(SELECT id FROM path UNION SELECT value FROM json_each(${insertedOnPath(shown)})) path` : sql`path`}
               CROSS JOIN summaries s INDEXED BY summaries_last_slot ON s.last_slot_id = path.id
-            WHERE s.chat_id = ${chatId} AND s.sealed = 1 ORDER BY s.rowid`
+            WHERE s.chat_id = ${chatId} AND s.sealed = 1 AND ${ownedBy(sql, "s", token)} ORDER BY s.rowid`
           // Superseded by itself: unselected and covering nothing in this fork (readSummary's `retired`).
           for (const summary of summaries)
             yield* writeOverride(
@@ -347,7 +353,13 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
                 flag: null
               }
             )
-          const requests = yield* rerunRequests(sql, chatId)
+          const mine = new Set(
+            (yield* sql<{ id: string }>`SELECT r.id FROM summary_reruns r JOIN summaries s ON s.id = r.summary_id
+                WHERE r.chat_id = ${chatId} AND ${ownedBy(sql, "s", token)}
+              UNION SELECT r.id FROM summary_reruns r JOIN summarization_jobs j ON j.id = r.job_id
+                WHERE r.chat_id = ${chatId} AND ${ownedBy(sql, "j", token)}`).map((r) => r.id)
+          )
+          const requests = (yield* rerunRequests(sql, chatId)).filter((r) => mine.has(r.id))
           for (const request of requests)
             yield* writeOverride(
               sql,
@@ -369,16 +381,19 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           const running = yield* sql<{
             id: string
             rollout_id: string | null
-          }>`SELECT id, rollout_id FROM summarization_jobs
-            WHERE chat_id = ${chatId} AND fork_id = ${fork} AND status = 'processing'`
+          }>`SELECT id, rollout_id FROM summarization_jobs j
+            WHERE chat_id = ${chatId} AND fork_id = ${fork} AND status = 'processing' AND ${ownedBy(sql, "j", token)}`
           for (const job of running)
             if (job.rollout_id !== null)
               yield* sql`UPDATE rollouts SET status = 'interrupted', completed_at = ${now}, updated_at = ${now}
                 WHERE id = ${job.rollout_id} AND status = 'running'`
           // Queued, running and failed work of this fork ends, with no result, so nothing reads it as a
           // replacement. Legacy jobs without a fork are shared and stay.
-          yield* sql`UPDATE summarization_jobs SET status = 'complete', rollout_id = NULL, result_summary_id = NULL, updated_at = ${now}
-            WHERE chat_id = ${chatId} AND fork_id = ${fork} AND status IN ('pending', 'processing', 'failed')`
+          yield* sql`UPDATE summarization_jobs AS j SET status = 'complete', rollout_id = NULL, result_summary_id = NULL, updated_at = ${now}
+            WHERE chat_id = ${chatId} AND fork_id = ${fork} AND status IN ('pending', 'processing', 'failed')
+              AND ${ownedBy(sql, "j", token)}`
+          // The branch's backfill is the chat's. An agent's work after a reset is ordinary planning.
+          if (token !== undefined) return { retired: summaries.length, stopped: running.map((j) => j.id) }
           yield* sql`UPDATE jobs SET status = 'complete', updated_at = ${now}
             WHERE kind = ${BACKFILL_KIND} AND status = 'processing' AND json_extract(payload_json, '$.chatId') = ${chatId}
               AND coalesce(json_extract(payload_json,'$.forkId'),(SELECT current_fork_id FROM chats WHERE id=${chatId})) IS ${fork}`

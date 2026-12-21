@@ -1,5 +1,6 @@
 import { inJobFork, inSummaryFork, pickSwipe, summaryChoices, swipeGroupOf, swipeTextIn } from "./lcmFork.ts"
 import { viewAt, writeOverride } from "./forkState.ts"
+import { copyToAgent, existingCopy, summaryTarget } from "./lcmStage.ts"
 import type { ContextSnapshot } from "../assembler/types.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
@@ -29,6 +30,33 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
         if (summary.rowVersion !== expected)
           return yield* new StaleWrite({ entity: "summary", id, expected, actual: summary.rowVersion })
         return summary
+      })
+    /**
+     * The row a write by `stageId` changes: the one named, or for a summary the agent has from the
+     * chat, a copy of its own (db/lcmStage.ts). `expected` is checked on the row the user saw; an
+     * agent that has its copy already no longer shows that one. `revisionOf` finds the copy's
+     * revision of one of the original's.
+     */
+    const writable = (userId: UserId, id: string, expected: number, stageId: string | undefined) =>
+      Effect.gen(function* () {
+        const { token, inherited } = yield* summaryTarget(sql, userId, id, stageId)
+        const before = yield* current(userId, id, expected)
+        if (!inherited) return { before, revisionOf: (revision: string) => revision }
+        const existing = yield* existingCopy(sql, userId, id, token!)
+        if (existing !== undefined)
+          return yield* new StaleWrite({
+            entity: "summary",
+            id,
+            expected,
+            actual: (yield* readSummary(sql, userId, existing)).rowVersion
+          })
+        if (before.status === "failed" || before.status === "superseded")
+          return yield* new NotFound({ entity: "summary", id })
+        const copy = yield* copyToAgent(sql, userId, id, token!)
+        return {
+          before: yield* readSummary(sql, userId, copy.id),
+          revisionOf: (revision: string) => copy.revisions.get(revision)
+        }
       })
     const choose = (
       chatId: string,
@@ -373,9 +401,10 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
         WHERE id = ${rolloutId}`
           return yield* readSummary(sql, userId, id)
         }).pipe(inJobFork(sql, jobId), transaction(sql, "CompleteSummary")),
-      EditSummary: ({ userId, summaryId, forkId, content, expectedRowVersion, commitDraft }) =>
+      EditSummary: ({ userId, summaryId: named, forkId, stageId, content, expectedRowVersion, commitDraft }) =>
         Effect.gen(function* () {
-          const before = yield* current(userId, summaryId, expectedRowVersion)
+          const { before } = yield* writable(userId, named, expectedRowVersion, stageId)
+          const summaryId = before.id
           const group = (yield* swipeGroupOf(sql, summaryId))!
           // Messages' rule (spec/LCM-SWIPES.md §4.3): text the user wrote is amended, in this fork
           // (revisions are never overwritten); a model's or an import's swipe gets a new one.
@@ -399,18 +428,21 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
           yield* pickSwipe(sql, before.chatId, group, summaryId, revisionId)
           const { recovered } = yield* bin.drafts.commit(userId, commitDraft, {
             targetKind: "summary_edit",
-            targetId: summaryId,
+            targetId: named,
             content,
-            revision: revisionId
+            revision: revisionId,
+            // Typed on the chat's summary, saved in the agent's copy: its history goes on there.
+            ...(summaryId === named ? {} : { moveTo: summaryId })
           })
           return { summary: yield* readSummary(sql, userId, summaryId), recovered }
-        }).pipe(inSummaryFork(sql, userId, summaryId, forkId), transaction(sql, "EditSummary")),
+        }).pipe(inSummaryFork(sql, userId, named, forkId), transaction(sql, "EditSummary")),
       // Picks a swipe (spec/LCM-SWIPES.md §4.1): any revision of any row of the summary's group,
       // read as the swipe it belongs to, shown with this fork's amendment of it.
-      SelectSummaryRevision: ({ userId, summaryId, forkId, revisionId, expectedRowVersion }) =>
+      SelectSummaryRevision: ({ userId, summaryId, forkId, stageId, revisionId: named, expectedRowVersion }) =>
         Effect.gen(function* () {
-          const before = yield* current(userId, summaryId, expectedRowVersion)
-          const group = (yield* swipeGroupOf(sql, summaryId))!
+          const { before, revisionOf } = yield* writable(userId, summaryId, expectedRowVersion, stageId)
+          const group = (yield* swipeGroupOf(sql, before.id))!
+          const revisionId = revisionOf(named) ?? named
           const swipe = yield* swipeTextIn(sql, before.chatId, revisionId)
           const target = swipe ? yield* swipeGroupOf(sql, swipe.summary_id) : undefined
           if (!swipe || target?.root !== group.root)
