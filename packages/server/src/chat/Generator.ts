@@ -91,6 +91,7 @@ export interface GenerationRequest {
    */
   readonly splitSwipe?: {
     readonly mode: "rewrite_keep_upstream" | "rerun_stage" | "rerun_upstream" | "resume"
+    readonly savedPlan?: import("../agent/stageResume.ts").SavedPlan
     readonly targetStageId?: string
     readonly keptStageIds?: ReadonlyArray<string>
     readonly rolloutId: string

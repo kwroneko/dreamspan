@@ -8,6 +8,7 @@ import type { ForkId } from "@dreamspan/shared/chat.ts"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
+import { cardDoc } from "./support/docs.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { lcmHarness, lcmTest } from "./support/lcmHarness.ts"
 
@@ -465,14 +466,17 @@ lcmTest("copies follow the exact source group and character even over identical 
     const { h, main, leafSlotId, layer } = yield* setup(server)
     const [shared] = yield* layer()
     const base = { chatId: h.chat.id, forkId: main, stageId: "research" }
+    const card=(label:string)=>Effect.map(h.writer.CreateEntity({userId:h.userId,kind:"card",label,subtitle:"",doc:cardDoc(label),schemaVersion:1,origin:"user",sourcePath:null}),c=>c.entityId)
+    const wren=yield* card("Wren")
+    const mira=yield* card("Mira")
     yield* fixtureSql(h.dataDir,[{
       sql:"UPDATE version_records SET cast_json=? WHERE slot_id IN (SELECT id FROM slots WHERE chat_id=?)",
-      params:[JSON.stringify(["Wren","Mira"]),h.chat.id]
+      params:[JSON.stringify([wren,mira]),h.chat.id]
     }])
     for (const [id, character] of [
-      ["one", "Wren"],
-      ["two", "Mira"],
-      ["three", "Mira"]
+      ["one", wren],
+      ["two", mira],
+      ["three", mira]
     ] as const) {
       // Independent groups over the same visible inputs, including two for the same character.
       yield* fixtureSql(h.dataDir, [

@@ -20,6 +20,25 @@ export interface ResumedStage {
   readonly id: string
   readonly kind: "reply" | "stage"
   readonly after?: ReadonlyArray<string> | undefined
+  readonly blocking?: boolean | undefined
+  readonly continuity?: "persistent" | "per_turn" | undefined
+}
+
+/** A matching slug alone cannot authorize replay from a different workflow or predecessor. */
+export interface SavedPlan {
+  readonly key?: string | undefined
+  readonly ref?: string | undefined
+  readonly stages?: ReadonlyArray<ResumedStage> | undefined
+}
+export function compatiblePlan(saved:SavedPlan|undefined,key:string,ref:string,doc:import("@dreamspan/shared/docs/workflow.ts").WorkflowDoc) {
+  if(!saved?.stages?.length || saved.key!==key || (saved.ref && saved.ref!==ref)) return false
+  const enabled=doc.stages.filter(s=>s.enabled)
+  return enabled.length===saved.stages.length && saved.stages.every(old=>{
+    const current=enabled.find(stage=>stage.id===old.id)
+    return current?.kind===old.kind && (old.blocking===undefined || old.blocking===current.blocking)
+      && (old.continuity===undefined || old.continuity===(current.continuity??"per_turn"))
+      && JSON.stringify([...(old.after??[])].sort())===JSON.stringify([...current.after].sort())
+  })
 }
 
 export interface StagedResumePlan {

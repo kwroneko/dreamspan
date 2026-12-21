@@ -22,7 +22,7 @@ import { GenerationUnavailable } from "@dreamspan/shared/chatApi.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect, Option } from "effect"
 import { planResume, planStepResume, type ResumePlan, StepNotResumable, withoutThinking } from "../agent/resume.ts"
-import { joinStages, keptStageSteps, planStagedResume, type ResumedStage } from "../agent/stageResume.ts"
+import { compatiblePlan,joinStages, keptStageSteps, planStagedResume, type SavedPlan } from "../agent/stageResume.ts"
 import { attachedMediaIdsIn } from "../agent/workflowEngine.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { DUPLICATE_CALL, registerCalls } from "../agent/callIdentity.ts"
@@ -57,7 +57,7 @@ interface Frozen {
   readonly continuity?: { readonly historical?: number }
   readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool>; readonly contract?: string }
   /** The stages of a turn that ran several. */
-  readonly workflow?: { readonly stages?: ReadonlyArray<ResumedStage> }
+  readonly workflow?: SavedPlan
 }
 
 /**
@@ -171,6 +171,11 @@ const agentVersionResumer = Effect.gen(function* () {
       const { chatId } = material
       const slotId = source.slotId
       const stages = frozen.workflow?.stages ?? []
+      const state=foldState(yield* reader.StateEventsAt({userId,chatId,slotId,forkId,displayEnd:true}))
+      const binding=state.workflowBinding
+      const current=yield* reader.ReadStoryWorkflow({userId,...(binding?{workflowBinding:{ref:binding.ref,...(binding.revision?{revision:binding.revision as import("@dreamspan/shared/library.ts").RevisionId}:{})}}:{})}).pipe(Effect.orElseSucceed(()=>null))
+      if(!current || !compatiblePlan(frozen.workflow,current.workflowKey,current.workflowRef,current.doc))
+        return yield* new NotResumable({versionId,message:"The workflow or its stage dependencies changed. Restore the original workflow to resume this reply."})
       const sent = material.sentContext ? (JSON.parse(material.sentContext) as Record<string, unknown>) : {}
       const sentStages = (sent.stages ?? {}) as Readonly<Record<string, Record<string, unknown>>>
       const plan = planStagedResume({
@@ -223,6 +228,11 @@ const agentVersionResumer = Effect.gen(function* () {
         Array.isArray(sent.stageOrder) ? (sent.stageOrder as Array<string>) : Object.keys(sentStages)
       ).filter((id) => keptSent[id] !== undefined)
       const messages = joinStages(plan.kept)
+      // Persist incomplete parts with their receipts. A second stop may occur before the next flush.
+      const checkpoint=joinStages([...plan.kept,...Object.entries(unfinished).map(([stageId,messages])=>({
+        stageId,stageName:current.doc.stages.find(s=>s.id===stageId)?.name??stageId,
+        kind:stageId===reply?"reply" as const:"stage" as const,messages
+      }))])
       const tools = frozen.agent?.tools ?? []
       const steps = keptStageSteps(plan.kept, tools)
       const rolloutId = uuidv7()
@@ -249,8 +259,8 @@ const agentVersionResumer = Effect.gen(function* () {
           ...(plan.replied && source.replySections ? { replySections: source.replySections } : {})
         },
         model,
-        prepTranscript: JSON.stringify(messages),
-        prepSteps: countSteps(messages),
+        prepTranscript: JSON.stringify(checkpoint),
+        prepSteps: countSteps(checkpoint),
         keptSentContext: JSON.stringify(
           plan.replied
             ? { ...sent, stages: keptSent, stageOrder: order }
@@ -288,6 +298,7 @@ const agentVersionResumer = Effect.gen(function* () {
           : {}),
         splitSwipe: {
           mode: "resume",
+          savedPlan:frozen.workflow!,
           rolloutId,
           keptStageIds: [...kept],
           keptMessages: messages,

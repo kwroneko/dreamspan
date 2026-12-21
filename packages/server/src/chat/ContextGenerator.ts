@@ -24,6 +24,7 @@ import { ChatHub } from "./ChatHub.ts"
 import { replyContractText, toolGuidance } from "@dreamspan/shared/agentInstructions.ts"
 import { type ReplySections, sectionsDisplay } from "@dreamspan/shared/replySections.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
+import {compatiblePlan} from "../agent/stageResume.ts"
 import { noteAgentId, WRITER_AGENT } from "@dreamspan/shared/noteAudience.ts"
 import { DEFAULT_REQUEST_CAP, foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { resolveThinkingPreservation, type TurnReminderKind } from "@dreamspan/shared/thinkingPreservation.ts"
@@ -1214,6 +1215,8 @@ export const layer = Layer.effect(
           const plan = planWorkflowStages(effectiveDoc)
           const workflowKey = plainTurn ? PLAIN_WORKFLOW_KEY : wfData.workflowKey
 
+          if(request.splitSwipe?.savedPlan && !compatiblePlan(request.splitSwipe.savedPlan, workflowKey,wfData.workflowRef,effectiveDoc))
+            return yield* new GenerationFailed({class:"unavailable",message:"This workflow changed during resume. Restore its original stages before continuing."})
           const replyStage = plan.reply.stage
           const replyModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } | null =
             request.model ?? resolvedSlots.models["main"]?.models[0] ?? accountDefaults?.model ?? null
@@ -1980,7 +1983,7 @@ export const layer = Layer.effect(
                 spoilerSafe: effectiveDoc.spoiler_safe === true,
                 stages: effectiveDoc.stages
                   .filter((s) => s.enabled)
-                  .map((s) => ({ id: s.id, name: s.name, kind: s.kind, blocking: s.blocking, after: s.after }))
+                  .map((s) => ({ id: s.id, name: s.name, kind: s.kind, blocking: s.blocking, after: s.after, continuity:s.continuity??"per_turn" }))
               }
             }).slice(0, -1)},"agent":${JSON.stringify({
               mode: "default",
@@ -2660,7 +2663,6 @@ export const layer = Layer.effect(
                 // Parallel wave (N > 1 stages): run all stages concurrently via Effect.all({ concurrency: "unbounded" })
                 const queue = yield* Queue.unbounded<GenerationChunk, GenerationFailed | Cause.Done>()
                 const perStageSteps = new Map<string, ReadonlyArray<RolloutStep>>()
-                const records = new Map<string, Effect.Effect<void>>()
                 const waveMessages = new Map<string, ReadonlyArray<AgentMessage>>()
                 /** The turn's transcript with what each stage of the wave has done so far. */
                 const saveWave = () => {
@@ -2739,8 +2741,9 @@ export const layer = Layer.effect(
                               emitMergedSteps()
                             }
                           })
-                          records.set(plannedStage.stage.id, exec.record)
                           yield* Stream.runDrain(exec.stream)
+                          // A sibling can fail after this run has already committed.
+                          yield* exec.record
                           const done = exec.getResult()
                           perStageSteps.set(plannedStage.stage.id, done.steps)
                           setLiveStage({
@@ -2796,7 +2799,6 @@ export const layer = Layer.effect(
                       if (res === null) continue
                       completed.set(res.stageId, res)
                       yield* persistOutboundStageHandoffs(res)
-                      yield* records.get(res.stageId) ?? Effect.void
                       accumulatedMessages = [
                         ...accumulatedMessages,
                         stageBoundaryMessage({ stageId: res.stageId, stageName: res.stageName, kind: "stage" }),

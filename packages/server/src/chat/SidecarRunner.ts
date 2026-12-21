@@ -10,6 +10,7 @@ import { NotFound } from "@dreamspan/shared/errors.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import {compatiblePlan,type SavedPlan} from "../agent/stageResume.ts"
 import { noteAgentId } from "@dreamspan/shared/noteAudience.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
@@ -878,6 +879,8 @@ export class SidecarRunner extends Context.Service<
           }
 
           const { state, workflowData, plan } = resolved
+          const saved=(JSON.parse(material.snapshot) as {workflow?:SavedPlan}).workflow
+          const mayReplay=compatiblePlan(saved,workflowData.workflowKey,workflowData.workflowRef,workflowData.doc)
           const resolvedSlots = JSON.parse(workflowData.resolvedSlotsJson) as ResolvedWorkflowSlots
           const thinkingLastN = resolveThinkingPreservation(
             false,
@@ -898,7 +901,7 @@ export class SidecarRunner extends Context.Service<
             }
           })()
           const parentStageIds = new Set<string>()
-          if (material.transcript) {
+          if (mayReplay && material.transcript) {
             try {
               const transcript = JSON.parse(material.transcript) as ReadonlyArray<AgentMessage>
               for (const seg of sliceTranscriptStages(transcript)) {
@@ -920,7 +923,7 @@ export class SidecarRunner extends Context.Service<
               // ignore malformed transcript
             }
           }
-          for (const sc of material.sidecars ?? []) {
+          for (const sc of mayReplay ? material.sidecars ?? [] : []) {
             // A later attempt that failed or was stopped doesn't stand for its stage.
             if (!sc.selected || !sc.transcript || parentStageIds.has(sc.stageId)) continue
             try {

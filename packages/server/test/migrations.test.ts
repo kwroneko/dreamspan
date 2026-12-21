@@ -212,6 +212,7 @@ describe("0002_files", () => {
           "thinking_preservation",
           "unified_routers_and_ephemeral_tail",
           "workshop_inputs",
+          "summary_sources",
           "stage_provenance"
         ]
       )
