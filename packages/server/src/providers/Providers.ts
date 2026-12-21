@@ -298,13 +298,8 @@ export interface StreamRequest {
       "format" | "payloadJson" | "coveredPrefixHash" | "degraded" | "triggerKind"
     >
     /** Inline threshold compaction config for routers that compact server-side during replies. */
-    readonly inlineCompaction?: {
-      readonly format: import("@dreamspan/shared/thinkingPreservation.ts").ProviderCompactionFormat
-      readonly threshold: number
-      readonly beforeSlotId: string
-      readonly stageId: string
+    readonly inlineCompaction?: NonNullable<AssembledRequest["inlineCompaction"]> & {
       readonly forkId?: ForkId | null | undefined
-      readonly parentCompactionId?: string | undefined
     }
     readonly temperature?: number
     readonly sampling?: Readonly<Record<string, unknown>>
@@ -3881,6 +3876,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                     coveredPrefixHash,
                     tokenCount: capturedInline.tokenCount,
                     inputTokens,
+                    ...(ic.stagePrefix ? { stagePrefix: ic.stagePrefix } : {}),
                     stageId: ic.stageId
                   })
                   .pipe(Effect.catch((e) => Effect.logWarning("recording inline provider compaction failed", e)))

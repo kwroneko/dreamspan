@@ -183,6 +183,12 @@ export interface AssembledRequest {
     readonly clampedFrom?: number | undefined
     readonly beforeSlotId: string
     readonly stageId: string
+    /** Persistent stage inputs as seen by this request, including summaries actually sent. */
+    readonly stagePrefix?: {
+      readonly stamp: string
+      readonly prior: ReadonlyArray<{ readonly id: string; readonly revision: string }>
+      readonly handoff?: string
+    }
     readonly parentCompactionId?: string | undefined
   }
   readonly summaryStart?: number
@@ -689,6 +695,7 @@ export interface SourcePins {
   /** The account's thinking-preservation defaults as the assembly read them. */
   readonly thinkingDefaults?:
     import("@dreamspan/shared/thinkingPreservation.ts").ThinkingPreservationDefaults | null | undefined
+  readonly inlineStageStamp?: string | undefined
   /** Active provider compactions read for this assembly. */
   readonly providerCompactions?: ReadonlyArray<import("../providers/compaction.ts").CompactionCandidate> | undefined
   readonly slotDepths?: ReadonlyArray<readonly [string, number]> | undefined

@@ -1,7 +1,6 @@
 // Storage operations for Thinking Preservation, immutable per-turn reminders, provider-native
 // compactions, and per-stage persistent workflow rollout chains (spec/THINKING-PRESERVATION.md).
 // Runs inside the database writer/reader workers; never touches SQLite on the main thread.
-import { agentToken } from "@dreamspan/shared/agentAudience.ts"
 import { audienceKey } from "./lcmAudience.ts"
 import { stageScope } from "./lcmStage.ts"
 import { Effect } from "effect"
@@ -19,6 +18,11 @@ import type {
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { nativeRunCompactionMatchesPath } from "../agent/compaction.ts"
 import { latestNativeRunCompaction } from "../agent/workshopHistory.ts"
+import { createHash } from "node:crypto"
+import { agentToken as persistentToken } from "@dreamspan/shared/agentAudience.ts"
+import { existingCopy } from "./lcmStage.ts"
+import { readSummary } from "./lcmReads.ts"
+import { stageInputStamp } from "./stageInputs.ts"
 import { tokensOf } from "../assembler/st.ts"
 import type { ContextSnapshot } from "../assembler/types.ts"
 import { windowPieces } from "./displayPath.ts"
@@ -138,7 +142,55 @@ export const activePathSlots = (
     }))
   })
 
+type Prior = ReadonlyArray<{ readonly id: string; readonly revision: string }>
+
+/** Freeze the ordered visible prefix with the private inputs in the assembly transaction.
+ * A version can be amended in place, or acquire another attempt or cue with no amendment. */
+export const inlineStageStamp = (sql: SqlClient.SqlClient, token: string, path: readonly PathSlotInfo[]) =>
+  Effect.gen(function* () {
+    const visible = path.filter((p) => p.visibleVersionId !== null)
+    const stage = yield* stageInputStamp(
+      sql,
+      token,
+      visible.map((p) => p.visibleVersionId!)
+    )
+    return createHash("sha256")
+      .update(JSON.stringify([stage, visible.map((p) => [p.slotId, p.visibleVersionId, p.amendCount])]))
+      .digest("hex")
+  })
+
+// Only persistent stages use the envelope. Unwrap before exposing the provider's original
+// thinking hash (including null). A pre-stamp stage artifact cannot prove its inputs.
+const stageMetadata = "stage:v1:"
+const stageHash = (hash: string | null | undefined, stamp: string, prior: Prior) =>
+  stageMetadata + JSON.stringify({ stamp, prior, hash: hash ?? null })
+
+const validPrior = (sql: SqlClient.SqlClient, chatId: string, token: string, prior: Prior) =>
+  Effect.gen(function* () {
+    if (!prior.length) return true
+    const [chat] = yield* sql<{ owner_user_id: UserId }>`SELECT owner_user_id FROM chats WHERE id=${chatId}`
+    if (!chat) return false
+    for (const pin of prior) {
+      let summary = yield* readSummary(sql, chat.owner_user_id, pin.id)
+      // Shared history is inherited at a particular revision, independent of later story edits.
+      const owner = persistentToken(summary.audience)
+      if (!owner && (yield* existingCopy(sql, chat.owner_user_id, pin.id, token))) return false
+      if (!owner && summary.revisionId !== pin.revision)
+        summary = yield* readSummary(sql, chat.owner_user_id, pin.id, pin.revision)
+      if (
+        !summary.fresh ||
+        summary.chatId !== chatId ||
+        (owner && owner !== token) ||
+        summary.revisionId !== pin.revision ||
+        summary.status === "superseded"
+      )
+        return false
+    }
+    return true
+  }).pipe(Effect.catchTag("NotFound", () => Effect.succeed(false)))
+
 interface CompactionRow {
+  readonly prior?: Prior
   readonly id: string
   readonly chat_id: string
   readonly scope_key: string
@@ -232,7 +284,19 @@ export const validCompactionsOnPath = (
           break
         }
       }
-      if (ok) valid.push(row)
+      if (!ok) continue
+      if (persistentToken([row.stage_id])) {
+        if (!row.covered_prefix_hash?.startsWith(stageMetadata)) continue
+        const meta = JSON.parse(row.covered_prefix_hash.slice(stageMetadata.length)) as {
+          stamp: string
+          prior: Prior
+          hash: string | null
+        }
+        // Every chained result covers the entire prefix, including its parent's private inputs.
+        if (meta.stamp !== (yield* inlineStageStamp(sql, row.stage_id, path.slice(0, last.index + 1)))) continue
+        if (!(yield* validPrior(sql, chatId, row.stage_id, meta.prior))) continue
+        valid.push({ ...row, covered_prefix_hash: meta.hash, prior: meta.prior })
+      } else valid.push(row)
     }
     return valid
   })
@@ -511,12 +575,13 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             chat_id: string
             fork_id: string | null
             level: number
+            claim_epoch: number
             rollout_id: string | null
             first_slot_id: string
             last_slot_id: string
             audience_json: string | null
           }>`
-            SELECT j.chat_id, j.fork_id, j.level, j.rollout_id, j.first_slot_id, j.last_slot_id, j.audience_json
+            SELECT j.chat_id, j.fork_id, j.level, j.claim_epoch, j.rollout_id, j.first_slot_id, j.last_slot_id, j.audience_json
             FROM summarization_jobs j JOIN chats c ON c.id = j.chat_id
             WHERE j.id = ${jobId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND j.status = 'processing'`
           if (!job) return yield* new NotFound({ entity: "summary job", id: jobId })
@@ -531,6 +596,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             SELECT id FROM rollouts
             WHERE id = ${rolloutId} AND chat_id = ${job.chat_id} AND status = 'running' AND kind = 'summarize'`
           if (!rollout) return yield* new NotFound({ entity: "summary rollout", id: rolloutId })
+          let frozen: ContextSnapshot["summaryJob"]
           if (job.rollout_id !== null) {
             const [payload] = yield* sql<{
               context_snapshot_json: string | null
@@ -543,7 +609,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
                   payload.context_snapshot_blob
                 )) ?? undefined)
               : undefined
-            const frozen = request?.summaryJob
+            frozen = request?.summaryJob
             if (
               job.rollout_id !== rolloutId ||
               frozen?.id !== jobId ||
@@ -562,6 +628,30 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           const jLastIdx = bySlot.get(job.last_slot_id)
           if (jFirstIdx === undefined || jLastIdx === undefined || jLastIdx < jFirstIdx)
             return yield* refused("Compaction job range is not on the active display path")
+          const token = persistentToken([stageId])
+          let prior: Prior = frozen?.stagePrior ?? []
+          if (token) {
+            const range = path.slice(jFirstIdx, jLastIdx + 1)
+            if (
+              range.length !== inputs.length ||
+              range.some(
+                (slot, i) =>
+                  slot.slotId !== inputs[i]!.slotId ||
+                  slot.visibleVersionId !== inputs[i]!.versionId ||
+                  slot.amendCount !== inputs[i]!.amendCount
+              )
+            )
+              return yield* refused("The stage's message inputs changed during compaction")
+            if (job.claim_epoch > 0 || job.rollout_id !== null) {
+              const versions = range.flatMap((p) => (p.visibleVersionId ? [p.visibleVersionId] : []))
+              if (frozen?.stageInputs !== (yield* stageInputStamp(sql, token, versions)))
+                return yield* refused("The selected stage attempt changed during compaction")
+              const current = yield* validPrior(sql, job.chat_id, token, prior).pipe(
+                inFork(sql, job.chat_id, job.fork_id, job.last_slot_id)
+              )
+              if (!current) return yield* refused("The preceding agent summaries changed during compaction")
+            }
+          }
           const validInputs = inputs.filter((i): i is { slotId: SlotId; versionId: VersionId; amendCount: number } =>
             i.versionId !== null
           )
@@ -577,10 +667,11 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
               stageId,
               scopeKey,
               activeOnly: true
-            })
+            }).pipe(inFork(sql, job.chat_id, job.fork_id, job.last_slot_id))
             const parentRow = validParents.find((r) => r.id === parentCompactionId)
             if (!parentRow)
               return yield* refused("Parent provider compaction is not active and valid on this branch path")
+            if (parentRow.prior) prior = [...parentRow.prior, ...prior]
             const pFirstIdx = bySlot.get(parentRow.first_slot_id)
             const pLastIdx = bySlot.get(parentRow.last_slot_id)
             if (pFirstIdx === undefined || pLastIdx === undefined || pLastIdx >= jFirstIdx)
@@ -647,7 +738,9 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             format,
             content_text: contentText ?? null,
             payload_json: payloadJson,
-            covered_prefix_hash: coveredPrefixHash ?? null,
+            covered_prefix_hash: token
+              ? stageHash(coveredPrefixHash, yield* inlineStageStamp(sql, token, path), prior)
+              : (coveredPrefixHash ?? null),
             token_count: tokenCount ?? null,
             input_tokens: inputTokens ?? null,
             stage_id: stageId,
@@ -674,6 +767,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
         chatId,
         forkId,
         beforeSlotId,
+        stagePrefix,
         scopeKey,
         providerKind,
         modelId,
@@ -688,9 +782,27 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
       }) =>
         Effect.gen(function* () {
           yield* ownedChat(sql, userId, chatId)
-          const path = yield* activePathSlots(sql, chatId, beforeSlotId).pipe(
-            inFork(sql, chatId, forkId ?? null, beforeSlotId)
-          )
+          const path = yield* activePathSlots(sql, chatId, beforeSlotId)
+          let hash = coveredPrefixHash ?? null
+          const token = persistentToken([stageId])
+          if (stagePrefix && !token) return null
+          if (token) {
+            if (!stagePrefix || stagePrefix.stamp !== (yield* inlineStageStamp(sql, token, path))) return null
+            let prior = stagePrefix.prior
+            if (!(yield* validPrior(sql, chatId, token, prior))) return null
+            const parentId = parentCompactionId ?? stagePrefix.handoff
+            if (parentId) {
+              const parents = yield* validCompactionsOnPath(sql, chatId, path, {
+                stageId,
+                ...(parentCompactionId ? { scopeKey } : {}),
+                activeOnly: true
+              })
+              const parent = parents.find((row) => row.id === parentId)
+              if (!parent || (stagePrefix.handoff && !parent.content_text?.trim())) return null
+              prior = [...(parent.prior ?? []), ...prior]
+            }
+            hash = stageHash(coveredPrefixHash, stagePrefix.stamp, prior)
+          }
           const visible = path.filter(
             (p): p is PathSlotInfo & { readonly visibleVersionId: string } => p.visibleVersionId !== null
           )
@@ -710,7 +822,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             format,
             content_text: contentText ?? null,
             payload_json: payloadJson,
-            covered_prefix_hash: coveredPrefixHash ?? null,
+            covered_prefix_hash: hash,
             token_count: tokenCount ?? null,
             input_tokens: inputTokens ?? null,
             stage_id: stageId,
@@ -729,7 +841,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           }
           const [row] = yield* sql<CompactionRow>`SELECT * FROM provider_compactions WHERE id = ${id}`
           return toCompactionView(row!)
-        }).pipe(transaction(sql, "RecordInlineProviderCompaction")),
+        }).pipe(inFork(sql, chatId, forkId ?? null, beforeSlotId), transaction(sql, "RecordInlineProviderCompaction")),
 
       ConvertProviderCompaction: ({ userId, chatId, compactionId, stageId }) =>
         Effect.gen(function* () {

@@ -96,7 +96,7 @@ import {
   slotPlace
 } from "./displayPath.ts"
 import { noteHistory } from "./noteHistory.ts"
-import { activePathSlots, validCompactionsOnPath } from "./thinkingPreservation.ts"
+import { activePathSlots, inlineStageStamp, validCompactionsOnPath } from "./thinkingPreservation.ts"
 import { withoutOrphanNoteActivations } from "./agentNotes.ts"
 import { withoutPurged } from "./stateRefs.ts"
 
@@ -504,6 +504,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
     messageCount: [] as Array<NonNullable<SourcePins["messageCount"]>[number]>,
     lcmDefaults: undefined as SourcePins["lcmDefaults"],
     thinkingDefaults: undefined as SourcePins["thinkingDefaults"],
+    inlineStageStamp: undefined as string | undefined,
     providerCompactions: undefined as SourcePins["providerCompactions"],
     slotDepths: undefined as SourcePins["slotDepths"],
     imageTokenFacts: undefined as SourcePins["imageTokenFacts"]
@@ -1352,6 +1353,12 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         pins.thinkingDefaults = read.thinkingDefaults ?? null
         return pins.thinkingDefaults
       }),
+    inlineStageStamp: (leaf, token) =>
+      Effect.gen(function* () {
+        const path = yield* activePathSlots(sql, chatId, leaf)
+        pins.inlineStageStamp = yield* inlineStageStamp(sql, token, path)
+        return pins.inlineStageStamp
+      }),
     providerCompactions: (leaf, stageId) =>
       Effect.gen(function* () {
         const path = yield* activePathSlots(sql, chatId, leaf)
@@ -1552,6 +1559,7 @@ const replaySources = (
     historyStart: () => Effect.succeed(pins.historyStart ?? null),
     lcmDefaults: () => Effect.succeed(pins.lcmDefaults ?? null),
     thinkingDefaults: () => Effect.succeed(pins.thinkingDefaults ?? null),
+    inlineStageStamp: () => Effect.succeed(pins.inlineStageStamp),
     providerCompactions: () =>
       Effect.succeed({
         compactions: pins.providerCompactions ?? [],

@@ -152,6 +152,7 @@ export class AssemblySources extends Context.Service<
     readonly lcmDefaults?: () => Effect.Effect<LcmDefaults | null, SourceError>
     /** The account's thinking-preservation defaults (new RP & Workshop defaults). */
     readonly thinkingDefaults?: () => Effect.Effect<ThinkingPreservationDefaults | null, SourceError>
+    readonly inlineStageStamp?: (leaf: string, token: string) => Effect.Effect<string | undefined, SourceError>
     /** Active valid provider-native compactions on the branch path up to `leaf`, plus slot depths. */
     readonly providerCompactions?: (
       leaf: string | null,
@@ -621,12 +622,30 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
       const useNative = effectiveProviderCompaction(assembly.lcmSettings.providerCompaction, thinkingMode)
       const strategy = useNative ? nativeCompactionStrategy(assembly.model) : null
       if (strategy?.mode === "inline_threshold" && leaf !== null) {
+        const stamp =
+          assembly.agentScope && sources.inlineStageStamp
+            ? yield* sources.inlineStageStamp(leaf, assembly.agentScope)
+            : undefined
+        const handoff = assembly.providerCompaction?.degraded ? assembly.providerCompaction.id : undefined
         const rawThreshold = assembly.lcmRecent?.maximum ?? assembly.lcmSettings.recentMax
         const threshold = Math.max(strategy.minThreshold, rawThreshold)
         inlineCompaction = {
           format: strategy.format,
           threshold,
           ...(rawThreshold < strategy.minThreshold ? { clampedFrom: rawThreshold } : {}),
+          ...(stamp
+            ? {
+                stagePrefix: {
+                  stamp,
+                  prior: assembly.pieces.flatMap(({ messages, source }) =>
+                    messages.length && source.kind === "summary" && source.id !== handoff
+                      ? [{ id: source.id, revision: source.revision }]
+                      : []
+                  ),
+                  ...(handoff ? { handoff } : {})
+                }
+              }
+            : {}),
           beforeSlotId: leaf,
           stageId: nativeStageId(assembly),
           ...(assembly.providerCompaction && !assembly.providerCompaction.degraded

@@ -5675,6 +5675,13 @@ const ThinkingPreservationWriteOps = RpcGroup.make(
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       beforeSlotId: SlotId,
+      stagePrefix: Schema.optionalKey(
+        Schema.Struct({
+          stamp: Schema.String,
+          prior: Schema.Array(Schema.Struct({ id: Schema.String, revision: Schema.String })),
+          handoff: Schema.optionalKey(Schema.String)
+        })
+      ),
       scopeKey: Schema.String,
       providerKind: Schema.String,
       modelId: Schema.optionalKey(Schema.NullOr(Schema.String)),

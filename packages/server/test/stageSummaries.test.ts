@@ -1,3 +1,4 @@
+import { inlineRequests } from "./support/inlineStage.ts"
 // One persistent agent's summaries through the summary panel's reads and writes
 // (spec/PERSISTENT-AGENTS.md §3, §5, §7): it starts with the chat's, a change to one of those is
 // made in its own copy in its own branch, and no other history sees or loses anything. Synthetic.
@@ -259,12 +260,13 @@ lcmTest("search and replace, coverage and converted compactions keep to one hist
     assert.deepEqual(yield* text("research"), ["The road runs on."])
 
     // Compactions: the agent's under its identity, one from before identities under a bare stage id.
+    const pins = yield* (yield* inlineRequests(h))("research")
     const record = (stageId: string) =>
       h.writer.RecordInlineProviderCompaction({
         userId: h.userId,
         chatId: h.chat.id,
         forkId: main,
-        beforeSlotId: leafSlotId,
+        ...(stageId === pins.stageId ? pins : { beforeSlotId: leafSlotId }),
         scopeKey: "synthetic",
         providerKind: "anthropic",
         format: "anthropic_compaction",
