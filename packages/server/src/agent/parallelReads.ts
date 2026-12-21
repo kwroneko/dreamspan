@@ -19,12 +19,14 @@ export const orderedTools = (
   tools: ReadonlyArray<SessionTool>,
   messages: () => ReadonlyArray<AgentMessage>,
   hasReceipt: (id: string) => boolean
-): Array<AgentTool> => {
-  const ready = new Map<string, PromiseSettledResult<Prepared>>()
+) => {
+  const ready = new Map<string, Promise<Prepared>>()
+  const pending = new Set<Promise<Prepared>>()
+  const drain = () => Promise.allSettled([...pending])
   let previous: AgentMessage | undefined
   const publish = (result: Prepared) => (typeof result === "function" ? result() : result)
 
-  return tools.map((tool): AgentTool => ({
+  const scheduled = tools.map((tool): AgentTool => ({
     ...tool,
     execute: async (id, args, signal) => {
       if (!tool.independent) return publish(await tool.execute(id, args, signal))
@@ -37,8 +39,7 @@ export const orderedTools = (
       const buffered = ready.get(id)
       if (buffered) {
         ready.delete(id)
-        if (buffered.status === "rejected") throw buffered.reason
-        return publish(buffered.value)
+        return publish(await buffered)
       }
 
       const calls = turn?.content.filter((p) => p.type === "toolCall") ?? []
@@ -63,11 +64,18 @@ export const orderedTools = (
           break
         }
       }
-      const results = await Promise.allSettled(group.map((item) => item.tool.execute(item.id, item.args, signal)))
+      // Observe rejections immediately, but only wait for the next result due.
+      // An approval later in the group cannot hold back a finished prefix.
+      const results = group.map((item) => {
+        const result = item.tool.execute(item.id, item.args, signal)
+        pending.add(result)
+        const settled = () => pending.delete(result)
+        void result.then(settled, settled)
+        return result
+      })
       for (let i = 1; i < group.length; i++) ready.set(group[i]!.id, results[i]!)
-      const first = results[0]!
-      if (first.status === "rejected") throw first.reason
-      return publish(first.value)
+      return publish(await results[0]!)
     }
   }))
+  return { tools: scheduled, drain }
 }

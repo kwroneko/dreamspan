@@ -1820,7 +1820,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           }
         }
       }))
-      const agentTools = orderedTools(
+      const { tools: agentTools, drain: drainReads } = orderedTools(
         sessionTools,
         () => agent.state.messages,
         (id) => receipts.has(id)
@@ -2399,6 +2399,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           mailbox.close()
           agent.abort()
           await agent.waitForIdle()
+          await drainReads()
           await flush(true)
         })
       )

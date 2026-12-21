@@ -229,7 +229,11 @@ describe("Unit 4: Cached PDF reader and confined read-only story reference folde
         "Chapter Two: Old Bonegrinder windmill guarded by night hags."
       ])
       const cacheDir = join(dir, "pdf-cache")
-      const first = await extractPdf(pdfBytes, cacheDir)
+      const [first, concurrent] = await Promise.all([
+        extractPdf(pdfBytes, cacheDir),
+        extractPdf(Buffer.from(pdfBytes), cacheDir)
+      ])
+      assert.strictEqual(first, concurrent, "one extraction for simultaneous reads")
       assert.strictEqual(first.pageCount, 2)
       assert.include(first.pages[0]!, "Barovia Village")
       assert.include(first.pages[1]!, "Old Bonegrinder")

@@ -17,7 +17,7 @@ import type { ChatId, EntityId, PathEntry, SlotId } from "@dreamspan/shared/chat
 import type { LcmSummary, Summary } from "@dreamspan/shared/lcm.ts"
 import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
-import { Effect } from "effect"
+import { Effect, Semaphore } from "effect"
 import { viewedJoin } from "../../assembler/mergeKnowledge.ts"
 import type { MergeRow } from "../../assembler/types.ts"
 import { parallelRead, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
@@ -74,13 +74,25 @@ interface View {
 
 const WINDOW = 500
 
-/** A value worked out once per rollout: the path and the summaries don't change while it runs. */
+// Keep locks outside the cache copied into snapshots. Independent keys can nest
+// (summaries need the path). A failed or interrupted reader releases its waiter.
+const locks = new WeakMap<ToolContext["cache"], Map<string, Semaphore.Semaphore>>()
 const cached = <A, E>(context: ToolContext, key: string, make: Effect.Effect<A, E>): Effect.Effect<A, E> =>
-  Effect.suspend(() =>
-    context.cache.has(key)
-      ? Effect.succeed(context.cache.get(key) as A)
-      : make.pipe(Effect.tap((value) => Effect.sync(() => context.cache.set(key, value))))
-  )
+  Effect.suspend(() => {
+    const cache = context.cache
+    if (cache.has(key)) return Effect.succeed(cache.get(key) as A)
+    let byKey = locks.get(cache)
+    if (!byKey) locks.set(cache, (byKey = new Map()))
+    let lock = byKey.get(key)
+    if (!lock) byKey.set(key, (lock = Semaphore.makeUnsafe(1)))
+    return lock.withPermits(1)(
+      Effect.suspend(() =>
+        cache.has(key)
+          ? Effect.succeed(cache.get(key) as A)
+          : make.pipe(Effect.tap((value) => Effect.sync(() => cache.set(key, value))))
+      )
+    )
+  })
 
 /** The path as the view reads it: what it knew, and the numbers it missed. */
 interface PathRead {
@@ -822,6 +834,7 @@ const overStory = <A>(
 ): RolloutTool<A & { readonly offset?: number }> => ({
   source: import.meta.url,
   ...tool,
+  [parallelRead]: true, // A frozen story position, with the same serialized permit checks.
   id: definition.id,
   storyRead: "positioned",
   label: definition.label,

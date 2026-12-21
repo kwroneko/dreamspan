@@ -2741,6 +2741,10 @@ export const makeFileTools = (deps: FileToolDeps) => {
   /** The folder a subagent of this reply works in: the reply's own directory now (its last `cd`, else the working folder). */
   const folderOf = (ctx: ToolContext) =>
     Effect.gen(function* () {
+      if (deps.hostFolders) {
+        const info = yield* deps.reader.WorkshopOperationInfo({ userId: ctx.userId })
+        if (info) actors.set(ctx, info.user)
+      }
       const env = accountEnv(deps, ctx.userId)
       yield* attempt(() => prepareAccount(env))
       return yield* currentDir(ctx, env)

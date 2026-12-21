@@ -134,6 +134,8 @@ const isValidCache = (raw: unknown): raw is ExtractedPdf => {
   )
 }
 
+const pendingPdfs = new Map<string, Promise<ExtractedPdf>>()
+
 /** Extracts (or loads cached) PDF text and bookmark outline keyed by SHA-256 of `bytes`. */
 export const extractPdf = async (bytes: Buffer, cacheDir?: string): Promise<ExtractedPdf> => {
   if (bytes.byteLength > MAX_PDF_BYTES)
@@ -141,6 +143,24 @@ export const extractPdf = async (bytes: Buffer, cacheDir?: string): Promise<Extr
 
   const sha = createHash("sha256").update(bytes).digest("hex")
   const cachePath = cacheDir ? join(cacheDir, `${sha}.json`) : null
+  const key = cachePath ?? sha
+  const existing = pendingPdfs.get(key)
+  if (existing) return existing
+  const pending = extractOnce(bytes, sha, cachePath, cacheDir)
+  pendingPdfs.set(key, pending)
+  try {
+    return await pending
+  } finally {
+    pendingPdfs.delete(key)
+  }
+}
+
+const extractOnce = async (
+  bytes: Buffer,
+  sha: string,
+  cachePath: string | null,
+  cacheDir?: string
+): Promise<ExtractedPdf> => {
   if (cachePath) {
     try {
       const cached: unknown = JSON.parse(await readFile(cachePath, "utf8"))

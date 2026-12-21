@@ -246,7 +246,7 @@ export const parallelRead = Symbol("parallelRead")
 export interface RolloutTool<A = never> {
   /** Independent, repeatable, no metered work or dependency on sibling results.
    * Snapshot and permit run serially. The body must not ask for approval. */
-  readonly [parallelRead]?: true
+  readonly [parallelRead]?: boolean
   /** Shipped implementation, used only by the authenticated editable-copy catalog. */
   readonly source?: string
   /** Declares how a workshop tool reads story facts; deliberately not sent to the model. */

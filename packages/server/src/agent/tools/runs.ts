@@ -12,7 +12,7 @@ import { activeRunSummaries } from "../compaction.ts"
 import { storyReadStamp } from "../continuity.ts"
 import { placedSteps } from "../steps.ts"
 import { attachedStory } from "../storyReadScope.ts"
-import type { FrozenTool, RolloutTool, ToolContext } from "../tools.ts"
+import { parallelRead, type FrozenTool, type RolloutTool, type ToolContext } from "../tools.ts"
 import { historyTools, safely } from "./history.ts"
 
 const tokensOf = (text: string) => Math.ceil(text.length / 4)
@@ -306,6 +306,7 @@ export const workshopHistoryVariants = historyTools.flatMap((tool) => {
             storyRead: "conversation" as const,
             ...(tool.id === "expand_summary"
               ? {
+                  [parallelRead]: false, // run: expansion reads the live transcript.
                   execute: (context: ToolContext, args: never) =>
                     Effect.gen(function* () {
                       const asked = args as { messages: string; max_tokens?: number }
@@ -349,6 +350,7 @@ export const workshopHistoryVariants = historyTools.flatMap((tool) => {
               : {}),
             ...(tool.id === "search_summaries"
               ? {
+                  [parallelRead]: false, // run: expansion reads the live transcript.
                   execute: (context: ToolContext, args: never) =>
                     Effect.gen(function* () {
                       const result = yield* tool.execute(context, args)
