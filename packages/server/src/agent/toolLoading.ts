@@ -5,6 +5,7 @@
 // replaceable entry.
 //
 // This module is pure: matching, the split, the loaded set and the index text.
+import { SUBAGENT_CONTROLS } from "@dreamspan/shared/subagents.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Message } from "@earendil-works/pi-ai"
 import { CARD_SKILL_LIMITS, cardSkillList, readCardSkill } from "@dreamspan/shared/cardSkills.ts"
@@ -216,6 +217,7 @@ export const builtinToolLoadingProfiles: ReadonlyArray<ToolLoadingProfile> = [
       "list_library",
       "agent",
       "message_agent",
+      ...SUBAGENT_CONTROLS,
       "search_story",
       "read_story",
       "open_story_summary",

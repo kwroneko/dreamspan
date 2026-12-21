@@ -2,6 +2,8 @@
 
 **Status** B1 implemented and obsolete as a proposal (ARCHITECTURE.md §16, “Persistent Workshop subagents”). Other sections remain proposed, 2026-12-21. The owner approved the direction, requested parallel tool calls in RP as well, and wants configurable prompting. Each implemented section becomes obsolete as a proposal when recorded in ARCHITECTURE.md.
 
+**B2 status** Implemented for attached Workshop children and obsolete as a proposal. See ARCHITECTURE.md §16, “Workshop parent controls and fork budgets”. Cross-turn discovery belongs to B1 and detached execution to B3.
+
 ## Goal
 
 An assistant can investigate, act, observe the result and continue a long task across turns. The user can correct it while it works. Keep model-visible history stable wherever the provider permits it. Measure behavior with tasks that require real work and a verifiable result. The examples below use synthetic data.

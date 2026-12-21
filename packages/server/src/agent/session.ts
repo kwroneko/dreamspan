@@ -493,7 +493,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       let activeResolved = resolved
       let activePrefix = prefix
       let activeProviderCompaction = generation.request.providerCompaction
-      let activeInlineCompaction = generation.request.inlineCompaction
+      // An inline provider can replace the whole history, including a fork's fixed task.
+      let activeInlineCompaction = run.subagent && run.wireTools ? undefined : generation.request.inlineCompaction
 
       /** Switch and pin the rollout to the next attempt's model (sticky for the rest of this rollout). */
       const switchToRefusalAttempt = async (attempt: {
@@ -961,8 +962,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       // Deferred tools (spec/TOOL-LOADING.md): declared from the first request where the wire API
       // declares them (Anthropic), else sent only at their load points (Responses). Without a wire
       // for this model they're all sent from the start, as before.
+      // Forks retain the wire prefix, but loading and discovery see only their own tools.
+      const executable = new Set(tools.map((t) => t.id))
+      const toolOffer = run.subagent ? frozen.filter((t) => executable.has(t.name)) : frozen
       const loadingWire = run.loadingWire
       const deferred = new Set(loadingWire ? frozen.filter((t) => t.deferred === true).map((t) => t.name) : [])
+      const loadable = run.subagent ? new Set([...deferred].filter((id) => executable.has(id))) : deferred
       const definition = (t: FrozenTool): Tool => ({
         name: t.name,
         description: t.description,
@@ -1455,8 +1460,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         ...(request.storyAt === undefined ? {} : { storyAt: request.storyAt }),
         offer: {
           kind: run.kind ?? "",
-          tools: frozen,
-          loaded: loadedSet(agent.state.messages, deferred),
+          tools: toolOffer,
+          loaded: loadedSet(agent.state.messages, loadable),
           cardSkills: run.cardSkills ?? []
         },
         reader: scopedReader,
@@ -1472,6 +1477,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 input,
                 run: scopedRun,
                 offered: frozen,
+                children,
                 wireTools: piTools,
                 show: (row: SubagentRow | null) => {
                   if (row) children.set(toolCallId, row)
@@ -1482,6 +1488,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 // Only a run that can go on after its model ended a turn waits for reports (§3.2).
                 ...(background
                   ? {
+                      join: (id: string) => mailbox.join(id),
+                      replaying: !Deferred.isDoneUnsafe(dangled),
                       background: (
                         callId: string,
                         child: Effect.Effect<AgentMessage | null, never, import("effect").Scope.Scope>
@@ -1997,6 +2005,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             // compaction, which may take a long time or involve another model.
             const instructions = projectSources ? await runPromise(projectSources, { signal }) : null
             countedInstructions = instructions
+            const beforeCompaction = requests
             const compacted = await runPromise(
               compactor.compact({
                 ...(instructions ? { instructions } : {}),
@@ -2027,6 +2036,13 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               }),
               { signal }
             )
+            // The final summary itself can exhaust the child's budget.
+            if (
+              requests > beforeCompaction &&
+              run.subagent?.beforeSummary &&
+              !(await run.subagent.beforeSummary(signal))
+            )
+              throw new Error("Subagent budget exhausted.")
             if (JSON.stringify(compacted) !== JSON.stringify(context.messages)) {
               agent.state.messages = [...compacted]
               if (!(await flush())) throw new Error("The summary could not be saved.")

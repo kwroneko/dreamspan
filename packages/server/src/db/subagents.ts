@@ -197,12 +197,7 @@ interface SubagentLink {
 }
 
 /** Use the same evidence in the reader and in the transaction that creates the continuation. */
-export const resolveSubagent = Effect.fnUntraced(function* (
-  sql: SqlClient.SqlClient,
-  userId: UserId,
-  rolloutId: string,
-  target: string
-) {
+const selectedSubagents = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, userId: UserId, rolloutId: string) {
   const [parent] = yield* sql<{
     chat_id: string
     fork_id: string | null
@@ -213,7 +208,7 @@ export const resolveSubagent = Effect.fnUntraced(function* (
     FROM rollouts r JOIN chats c ON c.id = r.chat_id
     WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
   if (!parent) return yield* new NotFound({ entity: "rollout", id: rolloutId })
-  if (parent.spawned_by_rollout_id !== null) return null
+  if (parent.spawned_by_rollout_id !== null) return []
 
   const visible = new Map<string, SubagentLink>()
   if (parent.kind === "workshop" && parent.slot_id !== null) {
@@ -277,6 +272,16 @@ export const resolveSubagent = Effect.fnUntraced(function* (
     }
     return true
   })
+  return latest
+})
+
+export const resolveSubagent = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  userId: UserId,
+  rolloutId: string,
+  target: string
+) {
+  const latest = yield* selectedSubagents(sql, userId, rolloutId)
   const wanted = target.trim().toLowerCase()
   const exact = latest.filter((child) => child.handle.toLowerCase() === wanted)
   if (exact.length) return exact.length === 1 ? exact[0]! : ("ambiguous" as const)
@@ -290,7 +295,7 @@ export const resolveSubagent = Effect.fnUntraced(function* (
     return snapshot.subagent?.name?.trim().toLowerCase() === wanted
   })
   if (named.length > 1) return "ambiguous" as const
-  return named.length === 1 ? visible.get(named[0]!.id)! : null
+  return named.length === 1 ? latest.find((child) => child.id === named[0]!.id)! : null
 })
 
 /** What these subagents' requests cost together; `finished`: only requests that have ended. */
@@ -329,7 +334,7 @@ const childrenOf = (
   sql: SqlClient.SqlClient,
   chain: ReadonlyArray<string>,
   calls?: ReadonlyArray<string>,
-  childId?: string
+  childIds?: ReadonlyArray<string>
 ) =>
   Effect.gen(function* () {
     const rows = yield* sql<
@@ -351,7 +356,7 @@ const childrenOf = (
       FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
       WHERE r.spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(chain)}))
         ${calls ? sql`AND r.spawned_by_call_id IN (SELECT value FROM json_each(${JSON.stringify(calls)}))` : sql``}
-      ${childId ? sql`AND r.id = ${childId}` : sql``}
+      ${childIds ? sql`AND r.id IN (SELECT value FROM json_each(${JSON.stringify(childIds)}))` : sql``}
       ORDER BY r.created_at DESC, r.id DESC`
     const snapshots = yield* hydratePayloadPairs(
       sql,
@@ -608,11 +613,27 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
         }
       }).pipe(query("FindSubagent")),
 
+    ListSelectedSubagents: ({ userId, rolloutId }) =>
+      Effect.gen(function* () {
+        const latest = yield* selectedSubagents(sql, userId, rolloutId)
+        if (!latest.length) return []
+        const children = yield* childrenOf(
+          sql,
+          latest.map((c) => c.spawned_by_rollout_id),
+          undefined,
+          latest.map((c) => c.id)
+        )
+        return children.map((child) => {
+          const { steps: _steps, ...row } = rowOf(child)
+          return row
+        })
+      }).pipe(query("ListSelectedSubagents")),
+
     FindSubagentByHandle: ({ userId, rolloutId, handle }) =>
       Effect.gen(function* () {
         const match = yield* resolveSubagent(sql, userId, rolloutId, handle)
         if (!match || match === "ambiguous") return match
-        const [child] = yield* childrenOf(sql, [match.spawned_by_rollout_id], undefined, match.id)
+        const [child] = yield* childrenOf(sql, [match.spawned_by_rollout_id], undefined, [match.id])
         // An earlier parent may still be waiting for a background report on a different
         // fork. Only this reply can deliver to its live mailbox.
         if (

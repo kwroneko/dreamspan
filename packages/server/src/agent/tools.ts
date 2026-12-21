@@ -177,6 +177,9 @@ export const offeredFor = (tools: ReadonlyArray<RolloutTool<never>>, context: Of
 
 /** What the `agent` tool needs of the run whose call starts a subagent (agent/subagents.ts). */
 interface SubagentHost {
+  readonly children: ReadonlyMap<string, SubagentRow>
+  readonly join?: (callId: string) => Effect.Effect<void>
+  readonly replaying?: boolean
   readonly input: import("./session.ts").AgentStrategyInput
   readonly run: import("./session.ts").AgentRun
   /** The definitions the run was offered, as frozen: a child never gets more. */

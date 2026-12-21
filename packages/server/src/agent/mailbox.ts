@@ -2,6 +2,7 @@
 // reports and progress, and, for a subagent, the messages its parent sends it. Each arrives at the
 // run's next request boundary as an app message in its transcript; a run whose model ended its
 // turn waits here while background subagents still run, and goes on when the next report comes.
+import { Deferred, Effect } from "effect"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 
 export class Mailbox {
@@ -9,7 +10,7 @@ export class Mailbox {
   /** At most one undelivered progress note per subagent: a later one replaces it. */
   private readonly notes = new Map<string, AgentMessage>()
   /** Background subagents still running, by the call that started them. */
-  private readonly running = new Set<string>()
+  private readonly running = new Map<string, Deferred.Deferred<void>>()
   private wake: (() => void) | null = null
   private closed = false
 
@@ -31,12 +32,22 @@ export class Mailbox {
 
   /** A background subagent started by `callId` runs: the run won't end before it reports. */
   start(callId: string) {
-    this.running.add(callId)
+    if (!this.running.has(callId)) this.running.set(callId, Deferred.makeUnsafe<void>())
+  }
+
+  /** Join only this call. Its report stays in the normal delivery queue. */
+  join(callId: string) {
+    const done = this.running.get(callId)
+    return done ? Deferred.await(done) : Effect.void
   }
 
   /** It ended (its report posted, or it was stopped with the run). */
   end(callId: string) {
-    if (this.running.delete(callId)) this.ring()
+    const done = this.running.get(callId)
+    if (!done) return
+    this.running.delete(callId)
+    Deferred.doneUnsafe(done, Effect.void)
+    this.ring()
   }
 
   /** How many background subagents the run still waits for. */

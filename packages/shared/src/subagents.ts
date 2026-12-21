@@ -9,6 +9,8 @@
 import { Schema } from "effect"
 import { ReasoningEffort } from "./modelSettings.ts"
 
+export const SUBAGENT_CONTROLS = ["list_agents", "agent_status", "wait_agent", "cancel_agent"] as const
+
 /** The chat's own model: always first on the list the assistant sees, where it's picked. */
 export const SAME = "same"
 /** The chat's summary model, offered where it differs from the chat's model. */
@@ -30,7 +32,7 @@ const SubagentAlias = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_-]{0,2
 export const SubagentCaps = Schema.Struct({
   /** Its most model requests; the last is made without tools ("Write your report now."). */
   requests: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
-  /** Tokens in and out, summed over its requests. */
+  /** Tokens in and out, excluding cached reads for forks. */
   tokens: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 100_000_000 }))),
   /** Cost in the ledger's currency (US dollars by default). */
   cost: Schema.optionalKey(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 10_000 }))),

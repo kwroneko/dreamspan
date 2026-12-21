@@ -31,7 +31,7 @@ const CHILD = "You are a subagent"
 /** A fork's task (subagents.ts `forkTask`). */
 export const FORK = "From here on you are a subagent"
 
-const toolCall = (name: string, args: unknown, id: string) => [
+const toolCall = (name: string, args: unknown, id: string, usage?: Record<string, unknown>) => [
   {
     id: "cmpl-tool",
     object: "chat.completion.chunk",
@@ -52,7 +52,8 @@ const toolCall = (name: string, args: unknown, id: string) => [
     object: "chat.completion.chunk",
     model: "mock",
     choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }]
-  }
+  },
+  ...(usage ? [{ id: "cmpl-tool", object: "chat.completion.chunk", model: "mock", choices: [], usage }] : [])
 ]
 
 const text = (m: Message | undefined) => (typeof m?.content === "string" ? m.content : JSON.stringify(m?.content ?? ""))
@@ -68,7 +69,11 @@ const childName = (body: Body) => /\[\[(\w+)\]\]/.exec(text(body.messages[ownSta
  * The reply calls `parent` in turn; each child runs the script its task names, then reports.
  * `hold(name, n)`: that child's request after n of its results waits until `release()`.
  */
-export const scripted = (parent: ReadonlyArray<Call>, children: Readonly<Record<string, ReadonlyArray<Call>>>) => {
+export const scripted = (
+  parent: ReadonlyArray<Call>,
+  children: Readonly<Record<string, ReadonlyArray<Call>>>,
+  usage?: Record<string, unknown>
+) => {
   let holding: { readonly name: string; readonly at: number } | null = null
   let held: (() => void) | null = null
   const handler = (request: Recorded, res: ServerResponse) => {
@@ -82,7 +87,10 @@ export const scripted = (parent: ReadonlyArray<Call>, children: Readonly<Record<
       const answer = () => {
         // A request the reply's stop cut off meanwhile gets no answer.
         if (res.destroyed || res.writableEnded) return
-        sse(res, step ? toolCall(step.name, step.args, `${name}-${done}`) : completionChunks([`Report ${name}.`], {}))
+        sse(
+          res,
+          step ? toolCall(step.name, step.args, `${name}-${done}`, usage) : completionChunks([`Report ${name}.`], {})
+        )
       }
       if (holding && holding.name === name && holding.at === done) {
         held = answer

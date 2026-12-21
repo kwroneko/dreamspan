@@ -76,9 +76,12 @@ export const workshopCompactor: RunCompactor = {
           tools: JSON.stringify(tools)
         })
       const count = (history: ReadonlyArray<AgentMessage>) => countWithPrefix(prefix, history)
-      const fixed = yield* count(
-        forkAt >= 0 ? messages.slice(0, floor) : messages.filter((m) => m.role === "rpRequest")
-      )
+      const fixedHistory = forkAt >= 0 ? messages.slice(0, floor) : messages.filter((m) => m.role === "rpRequest")
+      const fixed = yield* count(fixedHistory)
+      // Inherited summaries (including opaque native artifacts) belong to the immutable
+      // prefix. Only the child's own layer can be rewritten or condensed.
+      const summaries = (history: ReadonlyArray<AgentMessage>) =>
+        activeRunSummaries(history).filter((summary) => forkAt < 0 || summary.from >= floor)
       const available = Math.max(0, room - fixed)
       // Hard room safety envelope (90% / 60%) so workshop recentMax (80%) and recentTarget (12%)
       // govern compaction without an earlier artificial 75% ceiling.
@@ -123,19 +126,20 @@ export const workshopCompactor: RunCompactor = {
         effectiveProviderCompaction(settings.providerCompaction ?? "auto", settings.thinkingMode ?? "all")
       const useOnDemandNative = useProviderCompaction && nativeStrategy?.mode === "on_demand"
       const staticFixed =
-        useOnDemandNative || activeNativeRunCompaction(messages, scopeKey) !== null
+        useOnDemandNative || (forkAt < 0 && activeNativeRunCompaction(messages, scopeKey) !== null)
           ? yield* countWithPrefix(prefixWithoutHistory(prefix), [{ role: "rpRequest", timestamp: 0 }])
           : fixed
       const staticAvailable = Math.max(0, room - staticFixed)
       const staticTrigger = staticFixed + staticAvailable * 0.9
       const staticKeep = staticFixed + staticAvailable * 0.6
-      const latest = activeRunSummaries(messages).at(-1)
+      const latest = summaries(messages).at(-1)
       if (latest && latest.changes !== settings.changes)
         messages = messages.map((m) => (m === latest ? { ...m, changes: settings.changes } : m))
       if (!latest && settings.changes !== "[]" && prefix.messages.some((m) => m.content.includes("<summary "))) {
         const note = "[Saved Undo records override summary notes]\n" + settings.changes
         const at = messages.findIndex(
-          (m) => m.role === "rpApp" && m.content.startsWith("[Saved Undo records override summary notes]")
+          (m, index) =>
+            index >= floor && m.role === "rpApp" && m.content.startsWith("[Saved Undo records override summary notes]")
         )
         const entry: AgentMessage = { role: "rpApp", content: note, timestamp: 0 }
         if (at < 0) messages.push(entry)
@@ -146,7 +150,7 @@ export const workshopCompactor: RunCompactor = {
       // envelopes still count against the actual model window, even with a tiny recent band.
       const measure = Effect.fnUntraced(function* (history: ReadonlyArray<AgentMessage>) {
         const total = yield* count(history)
-        const nativeActive = activeNativeRunCompaction(history, scopeKey)
+        const nativeActive = forkAt < 0 && activeNativeRunCompaction(history, scopeKey)
         if (nativeActive) {
           const layerTokens =
             nativeActive.compaction.tokenCount ?? Math.ceil(nativeActive.compaction.payloadJson.length / 4)
@@ -157,8 +161,8 @@ export const workshopCompactor: RunCompactor = {
             hasNative: true
           }
         }
-        const layer = activeRunSummaries(history).map(runSummaryMessage)
-        const layerTokens = layer.length ? (yield* count([{ role: "rpRequest", timestamp: 0 }, ...layer])) - fixed : 0
+        const layer = summaries(history).map(runSummaryMessage)
+        const layerTokens = layer.length ? (yield* count([...fixedHistory, ...layer])) - fixed : 0
         return {
           total,
           layer: layerTokens,
@@ -245,7 +249,10 @@ export const workshopCompactor: RunCompactor = {
       // When summarizing on the same model with preset reuse enabled, send the live prefix +
       // in-run messages + live tools (`tool_choice: none`) + instruction at the tail so the
       // summary request reuses the live KV cache instead of re-prefilling a separate JSON body.
+      // A fork must summarize just its own work. Sending the live prefix here would
+      // include the parent's conversation and the delegation itself in the summary input.
       const canReuseLivePrefix =
+        forkAt < 0 &&
         summaryModel.modelId === model.modelId &&
         summaryModel.connectionId === model.connectionId &&
         settings.withPreset !== "raw"
@@ -289,10 +296,7 @@ export const workshopCompactor: RunCompactor = {
             : undefined
         const targetInfo = { api: model.api, key: model.key, kind: model.kind }
         const slice = messages.slice(0, through)
-        const suffix = forTarget(
-          liveSuffix(slice, prevNative ? { nativeScopeKey: scopeKey } : undefined),
-          targetInfo
-        )
+        const suffix = forTarget(liveSuffix(slice, prevNative ? { nativeScopeKey: scopeKey } : undefined), targetInfo)
         const baseWire = providerRequest({ ...baseReq, prefill: null }, model)
         const compactReq = rolloutRequest(
           baseWire,
@@ -502,7 +506,7 @@ export const workshopCompactor: RunCompactor = {
       // room once its summary is written.
       const pending = "[Summary pending]" + " summary".repeat(target)
       for (let pass = 0; pass < 32; pass++) {
-        const active = activeRunSummaries(messages)
+        const active = summaries(messages)
         const measured = yield* measure(messages)
         const tryNative = useOnDemandNative && !nativeFailed && nativeStrategy?.mode === "on_demand"
         const activeTrigger = measured.hasNative ? staticTrigger : trigger

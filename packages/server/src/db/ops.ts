@@ -7882,6 +7882,7 @@ const ReadOpsOwn = RpcGroup.make(
     success: Schema.Struct({
       requests: Schema.Int,
       tokens: Schema.Int,
+      cacheRead: Schema.Int,
       cost: Schema.Number,
       unpriced: Schema.Int,
       runCost: Schema.Number,
@@ -7913,6 +7914,11 @@ const ReadOpsOwn = RpcGroup.make(
     payload: { before: Schema.Number },
     success: Schema.Array(Schema.Struct({ userId: UserId, rolloutId: Schema.String, copy: Schema.String })),
     error: StorageError
+  }),
+  Rpc.make("ListSelectedSubagents", {
+    payload: { userId: UserId, rolloutId: Schema.String },
+    success: Schema.Array(SubagentRow),
+    error: Schema.Union([NotFound, StorageError])
   }),
   /** Latest child by handle or unique name on the selected Workshop path, including this reply. */
   Rpc.make("FindSubagentByHandle", {

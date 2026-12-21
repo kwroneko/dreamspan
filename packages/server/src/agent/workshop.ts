@@ -1,3 +1,4 @@
+import { SUBAGENT_CONTROLS } from "@dreamspan/shared/subagents.ts"
 import { PLUGIN_TOOLS } from "./tools/plugins.ts"
 import { FILE_TOOLS } from "./tools/files.ts"
 import type { OrchestrationMode } from "./modes.ts"
@@ -52,6 +53,7 @@ export const workshopMode: OrchestrationMode = {
       "agent",
       // Messages to its subagents, running or finished (§4).
       "message_agent",
+      ...SUBAGENT_CONTROLS,
       // The conversation's own history (spec/WORKSHOP-CONTEXT.md §3.3).
       ...WORKSHOP_HISTORY_TOOLS,
       ...(state.workshopAttached === undefined ? PLUGIN_TOOLS : []),

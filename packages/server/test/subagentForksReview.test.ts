@@ -62,7 +62,8 @@ const toolCall = (name: string, args: unknown, id: string) => [
 const all = (body: Body) => JSON.stringify(body.messages)
 /** A summary request (workshopCompactor.ts): the transcript to summarize, as data. */
 const isSummary = (body: Body) =>
-  body.messages.length === 2 && JSON.stringify(body.messages[1]?.content ?? "").includes("workshop_transcript")
+  (body.messages.length === 2 && JSON.stringify(body.messages[1]?.content ?? "").includes("workshop_transcript")) ||
+  all(body).includes("Summarize this workshop transcript")
 
 /** A tool context on a workshop chat, for calling a tool's parts directly. */
 const contextOf = (api: Api, chat: Chat, rolloutId: string) =>

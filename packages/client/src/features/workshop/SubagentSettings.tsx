@@ -58,7 +58,8 @@ const CAP_FIELDS: ReadonlyArray<CapField> = [
   {
     key: "tokens",
     label: "Tokens",
-    about: "Tokens in and out, summed over one subagent's requests. Holds even where a model has no price.",
+    about:
+      "Input and output across one subagent's requests. Forks exclude cached reads. All priced usage counts toward cost.",
     integer: true
   },
   {

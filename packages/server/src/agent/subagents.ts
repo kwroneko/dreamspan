@@ -28,7 +28,7 @@ import type {
   SubagentTypeEdit,
   SubagentTypes
 } from "@dreamspan/shared/subagents.ts"
-import { effectiveEffort, SAME, STORY_HELPER } from "@dreamspan/shared/subagents.ts"
+import { effectiveEffort, SAME, STORY_HELPER, SUBAGENT_CONTROLS } from "@dreamspan/shared/subagents.ts"
 import { EFFORT_LABELS, isReasoningEffort, type ReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
 import { LIMIT_STOP, type ResolvedLimits } from "@dreamspan/shared/subagents.ts"
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Result, type Scope, Stream } from "effect"
@@ -46,7 +46,10 @@ import { ExecutionRegistry, executionRegistry } from "../execution.ts"
 import { askUser, makePermit, offeredByGrants } from "./approvals.ts"
 import { makeLibrarySight } from "./librarySight.ts"
 import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
+import { forkCapabilities, inheritContext, inheritanceParameters, type Inheritance } from "./subagentContext.ts"
+import { LOAD_SKILL, TOOL_SEARCH, loadSkillDescription, skillsFor, type Skill } from "./toolLoading.ts"
 import { loadingWireFor } from "./loadingPlan.ts"
+import { makeControlTools } from "./subagentControls.ts"
 import { Mailbox } from "./mailbox.ts"
 import { codeType, generalType, researchType } from "./subagentTypesPart.ts"
 import { FILE_TOOLS, type ApproveCopy, type SubagentWorkspaces } from "./tools/files.ts"
@@ -119,6 +122,7 @@ interface SubagentToolRule {
 export const NEVER = new Set([
   "agent",
   "message_agent",
+  ...SUBAGENT_CONTROLS,
   STORY_HELPER,
   "no_reply",
   "send_message",
@@ -299,17 +303,17 @@ const running = new Map<
   string,
   {
     readonly userId: string
-    readonly stop: () => void
+    readonly stop: (byParent?: boolean) => void
     readonly mailbox: Mailbox
     readonly done: Deferred.Deferred<void>
   }
 >()
 
 /** Stops one running subagent of the user's; false when none runs here by that id. */
-export const stopSubagent = (userId: string, rolloutId: string) => {
+export const stopSubagent = (userId: string, rolloutId: string, byParent = false) => {
   const child = running.get(rolloutId)
   if (!child || child.userId !== userId) return false
-  child.stop()
+  child.stop(byParent)
   return true
 }
 
@@ -368,7 +372,7 @@ const enter = (key: string, limit: number, onWait: () => void) =>
     })
   )
 
-interface AgentArgs {
+interface AgentArgs extends Inheritance {
   readonly type: string
   readonly task: string
   readonly name?: string
@@ -388,6 +392,9 @@ interface ChildLimits {
   readonly accountConcurrent: number
 }
 
+const forkBudget = (caps: ChildLimits["caps"], runCost: number) =>
+  `Fork budget: ${caps.requests} requests including summaries and final report, ${caps.tokens} new tokens (input and output excluding cache reads), ${caps.minutes} minutes. Priced usage including cached input counts toward cost limits (child ${caps.cost || "uncapped"}, shared ${runCost || "uncapped"}).`
+
 /** What a child run starts from: a new subagent, or one carried on with its resumed reply (§8). */
 interface ChildStart {
   readonly rolloutId: string
@@ -396,6 +403,7 @@ interface ChildStart {
   readonly generation: Generation
   readonly tools: ReadonlyArray<RolloutTool<never>>
   readonly frozen: ReadonlyArray<FrozenTool>
+  readonly skills: ReadonlyArray<Skill>
   readonly limits: ChildLimits
   readonly resume?: {
     readonly transcript: ReadonlyArray<AgentMessage>
@@ -433,24 +441,41 @@ const childTools = (
   host: Host,
   names: (tool: RolloutTool<never>) => boolean,
   /** A fork's requests carry its parent's definitions only, so it gets no tools of its own. */
-  own = true
+  own = true,
+  previous?: ReadonlyArray<Skill>
 ) =>
   Effect.gen(function* () {
     const execution = yield* executionRegistry
     const offered = new Set(host.offered.map((t) => t.name))
-    const candidates = host.run.tools.filter((t) => offered.has(t.id) && names(t))
+    const candidates = host.run.tools.filter(
+      (t) => offered.has(t.id) && names(t) && t.id !== LOAD_SKILL && t.id !== TOOL_SEARCH
+    )
     const { tools } = yield* offeredByGrants(
       { registries: execution, reader: ctx.reader, userId: ctx.userId, chatId: ctx.chatId },
       candidates
     )
     const ids = new Set(tools.map((t) => t.id))
-    // And every subagent's own tools (report_progress): never a parent's.
+    const loader =
+      host.run.kind === "workshop" && offered.has(LOAD_SKILL)
+        ? host.run.tools.find((t) => t.id === LOAD_SKILL)
+        : undefined
+    const available = host.run.cardSkills ?? []
+    const retained = previous?.filter((s) =>
+      available.some((t) => t.id === s.id && JSON.stringify(s) === JSON.stringify(t))
+    )
+    const skills = loader ? skillsFor(retained ?? available, [...ids]) : []
     const extra = own ? subagentTools.list().filter((t) => !ids.has(t.id)) : []
+    if (loader && skills.length) extra.push({ ...loader, description: loadSkillDescription(skills, !own) })
+    // Only forks share the parent's deferred wire. Their loaders consult the executable subset.
+    if (!own && host.run.kind === "workshop" && offered.has(TOOL_SEARCH)) {
+      const search = host.run.tools.find((t) => t.id === TOOL_SEARCH)
+      if (search) extra.push(search)
+    }
     const frozen: ReadonlyArray<FrozenTool> = [
       ...host.offered.filter((t) => ids.has(t.name)).map(({ deferred: _deferred, ...t }) => t),
       ...extra.map(frozenTool)
     ]
-    return { tools: [...tools, ...extra], frozen }
+    return { tools: [...tools, ...extra], frozen, skills }
   })
 
 /**
@@ -493,7 +518,7 @@ const description = (
 ) =>
   [
     "Hands one task to a subagent: a helper that works on its own, in a fresh context, and returns a report. Use it for searches or reading that would take many calls (looking through many cards, chats or files), or to keep long material out of your own context. Don't use it for a single lookup you can do yourself.",
-    "The subagent sees only what you write in `task`, not this conversation: say exactly what to do and what to report. It has the tools its type lists, never more than yours, and it can't start subagents of its own. You wait for its report, which comes back as this call's result.",
+    "In task context the subagent sees your task and selected skills and references without this conversation: say exactly what to do and what to report. It has the tools its type lists, never more than yours, and it can't start subagents of its own. You wait for its report, which comes back as this call's result.",
     // A fork runs only on `same` (§2.3): where it isn't picked, a fork is never offered.
     ...(forkable(entries)
       ? [
@@ -531,8 +556,9 @@ const parametersFor = (
       description: `The subagent's type, from the list above: ${types.map((t) => t.id).join(", ") || "none"}.`
     }),
     task: Type.String({
-      description: "What to do and what to report: its only instructions besides its type's. It can't see this chat."
+      description: "What to do and what to report."
     }),
+    ...inheritanceParameters,
     name: Type.Optional(
       Type.String({ description: "A short label for it, shown to the user: “cache TTLs”.", maxLength: 64 })
     ),
@@ -546,7 +572,7 @@ const parametersFor = (
           context: Type.Optional(
             Type.Union([Type.Literal("task"), Type.Literal("fork")], {
               description:
-                "What it sees: task (only what you write in `task`) or fork (this conversation, then the task; your own model only). Absent: its type's default."
+                "What it sees: task (task and optional skills and references) or fork (this conversation, then the task; your own model only). Absent: its type's default."
             })
           )
         }
@@ -964,7 +990,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
             })
         : {}
     const helperHasMcp = Object.values(helperMcp).some(Boolean)
-    const { tools, frozen } = yield* childTools(
+    const { tools, frozen, skills } = yield* childTools(
       ctx,
       host,
       (tool) =>
@@ -974,6 +1000,8 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
             (helperHasMcp && tool.id === READ_RESULT))),
       !fork
     )
+    const inheritance = inheritContext(args, fork, skills, execution.skills)
+    if ("error" in inheritance) return refuse(inheritance.error)
     // A copy costs time and room: never made for a call the reply's count or spend would refuse.
     if (wantsCopyOf(type, args.copy)) {
       const room = yield* reader
@@ -1006,7 +1034,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
             { role: "system", content: type.instructions },
             {
               role: "user",
-              content: `Today is ${date}.${workspace ? `\n\n${workspaceLine(workspace)}` : ""}\n\nYour task:\n${task}`
+              content: `Today is ${date}.${workspace ? `\n\n${workspaceLine(workspace)}` : ""}${inheritance.text}\n\nYour task:\n${task}`
             }
           ],
           prefill: null,
@@ -1057,7 +1085,13 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
         snapshot: JSON.stringify({
           request,
           inputs: { chatId, leafSlotId: generation.leafSlotId, model },
-          agent: { mode: "subagent", contract: "final_text", turnCap: caps.requests, tools: frozen },
+          agent: {
+            mode: "subagent",
+            contract: "final_text",
+            turnCap: caps.requests,
+            tools: frozen,
+            cardSkills: skills
+          },
           subagent
         }),
         perRun: limits.perRun,
@@ -1095,6 +1129,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
       generation,
       tools,
       frozen,
+      skills,
       limits: { caps, runCost, runConcurrent: limits.runConcurrent, accountConcurrent: limits.accountConcurrent },
       ...(background ? { background: true } : {}),
       ...(workspace ? { workspace } : {}),
@@ -1105,7 +1140,17 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
             resume: {
               transcript: [
                 ...seed,
-                forkTask(type.instructions, workspace ? `${workspaceLine(workspace)}\n\n${task}` : task)
+                forkTask(
+                  type.instructions +
+                    "\n\n" +
+                    forkCapabilities(
+                      tools.map((t) => t.id),
+                      skills
+                    ) +
+                    "\n" +
+                    forkBudget(caps, runCost),
+                  workspace ? `${workspaceLine(workspace)}\n\n${task}` : task
+                )
               ],
               historical: seed.length
             }
@@ -1208,7 +1253,7 @@ interface Prior {
 interface ChildSnapshot {
   readonly request?: AssembledRequest
   readonly inputs?: { readonly leafSlotId?: Generation["leafSlotId"]; readonly model?: Generation["model"] }
-  readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool> }
+  readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool>; readonly cardSkills?: ReadonlyArray<Skill> }
   readonly subagent?: Pick<
     SubagentSnapshot,
     "caps" | "type" | "context" | "fork" | "workspace" | "instructions" | "task"
@@ -1324,7 +1369,14 @@ const carryOn = (
           )
       }
       // From its start again: a fork from its task, after the reply's conversation.
-      const kept = plan.transcript.slice(0, forkStart(plan.transcript) + 1)
+      // Pi may insert a system message ahead of rpRequest. Keep the kickoff as well.
+      const kept = plan.transcript.slice(
+        0,
+        Math.max(
+          forkStart(plan.transcript),
+          plan.transcript.findIndex((m) => m.role === "rpRequest")
+        ) + 1
+      )
       if (snapshot.subagent?.context === "fork" && !kept.some(isForkTask)) {
         // Nothing of it was saved (it stopped before its first turn): its request is the reply's
         // own, so its start is rebuilt as it was, the reply's conversation before this call and
@@ -1387,6 +1439,7 @@ const carryOn = (
       generation: prepared.generation,
       tools: prepared.tools,
       frozen: prepared.frozen,
+      skills: prepared.skills,
       limits: prepared.limits,
       resume: {
         transcript: plan.transcript,
@@ -1435,11 +1488,14 @@ const preparePriorSubagent = (
       yield* Effect.addFinalizer(() => (dropOnExit ? dropCopy(ctx.userId, copy) : Effect.void))
     }
     const given = new Set((snapshot.agent?.tools ?? []).map((t) => t.name))
-    const { tools, frozen } = yield* childTools(
+    const { tools, frozen, skills } = yield* childTools(
       ctx,
       host,
-      (t) => given.has(t.id) && (!continuation || mayUse(continuation, t)),
-      !fork
+      (t) =>
+        (given.has(t.id) && !NEVER.has(t.id) && (!continuation || mayUse(continuation, t))) ||
+        (!continuation && snapshot.subagent?.type === "helper" && t.id === READ_RESULT && given.has(t.id)),
+      !fork,
+      snapshot.agent?.cardSkills ?? []
     )
     const now = at.limits
     const kind = continuation ?? (yield* registeredType(snapshot.subagent?.type))
@@ -1450,6 +1506,7 @@ const preparePriorSubagent = (
       workspace,
       tools,
       frozen,
+      skills,
       kind,
       now,
       limits: {
@@ -1511,6 +1568,18 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     host.show(row)
     // What its parent sends it while it runs (§4), and a continuation's first message.
     const mailbox = new Mailbox()
+    if (start.fork && (start.row.resumed || start.row.continued))
+      mailbox.post({
+        role: "rpApp",
+        content:
+          forkCapabilities(
+            tools.map((t) => t.id),
+            start.skills
+          ) +
+          "\n" +
+          forkBudget(caps, runCost),
+        timestamp: Date.now()
+      })
     for (const message of start.inbox ?? []) mailbox.post(message)
     /** Its `report_progress` line: in its row at once; a background one's reaches the parent too. */
     const progress = (text: string) => {
@@ -1539,6 +1608,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       plan: { strategy: "agent", tools: tools.map((t) => t.id), contract: "final_text", turnCap: caps.requests },
       mode: "subagent",
       tools,
+      cardSkills: start.skills,
       // A fork's requests send its parent's definitions and cache layout (§2.3); it runs only its own tools.
       ...(start.fork
         ? {
@@ -1691,12 +1761,16 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       runPromise(
         Effect.gen(function* () {
           const spend = yield* reader.SubagentSpend({ userId, rolloutId }).pipe(Effect.option)
-          if (Option.isNone(spend)) return undefined
+          if (Option.isNone(spend)) {
+            stopAtLimit()
+            return undefined
+          }
           const s = spend.value
+          const tokens = start.fork ? s.tokens - s.cacheRead : s.tokens
           const shares = [
-            s.tokens / caps.tokens,
+            tokens / caps.tokens,
             // A model with no known price is held to its token limit alone.
-            s.unpriced === 0 && caps.cost > 0 ? s.cost / caps.cost : 0,
+            caps.cost > 0 ? s.cost / caps.cost : 0,
             clock.elapsed() / limitMs,
             // Known charges still count toward the combined limit.
             runCost > 0 ? s.runCost / runCost : 0
@@ -1705,11 +1779,15 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
             stopAtLimit()
             return undefined
           }
-          if (warn && !warned && Math.max(...shares, s.requests / caps.requests) >= 0.8) {
+          if (!warn) return undefined
+          const budget = start.fork
+            ? `Fork usage: ${s.requests}/${caps.requests} requests, ${tokens}/${caps.tokens} new tokens, ${s.cacheRead} cached input. Priced cost ${s.cost.toFixed(5)}/${caps.cost || "uncapped"}, shared ${s.runCost.toFixed(5)}/${runCost || "uncapped"}${s.runUnpriced ? " (some usage unpriced)" : ""}. ${Math.ceil((limitMs - clock.elapsed()) / 1000)} seconds left.`
+            : undefined
+          if (!warned && Math.max(...shares, s.requests / caps.requests) >= 0.8) {
             warned = true
-            return WRAP_UP
+            return budget ? budget + "\n" + WRAP_UP : WRAP_UP
           }
-          return undefined
+          return budget
         }),
         signal ? { signal } : undefined
       ).catch(() => undefined)
@@ -1744,6 +1822,9 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       // Its time counts from here, and its wall-time limit stops it even mid-request.
       startedAt = Date.now()
       yield* Effect.acquireRelease(Effect.sync(clock.start), () => Effect.sync(clock.stop))
+      // A sibling may have spent the shared budget while this child was queued.
+      yield* Effect.promise((signal) => limitCheck(signal, false))
+      if (atLimit) return yield* Effect.interrupt
       yield* agentRun.pipe(
         Stream.runForEach((chunk) =>
           Effect.sync(() => {
@@ -1778,13 +1859,15 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
           .pipe(Effect.catchCause((cause) => Effect.logError(`closing subagent ${rolloutId} failed`, cause)))
       )
     )
+    let cancelled = false
     let stopped = false
     const forked = yield* Effect.forkChild(child)
     live.fiber = forked
     const done = Deferred.makeUnsafe<void>()
     running.set(rolloutId, {
       userId,
-      stop: () => {
+      stop: (byParent) => {
+        if (!stopped) cancelled = byParent === true
         stopped = true
         forked.interruptUnsafe()
       },
@@ -1846,7 +1929,11 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     // The parent's messages it ended before reading (§4): its sender was told "Delivered".
     const unread = mailbox.drain().flatMap((m) => (isFromParent(m) ? [parentText(m)] : []))
     const notes = [
-      stopped && status === "stopped" ? "Stopped by the user: below is what it had written so far." : "",
+      stopped && status === "stopped"
+        ? cancelled
+          ? "Cancelled by the parent. Below is what it had written so far."
+          : "Stopped by the user: below is what it had written so far."
+        : "",
       status === "limit" ? "Stopped at its limit: below is what it had written so far." : "",
       status === "failed" ? `It failed: ${error ?? "the request failed"}. Below is what it had written.` : "",
       body === "" ? "It wrote no report." : "",
@@ -1925,6 +2012,10 @@ export const agentTool: RolloutTool<AgentArgs> = {
         title: `Start a subagent: ${type?.label ?? args.type}`,
         rows: [
           { label: "Task", value: String(args.task ?? "") },
+          ...(args.inherit_skills?.length
+            ? [{ label: "Installed skills", value: args.inherit_skills.join(", ") }]
+            : []),
+          ...(args.references?.length ? [{ label: "References", value: args.references.join("\n") }] : []),
           ...(args.name ? [{ label: "Name", value: String(args.name) }] : []),
           ...(fork ? [{ label: "Sees", value: "This conversation, then the task" }] : []),
           ...(type?.isolation
@@ -2103,6 +2194,17 @@ const resumeBackground = (ctx: ToolContext, tool: RolloutTool<never>, args: unkn
  * that carry ends.
  */
 const carrying = new Map<string, Deferred.Deferred<void>>()
+
+export const controlTools = makeControlTools((ctx, callId, row) =>
+  Effect.gen(function* () {
+    const pending = carrying.get(row.rolloutId)
+    if (pending) yield* Deferred.await(pending)
+    const target = ctx.subagentHost?.children.get(callId)
+    if (!target || target.handle !== row.handle) return false
+    if (target.status !== "running" && target.status !== "waiting" && target.status !== "queued") return true
+    return stopSubagent(ctx.userId, target.rolloutId, true)
+  })
+)
 
 interface MessageArgs {
   readonly agent: string
@@ -2367,6 +2469,7 @@ const continueChild = (
       generation: prepared.generation,
       tools: prepared.tools,
       frozen: prepared.frozen,
+      skills: prepared.skills,
       limits: prepared.limits,
       // Its run so far is the start of this one: its limits count from here.
       resume: { transcript, historical: transcript.length },

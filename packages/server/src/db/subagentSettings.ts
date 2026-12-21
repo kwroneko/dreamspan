@@ -178,9 +178,16 @@ export const makeSubagentSettingReadHandlers = Effect.gen(function* () {
           SELECT r.spawned_by_rollout_id FROM rollouts r JOIN chats c ON c.id = r.chat_id
           WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
         if (!child?.spawned_by_rollout_id) return yield* new NotFound({ entity: "subagent", id: rolloutId })
-        const [own] = yield* sql<{ requests: number; tokens: number | null; cost: number | null; unpriced: number }>`
+        const [own] = yield* sql<{
+          requests: number
+          tokens: number | null
+          cacheRead: number | null
+          cost: number | null
+          unpriced: number
+        }>`
           SELECT count(*) AS requests,
             sum(${requestInputTokens(sql)} + coalesce(output, 0)) AS tokens,
+            sum(min(coalesce(cache_read, 0), max(0, ${requestInputTokens(sql)} - coalesce(cache_write, 0)))) AS cacheRead,
             sum(cost) AS cost, sum(CASE WHEN cost IS NULL THEN 1 ELSE 0 END) AS unpriced
           FROM llm_requests WHERE rollout_id = ${rolloutId} AND status <> 'running'`
         // The reply's subagents together, across its Stops and Resumes (§6.2).
@@ -193,6 +200,7 @@ export const makeSubagentSettingReadHandlers = Effect.gen(function* () {
         return {
           requests: own?.requests ?? 0,
           tokens: own?.tokens ?? 0,
+          cacheRead: own?.cacheRead ?? 0,
           cost: own?.cost ?? 0,
           unpriced: own?.unpriced ?? 0,
           runCost: run.cost,

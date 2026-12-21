@@ -27,6 +27,7 @@ import { setPresence } from "./agent/tools/presence.ts"
 import {
   agentTool,
   builtinSubagentTypes,
+  controlTools,
   messageAgentTool,
   storyHelperTool,
   type SubagentType
@@ -187,6 +188,7 @@ export class ExecutionRegistry extends Context.Service<
         agentTool,
         // SA5: messages to the reply's subagents, running or finished.
         messageAgentTool,
+        ...controlTools,
         // SA8: the story helper, a story reply's one subagent; off until This chat → Tools allows it.
         storyHelperTool,
         // spec/AGENTIC-RP.md: opt-in TTRPG / working-context story tools (off until enabled in This chat → Tools).
