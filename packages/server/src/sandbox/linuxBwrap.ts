@@ -863,6 +863,7 @@ export const linuxBwrap: CommandSandbox = {
   explanation: "Commands run in a sandbox: they see only your files and the internet.",
   platforms: ["linux"],
   available: checkAvailable,
+  readOnlyMounts: true,
   inputModes: existsSync("/usr/bin/script") ? ["pipe", "tty"] : ["pipe"],
   run: runOnce,
   spawn: spawnOnce,

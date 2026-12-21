@@ -67,7 +67,7 @@ it.live.skipIf(!commands)(
             run_in_background: true
           }
         ],
-        ["bash", { command: "sleep 2; echo waited" }],
+        ["bash", { command: "sleep 2; echo waited", read_only: true }],
         ["bash_output", (r: Array<string>) => ({ id: idIn(r[2]!) })],
         ["bash", { command: "sleep 600", run_in_background: true }],
         ["bash_stop", (r: Array<string>) => ({ id: idIn(r[5]!) })],

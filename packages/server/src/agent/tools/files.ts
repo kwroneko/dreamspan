@@ -1733,7 +1733,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
       return deps.sandboxes.list().find((sandbox) => sandbox.unsandboxed) ?? null
     })
   /** Everything a command runs with for this account: its folders, shared folders and the app's source. */
-  const commandSetup = (ctx: ToolContext, env: AccountEnv) =>
+  const commandSetup = (ctx: ToolContext, env: AccountEnv, readOnly = false) =>
     Effect.gen(function* () {
       const grants = new Map(
         (yield* deps.reader.WorkshopGrants({ userId: ctx.userId, chatId: ctx.chatId, now: Date.now() })).map((g) => [
@@ -1744,7 +1744,11 @@ export const makeFileTools = (deps: FileToolDeps) => {
       const network: "public" | "none" =
         resolveMode(deps.registries, grants, COMMANDS_NETWORK, "outside") === "allow" ? "public" : "none"
       const source = yield* appSourceOf()
-      const shared = yield* sharedPlaces(env.userId)
+      // Mounting shares may create /files/Shared on disk. A concurrent reader
+      // must never need to create that mount point on the live file tree.
+      const shared = readOnly
+        ? { mounts: [], places: [], bound: [], readOnly: [], close: async () => {} }
+        : yield* sharedPlaces(env.userId)
       // The workshop's host folder (§3.7): opened by the no-follow walk, checked by its inode,
       // bound by that descriptor at its real path, writable.
       const host = yield* hostPlace(ctx)
@@ -1754,14 +1758,18 @@ export const makeFileTools = (deps: FileToolDeps) => {
         host && hostDir && hostInfo ? [{ source: host.path, target: host.path, writable: true, fd: hostDir.fd }] : []
       return {
         network,
-        mounts: [...accountMounts(env, source), ...shared.mounts, ...hostMount],
-        places: [
-          { root: env.filesRoot, prefix: FILES_MOUNT },
-          ...(hostMount.length
-            ? [{ root: host!.path, prefix: host!.path, walk: { root: "/", base: host!.segments } }]
-            : []),
-          ...shared.places
-        ] as ReadonlyArray<ScanPlace>,
+        mounts: [...accountMounts(env, source), ...shared.mounts, ...hostMount].map((mount) =>
+          readOnly ? { ...mount, writable: false } : mount
+        ),
+        places: readOnly
+          ? []
+          : ([
+              { root: env.filesRoot, prefix: FILES_MOUNT },
+              ...(hostMount.length
+                ? [{ root: host!.path, prefix: host!.path, walk: { root: "/", base: host!.segments } }]
+                : []),
+              ...shared.places
+            ] as ReadonlyArray<ScanPlace>),
         /** What the command was given, checked again while it runs (`recheck`). */
         bound: {
           host: hostMount.length ? { path: host!.path, inode: hostInfo!.ino } : null,
@@ -1982,8 +1990,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
       "Run a bash command in a sandbox. It sees your files at /files (read and write), its own home folder at /home/user (kept between runs: pip install --user and npm install -g go there), a private /tmp, and the app's source for this version at /app-source (read-only: SOURCE.md says what it holds). Folders other accounts shared with you are at /files/Shared/<owner>/<folder> (read-only unless shared to edit). Nothing else of the server is there.",
       "Available: bash and the usual command-line tools, git, python3, node and npm, and rg where the server has them; no system package manager (apt) and no root.",
       "The working directory carries over between calls in this run (cd works); each new message starts in the working folder. timeout_ms defaults to 120000 (at most 600000); then the command and everything it started are stopped.",
-      "run_in_background: true starts it and returns at once with its id; read what it writes with bash_output and stop it with bash_stop (it's stopped after 2 hours). Writable jobs block file writes and other commands on all writable trees until they finish. At most 4 run in the background at once.",
-      "interactive: true starts a background session with stdin; tty: true requests a real terminal instead. Use bash_input to send text or request EOF and bash_output to read prompts. Finish before other commands or file writes. Sessions stop at reply end or timeout_ms. Job completions are announced during the reply.",
+      "run_in_background: true starts it and returns at once with its id; read what it writes with bash_output and stop it with bash_stop (it's stopped after 2 hours). Writable jobs block writes and other writable commands until they finish. For concurrent watchers, use read_only: true. It mounts persistent folders read-only, omits shares and allows scratch files in private /tmp. Each command has separate loopback. Run a server and its client in the same command. At most 4 run in the background at once.",
+      "interactive: true starts a background session with stdin; tty: true requests a real terminal instead. Use bash_input to send text or request EOF and bash_output to read prompts. Finish writable sessions before other writes. Sessions stop at reply end or timeout_ms. Job completions are announced during the reply.",
       "Network: when Internet from commands is on, HTTP and HTTPS reach public internet addresses through a proxy (curl, git clone https://…, pip, npm work); this server, the local network and other machines can't be reached, and raw TCP, UDP and SSH don't work.",
       "The result has the exit code, the directory after the call and the output (long output keeps its start and end; the whole output is kept, and bash_output pages through it). Files the command changed are listed; they can't be undone, so be careful with rm."
     ].join(" "),
@@ -1994,6 +2002,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
         timeout_ms: Type.Optional(Type.Integer({ minimum: 1000, maximum: 600_000 })),
         cwd: Type.Optional(Type.String({ maxLength: 4096 })),
         run_in_background: Type.Optional(Type.Boolean()),
+        read_only: Type.Optional(Type.Boolean()),
         interactive: Type.Optional(Type.Boolean()),
         tty: Type.Optional(Type.Boolean())
       },
@@ -2012,6 +2021,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
                 : "Run this command?",
         rows: [
           { label: "Command", value: String(args.command ?? "") },
+          ...(args.read_only === true ? [{ label: "Files", value: "Read-only, shared folders omitted" }] : []),
           ...(args.cwd ? [{ label: "In", value: String(args.cwd) }] : [])
         ]
       }),
@@ -2024,6 +2034,9 @@ export const makeFileTools = (deps: FileToolDeps) => {
           return { isError: true, text: `Commands can't run here: ${selected} The file tools still work.` }
         // The Changes row marks a command run without a sandbox.
         const commandKind = none ? "command.unsandboxed" : "command"
+        const readOnly = args.read_only === true
+        if (readOnly && (none || !selected.readOnlyMounts))
+          return { isError: true, text: "Read-only mounts are unavailable here. No command was started." }
         const mode = args.tty === true ? "tty" : args.interactive === true ? "pipe" : null
         if (mode && ctx.offer && !ctx.offer.tools.some((tool) => tool.name === "bash_input"))
           return { isError: true, text: "Interactive input is not available in this run." }
@@ -2063,7 +2076,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
               ? limits.backgroundMs
               : Math.min(Number(args.timeout_ms ?? limits.defaultTimeoutMs), limits.maxTimeoutMs)
           if (deps.quota) yield* deps.quota.check(env.userId, 0, "run commands")
-          const setup = yield* commandSetup(ctx, env)
+          const setup = yield* commandSetup(ctx, env, readOnly)
           const entry: Live = {
             userId: env.userId,
             chatId: ctx.chatId,
@@ -2107,9 +2120,11 @@ export const makeFileTools = (deps: FileToolDeps) => {
               signal
             )
           const short = String(args.command).split("\n")[0]!.slice(0, 80)
-          const readOnlyText = setup.readOnly.length
-            ? `Read-only in this command, as their owner's files are over their storage limit: ${setup.readOnly.join(", ")}\n`
-            : ""
+          const readOnlyText = readOnly
+            ? "Persistent mounts are read-only. Shared folders are omitted.\n"
+            : setup.readOnly.length
+              ? `Read-only in this command, as their owner's files are over their storage limit: ${setup.readOnly.join(", ")}\n`
+              : ""
           // Register before checking the grants again so an immediate recheck can stop this
           // command even while the final check is reading storage.
           const checkStart = Effect.gen(function* () {
@@ -2120,9 +2135,9 @@ export const makeFileTools = (deps: FileToolDeps) => {
           const endOutput = (bytes: number) =>
             Effect.promise(async () => void (await sink?.end(bytes).catch(() => undefined)))
           const notStarted = (why: string) => ({ isError: true, text: `Not started: ${why}.` })
-          const owners = [
-            ...new Set([env.userId, ...setup.places.flatMap(({ owner }) => (owner ? [owner.userId] : []))])
-          ]
+          const owners = readOnly
+            ? []
+            : [...new Set([env.userId, ...setup.places.flatMap(({ owner }) => (owner ? [owner.userId] : []))])]
           const reservation = background
             ? {
                 userId: env.userId,
@@ -2164,6 +2179,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
           const capture = (before: Effect.Success<ReturnType<typeof scanPlaces>>, result: RunResult) =>
             Effect.gen(function* () {
               if (result.networkBytes) deps.onNetwork?.(env.userId, result.networkBytes)
+              if (readOnly) return { changes: allChanges([]), warning: "", overQuota: null }
               const after = yield* scanPlaces(setup.places)
               return yield* afterCommand(call, env.userId, diffPlaces(before, after))
             }).pipe(
@@ -2278,11 +2294,12 @@ export const makeFileTools = (deps: FileToolDeps) => {
                 }
                 return job.done
               })
+            const restriction = readOnly ? "" : "Finish before file writes or more writable commands. "
             // The job counts itself from now, and leaves when it ends.
             handedOver = true
             slot?.release()
             return {
-              text: `Started in the background as ${job.id}, in ${cwd}. Read what it writes with bash_output (id: ${job.id}); stop it with bash_stop. ${input ? `Send ${input.mode === "tty" ? "terminal" : "stdin"} input with bash_input. Finish before file writes or more commands. Stops when the reply ends or after ${timeoutMs} ms.` : `Finish before file writes or more commands. Stops after ${timeoutMs} ms.`}${setup.network === "none" ? "\nInternet from commands is off in this workshop." : ""}${readOnlyText ? `\n${readOnlyText.trimEnd()}` : ""}`,
+              text: `Started in the background as ${job.id}, in ${cwd}. Read what it writes with bash_output (id: ${job.id}); stop it with bash_stop. ${input ? `Send ${input.mode === "tty" ? "terminal" : "stdin"} input with bash_input. ${restriction}Stops when the reply ends or after ${timeoutMs} ms.` : `${restriction}Stops after ${timeoutMs} ms.`}${setup.network === "none" ? "\nInternet from commands is off in this workshop." : ""}${readOnlyText ? `\n${readOnlyText.trimEnd()}` : ""}`,
               effects: [
                 {
                   kind: "shell.run",

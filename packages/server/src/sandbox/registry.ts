@@ -143,6 +143,8 @@ export interface CommandSandbox {
   readonly explanation: string
   readonly platforms: ReadonlyArray<NodeJS.Platform>
   readonly available: () => Promise<Availability>
+  /** Enforces read-only binds for all persistent mounts, including home. */
+  readonly readOnlyMounts?: true
   /** Opt-in only. Never fall back to a host terminal. */
   readonly inputModes?: ReadonlyArray<CommandInput>
   /** Runs one command; aborting `signal` kills its whole process tree. */

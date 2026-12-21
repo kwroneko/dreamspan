@@ -1029,3 +1029,29 @@ it("preserves revocation and stop reasons if the final scan fails", async () => 
     }
   }
 })
+
+it.live.skipIf(!commands)("read-only watchers see edits but cannot write or claim another command's versions", () =>
+  Effect.gen(function* () {
+    const w = world()
+    w.state.grants.set("commands.network", "off")
+    yield* Effect.promise(() => w.share("edit"))
+    const start = yield* w.run("ben", "bash", {
+      command:
+        "if touch /files/nope || touch ~/nope || test -e /files/Shared/mara/notes; then exit 7; fi; while ! test -f /files/signal; do sleep .05; done; cat /files/signal",
+      run_in_background: true,
+      read_only: true,
+      timeout_ms: 15000
+    })
+    const id = w.idOf(start.text)
+    const result = yield* w.run("ben", "bash", { command: "echo observed > signal" })
+    assert.include(result.text, "exit: 0")
+    const end = yield* w.ended("ben", id)
+    assert.include(end, "exit: 0")
+    assert.include(end, "observed")
+    assert.notInclude(end, "created /files/signal")
+    assert.deepStrictEqual(
+      w.versions.flatMap((v) => v.paths),
+      ["/files/signal"]
+    )
+  })
+)
