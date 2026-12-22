@@ -13,7 +13,7 @@
 //
 // `result.scratch` is missing when the script never started. The signal also ends with the script's
 // own fiber, so Stop needs nothing more.
-import { Cause, Context, Effect, Exit, Fiber, Layer, Schema, type Scope, Semaphore } from "effect"
+import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Schema, type Scope, Semaphore } from "effect"
 import { AppConfig } from "../../config.ts"
 import { Reader } from "../../db/Database.ts"
 import type { NestedResult } from "../toolExecutor.ts"
@@ -39,8 +39,9 @@ export interface ScratchActorOptions extends ScratchActorAccess {
   /** This run replaces one whose scratch is gone, so the first script's report says so. */
   readonly after?: "resumed" | "restarted"
   /**
-   * Told of each reset that lost something kept or stopped a script, once it is done. It must not
-   * call this actor. A failure is only logged.
+   * Told of each reset that lost something kept or stopped a script, once it is done, one at a
+   * time and in order. Whoever caused the reset waits at most 2 seconds for it, and it is cut off
+   * after 30. A failure is only logged.
    */
   readonly onReset?: (reset: ScratchReset) => Effect.Effect<unknown, unknown>
 }
@@ -71,6 +72,8 @@ export interface ScratchActor {
 
 interface Live extends ScratchActor {
   readonly store: ScratchStore
+  /** `end` without the waiting: empties and stops everything, and gives what waits until that is told. */
+  readonly stop: (reason: ScratchResetReason) => Effect.Effect<Effect.Effect<void>>
   /** Marks what it may use as possibly changed; `check` then reads it. */
   readonly suspect: () => void
   readonly check: Effect.Effect<void>
@@ -78,8 +81,21 @@ interface Live extends ScratchActor {
 
 /** An access that can't be read this long counts as reduced. */
 const ACCESS_TIMEOUT = "5 seconds"
+/** How long a reset waits until it has been told. Recording it goes on after that. */
+const TOLD_TIMEOUT = "2 seconds"
+/** Then telling of a reset is given up, so that later ones are told. */
+const TELLING_TIMEOUT = "30 seconds"
 /** UTF-16 units of a value shown at once. */
 const SHOWN_VALUE = 16_384
+
+const nothing = Effect.succeed(Effect.void)
+
+/** All of them are emptied and stopped before any is waited for. */
+const endAll = (actors: ReadonlyArray<Live>, reason: ScratchResetReason) =>
+  Effect.forEach(actors, (actor) => actor.stop(reason)).pipe(
+    Effect.uninterruptible,
+    Effect.flatMap((told) => Effect.forEach(told, (wait) => wait, { concurrency: "unbounded", discard: true }))
+  )
 
 const keyOf = ({ userId, rolloutId, scope }: ScratchOwner) => JSON.stringify([userId, rolloutId, scope])
 
@@ -118,9 +134,7 @@ export class ScratchActors extends Context.Service<
       const reader = yield* Reader
       const scope = yield* Effect.scope
       const live = new Map<string, Live>()
-      yield* Effect.addFinalizer(() =>
-        Effect.forEach([...live.values()], (actor) => actor.end("stopped"), { discard: true })
-      )
+      yield* Effect.addFinalizer(() => endAll([...live.values()], "stopped"))
 
       const make = (options: ScratchActorOptions): Live => {
         const { permit, onReset } = options
@@ -128,27 +142,42 @@ export class ScratchActors extends Context.Service<
         const store = new ScratchStore({ config: javaScript, ...(options.after && { after: options.after }) })
         const scripts = new Set<{ readonly controller: AbortController; readonly copied: boolean }>()
         const gate = Semaphore.makeUnsafe(1)
+        const telling = Semaphore.makeUnsafe(1)
         /** As last read; undefined before the first script, and when it couldn't be. */
         let access: Effect.Success<ReturnType<typeof readAccess>> | undefined
         let suspected = false
         let ended = false
-        /** A script began since the last reset, so there can be something to lose. */
-        let used = false
+        /** Asked of the store and the scripts themselves: one let in before a reset may still keep something after it. */
+        const losable = () => store.holding || scripts.size > 0
 
-        /** Empties the store and stops scripts in one go; only telling of it takes time. */
-        const reset = (reason: ScratchResetReason) =>
+        /** On a fiber of its own, so neither a slow journal nor a caller cut off matters to the reset. */
+        const tell = (done: ScratchReset, record: NonNullable<typeof onReset>) =>
+          telling
+            .withPermits(1)(Effect.suspend(() => record(done)).pipe(Effect.timeout(TELLING_TIMEOUT)))
+            .pipe(
+              Effect.asVoid,
+              Effect.catchCause((cause) => Effect.logWarning("A scratch reset couldn't be recorded", cause)),
+              Effect.forkDetach,
+              Effect.map((fiber) =>
+                Fiber.await(fiber).pipe(
+                  Effect.timeoutOption(TOLD_TIMEOUT),
+                  Effect.flatMap((told) =>
+                    Option.isSome(told) ? Effect.void : Effect.logWarning("A scratch reset is slow to be recorded")
+                  )
+                )
+              )
+            )
+        /** Empties the store and stops scripts in one go. What it gives waits until that is told. */
+        const reset = (reason: ScratchResetReason): Effect.Effect<Effect.Effect<void>> =>
           Effect.suspend(() => {
             const held = store.inspect().entries.length > 0
             // A script that began with nothing holds nothing of the actor's: its calls are checked one by one.
-            const stopped = [...scripts].filter(({ copied }) => ended || held || copied)
-            const done = store.clear(reason)
-            used = false
-            for (const { controller } of stopped) controller.abort(done)
-            if (!onReset || (!held && stopped.length === 0)) return Effect.void
-            return onReset(done).pipe(
-              Effect.asVoid,
-              Effect.catchCause((cause) => Effect.logWarning("A scratch reset couldn't be recorded", cause))
+            const stopped = [...scripts].filter(
+              ({ controller, copied }) => !controller.signal.aborted && (ended || held || copied)
             )
+            const done = store.clear(reason)
+            for (const { controller } of stopped) controller.abort(done)
+            return onReset && (held || stopped.length > 0) ? tell(done, onReset) : nothing
           }).pipe(Effect.uninterruptible)
 
         const read = readAccess(reader, options).pipe(
@@ -162,33 +191,29 @@ export class ScratchActors extends Context.Service<
                 )
           )
         )
-        /** `starting`: a script is about to begin, so what may be used must be known from here on. */
-        const checkFor = (starting: boolean) =>
-          gate.withPermits(1)(
-            Effect.suspend(() => {
-              if (ended || !suspected || (!used && !starting)) return Effect.void
-              // Cleared before reading: a change during the read asks for another.
-              suspected = false
-              return read.pipe(
-                Effect.onInterrupt(() => Effect.sync(() => (suspected = true))),
-                Effect.flatMap((now) => {
-                  const reduced = access === undefined || now === undefined || isReduced(access, now)
-                  access = now
-                  return reduced && used && !ended ? reset("permissions") : Effect.void
-                }),
-                // Still under the gate, so a change waiting for it finds this script's run in use.
-                Effect.tap(() => Effect.sync(() => (used ||= starting)))
-              )
+        /** Only under the gate. */
+        const review = Effect.suspend(() => {
+          if (ended || !suspected) return nothing
+          // Cleared before reading: a change during the read asks for another.
+          suspected = false
+          return read.pipe(
+            Effect.onInterrupt(() => Effect.sync(() => (suspected = true))),
+            Effect.flatMap((now) => {
+              const reduced = access === undefined || now === undefined || isReduced(access, now)
+              access = now
+              return reduced && losable() && !ended ? reset("permissions") : nothing
             })
           )
+        })
         const suspect = () => {
           suspected = true
         }
-        const check = checkFor(false)
+        // Telling of a reset is waited for outside the gate, so it never holds up the next check.
+        const check = Effect.flatten(gate.withPermits(1)(Effect.suspend(() => (losable() ? review : nothing))))
         const recheck = Effect.andThen(Effect.sync(suspect), check)
-        const end = (reason: ScratchResetReason) =>
+        const stop = (reason: ScratchResetReason) =>
           Effect.suspend(() => {
-            if (ended) return Effect.void
+            if (ended) return nothing
             ended = true
             live.delete(keyOf(owner))
             return reset(reason)
@@ -199,26 +224,31 @@ export class ScratchActors extends Context.Service<
           store,
           suspect,
           check,
+          stop,
           script: (body) =>
-            Effect.sync(suspect).pipe(
-              Effect.andThen(checkFor(true)),
-              Effect.andThen(
-                Effect.acquireUseRelease(
+            Effect.suspend(() => {
+              const controller = new AbortController()
+              const script = { controller, copied: false }
+              suspect()
+              // What may be used is read, and the script counted, under one hold of the gate: from
+              // there on, a change finds it running.
+              const admitted = Effect.tap(review, () =>
+                Effect.sync(() => {
+                  script.copied = store.inspect().entries.length > 0
+                  if (ended) controller.abort(store.reset)
+                  scripts.add(script)
+                })
+              )
+              return Effect.flatten(gate.withPermits(1)(admitted)).pipe(
+                Effect.andThen(Effect.suspend(() => body({ store, signal: controller.signal }))),
+                Effect.ensuring(
                   Effect.sync(() => {
-                    const script = { controller: new AbortController(), copied: store.inspect().entries.length > 0 }
-                    if (ended) script.controller.abort(store.reset)
-                    scripts.add(script)
-                    return script
-                  }),
-                  ({ controller }) => body({ store, signal: controller.signal }),
-                  (script) =>
-                    Effect.sync(() => {
-                      scripts.delete(script)
-                      script.controller.abort()
-                    })
+                    scripts.delete(script)
+                    controller.abort()
+                  })
                 )
               )
-            ),
+            }),
           publish: (report) =>
             Effect.andThen(
               check,
@@ -228,15 +258,15 @@ export class ScratchActors extends Context.Service<
           acknowledge: (report) => store.acknowledge(report),
           denied: (reason) =>
             reason === "revoked"
-              ? // Nothing is left to do where the check, or the write that took it away, already did.
+              ? // Again where a check just did: the script that was refused is still running.
                 Effect.andThen(
                   recheck,
-                  Effect.suspend(() => (used && !ended ? reset("permissions") : Effect.void))
+                  Effect.flatten(Effect.suspend(() => (losable() && !ended ? reset("permissions") : nothing)))
                 )
               : reason === "unavailable"
                 ? recheck
                 : Effect.void,
-          end
+          end: (reason) => Effect.flatten(stop(reason))
         }
       }
 
@@ -263,10 +293,9 @@ export class ScratchActors extends Context.Service<
           ),
         endRun: ({ userId, rolloutId }, reason) =>
           Effect.suspend(() =>
-            Effect.forEach(
+            endAll(
               [...live.values()].filter(({ owner }) => owner.userId === userId && owner.rolloutId === rolloutId),
-              (actor) => actor.end(reason),
-              { discard: true }
+              reason
             )
           ),
         accessChanged: (userId) =>

@@ -143,6 +143,11 @@ export class ScratchStore {
     return this.#reset
   }
 
+  /** Whether a `clear` would drop anything: kept keys, or changes waiting to be published. */
+  get holding(): boolean {
+    return this.#entries.size > 0 || this.#pending.size > 0
+  }
+
   /** Changes with each `clear`: a script asked for before one must not start after it. */
   get generation(): number {
     return this.#clears

@@ -215,6 +215,57 @@ describe("one live run", () => {
     }).pipe(Effect.scoped, Effect.provide(layerOf(world())))
   )
 
+  it.live("all of a run is emptied and stopped before any journal is waited for, and that only briefly", () =>
+    Effect.gen(function* () {
+      const actors = yield* ScratchActors
+      const told: Array<string> = []
+      const signals: Array<AbortSignal> = []
+      const stuck = (scope: string) => () =>
+        Effect.andThen(
+          Effect.sync(() => void told.push(scope)),
+          Effect.uninterruptible(Effect.never)
+        )
+      for (const scope of ["a", "b", "c"]) {
+        const actor = yield* actors.acquire(optionsOf({ scope }, { onReset: stuck(scope) }))
+        yield* step(actor, KEEP)
+        const working = yield* Deferred.make<void>()
+        yield* Effect.forkChild(
+          actor.script(({ signal }) => {
+            signals.push(signal)
+            return Effect.andThen(Deferred.succeed(working, undefined), Effect.never)
+          })
+        )
+        yield* Deferred.await(working)
+      }
+      const ending = yield* Effect.forkChild(actors.endRun(ownerOf(), "edited"))
+      while (told.length === 0) yield* Effect.sleep(1)
+      assert.deepStrictEqual(
+        signals.map(({ aborted }) => aborted),
+        [true, true, true]
+      )
+      for (const scope of ["a", "b", "c"]) assert.isNull(yield* keysOf(ownerOf({ scope })))
+      yield* Fiber.join(ending).pipe(Effect.timeout("10 seconds"))
+      assert.deepStrictEqual(told, ["a", "b", "c"])
+    }).pipe(Effect.scoped, Effect.provide(layerOf(world())))
+  )
+
+  it.live("the server goes down although a journal never answers", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make()
+      const context = yield* Layer.build(layerOf(world())).pipe(Scope.provide(scope))
+      yield* Effect.gen(function* () {
+        const actors = yield* ScratchActors
+        for (const stage of ["a", "b"])
+          yield* step(
+            yield* actors.acquire(optionsOf({ scope: stage }, { onReset: () => Effect.uninterruptible(Effect.never) })),
+            KEEP
+          )
+        yield* Scope.close(scope, Exit.void).pipe(Effect.timeout("10 seconds"))
+        for (const stage of ["a", "b"]) assert.isNull(yield* keysOf(ownerOf({ scope: stage })))
+      }).pipe(Effect.provideContext(context))
+    }).pipe(Effect.scoped)
+  )
+
   it.live("the server going down ends what still lives", () =>
     Effect.gen(function* () {
       const resets: Array<ScratchReset> = []
@@ -306,6 +357,109 @@ describe("less access", () => {
       assert.deepInclude(report, { discarded: "cleared" })
       assert.include(scratchNote(report), "what this agent may use was reduced")
       assert.deepStrictEqual(yield* keysOf(), [])
+    }).pipe(Effect.scoped, Effect.provide(layerOf(state)))
+  })
+
+  it.live("before a script that was let in has begun doesn't hide what it then keeps from later ones", () => {
+    const state = world()
+    return Effect.gen(function* () {
+      const actors = yield* ScratchActors
+      const actor = yield* actors.acquire(optionsOf())
+      const less: ReadonlyArray<Effect.Effect<unknown>> = [
+        Effect.andThen(
+          Effect.sync(() => state.grants.set("chats.setup", "off")),
+          actors.accessChanged("user")
+        ),
+        actor.denied("revoked"),
+        Effect.suspend(() => {
+          state.grants.set("chats.setup", "off")
+          return step(actor, "return 1")
+        })
+      ]
+      for (const lose of less) {
+        state.grants.set("chats.setup", "allow")
+        const { scratch } = yield* actor.script(({ store, signal }) =>
+          Effect.gen(function* () {
+            state.grants.set("chats.setup", "ask")
+            yield* actors.accessChanged("user")
+            return yield* Effect.promise(() =>
+              runJavaScript({
+                config: javaScript,
+                code: KEEP,
+                names: [],
+                call: async () => ({}),
+                signal,
+                scratch: store
+              })
+            )
+          })
+        )
+        assert.strictEqual((yield* actor.publish(scratch!)).outcome, "committed")
+        assert.deepStrictEqual(yield* keysOf(), ["rows"])
+        yield* lose
+        assert.deepStrictEqual(yield* keysOf(), [])
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerOf(state)))
+  })
+
+  it.live("of something given while the script ran counts", () => {
+    const state = world()
+    return Effect.gen(function* () {
+      const actors = yield* ScratchActors
+      const actor = yield* actors.acquire(optionsOf())
+      const script = yield* held(actor, `await tools.wait({}); ${KEEP}`)
+      state.shares = [{ id: "share", inode: "1", birthMs: 1, mode: "view", suspendedAt: null }]
+      yield* actors.accessChanged("user")
+      script.go()
+      yield* Fiber.join(script.fiber)
+      assert.deepStrictEqual(yield* keysOf(), ["rows"])
+      state.shares = []
+      yield* actors.accessChanged("user")
+      assert.deepStrictEqual(yield* keysOf(), [])
+    }).pipe(Effect.scoped, Effect.provide(layerOf(state)))
+  })
+
+  it.live("clears at once while an earlier reset is still being recorded, and each is told in order", () => {
+    const state = world()
+    return Effect.gen(function* () {
+      const actors = yield* ScratchActors
+      const resets: Array<ScratchReset> = []
+      const answer = yield* Deferred.make<void>()
+      const actor = yield* actors.acquire(
+        optionsOf(
+          {},
+          {
+            onReset: (reset) =>
+              Effect.andThen(
+                Effect.sync(() => void resets.push(reset)),
+                Deferred.await(answer)
+              )
+          }
+        )
+      )
+      yield* step(actor, KEEP)
+      state.grants.set("chats.setup", "ask")
+      const first = yield* Effect.forkChild(actors.accessChanged("user"))
+      while (resets.length === 0) yield* Effect.sleep(1)
+      const { scratch } = yield* run(actor, KEEP)
+      state.grants.set("chats.setup", "off")
+      const second = yield* Effect.forkChild(actors.accessChanged("user"))
+      // Nobody waits for the first record here, or the gate would be held by it.
+      yield* second.pipe(Fiber.join, Effect.timeout("10 seconds"))
+      assert.deepInclude(yield* actor.publish(scratch!), { discarded: "cleared" })
+      yield* step(actor, KEEP)
+      state.grants.set("commands", "off")
+      const third = yield* Effect.forkChild(actors.accessChanged("user"))
+      yield* Effect.sleep(50)
+      assert.deepStrictEqual(yield* keysOf(), [])
+      assert.strictEqual(resets.length, 1)
+      yield* Deferred.succeed(answer, undefined)
+      yield* Fiber.join(third)
+      yield* Fiber.join(first)
+      assert.deepStrictEqual(
+        resets.map(({ reason }) => reason),
+        ["permissions", "permissions"]
+      )
     }).pipe(Effect.scoped, Effect.provide(layerOf(state)))
   })
 
@@ -444,36 +598,69 @@ describe("less access", () => {
   })
 })
 
-describe("writes that can take access away", () => {
-  const watched = (result: Effect.Effect<unknown, unknown> = Effect.void) => {
-    const told: Array<string | undefined> = []
-    const names = ["SetMcpUse", "SetMcpShare", "SaveDraft", "RunWorkshopOperation"]
-    const writer = watchAccessWrites(
-      Object.fromEntries(names.map((name) => [name, () => result])) as unknown as Writer["Service"],
-      (userId) => Effect.sync(() => void told.push(userId))
-    ) as unknown as Record<string, (payload: unknown) => Effect.Effect<unknown, unknown>>
-    return { writer, told }
-  }
+describe("writes that can change access", () => {
+  const watched = (result: Effect.Effect<unknown, unknown> = Effect.void, ready: Effect.Effect<void> = Effect.void) =>
+    Effect.gen(function* () {
+      const told: Array<string | undefined> = []
+      const names = [
+        ...["SetMcpUse", "AnswerToolApproval", "SettleToolApproval", "AnswerShareInvitation", "SelectVersion"],
+        ...["SetMcpShare", "SetUserDisabled", "BinFile", "MoveFileReferences", "RestoreBinItem"],
+        ...["SaveDraft", "RunWorkshopOperation"]
+      ]
+      const writer = watchAccessWrites(
+        {
+          ...Object.fromEntries(names.map((name) => [name, () => result])),
+          Ready: () => ready
+        } as unknown as Writer["Service"],
+        (userId) => Effect.sync(() => void told.push(userId)),
+        yield* Effect.scope
+      ) as unknown as Record<string, (payload: unknown) => Effect.Effect<unknown, unknown>>
+      return { writer, told }
+    })
 
   it.effect("tell the account, or everyone where others share it, also through an agent's tool", () =>
     Effect.gen(function* () {
-      const { writer, told } = watched()
+      const { writer, told } = yield* watched()
       yield* writer.SaveDraft!({ userId: "a" })
       yield* writer.RunWorkshopOperation!({ userId: "a", operation: "SaveDraft" })
       assert.deepStrictEqual(told, [])
-      yield* writer.SetMcpUse!({ userId: "a" })
-      yield* writer.SetMcpShare!({ userId: "a" })
+      for (const name of [
+        "SetMcpUse",
+        "AnswerToolApproval",
+        "SettleToolApproval",
+        "AnswerShareInvitation",
+        "SelectVersion"
+      ])
+        yield* writer[name]!({ userId: "a" })
+      assert.deepStrictEqual(told.splice(0), ["a", "a", "a", "a", "a"])
+      for (const name of ["SetMcpShare", "SetUserDisabled", "BinFile", "MoveFileReferences", "RestoreBinItem"])
+        yield* writer[name]!({ userId: "a" })
+      assert.deepStrictEqual(told.splice(0), [undefined, undefined, undefined, undefined, undefined])
       yield* writer.RunWorkshopOperation!({ userId: "b", operation: "SetMcpUse" })
-      assert.deepStrictEqual(told, ["a", undefined, "b"])
-    })
+      assert.deepStrictEqual(told, ["b"])
+    }).pipe(Effect.scoped)
   )
 
-  it.live("also when the caller was cut off, since the write may have been stored", () =>
+  it.live("tell again once the write of a caller that was cut off is over, and don't hold that caller", () =>
     Effect.gen(function* () {
-      const { writer, told } = watched(Effect.never)
+      const over = yield* Deferred.make<void>()
+      const { writer, told } = yield* watched(Effect.never, Deferred.await(over))
       const fiber = yield* Effect.forkChild(writer.SetMcpUse!({ userId: "a" }), { startImmediately: true })
-      yield* Fiber.interrupt(fiber)
+      yield* Fiber.interrupt(fiber).pipe(Effect.timeout("10 seconds"))
+      while (told.length === 0) yield* Effect.sleep(1)
+      yield* Effect.sleep(20)
       assert.deepStrictEqual(told, ["a"])
-    })
+      yield* Deferred.succeed(over, undefined)
+      while (told.length === 1) yield* Effect.sleep(1)
+      assert.deepStrictEqual(told, ["a", "a"])
+    }).pipe(Effect.scoped)
+  )
+
+  it.live("that failed tell too", () =>
+    Effect.gen(function* () {
+      const { writer, told } = yield* watched(Effect.fail("storage"))
+      yield* Effect.exit(writer.BinFile!({ userId: "a" }))
+      assert.deepStrictEqual(told, [undefined])
+    }).pipe(Effect.scoped)
   )
 })

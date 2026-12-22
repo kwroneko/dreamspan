@@ -1,17 +1,20 @@
 // Taking access away through the app clears the scratch of the live runs that had it
 // (agent/javascript/scratchActors.ts): a workshop's choices, an MCP server switched off, narrowed,
-// unshared or removed, a story stage's servers unbound or narrowed, an account turned off. What
+// unshared or removed, a story stage's servers unbound or narrowed, a shared folder, an account
+// turned off, and what was only given while a script ran. What
 // doesn't concern a run leaves it alone. Real storage and API, a local fake MCP server, synthetic data.
 import { assert, describe, it } from "@effect/vitest"
 import type { ChatId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { builtinModelSlot, builtinPresetSlot, builtinToolSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
-import { Effect } from "effect"
+import { DatabaseSync } from "node:sqlite"
+import { Effect, Fiber } from "effect"
 import { capabilityDefaults, workshopCapabilities } from "../src/agent/capabilities.ts"
 import { runJavaScript } from "../src/agent/javascript/runtime.ts"
 import { type ScratchActorOptions, ScratchActors } from "../src/agent/javascript/scratchActors.ts"
 import { makeLiveStageMcpPolicy } from "../src/agent/workflowEngine.ts"
+import { databaseFile } from "../src/db/connection.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
 import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
@@ -36,23 +39,30 @@ const actorOf = (
       permit: { registries, userId, chatId, rolloutId, ...(story && { story }) },
       scope: null
     })
-    return {
-      actor,
-      keep: Effect.gen(function* () {
+    /** The same, with `during` done while the script that keeps it is live. */
+    const keepAfter = <A, E, R>(during: Effect.Effect<A, E, R>) =>
+      Effect.gen(function* () {
         const { scratch } = yield* actor.script(({ store, signal }) =>
-          Effect.promise(() =>
-            runJavaScript({
-              config: config.javaScript,
-              code: "scratch.set('rows', [1])",
-              names: [],
-              call: async () => ({}),
-              signal,
-              scratch: store
-            })
+          Effect.andThen(
+            during,
+            Effect.promise(() =>
+              runJavaScript({
+                config: config.javaScript,
+                code: "scratch.set('rows', [1])",
+                names: [],
+                call: async () => ({}),
+                signal,
+                scratch: store
+              })
+            )
           )
         )
         assert.strictEqual((yield* actor.publish(scratch!)).outcome, "committed")
-      }),
+      })
+    return {
+      actor,
+      keepAfter,
+      keep: keepAfter(Effect.void),
       left: Effect.map(actors.inspect(actor.owner), (found) => ({
         keys: found!.entries.length,
         reset: found!.reset?.reason
@@ -79,6 +89,26 @@ const mcpTool = (connection: { readonly id: string; readonly name: string }, too
   capability: "mcp",
   mcp: { connection: connection.id, connectionName: connection.name, host: "local", key: "a", catalogRevision: 1, tool }
 })
+
+/** Shares a folder of the owner's, accepted by the other account; gives the share's id. */
+const sharing = (ownerId: UserId, guestId: UserId, handle: string) =>
+  Effect.map(Writer, (writer) => ({
+    give: (path: string) =>
+      Effect.gen(function* () {
+        const made = yield* writer.InviteToFolder({
+          userId: ownerId,
+          path,
+          inode: 1,
+          device: 1,
+          birthMs: 1,
+          handle,
+          mode: "edit"
+        })
+        assert.isTrue("invitation" in made)
+        const invitationId = "invitation" in made ? made.invitation.id : ""
+        return (yield* writer.AnswerShareInvitation({ userId: guestId, invitationId, accept: true }))!.id
+      })
+  }))
 
 describe("taking access away", () => {
   it.live("a workshop's own choices, and the library's", () =>
@@ -255,13 +285,144 @@ describe("taking access away", () => {
         passwordHash: "synthetic"
       })
       const chat = yield* api.CreateWorkshop({})
+      // Whoever has a folder of the account's loses that too.
+      const shares = yield* sharing(other.id, admin, (yield* api.Whoami()).handle)
+      yield* shares.give("/data")
+      const guest = yield* actorOf({ userId: admin, chatId: chat.id, tools: [{ capability: "files" }] })
+      yield* guest.keep
       const mine = yield* actorOf({ userId: admin, chatId: chat.id, tools: [] })
       const theirs = yield* actorOf({ userId: other.id, chatId: "none", tools: [] })
       yield* mine.keep
       yield* theirs.keep
       yield* api.SetUserDisabled({ userId: other.id, disabled: true })
       assert.deepStrictEqual(yield* theirs.left, CLEARED)
+      assert.deepStrictEqual(yield* guest.left, CLEARED)
       assert.deepStrictEqual(yield* mine.left, KEPT)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  it.live("a shared folder deleted by its owner, or accepted during a script and then unshared", () =>
+    Effect.gen(function* () {
+      const api = yield* client()
+      const writer = yield* Writer
+      const me = yield* api.Whoami()
+      const owner = yield* writer.CreateUser({
+        handle: "synthetic",
+        displayName: "Synthetic",
+        role: "user",
+        passwordHash: "synthetic"
+      })
+      const chat = yield* api.CreateWorkshop({})
+      const guest = yield* actorOf({ userId: me.id, chatId: chat.id, tools: [{ capability: "files" }] })
+      const { give } = yield* sharing(owner.id, me.id, me.handle)
+      yield* guest.keepAfter(give("/data"))
+      assert.deepStrictEqual(yield* guest.left, KEPT)
+      yield* writer.BinFile({
+        userId: owner.id,
+        itemId: crypto.randomUUID(),
+        path: "/data",
+        name: "data",
+        entryKind: "folder",
+        byteSize: 0
+      })
+      assert.deepStrictEqual(yield* guest.left, CLEARED)
+
+      let shareId = ""
+      yield* guest.keepAfter(Effect.map(give("/more"), (id) => (shareId = id)))
+      yield* writer.StopSharingFolder({ userId: owner.id, shareId })
+      assert.strictEqual((yield* guest.left).keys, 0)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("what an answer during a script allowed always, or in this workshop", () => {
+    const own = testConfig()
+    return Effect.gen(function* () {
+      const api = yield* client()
+      const writer = yield* Writer
+      const userId = (yield* api.Whoami()).id
+      const chat = yield* api.CreateWorkshop({})
+      const live = yield* actorOf({
+        userId,
+        chatId: chat.id,
+        tools: [{ gatedBy: ["library.cards"] }, { capability: "commands" }]
+      })
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "commands", mode: "ask" })
+      const rolloutId = live.actor.owner.rolloutId
+      yield* Effect.sync(() => {
+        const db = new DatabaseSync(databaseFile(own.dataDir))
+        // As a session that is running; approvals are only for one.
+        db.prepare(
+          `INSERT INTO rollouts(id,chat_id,kind,status,role,request_class,created_at,updated_at)
+           VALUES (?,?,'workshop','running','assistant','interactive',1,1)`
+        ).run(rolloutId, chat.id)
+        db.close()
+      })
+      const allow = (capability: string, answer: "allow_always" | "allow_chat") =>
+        Effect.gen(function* () {
+          const call = { userId, rolloutId, toolCallId: crypto.randomUUID(), digest: "synthetic" }
+          yield* writer.RequestToolApproval({
+            ...call,
+            capability,
+            prompt: {
+              rolloutId,
+              toolCallId: call.toolCallId,
+              digest: call.digest,
+              capability,
+              capabilityLabel: "Synthetic",
+              title: "Synthetic",
+              rows: [],
+              uncertain: false,
+              ...(answer === "allow_always" && { scoped: { line: "Synthetic" } })
+            }
+          })
+          yield* writer.AnswerToolApproval({ ...call, answer, note: null })
+        })
+      yield* live.keepAfter(allow("commands", "allow_chat"))
+      assert.strictEqual((yield* live.left).keys, 1)
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "commands", mode: "ask" })
+      assert.deepStrictEqual(yield* live.left, CLEARED)
+
+      yield* live.keepAfter(allow("library.cards", "allow_always"))
+      assert.strictEqual((yield* live.left).keys, 1)
+      yield* api.RemoveLibraryGrant({ capability: "library.cards" })
+      assert.strictEqual((yield* live.left).keys, 0)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(own)))
+  })
+
+  it.live("a write whose caller was cut off while it waited for the database", () => {
+    const own = testConfig()
+    return Effect.gen(function* () {
+      const api = yield* client()
+      const reader = yield* Reader
+      const writer = yield* Writer
+      const userId = (yield* api.Whoami()).id
+      const chat = yield* api.CreateWorkshop({})
+      const live = yield* actorOf({ userId, chatId: chat.id, tools: [{ capability: "commands" }] })
+      const outcomes: Array<string> = []
+      for (const wait of [0, 5, 20, 60]) {
+        yield* writer.SetWorkshopGrant({ userId, chatId: chat.id, capability: "commands", mode: "allow" })
+        yield* live.keep
+        const lock = new DatabaseSync(databaseFile(own.dataDir))
+        lock.exec("BEGIN IMMEDIATE")
+        const write = yield* Effect.forkChild(
+          writer.SetWorkshopGrant({ userId, chatId: chat.id, capability: "commands", mode: "off" }),
+          { startImmediately: true }
+        )
+        yield* Effect.sleep(wait)
+        // Returns although the write can't end yet.
+        yield* Fiber.interrupt(write).pipe(Effect.timeout("2 seconds"))
+        assert.strictEqual((yield* live.left).keys, 1)
+        lock.exec("ROLLBACK")
+        lock.close()
+        yield* writer.Ready()
+        const [grant] = yield* reader.WorkshopGrants({ userId, chatId: chat.id, now: Date.now() })
+        outcomes.push(grant!.mode)
+        // Stored after all or not: the scratch goes exactly when the grant did.
+        if (grant!.mode === "off") while ((yield* live.left).keys > 0) yield* Effect.sleep(5)
+        yield* Effect.sleep(100)
+        assert.strictEqual((yield* live.left).keys, grant!.mode === "off" ? 0 : 1)
+      }
+      assert.include(outcomes, "off", "no write was stored after its caller had gone")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(own)))
+  })
 })
