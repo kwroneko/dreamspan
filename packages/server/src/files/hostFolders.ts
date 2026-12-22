@@ -46,6 +46,7 @@ interface HostListing {
   readonly truncated: boolean
 }
 
+/** `cause`: the failure, where the folder couldn't be opened rather than isn't allowed. */
 export class HostFolderRefusal extends Error {
   override readonly name = "HostFolderRefusal"
 }
@@ -155,11 +156,13 @@ export const makeHostFolders = (
     if (!(await allows(path)))
       throw new HostFolderRefusal(`${path} isn't in a folder the server's admin allows (HOST_FOLDERS).`)
     // Its real path only: a link on the way could lead anywhere later.
-    const real = await realpath(path).catch(() => null)
-    if (real === null) throw new HostFolderRefusal(`${path} doesn't exist.`)
+    const real = await realpath(path).catch((cause: unknown) => {
+      throw new HostFolderRefusal(`${path} doesn't exist.`, { cause })
+    })
     if (real !== path) throw new HostFolderRefusal(`${path} goes through a link. Choose ${real} instead.`)
-    const dir = await openFolder("/", path.split("/").filter(Boolean)).catch(() => null)
-    if (!dir) throw new HostFolderRefusal(`${path} isn't a folder.`)
+    const dir = await openFolder("/", path.split("/").filter(Boolean)).catch((cause: unknown) => {
+      throw new HostFolderRefusal(`${path} isn't a folder.`, { cause })
+    })
     try {
       return { path, inode: (await dir.stat()).ino }
     } finally {

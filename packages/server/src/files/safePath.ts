@@ -279,14 +279,19 @@ export interface Entry {
 export const listFolder = async (
   root: string,
   segments: ReadonlyArray<string>,
-  limit: number
+  limit: number,
+  /** Told of each entry left out because it couldn't be read. */
+  missed?: (error: unknown) => void
 ): Promise<{ readonly entries: ReadonlyArray<Entry>; readonly more: boolean }> => {
   const dir = await openFolder(root, segments)
   try {
     const names = (await readdir(`/proc/self/fd/${dir.fd}`)).sort((a, b) => a.localeCompare(b))
     const entries: Array<Entry> = []
     for (const name of names.slice(0, limit)) {
-      const info = await lstat(at(dir, name)).catch(() => null)
+      const info = await lstat(at(dir, name)).catch((error: unknown) => {
+        missed?.(error)
+        return null
+      })
       if (info)
         entries.push({
           name,

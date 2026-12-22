@@ -17,7 +17,7 @@ import {
   parsePageSpec,
   searchPdf
 } from "../../files/pdfReader.ts"
-import { folderIdentity, holdsPicture, isFolder, isGone, PICTURE_MAX_BYTES } from "../../files/imageSource.ts"
+import { folderIdentity, holdsPicture, isFolder, nullIfGone, PICTURE_MAX_BYTES } from "../../files/imageSource.ts"
 import { FilePathRefused, listFolder, readRegularFile, segmentsOf, statPath } from "../../files/safePath.ts"
 import { imageSourceCheck, type ImageSourceContext, parallelRead, type RolloutTool, type ToolOutput } from "../tools.ts"
 import { safely } from "./history.ts"
@@ -123,10 +123,18 @@ export const makeStoryFileTools = (deps: {
     userId: string,
     stored: { readonly path: string; readonly inode: number | null }
   ) => Effect.Effect<string | null>
+  /** The same for the check of a picture: fails where it can't be read whether the folder is there. */
+  readonly locateFolderStrictly: (
+    userId: string,
+    stored: { readonly path: string; readonly inode: number | null }
+  ) => Effect.Effect<string | null, unknown>
 }): StoryFilesHost => {
   const pdfCacheDir = join(deps.dataDir, "pdf-cache")
 
-  const resolveStoryFolder = (context: ImageSourceContext) =>
+  const resolveStoryFolder = (
+    context: ImageSourceContext,
+    locate: typeof deps.locateFolderStrictly = deps.locateFolder
+  ) =>
     Effect.gen(function* () {
       const events = yield* context.reader.StateEventsAt({
         userId: context.userId,
@@ -136,7 +144,7 @@ export const makeStoryFileTools = (deps: {
       })
       const stored = foldState(events).storyReferenceFolder
       if (!stored) return { ok: false as const, error: "No reference folder is attached to this chat." }
-      const located = yield* deps.locateFolder(context.userId, stored)
+      const located = yield* locate(context.userId, stored)
       if (!located)
         return {
           ok: false as const,
@@ -159,14 +167,11 @@ export const makeStoryFileTools = (deps: {
   const pictureStands = (context: ImageSourceContext, source: ImageSource): Effect.Effect<boolean, unknown> =>
     Effect.gen(function* () {
       if (source.kind !== "reference" || source.accountId !== context.userId) return false
-      const folder = yield* resolveStoryFolder(context)
+      const folder = yield* resolveStoryFolder(context, deps.locateFolderStrictly)
       if (!folder.ok) return false
       return yield* Effect.tryPromise({
         try: async () => {
-          const info = await statPath(folder.filesRoot, folder.baseSegments).catch((error: unknown) => {
-            if (isGone(error)) return null
-            throw error
-          })
+          const info = await statPath(folder.filesRoot, folder.baseSegments).catch(nullIfGone)
           return (
             isFolder(source.folder, info) &&
             (await holdsPicture(folder.filesRoot, [...folder.baseSegments, ...source.file], source.sha256))

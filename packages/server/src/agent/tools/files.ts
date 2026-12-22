@@ -74,7 +74,14 @@ import type { HostFolders } from "../../files/hostFolders.ts"
 import { QuotaExceeded, type FilesQuota } from "../../files/quota.ts"
 import { OUTPUT_KEEP_MS } from "../../files/commandOutput.ts"
 import { folderShareRefusal } from "../../files/pluginCopies.ts"
-import { folderIdentity, holdsPicture, isFolder, isGone, PICTURE_MAX_BYTES } from "../../files/imageSource.ts"
+import {
+  folderIdentity,
+  holdsPicture,
+  isFolder,
+  nullIfGone,
+  nullIfRefused,
+  PICTURE_MAX_BYTES
+} from "../../files/imageSource.ts"
 import { isSharedFolder, shareMountNames } from "../../files/sharedFolders.ts"
 import { sandboxPath } from "../../sandbox/linuxBwrap.ts"
 import { CommandRefused } from "../../sandbox/refused.ts"
@@ -238,7 +245,7 @@ export interface FileToolDeps {
   readonly limits?: FileToolLimits
   /** The account's files changed (paths under /files), for open file managers; `all`: maybe any. */
   readonly onChanged?: (userId: string, paths: ReadonlyArray<string>, all?: boolean) => void
-  /** The read-only copy of the app's source (files/appSource.ts), made on first use; null: none. */
+  /** The read-only copy of the app's source (files/appSource.ts), made on first use; null: it couldn't be made. */
   readonly appSource?: () => Promise<string | null>
   /** Folders on the server outside Files an admin may work in (files/hostFolders.ts, §3.7). */
   readonly hostFolders?: HostFolders
@@ -349,59 +356,70 @@ export const makeFileTools = (deps: FileToolDeps) => {
     deps.appSource ? Effect.promise(() => deps.appSource!().catch(() => null)) : Effect.succeed(null)
   type Granted = Effect.Success<ReturnType<typeof deps.reader.FileSharesGrantedTo>>
   /**
-   * Folders other accounts shared with this one, each with where it appears
-   * (/files/Shared/<owner>/<folder>, " (2)" for a second of the same name) and its components in
-   * its owner's Files. Shares whose owner name or path can't be a path are left out. `granted`:
-   * the rows, where a caller must know that they could be read.
+   * These shares, each with where it appears (/files/Shared/<owner>/<folder>, " (2)" for a second
+   * of the same name) and its components in its owner's Files. Shares whose owner name or path
+   * can't be a path are left out.
    */
-  const sharesOf = (userId: string, granted?: Granted) =>
-    Effect.gen(function* () {
-      const shares =
-        granted ??
-        (yield* deps.reader.FileSharesGrantedTo({ userId: userId as never }).pipe(Effect.orElseSucceed(() => [])))
-      // Named as the Files routes name them (files/sharedFolders.ts).
-      const named = yield* Effect.promise(() =>
-        shareMountNames(accountEnv(deps, userId).filesRoot, shares).catch(() => [])
-      )
-      return named.flatMap((entry) => {
-        if (!entry) return []
-        let segments: ReadonlyArray<string>
-        try {
-          segments = segmentsOf(entry.share.path.replace(/^\/files(?=\/|$)/, ""))
-        } catch {
-          return []
-        }
-        // Never the whole Files, nor the server plugins' working copies (§5.3).
-        if (folderShareRefusal(segments) !== null) return []
-        return [
-          {
-            share: entry.share,
-            segments,
-            target: `${SHARED_MOUNT}/${entry.owner}/${entry.name}`,
-            ownerRoot: accountEnv(deps, entry.share.ownerId).filesRoot
+  const placedShares = (userId: string, shares: Granted) =>
+    // Named as the Files routes name them (files/sharedFolders.ts).
+    Effect.map(
+      attempt(() => shareMountNames(accountEnv(deps, userId).filesRoot, shares)),
+      (named) =>
+        named.flatMap((entry) => {
+          if (!entry) return []
+          let segments: ReadonlyArray<string>
+          try {
+            segments = segmentsOf(entry.share.path.replace(/^\/files(?=\/|$)/, ""))
+          } catch {
+            return []
           }
-        ]
-      })
+          // Never the whole Files, nor the server plugins' working copies (§5.3).
+          if (folderShareRefusal(segments) !== null) return []
+          return [
+            {
+              share: entry.share,
+              segments,
+              target: `${SHARED_MOUNT}/${entry.owner}/${entry.name}`,
+              ownerRoot: accountEnv(deps, entry.share.ownerId).filesRoot
+            }
+          ]
+        })
+    )
+  type PlacedShare = Effect.Success<ReturnType<typeof placedShares>>[number]
+  /** Folders other accounts shared with this one; none where they can't be read. */
+  const sharesOf = (userId: string) =>
+    deps.reader.FileSharesGrantedTo({ userId: userId as never }).pipe(
+      Effect.flatMap((shares) => placedShares(userId, shares)),
+      Effect.orElseSucceed((): ReadonlyArray<PlacedShare> => [])
+    )
+  /**
+   * A shared folder as it is now: opened by the no-follow walk from its owner's Files, or null
+   * unless it's the folder that was shared (its inode); a share without a recorded inode is none.
+   * Fails where the folder can't be read. The caller closes `dir`.
+   */
+  const openShare = (found: PlacedShare) =>
+    attempt(async (): Promise<(PlacedShare & { readonly dir: FileHandle }) | null> => {
+      if (found.share.inode === null) return null
+      const dir = await openFolder(found.ownerRoot, found.segments).catch(nullIfGone)
+      if (!dir) return null
+      let same = false
+      try {
+        same = isSharedFolder(found.share, found.segments, await dir.stat())
+        return same ? { ...found, dir } : null
+      } finally {
+        if (!same) await dir.close().catch(() => undefined)
+      }
     })
   /**
-   * The shared folders as they are now: each opened by the no-follow walk from its owner's
-   * Files and kept only when it's the folder that was shared (its inode); a share without a
-   * recorded inode is left out. Commands bind `dir`; the file tools check and close it. The
-   * caller closes every `dir`.
+   * The shared folders that can be opened now. Commands bind `dir`; the file tools check and close
+   * it. The caller closes every `dir`.
    */
-  const openShares = (userId: string, granted?: Granted) =>
+  const openShares = (userId: string) =>
     Effect.gen(function* () {
-      const opened: Array<Effect.Success<ReturnType<typeof sharesOf>>[number] & { readonly dir: FileHandle }> = []
-      for (const found of yield* sharesOf(userId, granted)) {
-        if (found.share.inode === null) continue
-        const dir = yield* Effect.promise(() => openFolder(found.ownerRoot, found.segments).catch(() => null))
-        if (!dir) continue
-        const info = yield* Effect.promise(() => dir.stat().catch(() => null))
-        if (!isSharedFolder(found.share, found.segments, info)) {
-          yield* Effect.promise(() => dir.close().catch(() => undefined))
-          continue
-        }
-        opened.push({ ...found, dir })
+      const opened: Array<PlacedShare & { readonly dir: FileHandle }> = []
+      for (const found of yield* sharesOf(userId)) {
+        const share = yield* openShare(found).pipe(Effect.orElseSucceed(() => null))
+        if (share) opened.push(share)
       }
       return opened
     })
@@ -435,14 +453,16 @@ export const makeFileTools = (deps: FileToolDeps) => {
         ? Effect.succeed(null)
         : Effect.flatMap(storedFolder(ctx), checkedHost)
     )
-  /** An admin's stored host folder, if it may be used now. */
-  const checkedHost = (stored: WorkshopFolderState | null) =>
+  /** An admin's stored host folder, if it may be used now. Fails where it can't be read. */
+  const hostNow = (stored: WorkshopFolderState | null) =>
     Effect.gen(function* () {
       if (!stored?.host || !deps.hostFolders) return null
-      const checked = yield* Effect.promise(() => deps.hostFolders!.check(stored.path).catch(() => null))
+      const checked = yield* attempt(() => deps.hostFolders!.check(stored.path).catch(nullIfRefused))
       if (!checked || (stored.inode !== null && checked.inode !== stored.inode)) return null
       return { path: checked.path, segments: checked.path.split("/").filter(Boolean) }
     })
+  /** The same for the tools, which do without one that can't be read. */
+  const checkedHost = (stored: WorkshopFolderState | null) => hostNow(stored).pipe(Effect.orElseSucceed(() => null))
   /** The file tools' roots: the account's Files, the app's source, shared folders (read-only), a host folder. */
   const rootsOf = (env: AccountEnv, ctx: ToolContext) =>
     Effect.gen(function* () {
@@ -706,7 +726,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
    * is enabled and the same, and the place it came from is one the tools reach now. The account's own
    * Files are its own whatever became of the file since, so a script may write a preview over the
    * one before. In a folder someone else decides about (a share, the server's, the app's source) the
-   * file itself must be there too, with the bytes that were read.
+   * file itself must be there too, with the bytes that were read. Fails where a folder or the file
+   * can't be read, which the tools themselves pass over: that says nothing of whether it is there.
    */
   const pictureStands = (ctx: ImageSourceContext, source: ImageSource): Effect.Effect<boolean, unknown> =>
     Effect.gen(function* () {
@@ -725,13 +746,15 @@ export const makeFileTools = (deps: FileToolDeps) => {
               Effect.catchTag("NotFound", () => Effect.succeed(false))
             )
         case "app": {
-          const copy = yield* appSourceOf()
-          return copy !== null && (yield* attempt(() => holdsPicture(copy, source.file, source.sha256)))
+          if (!deps.appSource) return false
+          const copy = yield* attempt(() => deps.appSource!())
+          if (copy === null) return yield* Effect.fail(new Error("The app's source couldn't be copied."))
+          return yield* attempt(() => holdsPicture(copy, source.file, source.sha256))
         }
         case "share": {
           const granted = yield* deps.reader.FileSharesGrantedTo({ userId: ctx.userId })
           // Opened and checked as for a read: suspended, moved or replaced folders aren't here.
-          const opened = yield* openShares(
+          const [found] = yield* placedShares(
             ctx.userId,
             granted.filter(
               (share) =>
@@ -742,21 +765,18 @@ export const makeFileTools = (deps: FileToolDeps) => {
                 share.birthMs === source.folder.birthMs
             )
           )
-          yield* Effect.promise(() => Promise.all(opened.map(({ dir }) => dir.close().catch(() => undefined))))
-          const [share] = opened
+          const share = found && (yield* openShare(found))
           if (!share) return false
+          yield* Effect.promise(() => share.dir.close().catch(() => undefined))
           return yield* attempt(() => holdsPicture(share.ownerRoot, [...share.segments, ...source.file], source.sha256))
         }
         case "host": {
           if (account.user.role !== "admin") return false
-          const host = yield* checkedHost(yield* readStoredFolder(ctx))
-          if (host?.path !== source.path) return false
-          const info = yield* attempt(() =>
-            statPath("/", host.segments).catch((error: unknown) => {
-              if (isGone(error)) return null
-              throw error
-            })
-          )
+          const stored = yield* readStoredFolder(ctx)
+          if (stored?.path !== source.path) return false
+          const host = yield* hostNow(stored)
+          if (!host) return false
+          const info = yield* attempt(() => statPath("/", host.segments).catch(nullIfGone))
           if (!isFolder(source.folder, info)) return false
           return yield* attempt(() => holdsPicture("/", [...host.segments, ...source.file], source.sha256))
         }

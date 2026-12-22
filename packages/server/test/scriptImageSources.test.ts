@@ -5,7 +5,8 @@ import { NewVersion } from "@dreamspan/shared/chat.ts"
 import type { StoredStateEventData } from "@dreamspan/shared/state.ts"
 import { assert, describe } from "@effect/vitest"
 import { Effect, Schema } from "effect"
-import { cpSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { chmodSync, cpSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import sharp from "sharp"
 import { imageSourceStands, recoverScriptResult } from "../src/agent/javascript/recordedResult.ts"
@@ -15,7 +16,7 @@ import { makeStoryFileTools } from "../src/agent/tools/storyFiles.ts"
 import { imageSourceCheck, type ToolImageInfo } from "../src/agent/tools.ts"
 import { ImageSource } from "../src/db/imageSource.ts"
 import { makeHostFolders } from "../src/files/hostFolders.ts"
-import { locateFolder } from "../src/files/workingFolder.ts"
+import { locateFolder, locateFolderStrictly } from "../src/files/workingFolder.ts"
 import { type AnyTool, type Options, runJs, type Setup, test, tool } from "./support/runJs.ts"
 import { tempDir } from "./support/tempDir.ts"
 
@@ -31,9 +32,10 @@ const put = (path: string, bytes: Uint8Array) => {
   writeFileSync(path, bytes)
 }
 const GONE = "The image this script chose isn't shown now: it is no longer available."
+const UNREAD = "The image this script chose isn't shown now: it couldn't be loaded."
 
 /** The shipped file tools over this server's folders, and the ways a test takes access away. */
-const world = (t: Setup) =>
+const world = (t: Setup, appSource?: () => Promise<string | null>) =>
   Effect.gen(function* () {
     const filesDir = join(t.dataDir, "files")
     const own = join(filesDir, t.userId)
@@ -45,12 +47,18 @@ const world = (t: Setup) =>
       reader: t.reader,
       writer: t.writer,
       hostFolders: makeHostFolders([server], [t.dataDir]),
+      ...(appSource ? { appSource } : {}),
       sandboxes: { list: () => [], get: () => undefined },
       holding: (_hashes: unknown, effect: unknown) => effect
     } as never)
     const story = makeStoryFileTools({
       ...dirs,
-      locateFolder: (userId, stored) => Effect.promise(() => locateFolder(join(filesDir, userId), stored))
+      locateFolder: (userId, stored) => Effect.promise(() => locateFolder(join(filesDir, userId), stored)),
+      locateFolderStrictly: (userId, stored) =>
+        Effect.tryPromise({
+          try: () => locateFolderStrictly(join(filesDir, userId), stored),
+          catch: (error) => error
+        })
     })
     const readFile = files.tools.find((each) => each.id === "read_file") as unknown as AnyTool
     const refRead = story.tools.find((each) => each.id === "ref_read_file") as unknown as AnyTool
@@ -111,6 +119,19 @@ const isGone = (out: Effect.Success<ReturnType<typeof runJs>>, why: string) => {
   assert.include(out.frame, GONE, why)
 }
 
+type Shown = ReturnType<typeof runJs>
+const isUnread = (out: Effect.Success<Shown>, why: string) => {
+  assert.isUndefined(out.result.images, why)
+  assert.include(out.frame, UNREAD, why)
+}
+/** What is said of the picture while the app can't open `folder`, which is there all the while. */
+const unreadable = (folder: string, again: Shown, why: string, mode = 0) =>
+  Effect.gen(function* () {
+    const before = statSync(folder).mode & 0o777
+    chmodSync(folder, mode)
+    isUnread(yield* again.pipe(Effect.ensuring(Effect.sync(() => chmodSync(folder, before)))), why)
+  })
+
 describe("a picture from a folder another account shares", () => {
   test("is shown again only while that share gives that file", (t) =>
     Effect.gen(function* () {
@@ -128,6 +149,10 @@ describe("a picture from a folder another account shares", () => {
       yield* t.sql({ sql: "UPDATE users SET disabled_at=1 WHERE id='wren'" })
       isGone(yield* again, "its owner's account is off")
       yield* t.sql({ sql: "UPDATE users SET disabled_at=NULL WHERE id='wren'" })
+      assert.deepStrictEqual((yield* again).result.images, shown(cave))
+
+      yield* unreadable(folder, again, "its folder can't be opened")
+      yield* unreadable(dirname(folder), again, "nor the one above it")
       assert.deepStrictEqual((yield* again).result.images, shown(cave))
 
       put(join(folder, "cave.png"), other)
@@ -164,6 +189,18 @@ describe("a picture from a folder another account shares", () => {
       assert.include(out.frame, "No image is shown.")
       const [stored] = yield* t.sql({ sql: "SELECT * FROM script_images" })
       assert.isEmpty(stored)
+    }))
+
+  test("is one that couldn't be loaded when its folder can't be read any more while the script runs", (t) =>
+    Effect.gen(function* () {
+      const w = yield* world(t)
+      const { folder, path } = yield* sharing(t, w.filesDir, yield* picture("red"))
+      const close = tool("close_folder", () => Effect.sync(() => (chmodSync(folder, 0), { text: "done" })))
+      const out = yield* w
+        .show(w.readFile, path, {}, close)
+        .pipe(Effect.ensuring(Effect.sync(() => chmodSync(folder, 0o755))))
+      assert.isUndefined(out.result.images)
+      assert.include(out.frame, "No image is shown. An image couldn't be loaded.")
     }))
 
   test("keeps its source to the host, and through a Resume", (t) =>
@@ -256,8 +293,21 @@ test("a picture from an admin's folder on the server needs that folder, chosen h
     yield* role("user")
     isGone(yield* again, "no admin")
     yield* role("admin")
+    yield* unreadable(project, again, "its folder can't be opened")
+    yield* unreadable(w.server, again, "nor the one above it")
     yield* choose(spare)
     isGone(yield* again, "another folder with an equal file")
+    yield* choose(project)
+    assert.deepStrictEqual((yield* again).result.images, shown(plan))
+    renameSync(project, `${project}-old`)
+    isGone(yield* again, "no folder")
+    // The same bytes at the same path, in another folder, also once that one is chosen.
+    cpSync(`${project}-old`, project, { recursive: true })
+    isGone(yield* again, "the folder was replaced")
+    yield* choose(project)
+    isGone(yield* again, "the new folder was chosen")
+    rmSync(project, { recursive: true })
+    renameSync(`${project}-old`, project)
     yield* choose(project)
     assert.deepStrictEqual((yield* again).result.images, shown(plan))
     rmSync(join(project, "plan.png"))
@@ -295,10 +345,65 @@ test("a picture from a story's reference folder needs that folder attached", (t)
     mkdirSync(join(w.own, "Old"))
     renameSync(join(w.own, "Campaign"), join(w.own, "Old", "Campaign"))
     assert.deepStrictEqual((yield* again).result.images, shown(map))
+    // It may be in a folder that can't be opened, or listed by name alone.
+    yield* unreadable(join(w.own, "Old"), again, "a folder on the way can't be opened")
+    yield* unreadable(join(w.own, "Old"), again, "its entries can't be read", 0o444)
+    yield* attach("Old/Campaign")
+    yield* unreadable(join(w.own, "Old"), again, "the folder above it can't be opened")
+    assert.deepStrictEqual((yield* again).result.images, shown(map))
+    renameSync(join(w.own, "Old", "Campaign"), join(w.server, "Campaign"))
+    isGone(yield* again, "no folder")
+    renameSync(join(w.server, "Campaign"), join(w.own, "Old", "Campaign"))
     const taking = tool("detach", () => Effect.orDie(Effect.as(detach, { text: "done" })))
     const out = yield* w.show(w.refRead, "maps/keep.png", { outer: "live" }, taking)
     assert.isUndefined(out.result.images)
     assert.include(out.frame, "No image is shown.")
+  }))
+
+test("a picture a user attached needs the account's copy, and one from the app's source that source", (t) =>
+  Effect.gen(function* () {
+    const source = tempDir("app-source")
+    let copy: () => Promise<string | null> = () => Promise.resolve(source)
+    const w = yield* world(t, () => copy())
+    const bytes = yield* picture("purple")
+    const kept = yield* t.writer.RecordAttachmentCopy({
+      userId: t.userId,
+      path: "/files/map.png",
+      inode: null,
+      maxAddedBytes: bytes.byteLength,
+      media: {
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        mime: "image/png",
+        byteSize: bytes.byteLength,
+        width: 4,
+        height: 4
+      }
+    })
+    const assets = yield* t.sql({ sql: "SELECT path FROM media_assets WHERE id=?", params: [kept!.mediaId] })
+    put(join(t.dataDir, String(assets[0]![0]!.path)), bytes)
+    const attached = w.show(w.readFile, `/attachments/${kept!.mediaId}`)
+    const live = yield* attached
+    assert.deepStrictEqual(live.result.images, shown(bytes), live.result.text)
+    yield* t.sql({ sql: "ALTER TABLE file_versions RENAME TO file_versions_away" })
+    isUnread(yield* attached, "the account's copies can't be read")
+    yield* t.sql({ sql: "ALTER TABLE file_versions_away RENAME TO file_versions" })
+    assert.deepStrictEqual((yield* attached).result.images, shown(bytes))
+    yield* t.sql({ sql: "DELETE FROM file_versions WHERE origin='attachment'" })
+    isGone(yield* attached, "the copy was removed")
+
+    const file = join(source, "spec", "plan.png")
+    put(file, bytes)
+    const app = w.show(w.readFile, "/app-source/spec/plan.png", { outer: "app" })
+    assert.deepStrictEqual((yield* app).result.images, shown(bytes))
+    yield* unreadable(join(source, "spec"), app, "its folder can't be opened")
+    copy = () => Promise.resolve(null)
+    isUnread(yield* app, "the source couldn't be copied")
+    copy = () => Promise.reject(new Error("synthetic"))
+    isUnread(yield* app, "copying it failed")
+    copy = () => Promise.resolve(source)
+    assert.deepStrictEqual((yield* app).result.images, shown(bytes))
+    rmSync(file)
+    isGone(yield* app, "no file")
   }))
 
 test("a picture of the account's own Files is its own, whatever became of the file", (t) =>
@@ -334,13 +439,13 @@ test("a file tool's picture without its source, or one nobody can answer for, is
     const own = { kind: "files", accountId: t.userId, path: "/files/a.png" } as const
     const checked = { [imageSourceCheck]: () => Effect.succeed(true) }
     const LOST = "No image is shown. An image handle is unknown, expired or no longer available."
-    const UNREAD = "No image is shown. An image couldn't be loaded."
+    const FAILED = "No image is shown. An image couldn't be loaded."
     const cases: ReadonlyArray<readonly [string, AnyTool, string | null]> = [
       ["checked", gives({ source: own }, checked), null],
       ["no source", gives(undefined, checked), LOST],
       ["no check", gives({ source: own }), LOST],
       ["denied", gives({ source: own }, { [imageSourceCheck]: () => Effect.succeed(false) }), LOST],
-      ["unknown", gives({ source: own }, { [imageSourceCheck]: () => Effect.fail("synthetic") }), UNREAD],
+      ["unknown", gives({ source: own }, { [imageSourceCheck]: () => Effect.fail("synthetic") }), FAILED],
       ["no file tool", gives(undefined), null]
     ]
     for (const [outer, reading, why] of cases) {
@@ -400,7 +505,7 @@ test("a file tool's picture without its source, or one nobody can answer for, is
     const failing = gives(undefined, { [imageSourceCheck]: () => Effect.fail("synthetic") })
     const unread = yield* receipt("real", failing)
     assert.isUndefined(unread.images)
-    assert.include(unread.frame ?? "", "The image this script chose isn't shown now: it couldn't be loaded.")
+    assert.include(unread.frame ?? "", UNREAD)
     // A row from before sources were kept.
     yield* t.sql({ sql: "DROP TRIGGER script_images_fixed" }, { sql: "UPDATE script_images SET source_json=NULL" })
     assert.include((yield* receipt("real", w.readFile)).frame ?? "", GONE)

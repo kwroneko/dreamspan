@@ -1856,7 +1856,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       ...(run.allowsOutside !== true
         ? {
             story: {
-              // Where the live ones can't be read, its calls get no server.
+              // Where the live ones can't be read, its calls go by each server's Stories switch.
               mcpChoices: {},
               choicesNow: storyMcpNow,
               ...(run.storyMcpLive?.workflowBindingsNow

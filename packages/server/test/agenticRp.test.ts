@@ -282,7 +282,8 @@ describe("Unit 4: Cached PDF reader and confined read-only story reference folde
         filesDir,
         homesDir,
         dataDir: dir,
-        locateFolder: (_uid, stored) => Effect.succeed(stored.path)
+        locateFolder: (_uid, stored) => Effect.succeed(stored.path),
+        locateFolderStrictly: (_uid, stored) => Effect.succeed(stored.path)
       })
 
       const manifest = await Effect.runPromise(host.manifestFor(userId, { path: "/files/Campaign", inode: null }))
