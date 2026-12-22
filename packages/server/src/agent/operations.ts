@@ -51,6 +51,8 @@ export interface OperationExposure {
   readonly capability?: string
   /** The library classes its reads ask for what is outside view (`RolloutTool.gatedBy`). */
   readonly gatedBy?: ReadonlyArray<string>
+  /** Capabilities that leave it out where they are off, without asking (`RolloutTool.requiredCapabilities`). */
+  readonly requiredCapabilities?: ReadonlyArray<string>
   readonly effect: "read" | "library" | "setup" | "outside"
   /** Its card names the change's reach itself: the story position it is made at isn't it. */
   readonly ownReach?: true
@@ -76,6 +78,8 @@ export interface OperationExposure {
   readonly render?: (result: unknown, args: Record<string, unknown>) => string
   readonly effects?: (result: unknown, args: Record<string, unknown>) => ReadonlyArray<RolloutEffectRecord>
   readonly summarize?: (args: Record<string, unknown>) => string
+  /** `RolloutTool.stepTitle`, from what `adapt` found. */
+  readonly stepTitle?: (ctx: ToolContext) => string | undefined
   readonly after?: (
     result: unknown,
     args: Record<string, unknown>,
@@ -242,9 +246,11 @@ export const makeOperationTools = (capabilities: CapabilityRegistries, runtime: 
           const described = entry.describe ? yield* entry.describe(payload as Record<string, unknown>, ctx) : null
           const shown = openedBy(ctx)?.shown
           const opens = shown ? [{ label: "Also opens", value: shown }] : []
+          const step = entry.stepTitle?.(ctx)
+          const presentation = step === undefined ? {} : { presentation: { title: step } }
           return described
-            ? { ...described, rows: [...described.rows, ...opens], ...position }
-            : { title: entry.explanation, rows: [...rows, ...opens], ...position }
+            ? { ...described, rows: [...described.rows, ...opens], ...position, ...presentation }
+            : { title: entry.explanation, rows: [...rows, ...opens], ...position, ...presentation }
         }).pipe(Effect.mapError((error) => new ToolInputRefused(failure(error).text))),
       execute: (ctx, args) =>
         Effect.gen(function* () {

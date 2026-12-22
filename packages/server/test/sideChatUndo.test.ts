@@ -1,0 +1,361 @@
+// Undo of what the workshop beside a story changed in one reply (spec/WORKSHOP-CARDS.md §2.1): each
+// change goes by what it wrote itself, so an unrelated one never holds it back, and a newer choice of
+// the same thing always does. Through the real tools and the database worker, with synthetic data and
+// a scripted loopback provider only.
+import { assert, describe, it } from "@effect/vitest"
+import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
+import type { Chat } from "@dreamspan/shared/chat.ts"
+import type { RefId } from "@dreamspan/shared/library.ts"
+import { textField } from "@dreamspan/shared/editing.ts"
+import { Effect } from "effect"
+import { serverLayer, testConfig } from "./support/config.ts"
+import { besideStory, type Step } from "./support/sideChat.ts"
+
+type Fixture = Effect.Success<typeof besideStory>
+const GM = "TTRPG (GM + Writer)"
+const DEFAULT = "Default (built-in)"
+const PRESETS = [{ capability: "library.presets", mode: "allow" }] as const
+
+const here = (f: Fixture) =>
+  Effect.gen(function* () {
+    const now = yield* f.api.GetChat({ chatId: f.story.chat.id })
+    return { chatId: now.id, slotId: now.activeLeafSlotId, forkId: now.currentForkId }
+  })
+const cast = (f: Fixture) => Effect.flatMap(here(f), (at) => f.api.GetCast(at))
+const noteOf = (f: Fixture, id: string) =>
+  Effect.flatMap(here(f), (at) => f.api.ListChatNotes(at)).pipe(
+    Effect.map((notes) => notes.find((note) => note.ref.id === id))
+  )
+/** What Undo has to put back: every setting of the chat, and the note. */
+const standing = (f: Fixture, note: string) =>
+  Effect.gen(function* () {
+    const found = yield* noteOf(f, note)
+    return { cast: { ...(yield* cast(f)), slotId: null }, text: found?.doc.content, active: found?.active }
+  })
+const setup = (f: Fixture, change: Record<string, unknown>): Step => ["change_chat", { chat: f.story.chat.id, change }]
+const makeNote = (f: Fixture, title = "Weather", content = "It rains.") =>
+  Effect.gen(function* () {
+    const note = yield* f.api.CreateChatNote({ chatId: f.story.chat.id, title, content })
+    yield* f.change({ _tag: "Note", entityId: note.entityId, active: true })
+    return (yield* noteOf(f, note.id))!.ref
+  })
+const edit = (f: Fixture, note: { id: string; headRevisionId: string }, content = "The sun is out."): Step => [
+  "edit_chat_note",
+  { chat: f.story.chat.id, note: note.id, revision: note.headRevisionId, content }
+]
+const remove = (f: Fixture, note: { id: string }): Step => [
+  "delete_chat_note",
+  { chat: f.story.chat.id, note: note.id }
+]
+const run = (f: Fixture, workshop: Chat, calls: ReadonlyArray<Step>) =>
+  Effect.tap(f.reply(workshop, calls), ({ results }) =>
+    Effect.sync(() =>
+      assert.deepStrictEqual(
+        results.filter((r) => r.isError),
+        []
+      )
+    )
+  )
+const pending = (f: Fixture, workshop: Chat) =>
+  Effect.map(f.api.ListRolloutEffects({ chatId: workshop.id }), (all) => all.filter((e) => e.undoneAt === null))
+const newest = (f: Fixture, workshop: Chat) => Effect.map(pending(f, workshop), (all) => all[0]!)
+const undoNewest = (f: Fixture, workshop: Chat) =>
+  Effect.flatMap(newest(f, workshop), (effect) => f.api.UndoRolloutEffect(effect))
+/** The row of the change whose title starts so, and why its Undo refuses. */
+const refusal = (f: Fixture, workshop: Chat, title: string) =>
+  Effect.gen(function* () {
+    const effect = (yield* pending(f, workshop)).find((e) => e.title.startsWith(title))
+    assert.isDefined(effect, title)
+    return ((yield* Effect.flip(f.api.UndoRolloutEffect(effect!))) as { message: string }).message
+  })
+const undoAll = (f: Fixture, workshop: Chat) =>
+  Effect.gen(function* () {
+    const { rolloutId } = yield* newest(f, workshop)
+    return yield* f.api.UndoRolloutEffects({ chatId: workshop.id, rolloutId })
+  })
+/** What the user types into a note's text here, and maybe saves. */
+const type = (f: Fixture, refId: RefId, content: string, save: boolean) =>
+  Effect.gen(function* () {
+    const chatNote = yield* here(f)
+    const open = yield* f.api.OpenEditor({ refId, chatNote })
+    const field = textField(["content"])
+    const draft = yield* f.api.SaveEditorDraft({
+      refId,
+      field,
+      scope: open.chatNote!.scope,
+      draftId: null,
+      content,
+      expectedRowVersion: null,
+      expectedSession: null,
+      baseRevisionId: open.ref.headRevisionId
+    })
+    if (save)
+      yield* f.api.CommitEditorDrafts({
+        refId,
+        chatNote,
+        expectedRowVersion: open.ref.rowVersion,
+        fields: [{ field, draftId: draft.id, expectedRowVersion: draft.rowVersion }],
+        message: null
+      })
+  })
+
+describe("Undo of a reply that changed the setup and a note", () => {
+  it.live("Revert all puts everything back, whichever came first", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Noir prose", "NOIR WORDS")
+      const other = yield* f.api.AddUserModel({ connectionId: f.story.connection.id, key: "other", overrides: {} })
+      const lock = setup(f, { _tag: "Preset", ref: own.id })
+      const workshop = yield* f.beside(PRESETS)
+      const note = yield* makeNote(f)
+      const second = yield* makeNote(f, "Harbour", "Boats.")
+      const model = setup(f, { _tag: "Model", connection: f.story.connection.id, model: other.id })
+      const orders: ReadonlyArray<ReadonlyArray<Step>> = [
+        [lock, edit(f, note)],
+        [edit(f, second), lock],
+        [
+          setup(f, { _tag: "Workflow", ref: GM }),
+          setup(f, { _tag: "SlotPreset", stage: "Game Master", ref: own.id }),
+          model,
+          lock
+        ]
+      ]
+      for (const order of orders) {
+        const before = [yield* standing(f, note.id), yield* standing(f, second.id)]
+        const calls =
+          order === orders[2] ? [...order, edit(f, (yield* noteOf(f, note.id))!.ref), remove(f, note)] : order
+        yield* run(f, workshop, calls)
+        assert.notDeepEqual([yield* standing(f, note.id), yield* standing(f, second.id)], before)
+        const report = yield* undoAll(f, workshop)
+        assert.isNull(report.refused, JSON.stringify(report.refused))
+        assert.lengthOf(report.undone, calls.length)
+        assert.deepStrictEqual([yield* standing(f, note.id), yield* standing(f, second.id)], before)
+      }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("one at a time, newest first or not, each takes back only its own", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Noir prose", "NOIR WORDS")
+      const next = yield* f.preset("Pulp prose", "PULP WORDS")
+      const note = yield* makeNote(f)
+      const before = yield* standing(f, note.id)
+      const workshop = yield* f.beside(PRESETS)
+      const calls = [
+        setup(f, { _tag: "Preset", ref: own.id }),
+        setup(f, { _tag: "Workflow", ref: GM }),
+        edit(f, note),
+        setup(f, { _tag: "Preset", ref: next.id }),
+        remove(f, note)
+      ]
+      yield* run(f, workshop, calls)
+      yield* Effect.forEach(calls, () => undoNewest(f, workshop))
+      assert.deepStrictEqual(yield* standing(f, note.id), before)
+
+      // Out of order: the workflow is not held back by what came after it, the older preset is.
+      yield* run(f, workshop, [
+        setup(f, { _tag: "Preset", ref: own.id }),
+        setup(f, { _tag: "Workflow", ref: GM }),
+        setup(f, { _tag: "Preset", ref: next.id })
+      ])
+      const [, workflow, preset] = yield* pending(f, workshop)
+      yield* f.api.UndoRolloutEffect(workflow!)
+      assert.isUndefined((yield* cast(f)).workflowBinding)
+      assert.strictEqual((yield* cast(f)).preset, next.id)
+      const why = (yield* Effect.flip(f.api.UndoRolloutEffect(preset!))) as { message: string }
+      assert.strictEqual(why.message, "This was changed again since, so the newer choice stays.")
+      yield* undoNewest(f, workshop)
+      yield* undoNewest(f, workshop)
+      assert.deepStrictEqual(yield* standing(f, note.id), before)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("never undoes over the user's newer choice of the same setting, even an equal one", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Noir prose", "NOIR WORDS")
+      const next = yield* f.preset("Pulp prose", "PULP WORDS")
+      const note = yield* makeNote(f)
+      const workshop = yield* f.beside(PRESETS)
+      const taken = "This was changed again since, so the newer choice stays."
+      const { entityId } = f.story.mira.ref
+      const changes: ReadonlyArray<readonly [string, Record<string, unknown>, ReadonlyArray<CastChange>]> = [
+        [
+          "Changed the chat's preset",
+          { _tag: "Preset", ref: own.id },
+          [
+            { _tag: "Preset", ref: next.id },
+            { _tag: "Preset", ref: own.id }
+          ]
+        ],
+        ["Changed the chat's workflow", { _tag: "Workflow", ref: GM }, [{ _tag: "Workflow", ref: "builtin:ttrpg-gm" }]],
+        ["Changed a chat's cast or settings", { _tag: "Leave", entityId }, [{ _tag: "Join", entityId }]]
+      ]
+      for (const [title, change, byHand] of changes) {
+        yield* run(f, workshop, [setup(f, change), edit(f, (yield* noteOf(f, note.id))!.ref, title)])
+        for (const one of byHand) yield* f.change(one)
+        const now = yield* standing(f, note.id)
+        assert.strictEqual(yield* refusal(f, workshop, title), taken)
+        const report = yield* undoAll(f, workshop)
+        assert.strictEqual(report.refused?.reason, taken)
+        assert.lengthOf(report.undone, 1)
+        assert.deepStrictEqual((yield* standing(f, note.id)).cast, now.cast)
+      }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("undoes over another setting the user changed, and keeps that one", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Noir prose", "NOIR WORDS")
+      const other = yield* f.api.AddUserModel({ connectionId: f.story.connection.id, key: "other", overrides: {} })
+      const workshop = yield* f.beside(PRESETS)
+      const { entityId } = f.story.mira.ref
+      yield* run(f, workshop, [setup(f, { _tag: "Preset", ref: own.id })])
+      yield* f.change({ _tag: "Model", connection: f.story.connection.id, model: other.id })
+      yield* f.change({ _tag: "Presence", entityId, present: false })
+      yield* f.api.RenameChat({ chatId: f.story.chat.id, name: "Renamed by hand" })
+      const away = (yield* cast(f)).absent
+      yield* undoNewest(f, workshop)
+      const now = yield* cast(f)
+      assert.isFalse(now.presetLocked ?? false)
+      assert.strictEqual(now.model?.model, other.id)
+      assert.deepStrictEqual(now.absent, away)
+
+      // Nor does an unrelated change hold back a rename.
+      yield* run(f, workshop, [["rename_chat", { chat: f.story.chat.id, name: "Renamed for you" }]])
+      yield* f.change({ _tag: "DefaultModel" })
+      yield* undoNewest(f, workshop)
+      assert.strictEqual((yield* f.api.GetChat({ chatId: f.story.chat.id })).title, "Renamed by hand")
+      yield* run(f, workshop, [["rename_chat", { chat: f.story.chat.id, name: "Renamed for you" }]])
+      yield* f.api.RenameChat({ chatId: f.story.chat.id, name: "Mine again" })
+      assert.strictEqual(yield* refusal(f, workshop, "Renamed"), "The chat was renamed again since.")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+})
+
+describe("why an Undo is refused", () => {
+  it.live("says the story has gone on, and still takes the note back", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Noir prose", "NOIR WORDS")
+      const note = yield* makeNote(f)
+      const workshop = yield* f.beside(PRESETS)
+      yield* run(f, workshop, [setup(f, { _tag: "Preset", ref: own.id }), edit(f, note)])
+      yield* f.storyReply
+      const report = yield* undoAll(f, workshop)
+      assert.strictEqual(report.refused?.reason, "The story has gone on since. Change it back in the chat instead.")
+      assert.strictEqual((yield* noteOf(f, note.id))!.doc.content, "It rains.")
+      assert.strictEqual((yield* cast(f)).preset, own.id)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("tells the user's unsaved text in a note from a newer saved one, and both from a restored note", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const note = yield* makeNote(f)
+      const workshop = yield* f.beside()
+      yield* run(f, workshop, [edit(f, note)])
+      yield* type(f, note.id, "Half a sente", false)
+      assert.strictEqual(
+        yield* refusal(f, workshop, "Edited the note Weather"),
+        "You have unsaved text in this note. Discard it before undoing this change."
+      )
+      const other = yield* makeNote(f, "Harbour", "Boats.")
+      yield* run(f, workshop, [edit(f, other)])
+      yield* type(f, other.id, "The user's own.", true)
+      assert.strictEqual(
+        yield* refusal(f, workshop, "Edited the note Harbour"),
+        "The note was edited since. Its history has the earlier text."
+      )
+      assert.strictEqual((yield* noteOf(f, other.id))!.doc.content, "The user's own.")
+
+      yield* run(f, workshop, [remove(f, other)])
+      const item = (yield* f.api.ListBin({ limit: 50, before: null })).find((one) => one.title === "Harbour")!
+      yield* f.api.RestoreBinItem({ itemId: item.id })
+      assert.strictEqual(
+        yield* refusal(f, workshop, "Moved the note Harbour"),
+        "The note was already restored from the bin."
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+})
+
+describe("what a change's row and step say", () => {
+  it.live("names what the chat uses now, and keeps saying it", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Noir prose", "NOIR WORDS")
+      const other = yield* f.api.AddUserModel({
+        connectionId: f.story.connection.id,
+        key: "vendor/other-1",
+        overrides: { name: "Other Model" }
+      })
+      const workshop = yield* f.beside(PRESETS)
+      const { model, connection } = f.story
+      yield* run(f, workshop, [
+        setup(f, { _tag: "Preset", ref: own.id }),
+        setup(f, { _tag: "DefaultPreset" }),
+        setup(f, { _tag: "Model", connection: connection.id, model: other.id }),
+        setup(f, { _tag: "DefaultModel" }),
+        setup(f, { _tag: "Workflow", ref: GM }),
+        setup(f, { _tag: "SlotPreset", stage: "Game Master", ref: own.id }),
+        setup(f, { _tag: "SlotPreset", stage: "Game Master", ref: "same" }),
+        setup(f, { _tag: "SlotPreset", stage: "Game Master", ref: null })
+      ])
+      const titles = Effect.map(pending(f, workshop), (all) => all.map((e) => String(e.undo!.scopeTitle)).toReversed())
+      const said = yield* titles
+      assert.deepStrictEqual(said, [
+        "Changed the chat's preset to Noir prose",
+        "Unlocked the chat's preset (now Preset)",
+        "Changed the chat's model to Other Model",
+        `Unlocked the chat's model (now ${model.key})`,
+        `Changed the chat's workflow to ${GM}`,
+        "Changed a stage's preset to Noir prose",
+        "Changed a stage's preset to the chat's own",
+        said[7]!
+      ])
+      assert.match(said[7]!, /^Unlocked a stage's preset \(now .+\)$/)
+      assert.isTrue((yield* pending(f, workshop)).every((e) => e.title.startsWith(String(e.undo!.scopeTitle))))
+      yield* f.api.RenameRef({ refId: own.id, label: "Renamed", subtitle: "", expectedRowVersion: own.rowVersion })
+      assert.deepStrictEqual(yield* titles, said)
+      // The built-in Default by its name too.
+      yield* f.change({ _tag: "Preset", ref: own.id })
+      yield* f.api.ChangeGenerationDefaults({ change: { preset: null } })
+      yield* run(f, workshop, [setup(f, { _tag: "DefaultPreset" })])
+      assert.strictEqual((yield* titles).at(-1), `Unlocked the chat's preset (now ${DEFAULT})`)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("steps name the note and the story, never an id", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Noir prose", "NOIR WORDS")
+      const note = yield* makeNote(f)
+      const workshop = yield* f.beside([...PRESETS, { capability: "chats.setup", mode: "ask" }])
+      const calls = [
+        edit(f, note),
+        edit(f, note, "Too late."),
+        remove(f, note),
+        setup(f, { _tag: "Preset", ref: own.id }),
+        ["get_cast", { chat: f.story.chat.id }] as Step
+      ]
+      const story = `“${f.story.chat.title}”`
+      const expected = ["“Weather”", "“Weather”", "“Weather”", story, story]
+      const titles = (versionId: string) =>
+        Effect.map(f.api.GetRolloutSteps({ versionId: versionId as never }), (steps) =>
+          steps.flatMap((step) => (step.kind === "tool" ? [step.title] : []))
+        )
+      const declined = yield* f.reply(workshop, calls, "deny")
+      assert.deepStrictEqual(yield* titles(declined.versionId), expected)
+      assert.isTrue(declined.asked.every((prompt) => prompt.presentation?.title !== undefined))
+      const allowed = yield* f.reply(workshop, calls, "allow")
+      assert.deepStrictEqual(
+        allowed.results.map((r) => r.isError),
+        [false, true, false, false, false]
+      )
+      assert.deepStrictEqual(yield* titles(allowed.versionId), expected)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+})

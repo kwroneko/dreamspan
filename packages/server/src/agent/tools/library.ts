@@ -158,11 +158,12 @@ export const gateListing = (context: ToolContext, kind: EntityKind, query: strin
   Effect.gen(function* () {
     if (!context.sight) return null
     const words = query?.trim()
+    const look = kind === "workflow" ? "see" : "list"
     const allowed = yield* context.sight.gate(
       classOfKind(kind),
       words
         ? `It wants to search ${listedNoun[kind]} for “${words}”, and to read what it finds.`
-        : `It wants to list ${listedNoun[kind]}, and to read what it finds.`
+        : `It wants to ${look} ${listedNoun[kind]}, and to read what it finds.`
     )
     return allowed.ok ? null : allowed.text
   })

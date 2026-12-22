@@ -45,6 +45,9 @@ const TITLE_NUMBER_KEYS = ["book_id", "id", "page", "from"] as const
 
 const clipTitle = (text: string) => (text.length > 80 ? `${text.slice(0, 79)}…` : text)
 
+/** A step's title that names something. */
+export const quotedTitle = (text: string) => `“${clipTitle(text)}”`
+
 const title = (args: unknown, field?: string) => {
   if (args === null || typeof args !== "object") return ""
   const record = args as Record<string, unknown>

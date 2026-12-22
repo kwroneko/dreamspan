@@ -166,21 +166,39 @@ describe("list_chat_options", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
-  it.live("follows Set up chats: asked first, or off", () =>
+  it.live("looking never asks for Set up chats, and Off leaves it out", () =>
     Effect.gen(function* () {
       const f = yield* besideStory
-      const asking = yield* f.beside([{ capability: "chats.setup", mode: "ask" }])
-      const declined = yield* f.reply(asking, [list({ kind: "models" })])
+      yield* f.api.CreateWorkflow({ label: "House rules", doc: getBuiltinWorkflow("ttrpg-gm")!.doc })
+      const asking = yield* f.beside([
+        { capability: "chats.setup", mode: "ask" },
+        { capability: "library.presets", mode: "ask" }
+      ])
+      const models = yield* f.reply(asking, [list({ kind: "models" })])
+      assert.lengthOf(models.asked, 0)
+      assert.isFalse(models.results[0]!.isError, models.results[0]!.text)
+      const looked = yield* f.reply(asking, [list({ kind: "workflows" })], "allow")
       assert.deepStrictEqual(
-        declined.asked.map((a) => a.title),
-        ["List the models a chat can use"]
+        looked.asked.map((a) => [a.capability, a.scoped?.line]),
+        [["library.presets", "It wants to see your workflows, and to read what it finds."]]
       )
-      assert.isTrue(declined.results[0]!.isError)
+      assert.include(looked.results[0]!.text, "House rules")
+
       const off = yield* f.beside([{ capability: "chats.setup", mode: "off" }])
       const refused = yield* f.reply(off, [list({ kind: "models" })])
       assert.lengthOf(refused.asked, 0)
       assert.isTrue(refused.results[0]!.isError)
       assert.notInclude(refused.results[0]!.text, f.story.model.id)
+      const { tools } = yield* f.api.GetRunTranscript({ versionId: refused.versionId })
+      assert.isFalse(tools.some((tool) => tool.name === "list_chat_options"))
+      // Turned off while the reply runs: the call itself refuses.
+      const late = yield* f.beside()
+      f.midReply(1, f.api.SetWorkshopGrant({ chatId: late.id, capability: "chats.setup", mode: "off" }))
+      const cut = yield* f.reply(late, [list({ kind: "models" }), list({ kind: "models" })])
+      assert.deepStrictEqual(
+        cut.results.map((r) => r.isError),
+        [false, true]
+      )
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 })
