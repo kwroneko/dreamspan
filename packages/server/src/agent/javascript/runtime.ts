@@ -344,7 +344,10 @@ const converse = (
     const queue: Array<{ id: number; name: string; args: Record<string, unknown> }> = []
     const launchedAt = performance.now()
     let over = false
+    /** The helper was told to start the script. */
+    let begun = false
     let ready = false
+    let distrusted = false
     let stderr = ""
     let issued = 0
     let running = 0
@@ -366,6 +369,7 @@ const converse = (
     const fail = (error: string) => finish({ error })
     /** The helper broke the protocol, which guest code alone can't do. */
     const distrust = () => {
+      distrusted = true
       report("warning", "An agent JavaScript process was ended: it broke its protocol")
       fail(CRASHED)
     }
@@ -529,7 +533,9 @@ const converse = (
       }
       clearInterval(timer)
       options.signal.removeEventListener("abort", stop)
-      if (scratch) result.scratch = scratch.finish(result.error === undefined, invocation)
+      // It reports its activity before it says that it waits, and runs nothing until it gets a result.
+      const seen = !distrusted && (!begun || (ready && since === undefined))
+      if (scratch) result.scratch = scratch.finish(result.error === undefined, { script: invocation, seen })
       resolve(result)
     })
     options.signal.addEventListener("abort", stop, { once: true })
@@ -537,5 +543,6 @@ const converse = (
     if (stale) return fail(CLEARED)
     for (const [key, value] of scratch?.entries() ?? [])
       child.stdin!.write(encodeFrame({ type: "scratch", key }, value))
+    begun = true
     child.stdin!.write(start)
   })

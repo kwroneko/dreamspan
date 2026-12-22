@@ -7,10 +7,11 @@
 //   for each `run_js` call:
 //     const result = yield* scratch.script(({ store, signal }) =>
 //       Effect.promise(() => runJavaScript({ ...options, scratch: store, signal })))
-//     ...record the script's step...
-//     const report = yield* recorded ? scratch.publish(result.scratch) : scratch.discard(result.scratch)
-//     ...give the model `scratchNote(report)` with the result, then `scratch.acknowledge(report)`...
+//     ...record the script's step, with `scratchNote(result.scratch)` in what the model is given...
+//     if (recorded) scratch.acknowledge(result.scratch)
+//     yield* recorded ? scratch.publish(result.scratch) : scratch.discard(result.scratch)
 //
+// `run_js` (runTool.ts) does all of this.
 // `result.scratch` is missing when the script never started. The signal also ends with the script's
 // own fiber, so Stop needs nothing more.
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Schema, type Scope, Semaphore } from "effect"

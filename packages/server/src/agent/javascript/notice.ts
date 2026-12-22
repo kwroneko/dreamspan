@@ -1,7 +1,8 @@
 // What the host says about a script's tool calls beside the script's own result (spec/JAVASCRIPT.md
 // §4, §6): what is done and stays, the rolls made, and what may have happened, whether or not the
 // script mentions it. It becomes the result's frame, outside the quoted data, so it holds nothing a
-// tool, server or script wrote: names, our own ids, and a roll's checked numbers.
+// tool, server or script wrote: names, our own ids, a roll's checked numbers, and of the scratch keys
+// a script missed only those that read as a plain name.
 import type { ScriptOutcome, ScriptRecovery } from "@dreamspan/shared/scriptJournal.ts"
 import { escapeToolData } from "../toolData.ts"
 

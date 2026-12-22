@@ -354,10 +354,24 @@ describe("keeping changes", () => {
       ...nothing,
       outcome: "discarded",
       discarded: "failed",
-      changes: [{ key: "a", action: "added", bytes: 2 }],
-      partial: true
+      changes: [{ key: "a", action: "added", bytes: 2 }]
     })
     expect(kept(store)).toEqual({})
+  })
+
+  it("knows that a script changed nothing when it was ended while it waited", async () => {
+    let calls = 0
+    const { error, scratch } = await step(newStore(), "await tools.echo(); await tools.echo(); return 1", {
+      call: async () => {
+        // Until the script surely waits.
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        if (++calls === 2) throw new JavaScriptCallError("declined", "No.", { fatal: true })
+        return null
+      }
+    })
+    expect(error).toBe("No.")
+    expect(scratch).toEqual(nothing)
+    expect(scratchNote(scratch)).toBeUndefined()
   })
 
   it("tells what a script did before a call that ends it at once, and says so once", async () => {
@@ -381,7 +395,6 @@ describe("keeping changes", () => {
     expect(error).toBe("Refused")
     expect(scratch).toMatchObject({
       outcome: "discarded",
-      partial: true,
       changes: [{ key: "a", action: "added", bytes: 2 }]
     })
 
@@ -400,7 +413,7 @@ describe("keeping changes", () => {
       call: async () => void setTimeout(() => stop.abort(), 200)
     })
     expect(scratch).toEqual({ ...nothing, outcome: "discarded", discarded: "failed", partial: true })
-    expect(scratchNote(scratch)).toBe("Any changes this script made to scratch weren't kept, because it failed.")
+    expect(scratchNote(scratch)).toBe("If this script changed scratch, that wasn't kept, because it failed.")
   })
 
   it("waits for the caller to publish or discard", async () => {
