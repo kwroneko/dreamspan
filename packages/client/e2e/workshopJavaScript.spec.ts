@@ -1,9 +1,9 @@
 // JavaScript tool calls in a Workshop (spec/JAVASCRIPT.md §10, JS2 and JS3), with the real server,
 // runtime and journal: a script's own calls ask in the reply and show under its step, a second tab
 // stops it while the first has no connection, and Resume goes on from what it did without doing any
-// of it again. In JavaScript only: a declined call ends its script, the assistant asks natively, and
-// a corrected script finishes. Synthetic data and a scripted loopback provider only.
-import { expect, type Locator, type Page, test } from "@playwright/test"
+// of it again. A declined call ends its script, the assistant asks natively, and a corrected script
+// finishes. Both in Mixed and in JavaScript only. Synthetic data and a scripted loopback provider only.
+import { expect, type Locator, type Page, test, type WebSocketRoute } from "@playwright/test"
 import { Effect } from "effect"
 import { asPage, type Client } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
@@ -90,6 +90,11 @@ const workshopTest = (
 const requests = (provider: Provider) =>
   provider.bodies.filter((body) => body.tools?.some((tool) => tool.function.name === "run_js"))
 const offered = (body: Provider["bodies"][number]) => body.tools!.map((tool) => tool.function.name)
+/** Only offers scripts and the native question; Mixed offers them beside the direct tools. */
+const expectOffer = (mode: "mixed" | "only", body: Provider["bodies"][number]) => {
+  if (mode === "only") expect(offered(body).toSorted()).toEqual(["ask_user", "run_js"])
+  else expect(offered(body)).toEqual(expect.arrayContaining(["list_library", "create_card", "ask_user", "run_js"]))
+}
 /** The tool results a request carried, as the model reads them. */
 const results = (body: Provider["bodies"][number]) =>
   body.messages
@@ -130,28 +135,46 @@ const openSteps = async (page: Page) => {
 /** Lets a test take a page's connection away and give it back. Called before the page loads. */
 const severable = async (page: Page) => {
   let cut = false
-  const ends = new Set<() => void>()
+  let unanswered = 0
+  let heardStop = false
+  const open = new Set<WebSocketRoute>()
   await page.routeWebSocket(/\/rpc$/, (socket) => {
-    // While cut, a new connection opens and never hears from the server.
-    const upstream = cut ? null : socket.connectToServer()
-    ends.add(() => {
-      void socket.close()
-      void upstream?.close()
+    open.add(socket)
+    if (cut) {
+      // While cut, a new connection opens and never hears from the server.
+      socket.onMessage((data) => {
+        if (data.toString().includes('"SubscribeChat"')) unanswered++
+      })
+      return
+    }
+    const upstream = socket.connectToServer()
+    open.add(upstream)
+    upstream.onMessage((data) => {
+      if (data.toString().includes('"status":"stopped"')) heardStop = true
+      socket.send(data)
     })
   })
-  const endAll = () => {
-    for (const end of ends) end()
-    ends.clear()
+  const endAll = async () => {
+    const ending = [...open]
+    open.clear()
+    await Promise.all(ending.map((end) => end.close()))
   }
   return {
-    cut: () => {
+    cut: async () => {
       cut = true
-      endAll()
+      await endAll()
     },
-    restore: () => {
+    restore: async () => {
       cut = false
-      endAll()
-    }
+      await endAll()
+    },
+    /**
+     * How often the page asked for the chat's events on a connection opened while cut. It opens one
+     * only after its last has ended, so from the first of these on nothing reaches it.
+     */
+    unanswered: () => unanswered,
+    /** Whether the server told the page of anything stopped, as an event or in a read. */
+    heardStop: () => heardStop
   }
 }
 
@@ -181,8 +204,7 @@ return { made: 2, looked: found.text.length > 0 }`
       expect(await cards(kept)).toBe(0)
 
       const [first] = requests(provider)
-      if (mode === "only") expect(offered(first!).toSorted()).toEqual(["ask_user", "run_js"])
-      else expect(offered(first!)).toEqual(expect.arrayContaining(["list_library", "create_card", "ask_user"]))
+      expectOffer(mode, first!)
 
       // Allowed once: that card is made, and the same script goes on to ask about the next.
       await asked.getByRole("button", { name: "Allow", exact: true }).click()
@@ -205,15 +227,22 @@ return { made: 2, looked: found.text.length > 0 }`
       await expect(scripts(other).getByRole("region", { name: "Code", exact: true })).toContainText("found.text.length")
       expect(requests(provider)).toHaveLength(1)
 
-      // It is stopped there while the first tab has no connection.
-      connection.cut()
+      // It is stopped there once the first tab has lost its connection and hears nothing on its next.
+      await connection.cut()
+      await expect.poll(connection.unanswered, SLOW).toBeGreaterThan(0)
       await reply(other).getByRole("button", { name: "Stop", exact: true }).click()
       await expect(reply(other).getByText("stopped", { exact: true })).toBeVisible(SLOW)
       await expect(reply(other).locator("[data-approval]")).toHaveCount(0)
 
+      // The first tab missed it: it was never told, and still shows the question.
+      expect(connection.heardStop()).toBe(false)
+      await expect(reply(page).getByText("stopped", { exact: true })).toHaveCount(0)
+      await expect(nested(page)).toContainText(`Create the card “${never}”`)
+
       // Connected again, the first tab shows the same end: one change made, one not, nothing to answer.
-      connection.restore()
+      await connection.restore()
       await expect(reply(page).getByText("stopped", { exact: true })).toBeVisible(SLOW)
+      expect(connection.heardStop()).toBe(true)
       await expect(reply(page).locator("[data-approval]")).toHaveCount(0)
       const showsOutcome = async (tab: Page) => {
         await openSteps(tab)
@@ -260,73 +289,74 @@ return { made: 2, looked: found.text.length > 0 }`
       expect(requests(provider)).toHaveLength(2)
     }
   )
-}
 
-const [declined, fallback, corrected] = ["Wrenna Holt", "Unasked Holt", "Pell Harrow"]
-workshopTest(
-  "in JavaScript only a declined call ends its script, the assistant asks natively, and a new script finishes",
-  "only",
-  [
-    // Catching the refusal must not let it try something else.
-    runJs(`try {
+  const [declined, fallback, corrected] = [`Wrenna Holt ${mode}`, `Unasked Holt ${mode}`, `Pell Harrow ${mode}`]
+  workshopTest(
+    `a declined call ends its script, the assistant asks natively, and a new script finishes, in ${mode}`,
+    mode,
+    [
+      // Catching the refusal must not let it try something else.
+      runJs(`try {
   ${createCard(declined)}
 } catch {
   ${createCard(fallback)}
 }
 return "went on"`),
-    { name: "ask_user", arguments: { question: "Which name should the card have?", choices: ["None"] } },
-    runJs(`${createCard(corrected)}
+      { name: "ask_user", arguments: { question: "Which name should the card have?", choices: ["None"] } },
+      runJs(`${createCard(corrected)}
 return { made: ${JSON.stringify(corrected)} }`)
-  ],
-  async ({ page, provider, url, cards, changes }) => {
-    await page.goto(url)
-    await send(page, "Make a harbor card.")
-    await expect(nested(page)).toContainText(`Create the card “${declined}”`, SLOW)
-    await nested(page).getByRole("button", { name: "Decline", exact: true }).click()
+    ],
+    async ({ page, provider, url, cards, changes }) => {
+      await page.goto(url)
+      await send(page, "Make a harbor card.")
+      await expect(nested(page)).toContainText(`Create the card “${declined}”`, SLOW)
+      await nested(page).getByRole("button", { name: "Decline", exact: true }).click()
 
-    // The native control pauses the reply itself, outside any script.
-    const question = reply(page).getByRole("group", { name: "Assistant question" })
-    await expect(question).toContainText("Which name should the card have?", SLOW)
-    await expect(reply(page).locator("[data-approval]")).toHaveCount(0)
-    expect(results(requests(provider)[1]!)).toEqual([expect.stringContaining("The user declined create_card")])
-    expect(await changes()).toBe(0)
-    await question.getByLabel("Your answer").fill("Use the harbor master's own name.")
-    await question.getByRole("button", { name: "Send answer" }).click()
+      // The native control pauses the reply itself, outside any script.
+      const question = reply(page).getByRole("group", { name: "Assistant question" })
+      await expect(question).toContainText("Which name should the card have?", SLOW)
+      await expect(reply(page).locator("[data-approval]")).toHaveCount(0)
+      expect(results(requests(provider)[1]!)).toEqual([expect.stringContaining("The user declined create_card")])
+      expect(await changes()).toBe(0)
+      await question.getByLabel("Your answer").fill("Use the harbor master's own name.")
+      await question.getByRole("button", { name: "Send answer" }).click()
 
-    await expect(nested(page)).toContainText(`Create the card “${corrected}”`, SLOW)
-    expect(JSON.stringify(requests(provider)[2]!.messages)).toContain("Use the harbor master's own name.")
-    await nested(page).getByRole("button", { name: "Allow", exact: true }).click()
-    await expect(reply(page)).toContainText(ANSWER, SLOW)
+      await expect(nested(page)).toContainText(`Create the card “${corrected}”`, SLOW)
+      expect(JSON.stringify(requests(provider)[2]!.messages)).toContain("Use the harbor master's own name.")
+      await nested(page).getByRole("button", { name: "Allow", exact: true }).click()
+      await expect(reply(page)).toContainText(ANSWER, SLOW)
 
-    // Every request had the same two tools, and each script gave the model one result.
-    const sent = requests(provider)
-    expect(sent).toHaveLength(4)
-    for (const body of sent) expect(offered(body).toSorted()).toEqual(["ask_user", "run_js"])
-    expect(results(sent[3]!)).toHaveLength(3)
-    expect(results(sent[3]!)[2]).toContain(corrected)
+      // Every request had the same tools, and each script gave the model one result.
+      const sent = requests(provider)
+      expect(sent).toHaveLength(4)
+      expectOffer(mode, sent[0]!)
+      for (const body of sent) expect(offered(body)).toEqual(offered(sent[0]!))
+      expect(results(sent[3]!)).toHaveLength(3)
+      expect(results(sent[3]!)[2]).toContain(corrected)
 
-    await openSteps(page)
-    await expect(scripts(page)).toHaveCount(2)
-    await expect(
-      reply(page).locator('li[data-step="tool"]:not([data-script])').filter({ hasText: "Asked you" })
-    ).toHaveCount(1)
-    const refused = scripts(page).nth(0)
-    await expect(refused).toHaveAttribute("data-script-status", "failed")
-    await openScript(refused)
-    await expect(callsOf(refused)).toHaveCount(1)
-    await expect(callsOf(refused)).toContainText("Refused")
-    await expect(callsOf(refused)).toContainText("You declined it")
-    const done = scripts(page).nth(1)
-    await expect(done).toHaveAttribute("data-script-status", "completed")
-    await openScript(done)
-    await expect(callsOf(done)).toHaveCount(1)
-    await expect(callsOf(done)).toContainText("You allowed it")
-    await expect(callsOf(done).locator("[data-effect]")).toContainText(`Created the card ${corrected}`)
-    await expect(done.getByRole("region", { name: "Result", exact: true })).toContainText(corrected)
+      await openSteps(page)
+      await expect(scripts(page)).toHaveCount(2)
+      await expect(
+        reply(page).locator('li[data-step="tool"]:not([data-script])').filter({ hasText: "Asked you" })
+      ).toHaveCount(1)
+      const refused = scripts(page).nth(0)
+      await expect(refused).toHaveAttribute("data-script-status", "failed")
+      await openScript(refused)
+      await expect(callsOf(refused)).toHaveCount(1)
+      await expect(callsOf(refused)).toContainText("Refused")
+      await expect(callsOf(refused)).toContainText("You declined it")
+      const done = scripts(page).nth(1)
+      await expect(done).toHaveAttribute("data-script-status", "completed")
+      await openScript(done)
+      await expect(callsOf(done)).toHaveCount(1)
+      await expect(callsOf(done)).toContainText("You allowed it")
+      await expect(callsOf(done).locator("[data-effect]")).toContainText(`Created the card ${corrected}`)
+      await expect(done.getByRole("region", { name: "Result", exact: true })).toContainText(corrected)
 
-    expect(await changes()).toBe(1)
-    expect(await cards(corrected)).toBe(1)
-    expect(await cards(declined)).toBe(0)
-    expect(await cards(fallback)).toBe(0)
-  }
-)
+      expect(await changes()).toBe(1)
+      expect(await cards(corrected)).toBe(1)
+      expect(await cards(declined)).toBe(0)
+      expect(await cards(fallback)).toBe(0)
+    }
+  )
+}
