@@ -216,7 +216,8 @@ describe("0002_files", () => {
           "stage_provenance",
           "lcm_note_inputs",
           "run_boundaries",
-          "in_run_summary_stage"
+          "in_run_summary_stage",
+          "script_journal"
         ]
       )
       // The existing row is kept, an image by default.
@@ -639,7 +640,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0056_stage_provenance",
       "0057_lcm_note_inputs",
       "0058_run_boundaries",
-      "0059_in_run_summary_stage"
+      "0059_in_run_summary_stage",
+      "0061_script_journal"
     ])
   }).pipe(Effect.provide(layer()))
 )

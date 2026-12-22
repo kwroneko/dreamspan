@@ -6,6 +6,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { isDeepStrictEqual } from "node:util"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
+import { keptScriptCalls } from "./scriptJournal.ts"
 import { toRolloutEffect } from "./workshopEffects.ts"
 
 type Sql = SqlClient.SqlClient
@@ -102,6 +103,7 @@ export const retainedChildRuns = <R extends ChildRun>(
       byCall.set(child.spawned_by_call_id, list)
     }
     const calls = indexedCalls(transcript, new Set(byCall.keys()))
+    const keptByScript = yield* keptScriptCalls(sql, current!, [...byCall.keys()])
     const kept: Array<R> = []
     const ambiguous = new Map<string, Array<R>>()
     const keep = (selected: R, candidates: ReadonlyArray<R>) => {
@@ -116,7 +118,13 @@ export const retainedChildRuns = <R extends ChildRun>(
       const call = calls.get(id)
       const named = (call?.result?.details as { subagent?: { rolloutId?: unknown } } | null | undefined)?.subagent
         ?.rolloutId
-      const selected = own ?? candidates.find((r) => r.id === named)
+      // No transcript names a script's call: the run it was kept in holds the script itself.
+      const scripted = keptByScript.has(id)
+        ? candidates.toSorted(
+            (a, b) => nearness.get(a.spawned_by_rollout_id)! - nearness.get(b.spawned_by_rollout_id)!
+          )[0]
+        : undefined
+      const selected = own ?? scripted ?? candidates.find((r) => r.id === named)
       if (selected) keep(selected, candidates)
       else if (call && typeof named !== "string") ambiguous.set(id, candidates)
     }

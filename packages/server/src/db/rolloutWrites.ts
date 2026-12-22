@@ -20,6 +20,7 @@ import {
 } from "./forkState.ts"
 import { placeAsShown } from "./forkOrder.ts"
 import type { ForkRow } from "./rows.ts"
+import { cloneScripts, droppedScriptWork } from "./scriptJournal.ts"
 import { carryStageRecords } from "./stageRecords.ts"
 import type { StorageError, WriteOps } from "./ops.ts"
 import { transaction } from "./tx.ts"
@@ -206,7 +207,21 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
           // The stopped version's own events (its variables), and the effects of the tool calls
           // kept, so they apply while the new version is shown; the cut calls' stay behind.
           const prefix = `${source.rollout_id}:`
-          const kept = new Set(keptCalls.map((id) => effectRef(source.rollout_id, id)))
+          for (const id of keptCalls)
+            yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
+              SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
+              WHERE rollout_id = ${source.rollout_id} AND tool_call_id = ${id}`
+          const keptOuter = new Set(keptCalls)
+          // A script goes with its outer call: its calls' changes and subagents are kept with it.
+          const scripted = yield* cloneScripts(sql, {
+            sourceRolloutId: source.rollout_id,
+            targetRolloutId: rolloutId,
+            keep: (id) => keptOuter.has(id),
+            receipts: true
+          })
+          const kept = new Set(
+            [...keptCalls, ...scripted.map((call) => call.receipt_id)].map((id) => effectRef(source.rollout_id, id))
+          )
           // A subagent's events (`<child>:<call>`, spec/SUBAGENTS.md §8) go with its `agent` call.
           const spawned = new Map(
             (yield* sql<{ id: string; call: string }>`SELECT r.id, r.spawned_by_call_id AS call FROM rollouts r
@@ -217,7 +232,7 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
                   WHERE p.parent_rollout_id IS NOT NULL AND chain.depth < 100000)
                 SELECT id FROM chain)`).map((r) => [`${r.id}:`, r.call])
           )
-          const keptIds = new Set(keptCalls)
+          const keptIds = new Set([...keptCalls, ...scripted.map((call) => call.call_id)])
           const childCall = (ref: string | null) => {
             if (ref === null) return undefined
             const at = ref.indexOf(":")
@@ -238,10 +253,6 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
               return !originRef?.startsWith(prefix) || kept.has(originRef)
             }
           })
-          for (const id of keptCalls)
-            yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
-              SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
-              WHERE rollout_id = ${source.rollout_id} AND tool_call_id = ${id}`
           // What the stopped run already recorded still holds.
           yield* carryStageRecords(sql, {
             sourceVersionId: versionId,
@@ -325,11 +336,26 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
                 actual: expectedRowVersion
               })
           }
+          // A dropped script takes everything its calls did with it, images on the message included:
+          // those of the dropped calls here, and all of the background stages not carried on.
+          const keptSidecars = new Set(keepSidecarRolloutIds ?? [])
+          const leftSidecars = (yield* sql<{ id: string }>`SELECT id FROM rollouts
+            WHERE spawned_by_rollout_id = ${source.rollout_id} AND role = 'sidecar'`).filter(
+            (child) => !keptSidecars.has(child.id)
+          )
+          const droppedScripts = yield* droppedScriptWork(sql, [
+            { rolloutId: source.rollout_id, receiptIds: dropCallIds },
+            ...leftSidecars.map((child) => ({ rolloutId: child.id }))
+          ])
+          const droppedMedia = new Set(droppedScripts.media)
           const added = yield* addSelectedVersion({
             userId,
             slotId: source.slot_id as never,
             forkId: forkId ?? null,
-            version,
+            version:
+              droppedMedia.size === 0 || version.images === undefined
+                ? version
+                : { ...version, images: version.images.filter((image) => !droppedMedia.has(image.mediaId)) },
             expectedRowVersion,
             skipSourceStateCopy: true,
             ...(version.writer !== "model"
@@ -460,6 +486,12 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
                 yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
                   SELECT ${clonedScId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
                   WHERE rollout_id = ${sc.id}`
+              yield* cloneScripts(sql, {
+                sourceRolloutId: sc.id,
+                targetRolloutId: clonedScId,
+                keep: () => true,
+                receipts: resumed !== undefined
+              })
               yield* sql`INSERT OR IGNORE INTO rollout_media (rollout_id, media_id, owner_user_id, created_at)
                 SELECT ${clonedScId}, media_id, owner_user_id, created_at
                 FROM rollout_media WHERE rollout_id = ${sc.id}`
@@ -480,9 +512,10 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
           // dropped stages (blocking or background child rollouts). Never copy llm_requests rows!
           const dropped = new Set([
             ...dropCallIds.map((id) => effectRef(source.rollout_id, id)),
+            ...droppedScripts.receipts.map((call) => effectRef(call.rolloutId, call.receiptId)),
             ...(dropOriginRefs ?? [])
           ])
-          const prefixes = dropOriginPrefixes ?? []
+          const prefixes = [...(dropOriginPrefixes ?? []), ...droppedScripts.subagents.map((id) => `${id}:`)]
           const sourcePrefix = `${source.rollout_id}:`
           yield* copyStateEvents({
             sourceRolloutId: source.rollout_id,
@@ -518,6 +551,16 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
               yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
                 SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
                 WHERE rollout_id = ${source.rollout_id} AND tool_call_id = ${id}`
+          }
+          // The kept stages' scripts, each whole; a dropped stage's stay with the version it leaves.
+          const droppedCalls = new Set(dropCallIds)
+          yield* cloneScripts(sql, {
+            sourceRolloutId: source.rollout_id,
+            targetRolloutId: rolloutId,
+            keep: (id) => !droppedCalls.has(id),
+            receipts: resumed !== undefined
+          })
+          if (resumed) {
             if (resumed.cut !== null)
               yield* sql`INSERT INTO rollout_branches ${sql.insert({
                 rollout_id: rolloutId,

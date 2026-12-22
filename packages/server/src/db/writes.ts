@@ -1,5 +1,6 @@
 import { writeWorkshopEdit } from "./workshopEdits.ts"
 import { cloneRolloutPayload } from "./rolloutPayloadCodec.ts"
+import { cloneScripts } from "./scriptJournal.ts"
 import { visibleBlockText } from "@dreamspan/shared/chat.ts"
 import { refusePending, refusePendingOf } from "./chatKindPolicy.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
@@ -751,6 +752,12 @@ export const makeWriteHandlers = (bin: Bin) =>
               yield* sql`INSERT INTO lore_activations (rollout_id, entries_json, message_offset)
                 SELECT ${clonedRolloutId}, entries_json, message_offset
                 FROM lore_activations WHERE rollout_id = ${source.rollout_id}`
+              yield* cloneScripts(sql, {
+                sourceRolloutId: source.rollout_id,
+                targetRolloutId: clonedRolloutId,
+                keep: () => true,
+                receipts: false
+              })
               yield* sql`UPDATE version_records SET rollout_id = ${clonedRolloutId} WHERE id = ${inserted.id}`
             }
           }

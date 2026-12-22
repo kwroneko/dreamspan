@@ -797,7 +797,9 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
             return yield* refuseOperation("The workshop no longer has access to this library item.")
         }
         const [used] = yield* sql<{ n: number }>`SELECT count(*) AS n FROM rollout_receipts
-          WHERE rollout_id = ${key.rolloutId} AND is_error = 0`
+          WHERE rollout_id = ${key.rolloutId} AND is_error = 0
+            -- A script's own receipt is its result; the changes its calls made are counted themselves.
+            AND tool_call_id NOT IN (SELECT receipt_id FROM script_runs WHERE rollout_id = ${key.rolloutId})`
         if (used!.n >= limits.calls)
           return yield* new EffectUndoRefused({
             message: `This run has reached its limit of ${limits.calls} changes. Start another turn to continue.`

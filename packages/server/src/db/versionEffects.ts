@@ -4,6 +4,7 @@ import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { callsFrom } from "../agent/steps.ts"
 import { recoveredOperationText } from "./operationReceipts.ts"
+import { childCalls } from "./scriptJournal.ts"
 import { childEffects, newestFirst, resumeLineage } from "./subagentEffects.ts"
 import { toRolloutEffect } from "./workshopEffects.ts"
 
@@ -16,6 +17,10 @@ export const attributedEffects = Effect.fnUntraced(function* (
 ) {
   if (calls.size === 0) return []
   const runs = yield* resumeLineage(sql, rolloutId)
+  // The changes of a kept `run_js` call are those its script's calls made. Their ids are unique and
+  // a resumed run holds only the scripts it kept, so the id alone shows the change is this one's.
+  const scripted = yield* childCalls(sql, rolloutId, calls.keys())
+  const scriptReceipts = new Set(scripted.map((child) => child.receipt))
   const rows = yield* sql<Parameters<typeof toRolloutEffect>[0]>`SELECT e.* FROM rollout_effects e
       WHERE e.rollout_id IN ${sql.in(runs.map((r) => r.id))}
       ${creationsOnly ? sql`AND e.kind = 'library.create' AND e.target_kind = 'entity' AND e.undone_at IS NULL` : sql``}
@@ -47,13 +52,14 @@ export const attributedEffects = Effect.fnUntraced(function* (
     sql,
     runs.map((r) => r.id),
     {
-      kept: { calls: new Set(calls.keys()), transcript },
+      kept: { calls: new Set([...calls.keys(), ...scripted.map((child) => child.call)]), transcript },
       undone: !creationsOnly,
       ...(creationsOnly ? { kind: "library.create" } : {})
     }
   )
   const own = rows
     .filter((row) => {
+      if (scriptReceipts.has(row.tool_call_id)) return true
       if (!calls.has(row.tool_call_id)) return false
       if (row.rollout_id === rolloutId) return true
       const there = results.get(row.rollout_id)?.get(row.tool_call_id)

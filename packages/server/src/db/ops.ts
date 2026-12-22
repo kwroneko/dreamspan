@@ -1,4 +1,15 @@
 import {
+  ScriptCounters,
+  ScriptError,
+  ScriptFinish,
+  ScriptOutcome,
+  ScriptOutput,
+  ScriptRecovery,
+  ScriptRefused,
+  ScriptResult,
+  ScriptRun
+} from "@dreamspan/shared/scriptJournal.ts"
+import {
   HistoryAgent,
   HistoryEventDetail,
   HistoryPage,
@@ -5654,6 +5665,113 @@ const RolloutMaintenanceWriteOps = RpcGroup.make(
   })
 )
 
+/**
+ * The script journal (spec/JAVASCRIPT.md §7; db/scriptJournalOps.ts): one `run_js` call and the
+ * calls its code made. The host runs the script and its tools between these writes.
+ */
+const ScriptJournalWriteOps = RpcGroup.make(
+  /**
+   * Before the helper starts: record the outer call, or answer what it already is. `replay`: it has
+   * its result; never run it. `restarted`: its helper was lost before any call, so the same code
+   * may run once more. `scope`: the workflow stage, where several share a rollout; ids are given raw.
+   */
+  Rpc.make("StartScript", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      outerCallId: Schema.String,
+      scope: Schema.NullOr(Schema.String),
+      source: Schema.String,
+      apiVersion: Schema.String
+    },
+    success: Schema.Union([
+      Schema.Struct({ state: Schema.Literals(["started", "restarted"]), scriptId: Schema.String }),
+      Schema.Struct({
+        state: Schema.Literal("replay"),
+        /** Null where only the receipt is known. */
+        scriptId: Schema.NullOr(Schema.String),
+        result: ScriptResult
+      })
+    ]),
+    error: Schema.Union([NotFound, ScriptRefused, StorageError])
+  }),
+  /**
+   * Before anything about a call is asked or done: its intent, with its new id. `args` have secrets
+   * taken out. An action that may already have happened is refused (`uncertain`) unless the user
+   * chose to repeat it (`repeatUncertain`).
+   */
+  Rpc.make("IssueScriptCall", {
+    payload: {
+      userId: UserId,
+      scriptId: Schema.String,
+      tool: Schema.String,
+      recovery: ScriptRecovery,
+      args: Schema.Unknown,
+      repeatUncertain: Schema.optionalKey(Schema.Boolean)
+    },
+    success: Schema.Struct({ callId: Schema.String, receiptId: Schema.String, ordinal: Schema.Int }),
+    error: Schema.Union([NotFound, ScriptRefused, StorageError])
+  }),
+  /** Right before the tool runs, after any approval was given and used. */
+  Rpc.make("DispatchScriptCall", {
+    payload: { userId: UserId, scriptId: Schema.String, callId: Schema.String },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, ScriptRefused, StorageError])
+  }),
+  /**
+   * A call's outcome; the first recorded stands. `cancelled` and `unknown` are checked against its
+   * receipt and the MCP ledger, so the answer can differ from what was asked.
+   */
+  Rpc.make("SettleScriptCall", {
+    payload: {
+      userId: UserId,
+      scriptId: Schema.String,
+      callId: Schema.String,
+      status: ScriptOutcome,
+      output: Schema.optionalKey(ScriptOutput),
+      truncated: Schema.optionalKey(Schema.Boolean),
+      error: Schema.optionalKey(ScriptError),
+      media: Schema.optionalKey(Schema.Array(Schema.String)),
+      loads: Schema.optionalKey(Schema.Array(Schema.String))
+    },
+    success: Schema.Struct({ status: ScriptOutcome, recorded: Schema.Boolean }),
+    error: Schema.Union([NotFound, ScriptRefused, StorageError])
+  }),
+  /**
+   * The outer call's one result, written with its receipt before anyone is told it. Answers the
+   * recorded one (`replayed`) when the script already ended.
+   */
+  Rpc.make("FinishScript", {
+    payload: {
+      userId: UserId,
+      scriptId: Schema.String,
+      status: ScriptFinish,
+      result: ScriptResult,
+      error: Schema.optionalKey(ScriptError),
+      /** The images the script chose to show. */
+      media: Schema.optionalKey(Schema.Array(Schema.String)),
+      counters: Schema.optionalKey(ScriptCounters)
+    },
+    success: Schema.Struct({ ...ScriptResult.fields, replayed: Schema.Boolean }),
+    error: Schema.Union([NotFound, ScriptRefused, StorageError])
+  }),
+  /** End a script that can't return: its open calls are settled and the result says what they did. */
+  Rpc.make("InterruptScript", {
+    payload: { userId: UserId, scriptId: Schema.String, stopped: Schema.Boolean },
+    success: Schema.Struct({ ...ScriptResult.fields, replayed: Schema.Boolean }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Close what an ended run's scripts left open; those that may start again are listed. */
+  Rpc.make("ReconcileRolloutScripts", {
+    payload: { userId: UserId, rolloutId: Schema.String },
+    success: Schema.Struct({
+      closed: Schema.Int,
+      restartable: Schema.Array(Schema.Struct({ outerCallId: Schema.String, receiptId: Schema.String }))
+    }),
+    error: Schema.Union([NotFound, StorageError])
+  })
+)
+
 const ThinkingPreservationWriteOps = RpcGroup.make(
   Rpc.make("ChangeThinkingSettings", {
     payload: {
@@ -5821,7 +5939,8 @@ export class WriteOpsLibrary extends mergeOps(
   SavedMediaWriteOps,
   WorkflowWriteOps,
   RolloutMaintenanceWriteOps,
-  ThinkingPreservationWriteOps
+  ThinkingPreservationWriteOps,
+  ScriptJournalWriteOps
 ) {}
 
 /** Every write operation. Database.ts types the writer's client from the two halves. */
@@ -8846,10 +8965,32 @@ const ThinkingPreservationReadOps = RpcGroup.make(
   })
 )
 
+/** The script journal as Steps, Inspector and handoffs read it (db/scriptJournalOps.ts). */
+const ScriptJournalReadOps = RpcGroup.make(
+  /** A run's scripts in the order they were made; bodies only with `detail`. */
+  Rpc.make("RolloutScripts", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      scriptIds: Schema.optionalKey(Schema.Array(Schema.String)),
+      detail: Schema.optionalKey(Schema.Boolean)
+    },
+    success: Schema.Array(ScriptRun),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** The script call that may already have done this, for a direct call about to do the same. */
+  Rpc.make("UncertainScriptCall", {
+    payload: { userId: UserId, rolloutId: Schema.String, tool: Schema.String, args: Schema.Unknown },
+    success: Schema.NullOr(Schema.String),
+    error: Schema.Union([NotFound, StorageError])
+  })
+)
+
 export class ReadOps extends mergeOps(
   ReadOpsOwn,
   McpReadOps,
   WorkflowReadOps,
   ThinkingPreservationReadOps,
-  AgentTurnReadOps
+  AgentTurnReadOps,
+  ScriptJournalReadOps
 ) {}

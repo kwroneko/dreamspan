@@ -19,6 +19,7 @@ import { pendingChatsMigration } from "./migrationPendingChats.ts"
 import { stStockSummaryMigration } from "./migrationStStockSummary.ts"
 import { summaryReplaceClearedMigration, summarySwipesMigration } from "./migrationSummarySwipes.ts"
 import { cardTextsMigration } from "./migrationCardTexts.ts"
+import { scriptJournalMigration } from "./migrationScriptJournal.ts"
 import { discountRouterMigration } from "./migrationDiscountRouter.ts"
 import { rebuildTable, type OutsideStep } from "./tableRebuild.ts"
 import { maintainPreMigrationBackups, preMigrationBackup } from "./preMigrationBackup.ts"
@@ -869,7 +870,9 @@ export const migrationDefinitions = {
         WHEN NEW.summary_stage_token IS NOT OLD.summary_stage_token
         BEGIN SELECT RAISE(ABORT, 'a summary request cannot change histories'); END`
     ]
-  }
+  },
+  // spec/JAVASCRIPT.md §7: a `run_js` call's durable record and the calls its code made.
+  "0061_script_journal": { statements: scriptJournalMigration }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>
