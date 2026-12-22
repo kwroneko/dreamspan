@@ -430,8 +430,8 @@ export const withSwipeState = Effect.fnUntraced(function* (
               : "This item changed since this reply."
       let reason = sameHead ? undefined : editedBy
       if (sameHead && effect.kind === "library.create") {
-        const chats = yield* lib.usedByChats(userId, ref)
-        if (chats > 0) reason = "A chat now uses this item."
+        const { names } = yield* itemUses(sql, userId, ref)
+        if (names.length > 0) reason = `Still in use: ${names.join(", ")}.`
         else {
           const checked = yield* checkedCreation(
             {

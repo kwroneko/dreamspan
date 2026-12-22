@@ -92,12 +92,13 @@ function Warning({ asked }: { asked: WarningRequest }) {
         }
         continue
       }
-      if (swipe && effect.kind === "library.create" && effect.swipe?.clean === false) continue
       if (effect.undo === null) continue
       const undone = await call(
         (client) => client("UndoRolloutEffect", effectKey(effect)),
         [EFFECTS_KEY, "library", "chats", "chat-lists", "bin"]
       )
+      // An item still used or changed stays; one that only the changes undone above used goes with them.
+      if (!undone.ok && swipe && effect.kind === "library.create" && effect.swipe?.clean === false) continue
       if (!undone.ok) {
         setPending(null)
         setError({ ...undone.error, message: `“${effect.title}” wasn’t undone: ${undone.error.message}` })

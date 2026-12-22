@@ -4,8 +4,10 @@
 import { mkdirSync } from "node:fs"
 import { resolve } from "node:path"
 import { devices, expect, type Page, test } from "@playwright/test"
+import type { RefId } from "@dreamspan/shared/library.ts"
 import { Effect } from "effect"
 import { expectLayout } from "./support/layoutAudit.ts"
+import { showActions } from "./support/message.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { SIDE_ANSWER, sidePanel, useSideChatProvider } from "./support/workshopSideChat.ts"
@@ -44,14 +46,14 @@ const story = (title: string) =>
     })
   )
 
-/** The side chat makes its `calls`; then its Changes are open. */
-const answered = async (page: Page, f: Awaited<ReturnType<typeof story>>) => {
+/** The side chat makes its `calls`; then its Changes are open, unless they aren't wanted. */
+const answered = async (page: Page, f: Awaited<ReturnType<typeof story>>, open = true) => {
   await page.goto(`${server().url}/chats/${f.chat.id}?panel=workshop&workshop=${f.workshop.id}`)
   const side = sidePanel(page).locator("[data-side-chat]")
   await side.getByLabel("Message", { exact: true }).fill("Change the setup.")
   await side.getByRole("button", { name: /^Send( as .+)?$/ }).click()
   await expect(side.getByRole("article").filter({ hasText: SIDE_ANSWER })).toHaveCount(1, { timeout: 30_000 })
-  await side.getByRole("button", { name: "Changes", exact: true }).click()
+  if (open) await side.getByRole("button", { name: "Changes", exact: true }).click()
   return side.locator("[data-side-chat-changes]")
 }
 
@@ -95,6 +97,59 @@ test.describe("a reply's changes", () => {
     await row.getByRole("button", { name: "Undo", exact: true }).click()
     await ask.getByRole("button", { name: "Move to the bin", exact: true }).click()
     await expect(row).toContainText("Undone")
+  })
+  test("a retry asks before it bins what is a default by now, and takes back one the reply made so", async ({
+    page
+  }, info) => {
+    test.setTimeout(90_000)
+    await page.setViewportSize({ width: 1250, height: 900 })
+    await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+    const presets = (label: string) =>
+      asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+        Effect.map(api.ListLibrary({ kind: "preset" }), (all) => all.filter((one) => one.label === label))
+      )
+    const defaults = (change?: { preset: RefId | null }) =>
+      asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+        change ? api.ChangeGenerationDefaults({ change }) : api.GetGenerationDefaults()
+      )
+    const warning = page.getByRole("dialog", { name: "This reply changed things outside the chat" })
+    const retry = async () => {
+      const reply = sidePanel(page).getByRole("article").filter({ hasText: SIDE_ANSWER })
+      await showActions(reply)
+      await reply.getByRole("button", { name: "Generate another swipe", exact: true }).click()
+    }
+    const f = await story("Retry")
+    calls.splice(0, calls.length, { name: "create_preset", arguments: { label: "Harbor voice" } })
+    await answered(page, f, false)
+    const [made] = await presets("Harbor voice")
+    await defaults({ preset: made!.id })
+    await retry()
+    await expect(warning).toContainText("Still in use: your default preset.")
+    await expectLayout(page, info, "retry-in-use", { scope: '[role="dialog"]' })
+    await warning.getByRole("button", { name: "Cancel", exact: true }).click()
+    expect((await presets("Harbor voice")).map((one) => one.id)).toEqual([made!.id])
+    await defaults({ preset: null })
+
+    const g = await story("Retry both")
+    await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+      api.SetWorkshopGrant({ chatId: g.workshop.id, capability: "settings", mode: "allow" })
+    )
+    calls.splice(
+      0,
+      calls.length,
+      { name: "create_preset", arguments: { label: "Harbor prose" } },
+      { name: "change_generation_defaults", arguments: { change: { preset: "Harbor prose" } } }
+    )
+    await answered(page, g, false)
+    const [both] = await presets("Harbor prose")
+    expect((await defaults()).preset).toBe(both!.id)
+    calls.splice(0, calls.length)
+    await retry()
+    await expect(warning).toContainText("Still in use: your default preset.")
+    await warning.getByRole("button", { name: /^Revert only this reply/ }).click()
+    await expect(warning).toHaveCount(0)
+    expect((await defaults()).preset).toBeNull()
+    expect(await presets("Harbor prose")).toEqual([])
   })
   for (const screen of screens)
     test.describe(`at ${screen.name}`, () => {

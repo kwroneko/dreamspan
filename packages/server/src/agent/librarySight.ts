@@ -16,7 +16,7 @@ import type { LibrarySightPosition } from "../db/ops.ts"
 import { askUser, type PermitDeps } from "./approvals.ts"
 import { libraryClassMode, type LibraryClass } from "./capabilities.ts"
 import { libraryPresetsOf, type SetupInUse, setupInUse } from "./setupInUse.ts"
-import type { ToolContext } from "./tools.ts"
+import { knownStepTitle, type ToolContext } from "./tools.ts"
 
 export interface LibrarySight {
   /** The reply's positioned view, also used to verify a write in the database worker. */
@@ -291,6 +291,7 @@ export const makeLibrarySight =
                   const fresh = yield* access
                   const settled = decide(fresh)
                   if (settled) return settled
+                  const named = knownStepTitle(context.cache, context.toolCallId)
                   const asked = yield* askUser(deps, {
                     toolCallId: context.toolCallId,
                     capability,
@@ -298,6 +299,7 @@ export const makeLibrarySight =
                     onWaiting,
                     callerEnded,
                     prompt: {
+                      ...(named === undefined ? {} : { presentation: { title: named } }),
                       capabilityLabel: label,
                       title: entry?.scoped?.title ?? label,
                       rows: [],

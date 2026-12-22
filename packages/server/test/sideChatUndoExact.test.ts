@@ -332,6 +332,83 @@ describe("an item a reply made, and what uses it", () => {
   )
 })
 
+describe("Retrying the reply that made an item", () => {
+  it.live("asks before it bins one that a default or a chat uses", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const { api } = f
+      const defaults = (change: object) => api.ChangeGenerationDefaults({ change: change as never })
+      const library = Effect.gen(function* () {
+        return [...(yield* api.ListLibrary({ kind: "preset" })), ...(yield* api.ListLibrary({ kind: "card" }))]
+      })
+      type Made = Effect.Success<typeof library>[number]
+      const mark = (entityId: Made["entityId"], persona: boolean) => api.SetPersona({ entityId, persona })
+      const preset = (label: string): Step => ["create_preset", { label }]
+      const card = (name: string): Step => ["create_card", { name, description: "A pilot." }]
+      const each: ReadonlyArray<
+        readonly [
+          named: string,
+          make: (label: string) => Step,
+          use: (made: Made) => Effect.Effect<unknown, unknown>,
+          free?: (made: Made) => Effect.Effect<unknown, unknown>
+        ]
+      > = [
+        ["your default preset", preset, ({ id }) => defaults({ preset: id }), () => defaults({ preset: null })],
+        [
+          "your summary preset",
+          preset,
+          ({ id }) => defaults({ lcm: { preset: id } }),
+          () => defaults({ lcm: { preset: null } })
+        ],
+        [
+          "your default persona",
+          card,
+          ({ entityId }) => Effect.andThen(mark(entityId, true), defaults({ persona: entityId })),
+          ({ entityId }) => Effect.andThen(defaults({ persona: null }), mark(entityId, false))
+        ],
+        [
+          `“${f.story.chat.title}”`,
+          preset,
+          // Unlocked again it would still apply at an earlier message, so that is no way back.
+          ({ id }) => f.change({ _tag: "Preset", ref: id })
+        ]
+      ]
+      for (const [at, [named, make, use, free]] of each.entries()) {
+        const workshop = yield* f.beside(GRANTS)
+        const { versionId } = yield* f.reply(workshop, [make(`Made ${at}`)], "allow")
+        const made = (yield* library).find((one) => one.label === `Made ${at}`)!
+        const stays = Effect.map(library, (all) => all.some((one) => one.id === made.id))
+        const state = Effect.map(api.ListVersionEffects({ versionId }), ([effect]) => effect!.swipe!)
+        const retry = Effect.gen(function* () {
+          const { activeLeafSlotId } = yield* api.GetChat({ chatId: workshop.id })
+          const { entry } = yield* (yield* Reader).GetSlot({ userId: f.userId, slotId: activeLeafSlotId! })
+          const { slotId, rowVersion } = entry
+          return yield* api.Regenerate({ slotId, expectedRowVersion: rowVersion, autoRevert: versionId })
+        })
+        assert.isTrue((yield* state).clean, named)
+        yield* use(made)
+        // What the client asks with; a retry that asks nothing is refused.
+        const used = yield* state
+        assert.isFalse(used.clean, named)
+        assert.strictEqual(used.reason, `Still in use: ${named}.`)
+        assert.strictEqual(
+          ((yield* Effect.flip(retry)) as { message: string }).message,
+          "The reply's changes need review. Try the swipe again."
+        )
+        assert.isTrue(yield* stays, named)
+        if (!free) continue
+        yield* free(made)
+        assert.isTrue((yield* state).clean, named)
+        const again = yield* retry
+        assert.isFalse(yield* stays, named)
+        // The retry makes its own, and is done before the next.
+        const running = (yield* Reader).GetVersion({ userId: f.userId, versionId: again.version.id })
+        while ((yield* running).status === "generating") yield* Effect.sleep("20 millis")
+      }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+})
+
 describe("Revert all of what changes no text", () => {
   it.live("takes back a rename, the archive and a persona mark, and has nothing to do twice", () =>
     Effect.gen(function* () {

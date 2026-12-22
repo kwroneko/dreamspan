@@ -584,6 +584,60 @@ describe("what a change's row and step say", () => {
   )
 })
 
+describe("a step while its question is open", () => {
+  it.live("names the story or the note from the start, and never an id", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Noir prose", "NOIR WORDS")
+      const note = yield* makeNote(f)
+      const chat = f.story.chat.id
+      const story = `“${f.story.chat.title}”`
+      const calls: ReadonlyArray<readonly [Step, string]> = [
+        [setup(f, { _tag: "Preset", ref: own.id }), story],
+        [["get_cast", { chat }], story],
+        [["set_chat_pin", { chat, pinned: true }], story],
+        [["list_chat_notes", { chat, note: note.id }], story],
+        [["generate_reply", { chat }], story],
+        [edit(f, note), "“Weather”"],
+        [remove(f, note), "“Weather”"],
+        // What it couldn't find has no name to show.
+        [["get_cast", { chat: note.id }], ""],
+        [["delete_chat_note", { chat, note: chat }], ""]
+      ]
+      // Asked for the preset's class first, then for the change; every other class as it comes.
+      const asks = ["chats.read", "chats.setup", "generate"].map((capability) => ({ capability, mode: "ask" as const }))
+      for (const answer of ["deny", "allow"] as const)
+        for (const [step, title] of calls) {
+          if (step[0] === "generate_reply" && answer === "allow") continue
+          const workshop = yield* f.beside(asks)
+          const run = yield* f.reply(workshop, [step], answer)
+          const of = JSON.stringify([step, answer, run.titles])
+          if (title !== "") assert.isAbove(run.asked.length, 0, of)
+          assert.isTrue(
+            run.asked.every((prompt) => prompt.presentation?.title === title),
+            of
+          )
+          assert.isEmpty(
+            run.titles.filter(([tool, shown]) => tool === step[0] && shown !== "" && shown !== title),
+            of
+          )
+          // Once known it stays, also between its answer and its result.
+          const known = run.titles.map(([, shown]) => shown)
+          assert.isTrue(
+            known.slice(known.indexOf(title)).every((shown) => shown === title),
+            of
+          )
+          const steps = yield* f.api.GetRolloutSteps({ versionId: run.versionId })
+          assert.deepStrictEqual(
+            steps.flatMap((one) => (one.kind === "tool" ? [one.title] : [])),
+            [title],
+            of
+          )
+        }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+})
+
 describe("Revert all past a change that can't be taken back", () => {
   it.live("takes back the rest, and says why each one stays", () =>
     Effect.gen(function* () {
@@ -994,10 +1048,7 @@ describe("Undo of the rest", () => {
             ...start
           })
           const before = yield* everything(f, note.id)
-          // Kept thinking is chosen as a whole: what is there for workshops is sent along.
-          const kept = change.thinkingDefaults && "thinkingDefaults" in start ? start.thinkingDefaults : {}
-          const sent = change.thinkingDefaults ? { thinkingDefaults: { ...kept, ...change.thinkingDefaults } } : change
-          yield* run(f, workshop, [defaultsTo(sent)])
+          yield* run(f, workshop, [defaultsTo(change)])
           const row = yield* newest(f, workshop)
           assert.isTrue(row.title.startsWith(title), `${row.title} / ${title}`)
           yield* set(byHand)

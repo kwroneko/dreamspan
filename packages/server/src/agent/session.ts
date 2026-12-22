@@ -104,6 +104,7 @@ import {
   finishSidecarDefinition,
   type FrozenTool,
   frozenTool,
+  knownStepTitle,
   type KeptScriptCall,
   nestedCaller,
   sendMessageDefinition,
@@ -3107,7 +3108,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               step.kind === "tool" ? liveOf(children, step.id, (row) => row.status === "waiting") : undefined
             const progress = step.kind === "tool" && step.status === "running" ? liveOf(progressOf, step.id) : undefined
             const withChild = child && step.kind === "tool" ? { ...step, subagent: child } : step
-            const shown = progress !== undefined && withChild.kind === "tool" ? { ...withChild, progress } : withChild
+            const named = step.kind === "tool" && step.status === "running" ? knownStepTitle(cache, step.id) : undefined
+            const titled = named !== undefined && withChild.kind === "tool" ? { ...withChild, title: named } : withChild
+            const shown = progress !== undefined && titled.kind === "tool" ? { ...titled, progress } : titled
             const enriched =
               approval && shown.kind === "tool"
                 ? { ...shown, ...approval.presentation, status: "waiting" as const, approval }
