@@ -1627,7 +1627,8 @@ const preparePriorSubagent = (
     const planned = priorChildJavaScript({
       parent: host.run.javaScript,
       frozen: snapshot.agent?.javaScript,
-      keep
+      keep,
+      owner: fork ? { _tag: "Fork", offered: fork.offered, own: snapshot.agent?.tools ?? [] } : { _tag: "Child" }
     })
     if (planned?._tag === "Refused") return { ok: false as const, error: planned.message }
     const workspace = yield* placeAgain(ctx, host, snapshot.subagent?.workspace)

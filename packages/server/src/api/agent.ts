@@ -381,7 +381,9 @@ const agentVersionResumer = Effect.gen(function* () {
       const checkJavaScript = (id: string, own: unknown, started: boolean) => {
         const stage = graph.byId[id]?.stage
         const planned =
-          own === null ? stage && refusedStageChoice(stage, scripts) : resumedJavaScript(own, scripts, { started })
+          own === null
+            ? stage && refusedStageChoice(stage, scripts)
+            : resumedJavaScript(own, scripts, { _tag: "Stage", started })
         return planned?._tag === "Refused"
           ? refuse(`Stage “${graph.byId[id]?.stage.name ?? id}”: ${planned.message}`)
           : Effect.void
@@ -652,7 +654,10 @@ const agentVersionResumer = Effect.gen(function* () {
       const chat = yield* reader.GetChat({ userId, chatId })
       const frozen = JSON.parse(material.snapshot) as ContextSnapshot
       const frozenAgent = (frozen as Frozen).agent
-      const javaScript = resumedJavaScript(frozenAgent?.javaScript, yield* javaScriptAvailable(config))
+      const javaScript = resumedJavaScript(frozenAgent?.javaScript, yield* javaScriptAvailable(config), {
+        _tag: "Run",
+        offered: frozenAgent?.tools ?? []
+      })
       if (javaScript?._tag === "Refused") return yield* refuse(javaScript.message)
       const rolloutId = uuidv7()
       const workshopRolloutId = execution.chatKinds.get(chat.kind)?.allowsOutside ? rolloutId : undefined

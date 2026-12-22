@@ -11,6 +11,7 @@ import { CALL_TOOL } from "../src/agent/dispatcher.ts"
 import {
   freezeJavaScript,
   mainScriptAccess,
+  type PlanOwner,
   replannedJavaScript,
   resumedJavaScript,
   type RunJavaScript,
@@ -19,7 +20,7 @@ import {
 } from "../src/agent/javaScript.ts"
 import type { FrozenTool } from "../src/agent/tools.ts"
 import { StorageError } from "../src/db/ops.ts"
-import { Reader } from "../src/db/Database.ts"
+import { Reader, Writer } from "../src/db/Database.ts"
 import { extractSentMeta, extractSnapshotMeta, sentWire } from "../src/db/rolloutPayloadCodec.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { client } from "./support/config.ts"
@@ -44,6 +45,7 @@ import {
   server,
   setup,
   sidecarEnded,
+  type Snapshot,
   stage,
   startAgain
 } from "./support/javaScriptPlanner.ts"
@@ -96,9 +98,14 @@ const swipe = (
     return yield* ended(events, again.version.id)
   })
 
+type Agent = Snapshot["agent"]
+const STAGE: PlanOwner = { _tag: "Stage", started: true }
+const runOf = (agent: Agent): PlanOwner => ({ _tag: "Run", offered: agent!.tools! })
+const checkRun = (agent: Agent) => checkPlan(agent!.javaScript, runOf(agent))
+
 /** A record is whole, holds no source, and makes the same offer and catalog after it was saved. */
-const checkPlan = (javaScript: RunJavaScript | undefined) => {
-  assert.strictEqual(resumedJavaScript(javaScript, { available: true })?._tag, "Run")
+const checkPlan = (javaScript: RunJavaScript | undefined, owner: PlanOwner) => {
+  assert.strictEqual(resumedJavaScript(javaScript, { available: true }, owner)?._tag, "Run")
   assert.deepStrictEqual(plain(javaScript), javaScript)
   assert.notInclude(JSON.stringify(javaScript), "SOURCE_")
   const catalog = runCatalog(javaScript!)
@@ -106,8 +113,8 @@ const checkPlan = (javaScript: RunJavaScript | undefined) => {
   return { catalog, wire: runWire(javaScript)! }
 }
 
-/** Changes a run's saved record, as another version of the app would have left it. */
-const rewrite = (dataDir: string, versionId: VersionId, snapshot: unknown) =>
+/** Changes a run's saved record, as another version of the app would have left it; `stage`: a background one's. */
+const rewrite = (dataDir: string, versionId: VersionId, snapshot: unknown, stage = false) =>
   Effect.gen(function* () {
     const [triggers] = yield* fixtureSql(
       dataDir,
@@ -118,7 +125,12 @@ const rewrite = (dataDir: string, versionId: VersionId, snapshot: unknown) =>
       { sql: "DROP TRIGGER rollout_snapshot_frozen" },
       {
         sql: `UPDATE rollout_payloads SET context_snapshot_json = ?, context_snapshot_blob = NULL
-              WHERE rollout_id = (SELECT rollout_id FROM versions WHERE id = ?)`,
+              WHERE rollout_id = (${
+                stage
+                  ? `SELECT r.id FROM rollouts r JOIN versions v ON v.rollout_id = r.spawned_by_rollout_id
+                     WHERE r.role = 'sidecar' AND v.id = ?`
+                  : "SELECT rollout_id FROM versions WHERE id = ?"
+              })`,
         params: [JSON.stringify(snapshot), versionId]
       },
       { sql: String(triggers![0]!.sql) }
@@ -139,8 +151,9 @@ describe("a reply's plan", () => {
       const { chat, version, events } = yield* story([stage({ id: "reply", ...DICE })])
       yield* saveFunction(api, chat.id, "bonus")
       const again = yield* swipe(api, events, version)
-      const saved = (yield* savedSnapshot(api, again.id)).agent!.javaScript!
-      const { catalog, wire } = checkPlan(saved)
+      const { agent } = yield* savedSnapshot(api, again.id)
+      const saved = agent!.javaScript!
+      const { catalog, wire } = checkRun(agent)
       const { run } = runs.at(-1)!
       assert.deepStrictEqual(run.javaScript, saved)
       assert.deepStrictEqual(ids(run.scriptTools), STORY_SCRIPTS)
@@ -158,7 +171,7 @@ describe("a reply's plan", () => {
 
       yield* account(api, "only")
       const only = yield* swipe(api, events, again)
-      const own = checkPlan((yield* savedSnapshot(api, only.id)).agent!.javaScript)
+      const own = checkRun((yield* savedSnapshot(api, only.id)).agent)
       assert.deepStrictEqual(names(own.wire.tools), ["run_js", "send_message", "no_reply"])
       assert.deepStrictEqual([...own.wire.native!], ["run_js", "send_message", "no_reply"])
       assert.deepStrictEqual(names(own.catalog.tools), names(catalog.tools))
@@ -243,8 +256,9 @@ describe("a reply's plan", () => {
       // One frozen for another catalog, or whose plan is gone, never runs as something else.
       for (const [change, said] of [
         [{ libraryVersion: "0" }, "another version"],
-        [{ wire: undefined, offer: undefined, catalog: undefined }, "another version"],
-        [{ offer: undefined }, "couldn't be read"]
+        [{ wire: undefined, offer: undefined, catalog: undefined }, "couldn't be read"],
+        [{ offer: undefined }, "couldn't be read"],
+        [{ functions: undefined }, "couldn't be read"]
       ] as const) {
         control.answer = failAfterRoll
         const other = yield* swipe(api, events, version)
@@ -289,7 +303,7 @@ describe("the stages of a turn", () => {
         ["reply", ["send_message", "no_reply"]],
         ["scribe", ["finish_stage"]]
       ] as const) {
-        const { catalog, wire } = checkPlan(saved[id])
+        const { catalog, wire } = checkPlan(saved[id], STAGE)
         assert.deepStrictEqual(ran(id).javaScript, saved[id])
         assert.deepStrictEqual(names(catalog.tools), ["roll_dice", ...STORY_SCRIPTS])
         assert.deepStrictEqual(names(saved[id]!.offered), ["roll_dice", ...controls])
@@ -306,7 +320,7 @@ describe("the stages of a turn", () => {
       )
       // A background stage's is with its own run.
       const [ledger] = savedChildren(dataDir, "sidecar")
-      const own = checkPlan(ledger!.agent!.javaScript)
+      const own = checkPlan(ledger!.agent!.javaScript, STAGE)
       assert.deepStrictEqual(ran("ledger").javaScript, ledger!.agent!.javaScript)
       assert.deepStrictEqual(names(own.wire.tools), ["run_js", "finish_stage"])
       assert.isNotEmpty(early)
@@ -338,7 +352,7 @@ describe("the stages of a turn", () => {
         )
         if (background) yield* sidecarEnded(events, version.id, id)
         const frozen = runs.find((r) => r.stage === id)!.run
-        checkPlan(frozen.javaScript)
+        checkPlan(frozen.javaScript, STAGE)
         assert.isDefined(frozen.javaScript!.wire)
 
         yield* saveFunction(api, chat.id, "later")
@@ -357,6 +371,50 @@ describe("the stages of a turn", () => {
         assert.notInclude(JSON.stringify(run.offered), "REPLACED")
         assert.strictEqual(run.tools.find((t) => t.id === "roll_dice")!.description, "REPLACED")
         assert.deepStrictEqual(ids(run.scriptTools), STORY_SCRIPTS)
+      }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
+    })
+
+  for (const background of [false, true])
+    it.live(`${background ? "a background one" : "one"} is never resumed without what its plan lost`, () => {
+      const dataDir = tempDir("javascript-planning")
+      const id = background ? "ledger" : "scout"
+      return Effect.gen(function* () {
+        const { api, control, requests, story } = yield* setup
+        control.answer = (body) =>
+          JSON.stringify(body.messages).includes(`STAGE_${id}`) ? failAfterRoll(body) : plainAnswer(body)
+        const { version, events } = yield* story(
+          background
+            ? [stage({ id: "reply" }), stage({ id, after: ["reply"], blocking: false, ...DICE })]
+            : [stage({ id, ...DICE }), stage({ id: "reply", after: [id] })]
+        )
+        if (background) yield* sidecarEnded(events, version.id, id)
+        const { id: userId } = yield* api.Whoami()
+        const { rolloutId } = yield* (yield* Reader).SplitSwipeMaterial({ userId, versionId: version.id })
+        const [sidecar] = savedChildren(dataDir, "sidecar")
+        const whole = background
+          ? sidecar!.agent!.javaScript!
+          : ((yield* savedStages(api, version.id)) as Record<string, RunJavaScript>)[id]!
+        checkPlan(whole, STAGE)
+        const save = (javaScript: unknown) =>
+          background
+            ? rewrite(dataDir, version.id, { ...sidecar, agent: { ...sidecar!.agent, javaScript } }, true)
+            : Effect.flatMap(Writer, (writer) =>
+                writer.FreezeStageJavaScript({ userId, rolloutId, stages: JSON.stringify({ [id]: javaScript }) })
+              )
+        const sent = requests().length
+        for (const lost of [{ offered: undefined }, { cardSkills: undefined }, { functions: undefined }]) {
+          yield* save({ ...whole, ...lost })
+          const refused = yield* Effect.flip(resumeTurn(api, version))
+          assert.strictEqual(refused._tag, "NotResumable")
+          assert.include(JSON.stringify(refused), "couldn't be read")
+        }
+        assert.lengthOf(requests(), sent)
+        // Whole again, it goes on.
+        yield* save(whole)
+        control.answer = (body) => (JSON.stringify(body.messages).includes("STAGE_") ? FINISH : plainAnswer(body))
+        const resumed = yield* resumeTurn(api, version)
+        if (background) yield* sidecarEnded(events, resumed.id, id)
+        else assert.strictEqual((yield* ended(events, resumed.id)).status, "complete")
       }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
     })
 
@@ -388,8 +446,9 @@ describe("a workshop's plan", () => {
       const { api, chat, events, sent } = yield* dispatcherWorkshop
       const versionId = yield* task(api, chat, "look")
       yield* eventually(() => finished(events, versionId) !== undefined)
-      const saved = (yield* savedSnapshot(api, versionId)).agent!.javaScript!
-      const { catalog, wire } = checkPlan(saved)
+      const { agent } = yield* savedSnapshot(api, versionId)
+      const saved = agent!.javaScript!
+      const { catalog, wire } = checkRun(agent)
       assert.deepStrictEqual(runs.at(-1)!.run.javaScript, saved)
       assert.strictEqual(saved.loading, "dispatcher")
       assert.isTrue(wire.dispatch)
@@ -464,6 +523,7 @@ describe("a subagent's plan", () => {
           yield* eventually(() => finished(events, versionId) !== undefined)
           return {
             parent: (yield* savedSnapshot(api, versionId)).agent!.javaScript!,
+            offered: (yield* savedSnapshot(api, versionId)).agent!.tools!,
             child: savedChildren(dataDir, "subagent").at(-1)!.agent as {
               readonly javaScript: RunJavaScript
               readonly tools: ReadonlyArray<FrozenTool>
@@ -471,7 +531,7 @@ describe("a subagent's plan", () => {
           }
         })
         const own = yield* ask
-        const plan = checkPlan(own.child.javaScript)
+        const plan = checkPlan(own.child.javaScript, { _tag: "Child" })
         // Research only reads: its scripts get no more than that, and never what its parent hasn't.
         const scripts = names(plan.catalog.tools).filter((name) => !names(own.child.tools).includes(name))
         assert.include(scripts, "list_functions")
@@ -484,7 +544,11 @@ describe("a subagent's plan", () => {
 
         fork = true
         const forked = yield* ask
-        const shared = checkPlan(forked.child.javaScript)
+        const shared = checkPlan(forked.child.javaScript, {
+          _tag: "Fork",
+          offered: forked.offered,
+          own: forked.child.tools
+        })
         // The parent's bytes, its own calls.
         assert.deepStrictEqual(forked.child.javaScript.wire, forked.parent.wire)
         assert.deepStrictEqual(forked.child.javaScript.offer!.tools, forked.parent.offer!.tools)
@@ -510,9 +574,9 @@ describe("a subagent's plan", () => {
         stage({ id: "reply", builtinTools: ["roll_dice", STORY_HELPER], javaScript: "only" })
       ])
       assert.strictEqual(version.status, "complete", JSON.stringify(version.error))
-      const parent = checkPlan((yield* savedSnapshot(api, version.id)).agent!.javaScript)
+      const parent = checkRun((yield* savedSnapshot(api, version.id)).agent)
       assert.include(names(parent.catalog.tools), "save_function")
-      const helper = checkPlan(savedChildren(dataDir, "subagent")[0]!.agent!.javaScript)
+      const helper = checkPlan(savedChildren(dataDir, "subagent")[0]!.agent!.javaScript, { _tag: "Child" })
       assert.includeMembers(names(helper.catalog.tools), ["roll_dice", "list_functions", "read_function"])
       for (const never of ["save_function", "remove_function", "read_result", STORY_HELPER])
         assert.notInclude(names(helper.catalog.tools), never)
@@ -548,7 +612,11 @@ describe("a subagent's plan", () => {
       yield* eventually(() => finished(events, versionId) !== undefined)
       flow.holdChild(null)
       const [before] = savedChildren(dataDir, "subagent")
-      checkPlan(before!.agent!.javaScript)
+      checkPlan(before!.agent!.javaScript, {
+        _tag: "Fork",
+        offered: (yield* savedSnapshot(api, versionId)).agent!.tools!,
+        own: before!.agent!.tools!
+      })
       yield* account(api, "off")
       const resumed = yield* resume(api, chat, versionId)
       yield* eventually(() => finished(events, resumed)?.status === "complete")
@@ -589,7 +657,17 @@ describe("freezing an offer", () => {
     late: { id: "late", declaresDeferred: false },
     dispatcher: { id: "dispatcher", declaresDeferred: false, dispatcher: true }
   }
-  const freeze = (mode: "mixed" | "only", loadingWire?: (typeof wires)[keyof typeof wires], images = true) =>
+  type LoadingWire = (typeof wires)[keyof typeof wires]
+  const offerOn = (loadingWire: LoadingWire | undefined) =>
+    loadingWire === wires.dispatcher ? [...OFFER, tool(CALL_TOOL)] : OFFER
+  const runOn = (loadingWire: LoadingWire | undefined): PlanOwner => ({ _tag: "Run", offered: offerOn(loadingWire) })
+  const refusal = (planned: ReturnType<typeof resumedJavaScript>) =>
+    planned?._tag === "Refused" ? planned.message : undefined
+  const frozenAs = (
+    mode: "mixed" | "only",
+    loadingWire: LoadingWire | undefined,
+    more: Partial<Parameters<typeof freezeJavaScript>[0]> = {}
+  ) =>
     freezeJavaScript({
       actor: {
         execution: {} as never,
@@ -601,7 +679,7 @@ describe("freezing an offer", () => {
         versionId: "version" as never
       },
       javaScript: record(mode, "stage"),
-      offered: loadingWire === wires.dispatcher ? [...OFFER, tool(CALL_TOOL)] : OFFER,
+      offered: offerOn(loadingWire),
       tools: [],
       cardSkills: [
         { id: "mcp-alpha", label: "Alpha", description: "Finds.", instructions: "PRIVATE", tools: ["mcp_alpha_*"] },
@@ -620,8 +698,13 @@ describe("freezing an offer", () => {
         ["mcp_alpha_find", { type: "object", properties: { found: { type: "integer" } } }],
         ["mcp_alpha_other", { type: "string" }]
       ]),
-      images
-    }).pipe(Effect.map((frozen) => (frozen._tag === "Run" ? frozen.run.javaScript! : assert.fail(frozen.message))))
+      images: true,
+      ...more
+    })
+  const freeze = (...input: Parameters<typeof frozenAs>) =>
+    frozenAs(...input).pipe(
+      Effect.map((frozen) => (frozen._tag === "Run" ? frozen.run.javaScript! : assert.fail(frozen.message)))
+    )
 
   it.effect("puts tools that wait where each wire has them", () =>
     Effect.gen(function* () {
@@ -631,11 +714,11 @@ describe("freezing an offer", () => {
         [wires.late, ["roll_dice", "send_message", "run_js"]],
         [wires.dispatcher, ["roll_dice", "send_message", "call_tool", "run_js"]]
       ] as const) {
-        const mixed = checkPlan(yield* freeze("mixed", wire)).wire
-        assert.deepStrictEqual(names(mixed.tools), sent)
+        const mixed = checkPlan(yield* freeze("mixed", wire), runOn(wire)).wire
+        assert.deepStrictEqual(names(mixed.tools), [...sent])
         assert.deepStrictEqual(names(mixed.deferred), wire ? ["mcp_alpha_find"] : [])
         assert.strictEqual(mixed.dispatch, wire === wires.dispatcher)
-        const only = checkPlan(yield* freeze("only", wire)).wire
+        const only = checkPlan(yield* freeze("only", wire), runOn(wire)).wire
         assert.deepStrictEqual(names(only.tools), ["run_js", "send_message"])
         assert.isEmpty(only.deferred)
         assert.isFalse(only.dispatch)
@@ -650,7 +733,7 @@ describe("freezing an offer", () => {
       assert.deepStrictEqual(ids(frozen.catalog!.groups), ["mcp-alpha"])
       assert.notInclude(JSON.stringify(frozen), "PRIVATE")
       assert.notInclude(JSON.stringify(frozen), "CARD")
-      const { catalog } = checkPlan(frozen)
+      const { catalog } = checkPlan(frozen, runOn(wires.late))
       assert.include(catalog.signatures.get("mcp_alpha_find"), "found")
       assert.include(JSON.stringify(catalog.data.groups), "Finds.")
     })
@@ -672,19 +755,241 @@ describe("freezing an offer", () => {
       assert.strictEqual(declared.loading, "declared")
       assert.include(names(declared.offer!.tools), "mcp_alpha_find")
       // A tool turned off is gone from the scripts too, and one turned on is there.
-      const less = run({ offered: [OFFER[0]!, tool("lookup_lore"), OFFER[2]!] })
+      const fewer = [OFFER[0]!, tool("lookup_lore"), OFFER[2]!]
+      const less = run({ offered: fewer })
       assert.deepStrictEqual(names(less.catalog!.tools), ["roll_dice", "lookup_lore", ...STORY_SCRIPTS])
       assert.deepStrictEqual(names(less.offer!.tools), ["roll_dice", "lookup_lore", "send_message", "run_js"])
       // Mixed names no tool in what it sends, so its bytes stay.
       assert.deepStrictEqual(less.wire, frozen.wire)
-      checkPlan(less)
+      checkPlan(less, { _tag: "Run", offered: fewer })
       // A model without vision has no showImage.
-      assert.isFalse(checkPlan(run({ images: false })).catalog.images)
+      assert.isFalse(checkPlan(run({ images: false }), runOn(wires.late)).catalog.images)
+      // The same name with other arguments is another tool: scripts and direct calls get the same one.
+      const parameters = { type: "object", properties: { sides: { type: "integer" } } }
+      const changed = [tool("roll_dice", { parameters }), OFFER[1]!, OFFER[2]!]
+      const { catalog } = checkPlan(run({ offered: changed }), { _tag: "Run", offered: changed })
+      assert.deepStrictEqual(catalog.tools[0]!.parameters, parameters)
+      // What the record lost isn't made up again.
+      const { functions: _lost, ...without } = frozen
+      assert.include(refusal(replannedJavaScript(without, OFFER, now)), "couldn't be read")
+    })
+  )
+
+  it.effect("tells no saved functions from scripts that have none to call", () =>
+    Effect.gen(function* () {
+      for (const mode of ["mixed", "only"] as const) {
+        const empty = yield* freeze(mode, undefined)
+        assert.deepStrictEqual(empty.functions, [])
+        assert.deepStrictEqual(checkPlan(empty, runOn(undefined)).catalog.functions, [])
+        assert.include(empty.wire!.tool.description, "fn.name(args)")
+        const disabled = yield* freeze(mode, undefined, { access: { functions: false, readResult: false } })
+        assert.isNull(disabled.functions)
+        assert.isNull(checkPlan(disabled, runOn(undefined)).catalog.functions)
+        assert.notInclude(disabled.wire!.tool.description, "fn.name(args)")
+        for (const whole of [empty, disabled])
+          assert.include(
+            refusal(resumedJavaScript({ ...whole, functions: undefined }, { available: true }, runOn(undefined))),
+            "couldn't be read"
+          )
+      }
+    })
+  )
+
+  it.effect("refuses a saved plan whose parts don't agree", () =>
+    Effect.gen(function* () {
+      type Damage = (whole: RunJavaScript) => object
+      const offer = (change: (offer: NonNullable<RunJavaScript["offer"]>) => object): Damage => {
+        return (whole) => ({ offer: { ...whole.offer, ...change(whole.offer!) } })
+      }
+      const wire = (change: object): Damage => {
+        return (whole) => ({ wire: { ...whole.wire, ...change } })
+      }
+      const catalogTools = (change: (tools: ReadonlyArray<FrozenTool>) => ReadonlyArray<unknown>): Damage => {
+        return (whole) => ({ catalog: { ...whole.catalog, tools: change(whole.catalog!.tools) } })
+      }
+      const other = { type: "object", properties: { other: {} } }
+      const both: Record<string, Damage> = {
+        "another run_js": offer(({ tools }) => ({
+          tools: tools.map((t) => (t.name === "run_js" ? { ...t, description: "Other." } : t))
+        })),
+        "no run_js": offer(({ tools }) => ({ tools: tools.filter((t) => t.name !== "run_js") })),
+        "another schema": offer(({ tools }) => ({
+          tools: tools.map((t) => (t.name === "send_message" ? { ...t, parameters: other } : t))
+        })),
+        "a tool twice": offer(({ tools }) => ({ tools: [...tools, tools[0]] })),
+        "a tool nobody froze": offer(({ tools }) => ({
+          tools: [...tools, tools[0] && { ...tools[0], name: "extra" }]
+        })),
+        "a schema that is none": offer(({ tools }) => ({ tools: tools.map((t) => ({ ...t, parameters: null })) })),
+        "a control lost": wire({ controls: [] }),
+        "a control nobody has": wire({ controls: ["send_message", "finish_stage"] }),
+        "a script tool lost": catalogTools((tools) => tools.filter((t) => t.name !== "roll_dice")),
+        "a script tool changed": catalogTools((tools) =>
+          tools.map((t) => (t.name === "roll_dice" ? { ...t, parameters: other } : t))
+        ),
+        "a control for scripts": catalogTools((tools) => [...tools, tool("send_message")]),
+        "no word on images": (whole) => ({ catalog: { ...whole.catalog, images: undefined } })
+      }
+      const mixed: Record<string, Damage> = {
+        "native names": offer(() => ({ native: ["run_js", "send_message"] })),
+        "guidance of Only": wire({ guidance: "Do all work through run_js." }),
+        "a direct tool lost": offer(({ tools }) => ({ tools: tools.filter((t) => t.name !== "roll_dice") })),
+        "waiting tools lost": offer(() => ({ deferred: [] })),
+        "no loading for what waits": () => ({ loading: null }),
+        "another way to call": offer(({ dispatch }) => ({ dispatch: !dispatch }))
+      }
+      const only: Record<string, Damage> = {
+        "no native names": offer(() => ({ native: null })),
+        "a native name lost": offer(() => ({ native: ["run_js"] })),
+        "a native name more": offer(({ native }) => ({ native: [...native!, "roll_dice"] })),
+        "no guidance": wire({ guidance: null }),
+        "a direct tool": offer(({ tools }) => ({
+          tools: [...tools, { name: "roll_dice", description: "Does roll_dice.", parameters: other }]
+        })),
+        "waiting tools": offer(({ tools }) => ({ deferred: [tools[0]] })),
+        "a dispatcher": offer(() => ({ dispatch: true }))
+      }
+      for (const [mode, own] of [
+        ["mixed", mixed],
+        ["only", only]
+      ] as const)
+        for (const on of [wires.declared, wires.late, wires.dispatcher]) {
+          const whole = yield* freeze(mode, on)
+          const resumed = (record: unknown, owner = runOn(on)) =>
+            refusal(resumedJavaScript(record, { available: true }, owner))
+          assert.isUndefined(resumed(whole))
+          for (const [what, damage] of Object.entries({ ...both, ...own }))
+            assert.include(
+              resumed({ ...whole, ...damage(whole) }) ?? "",
+              "couldn't be read",
+              `${mode} ${on.id}: ${what}`
+            )
+          // Nor does another run's: the direct offer it was made from is checked too.
+          assert.include(resumed(whole, { _tag: "Run", offered: [...offerOn(on), tool("lookup_lore")] }), "be read")
+        }
+    })
+  )
+
+  it.effect("holds a fork to its parent's definitions and its own calls", () =>
+    Effect.gen(function* () {
+      const own = [OFFER[0]!]
+      for (const mode of ["mixed", "only"] as const) {
+        const parent = yield* freeze(mode, wires.late)
+        const forked = yield* freeze(mode, undefined, { offered: own, parent })
+        const fork: PlanOwner = { _tag: "Fork", offered: OFFER, own }
+        checkPlan(forked, fork)
+        const { offer } = forked
+        const native = mode === "only" ? ["run_js"] : null
+        assert.deepStrictEqual(offer!.native, native)
+        const refused = (change: object, owner = fork) =>
+          assert.include(
+            refusal(resumedJavaScript({ ...forked, ...change }, { available: true }, owner)) ?? "",
+            "couldn't be read"
+          )
+        // Its parent's ending never becomes its own, nor does its record pass for its parent's.
+        refused({ offer: { ...offer, native: ["run_js", "send_message"] } })
+        refused({ offer: { ...offer, native: native ? null : ["run_js"] } })
+        refused({ offer: { ...offer, tools: offer!.tools.slice(1) } })
+        refused({ catalog: { ...forked.catalog, tools: [] } })
+        refused({}, { _tag: "Fork", offered: own, own })
+        refused({}, { _tag: "Fork", offered: OFFER, own: [...own, tool("lookup_lore")] })
+        if (mode === "only") refused({}, runOn(wires.late))
+      }
+    })
+  )
+
+  it.effect("checks a subagent's offer against its own catalog", () =>
+    Effect.gen(function* () {
+      const child: PlanOwner = { _tag: "Child" }
+      const own = [OFFER[0]!]
+      for (const mode of ["mixed", "only"] as const) {
+        const whole = yield* freeze(mode, undefined, { offered: own })
+        checkPlan(whole, child)
+        const { offer, catalog } = whole
+        const damaged: Array<object> = [
+          { offer: { ...offer, native: mode === "only" ? null : ["run_js"] } },
+          { offer: { ...offer, tools: offer!.tools.filter((t) => t.name !== "run_js") } },
+          { functions: undefined }
+        ]
+        // Only declares no work tool, so only Mixed can tell one that its scripts lost.
+        if (mode === "mixed")
+          damaged.push(
+            { catalog: { ...catalog, tools: catalog!.tools.slice(1) } },
+            { catalog: { ...catalog, tools: catalog!.tools.map((t) => ({ ...t, description: "Other." })) } }
+          )
+        for (const change of damaged)
+          assert.include(
+            refusal(resumedJavaScript({ ...whole, ...change }, { available: true }, child)) ?? "",
+            "couldn't be read"
+          )
+      }
+    })
+  )
+
+  it.effect("needs a stage's own offer and skills, and never takes a missing one for none", () =>
+    Effect.gen(function* () {
+      const bare = record("mixed", "stage")
+      for (const mode of ["mixed", "only"] as const) {
+        const whole = yield* freeze(mode, wires.late, { stage: {} })
+        checkPlan(whole, STAGE)
+        for (const change of [
+          { offered: undefined },
+          { offered: null },
+          { offered: [{ name: "roll_dice" }] },
+          { offered: [] },
+          { cardSkills: undefined },
+          { cardSkills: null },
+          { cardSkills: [{ id: "card" }] },
+          { cardSkills: {} },
+          { functions: undefined }
+        ]) {
+          const damaged = { ...whole, ...change } as unknown as RunJavaScript
+          for (const started of [true, false])
+            assert.include(
+              refusal(resumedJavaScript(damaged, { available: true }, { _tag: "Stage", started })) ?? "",
+              "couldn't be read",
+              JSON.stringify(change)
+            )
+          const planned = yield* frozenAs(mode, wires.late, { stage: {}, javaScript: damaged })
+          assert.isTrue(planned._tag === "Refused" && planned.message.includes("couldn't be read"))
+        }
+      }
+      // One that never started has no plan to lose. What's left of one is no such stage.
+      const never: PlanOwner = { _tag: "Stage", started: false }
+      assert.deepStrictEqual(resumedJavaScript(bare, { available: true }, never), { _tag: "Run", javaScript: bare })
+      assert.include(refusal(resumedJavaScript(bare, { available: true }, STAGE)), "another version")
+      for (const part of [{ offered: [] }, { cardSkills: [] }, { functions: null }, { loading: null }])
+        assert.isDefined(refusal(resumedJavaScript({ ...bare, ...part }, { available: true }, never)))
     })
   )
 })
 
 describe("a turn's saved context", () => {
+  it.live("without its request still gives the next one's cache estimate", () => {
+    const dataDir = tempDir("javascript-planning")
+    return Effect.gen(function* () {
+      const { api, story } = yield* setup
+      const { chat, version, events } = yield* story([
+        stage({ id: "scout", ...DICE }),
+        stage({ id: "reply", after: ["scout"], ...DICE })
+      ])
+      // The rerun saves how its stages call their tools, and the capture of each request is lost.
+      const writer = (yield* Writer) as { RecordSentContext: Writer["Service"]["RecordSentContext"] }
+      const original = writer.RecordSentContext
+      writer.RecordSentContext = (() => Effect.void) as never
+      const again = yield* ended(events, (yield* startAgain(api, version, "scout")).id)
+      writer.RecordSentContext = original
+      assert.strictEqual(again.status, "complete", JSON.stringify(again.error))
+      const { id: userId } = yield* api.Whoami()
+      const reader = yield* Reader
+      const { sentContext } = yield* reader.SplitSwipeMaterial({ userId, versionId: again.id })
+      assert.isNull(sentWire(JSON.parse(sentContext!) as object))
+      assert.property(JSON.parse(sentContext!), "javaScript")
+      const next = yield* reader.CacheWarmth({ userId, chatId: chat.id })
+      assert.strictEqual(next.leafSlotId, version.slotId)
+    }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
+  })
+
   it("isn't taken for a request while it only holds how its stages call their tools", () => {
     const before = { javaScript: { scout: record("mixed", "release") } }
     assert.isNull(sentWire(before))

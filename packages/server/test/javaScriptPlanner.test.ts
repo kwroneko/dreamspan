@@ -11,6 +11,7 @@ import {
   childJavaScript,
   freezeJavaScript,
   mainScriptAccess,
+  type PlanOwner,
   planStageJavaScript,
   planWorkshopJavaScript,
   priorChildJavaScript,
@@ -1001,18 +1002,26 @@ describe("a frozen JavaScript record", () => {
       access: mainScriptAccess(false),
       images: true
     })
+  const run: PlanOwner = { _tag: "Run", offered: [] }
+  const child = { _tag: "Child" } as const
   const planned = Effect.map(plannedAs(mixed), (frozen) => (frozen._tag === "Run" ? frozen.run.javaScript! : mixed))
 
   it.effect("goes on only as it was, and says why it can't", () =>
     Effect.gen(function* () {
       const whole = yield* planned
-      assert.isUndefined(resumedJavaScript(undefined, { available: true }))
-      assert.isUndefined(resumedJavaScript(null, { available: false }))
-      assert.deepStrictEqual(resumedJavaScript(whole, { available: true }), { _tag: "Run", javaScript: whole })
-      assert.strictEqual(resumedJavaScript(record("off", "chat"), { available: false })?._tag, "Run")
-      assert.include(refusal(resumedJavaScript(whole, { available: false })), "aren't available on this server now")
+      assert.isUndefined(resumedJavaScript(undefined, { available: true }, run))
+      assert.isUndefined(resumedJavaScript(null, { available: false }, run))
+      assert.deepStrictEqual(resumedJavaScript(whole, { available: true }, run), { _tag: "Run", javaScript: whole })
+      assert.strictEqual(resumedJavaScript(record("off", "chat"), { available: false }, run)?._tag, "Run")
+      assert.include(
+        refusal(resumedJavaScript(whole, { available: false }, run)),
+        "aren't available on this server now"
+      )
       const why = { available: false, unavailable: "Synthetic reason" }
-      assert.match(refusal(resumedJavaScript(whole, why))!, /^Synthetic reason\. This reply started with JavaScript/)
+      assert.match(
+        refusal(resumedJavaScript(whole, why, run))!,
+        /^Synthetic reason\. This reply started with JavaScript/
+      )
       assert.include(
         refusal(planStageJavaScript({ ...why, chat: {}, defaults: {}, hasTools: true, stage: { javaScript: "only" } })),
         why.unavailable
@@ -1022,13 +1031,16 @@ describe("a frozen JavaScript record", () => {
         why.unavailable
       )
       assert.include(refusal(refusedStageChoice({ javaScript: "mixed" }, why)), why.unavailable)
-      assert.include(refusal(resumedJavaScript({ ...whole, apiVersion: 2 }, { available: true })), "another version")
       assert.include(
-        refusal(resumedJavaScript({ ...whole, apiVersion: undefined }, { available: true })),
+        refusal(resumedJavaScript({ ...whole, apiVersion: 2 }, { available: true }, run)),
         "another version"
       )
       assert.include(
-        refusal(resumedJavaScript({ ...whole, libraryVersion: "0" }, { available: true })),
+        refusal(resumedJavaScript({ ...whole, apiVersion: undefined }, { available: true }, run)),
+        "another version"
+      )
+      assert.include(
+        refusal(resumedJavaScript({ ...whole, libraryVersion: "0" }, { available: true }, run)),
         "another version"
       )
       for (const damaged of [
@@ -1040,19 +1052,23 @@ describe("a frozen JavaScript record", () => {
         { ...whole, wire: { ...whole.wire, mode: "only" } },
         { ...whole, catalog: { ...whole.catalog, tools: [{ ...whole.wire!.tool, name: "" }] } },
         { ...whole, functions: [{ name: "roll" }] },
+        { ...whole, functions: undefined },
         { ...whole, libraryVersion: undefined }
       ])
-        assert.include(refusal(resumedJavaScript(damaged, { available: true })), "couldn't be read")
+        assert.include(refusal(resumedJavaScript(damaged, { available: true }, run)), "couldn't be read")
     })
   )
 
   it("without its plan goes on only where it hadn't started", () => {
-    assert.include(refusal(resumedJavaScript(mixed, { available: true })), "another version")
-    assert.deepStrictEqual(resumedJavaScript(mixed, { available: true }, { started: false }), {
+    assert.include(refusal(resumedJavaScript(mixed, { available: true }, run)), "another version")
+    assert.deepStrictEqual(resumedJavaScript(mixed, { available: true }, { _tag: "Stage", started: false }), {
       _tag: "Run",
       javaScript: mixed
     })
-    assert.include(refusal(resumedJavaScript(mixed, { available: false }, { started: false })), "aren't available")
+    assert.include(
+      refusal(resumedJavaScript(mixed, { available: false }, { _tag: "Stage", started: false })),
+      "aren't available"
+    )
   })
 
   it.effect("passes a child its parent's mode, never the parent's own offer", () =>
@@ -1061,19 +1077,25 @@ describe("a frozen JavaScript record", () => {
       assert.deepStrictEqual(childJavaScript(whole), mixed)
       assert.isUndefined(childJavaScript(undefined))
       const only = record("only", "account")
-      assert.deepStrictEqual(priorChildJavaScript({ parent: only, frozen: whole, keep: false }), {
+      assert.deepStrictEqual(priorChildJavaScript({ parent: only, frozen: whole, keep: false, owner: child }), {
         _tag: "Run",
         javaScript: only
       })
-      assert.deepStrictEqual(priorChildJavaScript({ parent: only, frozen: whole, keep: true }), {
+      assert.deepStrictEqual(priorChildJavaScript({ parent: only, frozen: whole, keep: true, owner: child }), {
         _tag: "Run",
         javaScript: whole
       })
       // One from before the feature stays without it under a parent that uses it.
-      assert.isUndefined(priorChildJavaScript({ parent: only, frozen: undefined, keep: true }))
-      assert.include(refusal(priorChildJavaScript({ parent: only, frozen: mixed, keep: true })), "another version")
+      assert.isUndefined(priorChildJavaScript({ parent: only, frozen: undefined, keep: true, owner: child }))
+      assert.include(
+        refusal(priorChildJavaScript({ parent: only, frozen: mixed, keep: true, owner: child })),
+        "another version"
+      )
       for (const parent of [undefined, record("off", "chat")])
-        assert.include(refusal(priorChildJavaScript({ parent, frozen: whole, keep: true })), "this reply doesn't use")
+        assert.include(
+          refusal(priorChildJavaScript({ parent, frozen: whole, keep: true, owner: child })),
+          "this reply doesn't use"
+        )
     })
   )
 

@@ -11,6 +11,7 @@ import type { StateEventData } from "@dreamspan/shared/state.ts"
 import { Effect, Layer } from "effect"
 import { type RunJavaScript, savedStageJavaScript } from "../../src/agent/javaScript.ts"
 import type { AgentRun } from "../../src/agent/session.ts"
+import type { FrozenTool } from "../../src/agent/tools.ts"
 import { databaseFile } from "../../src/db/connection.ts"
 import { Reader } from "../../src/db/Database.ts"
 import { StorageError } from "../../src/db/ops.ts"
@@ -172,7 +173,7 @@ const settingsById = <T extends object | undefined>(stages: T): T =>
 
 /** What a message's run froze. */
 export interface Snapshot {
-  readonly agent?: { readonly javaScript?: RunJavaScript }
+  readonly agent?: { readonly javaScript?: RunJavaScript; readonly tools?: ReadonlyArray<FrozenTool> }
   readonly workflow?: { readonly javaScript?: Record<string, RunJavaScript> }
 }
 export const snapshotOf = (api: Api, versionId: VersionId) => Effect.map(savedSnapshot(api, versionId), settingsOf)

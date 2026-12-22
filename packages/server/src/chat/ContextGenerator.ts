@@ -317,7 +317,10 @@ export const layer = Layer.effect(
           return yield* new GenerationFailed({ class: "unavailable", message: "This reply can't be resumed." })
         const { rolloutId } = resume
         yield* Effect.addFinalizer(finishing(request, rolloutId))
-        const javaScript = resumedJavaScript(frozen.javaScript, yield* javaScriptAvailable(config))
+        const javaScript = resumedJavaScript(frozen.javaScript, yield* javaScriptAvailable(config), {
+          _tag: "Run",
+          offered: frozen.tools
+        })
         if (javaScript?._tag === "Refused") return yield* javaScriptRefused(javaScript)
         const outputStrategy = execution.replies.get("reply")
         const strategy = execution.replyStrategies.get("agent")
@@ -564,7 +567,10 @@ export const layer = Layer.effect(
               const own =
                 frozen === null
                   ? refusedStageChoice(stage, scripts)
-                  : resumedJavaScript(frozen, scripts, { started: (split?.unfinished?.[stage.id]?.length ?? 0) > 0 })
+                  : resumedJavaScript(frozen, scripts, {
+                      _tag: "Stage",
+                      started: (split?.unfinished?.[stage.id]?.length ?? 0) > 0
+                    })
               if (own?._tag === "Refused") return javaScriptRefused(own, stage.name)
             }
             return undefined
@@ -1521,6 +1527,7 @@ export const layer = Layer.effect(
             resuming && savedJavaScript?.[stage.id] !== null
               ? Effect.succeed(
                   resumedJavaScript(savedJavaScript?.[stage.id], scripts, {
+                    _tag: "Stage",
                     // One that did something froze its plan first; one that didn't may still have to.
                     started: (request.splitSwipe?.unfinished?.[stage.id]?.length ?? 0) > 0
                   })
@@ -1688,7 +1695,10 @@ export const layer = Layer.effect(
             const checkpoint = request.splitSwipe?.backgrounds?.find((b) => b.stageId === stage.id)
             const javaScript =
               checkpoint && checkpoint.javaScript !== null
-                ? resumedJavaScript(checkpoint.javaScript, scripts, { started: checkpoint.transcript.length > 0 })
+                ? resumedJavaScript(checkpoint.javaScript, scripts, {
+                    _tag: "Stage",
+                    started: checkpoint.transcript.length > 0
+                  })
                 : planned === plan.reply
                   ? replyJavaScript
                   : yield* stageJavaScript(

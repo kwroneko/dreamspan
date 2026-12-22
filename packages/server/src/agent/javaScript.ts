@@ -82,11 +82,14 @@ export interface RunJavaScript {
   readonly loading?: string | null
   /** The actor's own callable tools, those only scripts can call included (`runCatalog`). */
   readonly catalog?: FrozenCatalog
-  /** The saved functions in force when it started, by exact revision; absent where `fn` isn't available. */
-  readonly functions?: ReadonlyArray<FrozenFunction>
+  /**
+   * The saved functions in force when it started, by exact revision: none is empty, and null is a run
+   * whose scripts have no `fn` at all. Every plan says which; one that doesn't lost its functions.
+   */
+  readonly functions?: ReadonlyArray<FrozenFunction> | null
   /** `lib`, as the catalog documents it. */
   readonly libraryVersion?: string
-  /** The direct offer and its skills, for a stage, whose turn's snapshot doesn't have its own. */
+  /** The direct offer and its skills, both in every stage's plan: its turn's snapshot has neither. */
   readonly offered?: ReadonlyArray<FrozenTool>
   readonly cardSkills?: ReadonlyArray<Skill>
 }
@@ -195,49 +198,130 @@ export const planWorkshopJavaScript = (input: JavaScriptPlanInput): JavaScriptPl
 
 const isMode = Schema.is(JavaScriptMode)
 
-const Definition = Schema.Struct({ name: Schema.String, description: Schema.String, parameters: Schema.Unknown })
-const Frozen = Schema.Struct({ ...Definition.fields, effect: Schema.String, label: Schema.String })
+const Json = Schema.Record(Schema.String, Schema.Unknown)
+const Names = Schema.Array(Schema.String)
+const Definition = Schema.Struct({ name: Schema.String, description: Schema.String, parameters: Json })
+const Frozen = Schema.Struct({
+  ...Definition.fields,
+  effect: Schema.String,
+  label: Schema.String,
+  deferred: Schema.optionalKey(Schema.Literal(true)),
+  mcp: Schema.optionalKey(
+    Schema.Struct({
+      connection: Schema.String,
+      connectionName: Schema.String,
+      host: Schema.String,
+      key: Schema.String,
+      catalogRevision: Schema.Number,
+      tool: Schema.String
+    })
+  )
+})
+const Group = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  description: Schema.String,
+  tools: Names
+})
+const CardSkill = Schema.Struct({
+  ...Group.fields,
+  instructions: Schema.String,
+  source: Schema.optionalKey(Schema.Struct({ card: Schema.String, name: Schema.String }))
+})
 const Plan = Schema.Struct({
   wire: Schema.Struct({
     mode: Schema.Literals(["mixed", "only"]),
     tool: Frozen,
-    controls: Schema.Array(Schema.String),
+    controls: Names,
     guidance: Schema.NullOr(Schema.String)
   }),
   offer: Schema.Struct({
     tools: Schema.Array(Definition),
     deferred: Schema.Array(Definition),
     dispatch: Schema.Boolean,
-    native: Schema.NullOr(Schema.Array(Schema.String))
+    native: Schema.NullOr(Names)
   }),
   loading: Schema.NullOr(Schema.String),
   catalog: Schema.Struct({
     tools: Schema.Array(Frozen),
-    outputs: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown))
+    outputs: Schema.optionalKey(Json),
+    groups: Schema.optionalKey(Schema.Array(Group)),
+    images: Schema.Boolean,
+    scratch: Schema.Boolean
   }),
-  functions: Schema.optionalKey(Schema.Array(FrozenFunction)),
+  functions: Schema.NullOr(Schema.Array(FrozenFunction)),
   libraryVersion: Schema.String,
   offered: Schema.optionalKey(Schema.Array(Frozen)),
-  cardSkills: Schema.optionalKey(Schema.Array(Schema.Unknown))
+  cardSkills: Schema.optionalKey(Schema.Array(CardSkill))
 })
 const isPlan = Schema.is(Plan)
+const PLAN = Object.keys(Plan.fields) as ReadonlyArray<keyof typeof Plan.fields>
 
 /** Whether a record has any of a plan: without, it's a stage's that never got to start. */
-const hasPlan = (javaScript: RunJavaScript) =>
-  javaScript.wire !== undefined || javaScript.offer !== undefined || javaScript.catalog !== undefined
+const hasPlan = (javaScript: RunJavaScript) => PLAN.some((part) => javaScript[part] !== undefined)
 
-/** Whether a record's plan can be used as it is: whole, and making the catalog it was made with. */
-const planUsable = (javaScript: RunJavaScript) => {
-  if (!isPlan(javaScript) || javaScript.wire!.mode !== javaScript.mode || javaScript.wire!.tool.name !== RUN_JS)
-    return false
+/**
+ * Whose saved plan it is, with what was saved beside it that it has to agree with.
+ * - `Run`: a reply's or workshop's own. `offered` is its snapshot's direct offer.
+ * - `Stage`: its record holds its direct offer and skills itself. One that did nothing yet
+ *   (`started: false`) may still have to freeze its plan.
+ * - `Child`: a subagent's. Its snapshot can list more tools than a follow-up was offered, so its
+ *   offer is checked against its own catalog.
+ * - `Fork`: `offered` is its parent's, whose wire it sends, and `own` what it may use itself.
+ */
+export type PlanOwner =
+  | { readonly _tag: "Run"; readonly offered: ReadonlyArray<FrozenTool> }
+  | { readonly _tag: "Stage"; readonly started: boolean }
+  | { readonly _tag: "Child" }
+  | { readonly _tag: "Fork"; readonly offered: ReadonlyArray<FrozenTool>; readonly own: ReadonlyArray<FrozenTool> }
+
+/**
+ * Whether a record's plan can be used as it is: whole, making a catalog, and with an offer that is
+ * exactly what its direct tools make in its mode. The `run_js` text is taken as it was sent, never
+ * compared with what this version would write. A part that's missing is never taken for an empty one.
+ */
+const planUsable = (javaScript: RunJavaScript, owner: PlanOwner): boolean => {
+  const { mode, wire, offer, loading, catalog, offered, cardSkills } = javaScript
+  if (!isPlan(javaScript) || !wire || !offer || !catalog || loading === undefined) return false
+  if (wire.mode !== mode || wire.tool.name !== RUN_JS || (wire.guidance !== null) !== (mode === "only")) return false
+  if (owner._tag === "Stage" && !(offered && cardSkills)) return false
+  if (catalog.tools.some((tool) => NATIVE_TOOLS.has(tool.name))) return false
   try {
     runCatalog(javaScript)
-    return true
+    const declared =
+      owner._tag === "Stage"
+        ? offered!
+        : owner._tag === "Child"
+          ? (offer.tools.filter((tool) => tool.name !== RUN_JS) as unknown as ReadonlyArray<FrozenTool>)
+          : owner.offered
+    const sent = new Set(offer.tools.map((tool) => tool.name))
+    const direct = directOffer(
+      declared,
+      loading === null
+        ? undefined
+        : {
+            id: loading,
+            declaresDeferred: offer.deferred.some((tool) => sent.has(tool.name)),
+            dispatcher: offer.dispatch
+          }
+    )
+    if (!isDeepStrictEqual(wire.controls, controlsOf(direct.direct))) return false
+    const own = wireOffer({ ...direct, javaScript: wire })
+    const expected = owner._tag === "Fork" ? forkOffer({ parent: own, javaScript: wire, own: owner.own }) : own
+    if (!isDeepStrictEqual(asJson(plainOffer(expected)), offer)) return false
+    // Each work tool offered directly is the scripts' too, by the same definition.
+    const callable = new Map(catalog.tools.map((tool) => [tool.name, tool]))
+    return (owner._tag === "Fork" ? owner.own : declared).every((tool) => {
+      if (NATIVE_TOOLS.has(tool.name)) return true
+      const mine = callable.get(tool.name)
+      return mine !== undefined && isDeepStrictEqual(owner._tag === "Child" ? definition(mine) : mine, workTool(tool))
+    })
   } catch {
     return false
   }
 }
 
+const UNREAD = "How this reply called its tools couldn't be read, so it can't go on. Regenerate it."
 const unusable = (message: string, javaScript?: RunJavaScript): Refused => ({
   _tag: "Refused",
   reason: "unavailable",
@@ -247,21 +331,21 @@ const unusable = (message: string, javaScript?: RunJavaScript): Refused => ({
 
 /**
  * A resumed run's, from its snapshot. Undefined when it froze none: it goes on as it always did.
- * What it was frozen with is never exchanged for the settings as they are now. `started: false`: a
- * stage that did nothing yet, which may still have to freeze its plan.
+ * What it was frozen with is never exchanged for the settings as they are now. Only a stage that did
+ * nothing yet goes on without a plan. One that has part of a plan is refused, started or not.
  */
 export const resumedJavaScript = (
   frozen: unknown,
   { available, unavailable }: JavaScriptNow,
-  { started = true }: { readonly started?: boolean } = {}
+  owner: PlanOwner
 ): JavaScriptPlan | undefined => {
   if (frozen === undefined || frozen === null) return undefined
   const { mode, apiVersion, libraryVersion } = frozen as { readonly [K in keyof RunJavaScript]?: unknown }
-  const unread = "How this reply called its tools couldn't be read, so it can't go on. Regenerate it."
-  if (!isMode(mode)) return unusable(unread)
+  if (!isMode(mode)) return unusable(UNREAD)
   const javaScript = frozen as RunJavaScript
   if (mode === "off") return { _tag: "Run", javaScript }
   const planned = hasPlan(javaScript)
+  const started = owner._tag !== "Stage" || owner.started
   if (
     apiVersion !== JAVASCRIPT_API_VERSION ||
     (planned ? libraryVersion !== undefined && libraryVersion !== LIBRARY_VERSION : started)
@@ -275,13 +359,23 @@ export const resumedJavaScript = (
       `${unavailable ?? "JavaScript tool calls aren't available on this server now"}. This reply started with JavaScript, so it can't go on without it. Regenerate it, or ask an administrator to make JavaScript available.`,
       javaScript
     )
-  if (planned && !planUsable(javaScript)) return unusable(unread, javaScript)
+  if (planned && !planUsable(javaScript, owner)) return unusable(UNREAD, javaScript)
   return { _tag: "Run", javaScript }
 }
 
 /** Whether a run calls tools from JavaScript, so it's a tool run even with no tool to call. */
 export const usesJavaScript = (javaScript: RunJavaScript | undefined): boolean =>
   javaScript !== undefined && javaScript.mode !== "off"
+
+const definition = ({ name, description, parameters }: Pick<FrozenTool, "name" | "description" | "parameters">) =>
+  ({ name, description, parameters }) as Tool
+
+/** A tool as the catalog has it: scripts call each at once, whatever waits on the wire. */
+const workTool = ({ deferred: _deferred, ...tool }: FrozenTool): FrozenTool => tool
+
+/** The native controls among an offer's names, as `run_js` is frozen with them (`freezeWire`). */
+const controlsOf = (tools: ReadonlyArray<Pick<Tool, "name">>) =>
+  tools.flatMap(({ name }) => (NATIVE_TOOLS.has(name) && name !== RUN_JS && name !== CALL_TOOL ? [name] : []))
 
 type LoadingWire = Pick<ToolLoadingWire, "id" | "declaresDeferred" | "dispatcher">
 
@@ -290,8 +384,6 @@ type LoadingWire = Pick<ToolLoadingWire, "id" | "declaresDeferred" | "dispatcher
  * JavaScript, in its order (agent/session.ts). Tools that wait come last where they're declared.
  */
 const directOffer = (offered: ReadonlyArray<FrozenTool>, wire: LoadingWire | undefined) => {
-  const definition = ({ name, description, parameters }: Pick<FrozenTool, "name" | "description" | "parameters">) =>
-    ({ name, description, parameters }) as Tool
   const work = offered.filter((tool) => tool.name !== CALL_TOOL)
   const deferred = wire ? work.filter((tool) => tool.deferred === true) : []
   const dispatch = wire?.dispatcher === true && deferred.length > 0
@@ -320,12 +412,12 @@ export const runWire = (javaScript: RunJavaScript | undefined): WireOffer | unde
 
 /**
  * The catalog of a run's scripts, from its record alone. `functions`: the table as the run's own
- * changes have left it (`advanceFunctionTable`), else as it was frozen. Throws `CatalogRefused`
+ * changes have left it (`advanceFunctionTable`), else as it was frozen; null: no `fn`. Throws `CatalogRefused`
  * where the run has no plan, so call it for a run that uses JavaScript.
  */
 export const runCatalog = (
   { catalog, functions: frozen }: Pick<RunJavaScript, "catalog" | "functions">,
-  functions: ReadonlyArray<FrozenFunction> | undefined = frozen
+  functions: ReadonlyArray<FrozenFunction> | null | undefined = frozen
 ): JavaScriptCatalog => {
   if (!catalog) throw new CatalogRefused("The run has no JavaScript catalog.")
   return javaScriptCatalog({
@@ -355,18 +447,18 @@ const planOffer = (input: {
   readonly offered: ReadonlyArray<FrozenTool>
   readonly loadingWire: LoadingWire | undefined
   readonly catalog: FrozenCatalog
-  readonly functions: ReadonlyArray<FrozenFunction> | undefined
+  readonly functions: ReadonlyArray<FrozenFunction> | null
 }) => {
   const { mode, offered, loadingWire, catalog, functions } = input
   const direct = directOffer(offered, loadingWire)
-  const built = runCatalog({ catalog, ...(functions ? { functions } : {}) })
+  const built = runCatalog({ catalog, functions })
   const wire = freezeWire({ mode, catalog: built, direct: direct.direct, deferred: direct.deferred })
   return {
     ...(wire ? { wire } : {}),
     offer: plainOffer(wireOffer({ ...direct, javaScript: wire })),
     loading: loadingWire?.id ?? null,
     catalog,
-    ...(functions ? { functions } : {}),
+    functions,
     libraryVersion: built.libraryVersion
   } satisfies Partial<RunJavaScript>
 }
@@ -476,7 +568,9 @@ export const freezeJavaScript = (
     const { mode, source, apiVersion } = javaScript
 
     if (stage && hasPlan(javaScript)) {
-      const was = javaScript.offered ?? []
+      const { offered: was, cardSkills: skills } = javaScript
+      if (!was || !skills || !planUsable(javaScript, { _tag: "Stage", started: true }))
+        return unusable(UNREAD, javaScript)
       const planned = replannedJavaScript(javaScript, was, { offered: was, loadingWire, images })
       if (planned._tag === "Refused") return planned
       const mine = new Map(tools.map((tool) => [tool.id, tool]))
@@ -492,7 +586,7 @@ export const freezeJavaScript = (
             const tool = mine.get(frozen.name)
             return tool ? [mcpToolFromFrozen(stage.mcp, frozen) ?? tool] : (loaderFor(actor.execution, frozen) ?? [])
           }),
-          cardSkills: javaScript.cardSkills ?? []
+          cardSkills: skills
         }
       } as const
     }
@@ -526,10 +620,7 @@ export const freezeJavaScript = (
       source ? [] : [{ id, label, description, tools }]
     )
     const catalog: FrozenCatalog = {
-      tools: [
-        ...offered.filter((tool) => !NATIVE_TOOLS.has(tool.name)).map(({ deferred: _deferred, ...tool }) => tool),
-        ...scripts.map(frozenTool)
-      ],
+      tools: [...offered.filter((tool) => !NATIVE_TOOLS.has(tool.name)).map(workTool), ...scripts.map(frozenTool)],
       ...(known.length ? { outputs: Object.fromEntries(known) } : {}),
       ...(groups.length ? { groups } : {}),
       images: parent ? parent.catalog?.images === true : images,
@@ -538,7 +629,7 @@ export const freezeJavaScript = (
     const planned = yield* Effect.result(
       Effect.try({
         try: (): RunJavaScript => {
-          const plan = planOffer({ mode, offered, loadingWire, catalog, functions: table?.success })
+          const plan = planOffer({ mode, offered, loadingWire, catalog, functions: table?.success ?? null })
           if (parent && !(parent.wire && parent.offer)) throw new CatalogRefused("Its parent has no plan to share.")
           return asJson({
             mode,
@@ -587,11 +678,15 @@ export const replannedJavaScript = (
     readonly images: boolean
   }
 ): JavaScriptPlan => {
-  const { wire, catalog, mode } = javaScript
-  if (mode === "off" || !wire || !catalog) return { _tag: "Run", javaScript }
-  const names = (tools: ReadonlyArray<FrozenTool>) =>
-    tools.flatMap(({ name }) => (NATIVE_TOOLS.has(name) ? [] : [name]))
-  const sameTools = isDeepStrictEqual(names(was), names(now.offered))
+  const { wire, catalog, functions, mode } = javaScript
+  if (mode === "off" || !hasPlan(javaScript)) return { _tag: "Run", javaScript }
+  if (!wire || !catalog || functions === undefined) return unusable(UNREAD, javaScript)
+  // By definition, since the catalog documents and checks each tool by the one the model is offered.
+  const work = (tools: ReadonlyArray<FrozenTool>) => [
+    controlsOf(tools),
+    tools.filter((tool) => !NATIVE_TOOLS.has(tool.name)).map(workTool)
+  ]
+  const sameTools = isDeepStrictEqual(work(was), work(now.offered))
   const stage = javaScript.offered ? { offered: now.offered } : {}
   if (sameTools && now.images === (catalog.images === true)) {
     if (isDeepStrictEqual(was, now.offered) && (now.loadingWire?.id ?? null) === javaScript.loading)
@@ -611,12 +706,12 @@ export const replannedJavaScript = (
       catalog: {
         ...catalog,
         tools: [
-          ...now.offered.filter((tool) => !NATIVE_TOOLS.has(tool.name)).map(({ deferred: _deferred, ...tool }) => tool),
+          ...now.offered.filter((tool) => !NATIVE_TOOLS.has(tool.name)).map(workTool),
           ...catalog.tools.filter((tool) => !direct.has(tool.name))
         ],
         images: now.images
       },
-      functions: javaScript.functions
+      functions
     })
     return { _tag: "Run", javaScript: asJson({ ...javaScript, ...stage, ...plan }) }
   } catch (error) {
@@ -641,18 +736,20 @@ export const childJavaScript = (parent: RunJavaScript | undefined): RunJavaScrip
  * An earlier subagent's when it goes on. One resumed with its reply, and any fork, keeps what it
  * was frozen with: a fork's requests repeat the tool definitions it started with. A follow-up to
  * another is a new run and takes its parent's. Neither uses JavaScript where the parent doesn't.
+ * `owner`: whose plan `frozen` is, for one that keeps it.
  */
 export const priorChildJavaScript = (input: {
   readonly parent: RunJavaScript | undefined
   readonly frozen: unknown
   readonly keep: boolean
+  readonly owner: Extract<PlanOwner, { readonly _tag: "Child" | "Fork" }>
 }): JavaScriptPlan | undefined => {
   if (!input.keep) {
     const javaScript = childJavaScript(input.parent)
     return javaScript && { _tag: "Run", javaScript }
   }
   const parentUses = usesJavaScript(input.parent)
-  const own = resumedJavaScript(input.frozen, { available: true })
+  const own = resumedJavaScript(input.frozen, { available: true }, input.owner)
   if (own?._tag !== "Run" || parentUses || !usesJavaScript(own.javaScript)) return own
   return {
     _tag: "Refused",
