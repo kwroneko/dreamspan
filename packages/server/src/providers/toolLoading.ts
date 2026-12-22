@@ -10,17 +10,26 @@ interface DeferredDefinition {
   readonly parameters: unknown
 }
 
+/** One loading call and the tools it loaded. */
+export interface ToolLoad {
+  readonly toolCallId: string
+  readonly names: ReadonlyArray<string>
+  /**
+   * How many tool calls the request sends after this one. Only given when another call has the same
+   * id, as in turns carried from an earlier run: counted from the end, since what's before the
+   * run's own messages isn't the session's to count.
+   */
+  readonly callsAfter?: number
+  readonly loader?: string
+}
+
 /** What the session tells the transforms about deferred tools in one request. */
 export interface ToolLoadingRequest {
   readonly api: string
   /** Every deferred tool of the run, loaded or not, in offer order. */
   readonly deferred: ReadonlyArray<DeferredDefinition>
   /** Each successful loading call in this request's history, and the tools it loaded first. */
-  readonly loads: ReadonlyArray<{
-    readonly toolCallId: string
-    readonly names: ReadonlyArray<string>
-    readonly loader?: string
-  }>
+  readonly loads: ReadonlyArray<ToolLoad>
 }
 
 type Json = Record<string, unknown>
@@ -28,6 +37,35 @@ const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null 
 
 /** pi-ai's Anthropic tool call id normalization: a `tool_use_id` is the id as it sent it. */
 export const anthropicId = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64)
+
+/**
+ * Finds the load at each result of a request that sends `total` calls. Tell it each call and look
+ * up each result in the request's order: a result belongs to the last call with its id, so a
+ * reused id can't move a load to another turn. `wireId` is the id as this wire sends it.
+ */
+export const loadsAt = <L extends ToolLoad>(
+  loads: ReadonlyArray<L>,
+  total: number,
+  wireId: (id: string) => string = (id) => id
+) => {
+  const byId = new Map<string, L>()
+  const byCall = new Map<number, L>()
+  for (const load of loads)
+    if (load.callsAfter === undefined) byId.set(wireId(load.toolCallId), load)
+    else byCall.set(total - 1 - load.callsAfter, load)
+  const last = new Map<string, number>()
+  let calls = 0
+  return {
+    call: (id: string): void => {
+      last.set(wireId(id), calls++)
+    },
+    result: (id: string): L | undefined => {
+      const key = wireId(id)
+      const placed = byCall.get(last.get(key) ?? -1)
+      return placed && wireId(placed.toolCallId) === key ? placed : byId.get(key)
+    }
+  }
+}
 
 /**
  * Anthropic Messages (tool search with a client-side loader, Anthropic's tool search guide):
@@ -53,16 +91,24 @@ export const applyAnthropicToolLoading = (payload: Json, loading: ToolLoadingReq
     const last = tools.findLast((t) => isObject(t) && t.defer_loading !== true)
     if (isObject(last)) last.cache_control = marker
   }
-  const loads = new Map(loading.loads.map((l) => [anthropicId(l.toolCallId), l.names]))
-  if (loads.size === 0) return payload
-  for (const message of Array.isArray(payload.messages) ? payload.messages : []) {
+  if (loading.loads.length === 0) return payload
+  const messages = Array.isArray(payload.messages) ? (payload.messages as Array<unknown>) : []
+  const callsOf = (message: unknown) =>
+    isObject(message) && message.role === "assistant" && Array.isArray(message.content)
+      ? (message.content as Array<unknown>).flatMap((b) =>
+          isObject(b) && b.type === "tool_use" && typeof b.id === "string" ? [b.id] : []
+        )
+      : []
+  const loads = loadsAt(loading.loads, messages.flatMap(callsOf).length, anthropicId)
+  for (const message of messages) {
+    for (const id of callsOf(message)) loads.call(id)
     if (!isObject(message) || message.role !== "user" || !Array.isArray(message.content)) continue
     // A tool_result holding references can hold nothing else (the API refuses the mix), so the
     // loading call's own text and images follow all of the message's tool results.
     const moved: Array<unknown> = []
     for (const block of message.content as Array<unknown>) {
       if (!isObject(block) || block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue
-      const names = loads.get(block.tool_use_id)
+      const names = loads.result(block.tool_use_id)?.names
       if (!names) continue
       const content: Array<unknown> =
         typeof block.content === "string"
@@ -122,10 +168,16 @@ export const applyRouterToolLoading = (payload: Json, loading: ToolLoadingReques
     if (isObject(last)) last.cache_control = marker
   }
   if (loading.loads.length === 0) return payload
-  const loads = new Map(loading.loads.map((l) => [l.toolCallId, l.names]))
-  for (const message of Array.isArray(payload.messages) ? payload.messages : []) {
+  const messages = Array.isArray(payload.messages) ? (payload.messages as Array<unknown>) : []
+  const callsOf = (message: unknown) =>
+    isObject(message) && Array.isArray(message.tool_calls)
+      ? (message.tool_calls as Array<unknown>).flatMap((c) => (isObject(c) && typeof c.id === "string" ? [c.id] : []))
+      : []
+  const loads = loadsAt(loading.loads, messages.flatMap(callsOf).length, (id) => id.split("|")[0] ?? id)
+  for (const message of messages) {
+    for (const id of callsOf(message)) loads.call(id)
     if (!isObject(message) || message.role !== "tool" || typeof message.tool_call_id !== "string") continue
-    const names = loads.get(message.tool_call_id) ?? loads.get(message.tool_call_id.split("|")[0] ?? "")
+    const names = loads.result(message.tool_call_id)?.names
     if (!names) continue
     const definitions = names.flatMap((name) => {
       const tool = byName.get(name)
@@ -167,18 +219,26 @@ export const applyResponsesToolLoading = (payload: Json, loading: ToolLoadingReq
   const strict = (Array.isArray(payload.tools) ? (payload.tools as Array<unknown>) : []).find(
     (t): t is Json => isObject(t) && t.type === "function" && typeof t.strict === "boolean"
   )?.strict
-  const loads = new Map(loading.loads.map((l) => [responsesId(l.toolCallId), l]))
   const loaded = new Set(loading.loads.flatMap((l) => l.names))
   const input = Array.isArray(payload.input) ? (payload.input as Array<unknown>) : []
+  const callOf = (item: unknown) =>
+    isObject(item) && item.type === "function_call" && typeof item.call_id === "string" ? [item.call_id] : []
+  const loads = loadsAt(loading.loads, input.flatMap(callOf).length, responsesId)
+  const searches = new Map<string, number>()
   const out: Array<unknown> = []
   for (const item of input) {
+    for (const id of callOf(item)) loads.call(id)
     if (isObject(item) && item.type === "function_call" && typeof item.name === "string" && loaded.has(item.name))
       item.namespace ??= item.name
     out.push(item)
     if (!isObject(item) || item.type !== "function_call_output" || typeof item.call_id !== "string") continue
-    const load = loads.get(item.call_id)
+    const load = loads.result(item.call_id)
     if (!load) continue
-    const callId = `rp_tool_load_${item.call_id}`.slice(0, 64)
+    // A later load under a reused id gets its own search id; the first keeps the bytes it had.
+    const first = `rp_tool_load_${item.call_id}`.slice(0, 64)
+    const earlier = searches.get(first) ?? 0
+    searches.set(first, earlier + 1)
+    const callId = earlier === 0 ? first : `${first.slice(0, 56)}_${earlier + 1}`
     out.push(
       {
         type: "tool_search_call",
