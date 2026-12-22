@@ -770,7 +770,8 @@ const DatabaseLive = Layer.unwrap(
       readers: config.dbReaders,
       allowNetworkFs: config.dbAllowNetworkFs,
       workers: config.dbWorkers,
-      shellPassPauseMs: config.shellPassPauseMs
+      shellPassPauseMs: config.shellPassPauseMs,
+      javaScriptTools: config.javaScriptTools
     })
   )
 )

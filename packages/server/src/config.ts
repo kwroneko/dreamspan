@@ -2,6 +2,7 @@ import { serverEnvironment } from "./serverEnvironment.ts"
 import { fileURLToPath } from "node:url"
 import { Config, Context, Layer, Schema } from "effect"
 import { javaScriptConfig } from "./agent/javascript/limits.ts"
+import { JAVASCRIPT_RELEASED } from "@dreamspan/shared/javaScriptMode.ts"
 
 const defaultClientDist = fileURLToPath(new URL("../../client/dist", import.meta.url))
 
@@ -146,7 +147,15 @@ const AppConfigFromEnv = Config.all({
     Config.map((value) => value === "on")
   ),
   /** What agent scripts may use (agent/javascript/limits.ts). */
-  javaScript: javaScriptConfig
+  javaScript: javaScriptConfig,
+  /**
+   * `on` shows the JavaScript tool-call settings before their release (spec/JAVASCRIPT.md §3) and
+   * marks new chats as following the account default. On for everyone once `JAVASCRIPT_RELEASED`.
+   */
+  javaScriptTools: Config.String(serverEnvironment.JAVASCRIPT_TOOLS).pipe(
+    Config.withDefault("off"),
+    Config.map((value) => JAVASCRIPT_RELEASED || value === "on")
+  )
 })
 
 export type AppConfigShape = Config.Success<typeof AppConfigFromEnv>

@@ -22,6 +22,7 @@ import {
   DEFAULT_JUDGE,
   JUDGE_ENDINGS,
   DEFAULT_LCM,
+  DEFAULT_JAVASCRIPT,
   DEFAULT_THINKING,
   DEFAULT_MODEL,
   DEFAULT_SPLIT_MODE,
@@ -640,6 +641,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
         if (defaults.lcm !== undefined) yield* putSetting(userId, DEFAULT_LCM, defaults.lcm)
         if (defaults.thinkingDefaults !== undefined)
           yield* putSetting(userId, DEFAULT_THINKING, defaults.thinkingDefaults)
+        if (defaults.javaScript !== undefined) yield* putSetting(userId, DEFAULT_JAVASCRIPT, defaults.javaScript)
         if (defaults.judge !== undefined) yield* putSetting(userId, DEFAULT_JUDGE, defaults.judge)
         if (defaults.judgeEndings !== undefined) yield* putSetting(userId, JUDGE_ENDINGS, defaults.judgeEndings)
         return yield* readDefaults(sql, userId)
@@ -701,6 +703,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
         if (change.judge !== undefined) yield* putSetting(userId, DEFAULT_JUDGE, change.judge)
         if (change.judgeEndings !== undefined) yield* putSetting(userId, JUDGE_ENDINGS, change.judgeEndings)
         if (change.thinkingDefaults !== undefined) yield* putSetting(userId, DEFAULT_THINKING, change.thinkingDefaults)
+        if (change.javaScript !== undefined) yield* putSetting(userId, DEFAULT_JAVASCRIPT, change.javaScript)
         if (
           change.tail !== undefined ||
           change.fallback !== undefined ||

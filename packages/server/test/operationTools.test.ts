@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema, Stream } from "effect"
 import { AppApi } from "@dreamspan/shared/api.ts"
 import type { SlotId, VersionId } from "@dreamspan/shared/chat.ts"
+import { GenerationDefaultsChange } from "@dreamspan/shared/generation.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry, toolForKind } from "../src/execution.ts"
@@ -522,6 +523,79 @@ describe("operation tools", () => {
           yield* f.api.UndoRolloutEffect(effect)
         }
         assert.strictEqual((yield* f.api.OpenEditor({ refId: card.id })).doc.description, "New text")
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
+  )
+
+  it.live.each([false, true])(
+    "keeps the JavaScript default out of the agent's defaults tool (settings on: %s)",
+    (on) => {
+      const config = testConfig({ javaScriptTools: on })
+      return Effect.gen(function* () {
+        const f = yield* fixture(config.dataDir)
+        // The tool's schema is the change without the user's field: nothing else is missing.
+        const { parameters } = toolForKind(f.registry, "workshop", "change_generation_defaults")!
+        assert.notMatch(JSON.stringify(parameters), /javascript/i)
+        const { javaScript: _user, ...rest } = GenerationDefaultsChange.fields
+        const change = Schema.toJsonSchemaDocument(Schema.Struct({ change: Schema.Struct(rest) }))
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(parameters)), {
+          ...JSON.parse(JSON.stringify(change.schema)),
+          $defs: JSON.parse(JSON.stringify(change.definitions)),
+          additionalProperties: false
+        })
+
+        // The user sets it; an agent's call with it changes nothing, its other fields included.
+        assert.strictEqual((yield* f.api.ChangeGenerationDefaults({ change: { javaScript: "off" } })).javaScript, "off")
+        for (const [id, javaScript] of [
+          ["set", "only"],
+          ["clear", null]
+        ] as const) {
+          const refused = yield* f.run("change_generation_defaults", { change: { judgeEndings: true, javaScript } }, id)
+          assert.isTrue(refused.isError, refused.text)
+          // Nor does one that goes round the tool's schema.
+          const error = yield* f.writer
+            .RunWorkshopOperation({
+              userId: f.user.id,
+              rolloutId: f.rolloutId,
+              toolCallId: `direct-${id}`,
+              capability: "settings",
+              operation: "ChangeGenerationDefaults",
+              expected: {},
+              payload: { userId: f.user.id, change: { judgeEndings: true, javaScript } }
+            })
+            .pipe(Effect.flip)
+          assert.strictEqual(error._tag, "EffectUndoRefused")
+        }
+        const kept = yield* f.api.GetGenerationDefaults()
+        assert.strictEqual(kept.javaScript, "off")
+        assert.notProperty(kept, "judgeEndings")
+        const settings = yield* f.run("read_settings", {})
+        assert.isUndefined(settings.isError, settings.text)
+        assert.notInclude(settings.text, "generation.javascript")
+        const setting = yield* f.run("change_setting", { key: "generation.javascript", value: "only" })
+        assert.isTrue(setting.isError)
+
+        // Every other default still changes, with Undo, and neither touches nor mentions the user's.
+        const changed = yield* f.run("change_generation_defaults", {
+          change: { judgeEndings: true, tail: "Be brief." }
+        })
+        assert.isUndefined(changed.isError, changed.text)
+        assert.include(changed.text, "judgeEndings")
+        assert.notMatch(changed.text, /javascript/i)
+        const after = yield* f.api.GetGenerationDefaults()
+        assert.isTrue(after.judgeEndings)
+        assert.strictEqual(after.javaScript, "off")
+        assert.strictEqual(
+          (yield* f.api.ChangeGenerationDefaults({ change: { javaScript: "mixed" } })).javaScript,
+          "mixed"
+        )
+        const effect = (yield* f.api.ListRolloutEffects({ chatId: f.chat.id })).find(
+          (e) => e.toolCallId === "change_generation_defaults"
+        )!
+        yield* f.api.UndoRolloutEffect(effect)
+        const undone = yield* f.api.GetGenerationDefaults()
+        assert.notProperty(undone, "judgeEndings")
+        assert.strictEqual(undone.javaScript, "mixed")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     }
   )

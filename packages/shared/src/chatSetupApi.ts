@@ -6,6 +6,7 @@ import { ChatBrowse, ChatFilterCounts } from "./chatBrowse.ts"
 // anything else is NotFound.
 import { Schema } from "effect"
 import { AvatarCrop } from "./media.ts"
+import { JavaScriptMode } from "./javaScriptMode.ts"
 import { HtmlDepth, MAX_REQUEST_CAP, MAX_WORKING_BUDGET, MIN_WORKING_BUDGET, WorkingPin } from "./state.ts"
 import { RefusalRetryKindConfig } from "./refusalRetry.ts"
 import { REPLACEABLE_CARD_FIELDS, ReplaceTarget } from "./docs/note.ts"
@@ -470,6 +471,10 @@ export class Cast extends Schema.Class<Cast>("Cast")({
   agentMcpHelper: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   /** Spoiler-safe steps (DM mode, `agent.spoiler_safe`); absent: off. */
   spoilerSafe: Schema.optionalKey(Schema.Boolean),
+  /** A Workshop branch's own JavaScript mode (`agent.javascript`); absent: inherits. */
+  javaScript: Schema.optionalKey(JavaScriptMode),
+  /** Tool runs follow the account's JavaScript default (`agent.javascript_default`); absent: off, a chat made before the feature. */
+  javaScriptFollowsAccount: Schema.optionalKey(Schema.Literal(true)),
   /** Per-branch turn workflow mode lock (`agent.split_mode`); absent: follows preset → account default. */
   splitMode: Schema.optionalKey(Schema.Literals(["single", "agent_writer", "research_writer", "research_agent"])),
   /** Per-branch Prep / tools model lock (`agent.prep_model`); absent: follows preset → account default. */
@@ -647,6 +652,10 @@ export const CastChange = Schema.Union([
   Schema.TaggedStruct("McpHelper", { connection: McpConnectionId, on: Schema.NullOr(Schema.Boolean) }),
   /** Spoiler-safe steps (DM mode, `agent.spoiler_safe`); null follows the preset/app default. */
   Schema.TaggedStruct("SpoilerSafe", { on: Schema.NullOr(Schema.Boolean) }),
+  /** A Workshop branch's own JavaScript mode (`agent.javascript`); null inherits. Refused in a story, whose stages choose. */
+  Schema.TaggedStruct("JavaScriptMode", { mode: Schema.NullOr(JavaScriptMode) }),
+  /** Follow the account's JavaScript default on this branch, or stay off (`agent.javascript_default`). */
+  Schema.TaggedStruct("JavaScriptDefault", { follow: Schema.Boolean }),
   /** Per-branch turn workflow mode lock (`agent.split_mode`); null follows preset → account default. */
   Schema.TaggedStruct("SplitMode", {
     mode: Schema.NullOr(Schema.Literals(["single", "agent_writer", "research_writer", "research_agent"]))

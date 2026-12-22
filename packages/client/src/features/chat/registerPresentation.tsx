@@ -16,6 +16,7 @@ import {
 } from "./ThinkingPreservationSection.tsx"
 import { registerTimelineTransforms, timelineTransforms } from "./timelineContributions.tsx"
 import { NextImagesNote } from "./imageTokens.tsx"
+import { JavaScriptSetting } from "./JavaScriptSetting.tsx"
 import { ReplyChoicesSetting } from "./ReplyChoicesSetting.tsx"
 import { ContextSetting } from "./ContextSetting.tsx"
 import { lazy, Suspense, type ComponentType, type ReactNode } from "react"
@@ -194,6 +195,8 @@ export const registerPresentation = () => [
   }),
   chatSettingSections.register({ id: "settings.context", order: 15, component: ContextSetting }),
   chatSettingSections.register({ id: "settings.external-media", order: 17, component: ChatExternalMedia }),
+  // Under Model access, after a story's note and card permissions.
+  chatSettingSections.register({ id: "settings.javascript", order: 22, component: JavaScriptSetting }),
   chatSettingSections.register({ id: "settings.html-depth", order: 16, component: HtmlDepthSetting }),
   chatSettingSections.register({ id: "settings.card-layout", order: 30, component: CardLayoutSetting }),
   chatSettingSections.register({ id: "settings.who-replies", order: 40, component: ReplyChoicesSetting }),

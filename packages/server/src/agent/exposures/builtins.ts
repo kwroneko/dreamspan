@@ -10,11 +10,12 @@ import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { chatCursor } from "@dreamspan/shared/chatApi.ts"
 import type { Chat } from "@dreamspan/shared/chat.ts"
 import { AppApi } from "@dreamspan/shared/api.ts"
-import { Schema, Effect } from "effect"
+import { Schema, Effect, Struct } from "effect"
 import { SubagentTypes } from "@dreamspan/shared/subagents.ts"
 import { executionRegistry } from "../../execution.ts"
 import { changesRegisteredInstructions, checkTypeList, subagentToolCatalog } from "../subagentTypeEdits.ts"
 import { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
+import { type GenerationDefaults, GenerationDefaultsChange } from "@dreamspan/shared/generation.ts"
 import type { EntityKind, LibraryRef } from "@dreamspan/shared/library.ts"
 import type { ToolContext, WorkshopStoryRead } from "../tools.ts"
 import type { OperationExposure } from "../operations.ts"
@@ -457,7 +458,24 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
     adapt: (args, ctx) =>
       chatPayload(ctx, args).pipe(Effect.map(({ chatId, slotId }) => ({ chatId, leaf: slotId, pinned: args.pinned })))
   }),
-  exposure("change_generation_defaults", "ChangeGenerationDefaults", "settings", "setup", "Change generation defaults"),
+  exposure(
+    "change_generation_defaults",
+    "ChangeGenerationDefaults",
+    "settings",
+    "setup",
+    "Change generation defaults",
+    {
+      // How agents call their tools is the user's alone (spec/JAVASCRIPT.md §3): neither offered nor
+      // reported here, and the writer refuses it in any agent call (`workshopEffects.ts`).
+      parameters: Schema.Struct({
+        change: Schema.Struct(Struct.omit(GenerationDefaultsChange.fields, ["javaScript"]))
+      }),
+      render: (result) => {
+        const { javaScript: _user, ...defaults } = result as GenerationDefaults
+        return JSON.stringify(defaults)
+      }
+    }
+  ),
   exposure("list_library", "ListLibrary", null, "read", "List your library", {
     gatedBy: libraryClassIds,
     parameters: Schema.Struct({

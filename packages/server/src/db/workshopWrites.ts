@@ -1,4 +1,5 @@
 import { startingFolder } from "./workingFolders.ts"
+import { newChatJavaScript } from "./javaScriptDefault.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
 /** One writer transaction creates the seeds, their setting, the chat and its greeting. */
 import { type Chat, type ChatId, type EntityId, type ForkId, NewVersion } from "@dreamspan/shared/chat.ts"
@@ -219,6 +220,8 @@ export const makeWorkshopWriteHandlers = (steps: LibrarySteps, bin: Bin) => {
             }
           })
         })
+        for (const event of yield* newChatJavaScript)
+          yield* graph.insertStateEvent(userId, chatId, null, null, null, event)
         // A side chat plays the workshop persona too, but never the account's story persona nor a
         // card of its story: their descriptions and books would put the story's roleplay in its
         // context (workfix1). It then has none, and {{user}} is the account name.

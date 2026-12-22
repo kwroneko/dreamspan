@@ -63,6 +63,8 @@ import { makeStImportWriteHandlers } from "./stImportWrites.ts"
 import { makeStImportJobWriteHandlers } from "./stImportJobWrites.ts"
 import { trackSummaryTouches } from "./summaryValidity.ts"
 import { attributed, trackAutoRuns } from "./autoGuard.ts"
+import { JAVASCRIPT_RELEASED } from "@dreamspan/shared/javaScriptMode.ts"
+import { JavaScriptTools } from "./javaScriptDefault.ts"
 import { runWarmWorker } from "./warmWorker.ts"
 import { describeWriterStop } from "./startupError.ts"
 import type { WorkerRunner } from "effect/workers"
@@ -72,6 +74,7 @@ interface WriterWorkerData {
   readonly draftClock?: SharedArrayBuffer | null
   readonly dbPath: string
   readonly binLimits?: BinLimits
+  readonly javaScriptTools?: boolean
 }
 
 const makeHandlers = (binLimits: BinLimits, draftClock: SharedArrayBuffer | null) =>
@@ -195,11 +198,13 @@ const makeHandlers = (binLimits: BinLimits, draftClock: SharedArrayBuffer | null
   )
 
 const serveWriter = (
-  { dbPath, binLimits = defaultBinLimits, draftClock = null }: WriterWorkerData,
+  { dbPath, binLimits = defaultBinLimits, draftClock = null, javaScriptTools = JAVASCRIPT_RELEASED }: WriterWorkerData,
   runner: Layer.Layer<WorkerRunner.WorkerRunnerPlatform>
 ) =>
   RpcServer.layer<OpsOf<typeof WriteOps>>(WriteOps, { concurrency: 1 }).pipe(
-    Layer.provide(makeHandlers(binLimits, draftClock)),
+    Layer.provide(
+      makeHandlers(binLimits, draftClock).pipe(Layer.provide(Layer.succeed(JavaScriptTools, javaScriptTools)))
+    ),
     Layer.provide(Migrations),
     Layer.provide(writerConnection(dbPath)),
     Layer.provide(RpcServer.layerProtocolWorkerRunner),

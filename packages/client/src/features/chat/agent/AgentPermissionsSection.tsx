@@ -8,6 +8,7 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
 import { useActiveWorkflowSlots } from "../../pickers/workflowSelection.ts"
 import type { AgentPermissions } from "@dreamspan/shared/agentApi.ts"
 import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
+import { stageHasTools } from "@dreamspan/shared/javaScriptMode.ts"
 import { AsyncResult } from "effect/reactivity"
 import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react"
 import { AppClient } from "../../../rpc.ts"
@@ -17,6 +18,7 @@ import { Fieldset } from "../../../ui/Field.tsx"
 import { CARD_FIELD_LABELS } from "../../editor/noteTargets.ts"
 import type { ChatSession } from "../session.ts"
 import { ChatSettingRow } from "../ChatSettingRow.tsx"
+import { JavaScriptSetting } from "../JavaScriptSetting.tsx"
 import type { ChatSettingProps } from "../presentation.tsx"
 import { ReferenceFolder } from "./ReferenceFolder.tsx"
 import { useReplyTools } from "./replyTools.ts"
@@ -73,7 +75,12 @@ export function AgentPermissionsSection({ session, openDetail }: ChatSettingProp
         )
       ]) ?? []
   if (!tools.length && !usesReferences)
-    return openDetail || !ready ? null : (
+    return openDetail ? (
+      // Its tools may all be MCP tools: Model access still holds how they're called.
+      ready && workflow.doc?.stages.some((s) => s.enabled && stageHasTools(s, resolved.tools)) ? (
+        <JavaScriptSetting session={session} openDetail={openDetail} />
+      ) : null
+    ) : !ready ? null : (
       <p className="text-sm text-muted">This workflow has no tools for changing notes or cards.</p>
     )
   if (error)

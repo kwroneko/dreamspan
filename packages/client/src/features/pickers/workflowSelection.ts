@@ -60,7 +60,8 @@ const revision = Atom.family((key: string): Atom.Atom<AsyncResult.AsyncResult<Do
 })
 const isWorkflow = Schema.is(WorkflowDoc)
 const plain = getBuiltinWorkflow(DEFAULT_WORKFLOW_REF)!.doc
-const referenceTools = new Set(["ref_list_files", "ref_search_files", "ref_read_file"])
+/** The tools that read the story's reference folder: a story without one offers none of them. */
+export const referenceTools: ReadonlySet<string> = new Set(["ref_list_files", "ref_search_files", "ref_read_file"])
 
 async function changeLock(session: ChatSession, change: Parameters<ChatSession["changeCast"]>[0]) {
   const result = await session.changeCast(change)

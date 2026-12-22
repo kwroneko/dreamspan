@@ -58,17 +58,23 @@ import { makeStImportReadHandlers } from "./stImportReads.ts"
 import { makeStImportPlanReadHandlers } from "./stImportPlanReads.ts"
 import { runWarmWorker } from "./warmWorker.ts"
 import type { WorkerRunner } from "effect/workers"
+import { JAVASCRIPT_RELEASED } from "@dreamspan/shared/javaScriptMode.ts"
+import { JavaScriptTools } from "./javaScriptDefault.ts"
 
 interface ReaderWorkerData {
   readonly warmPool?: boolean
   readonly dbPath: string
   readonly binLimits?: BinLimits
+  readonly javaScriptTools?: boolean
 }
 
 // A handler's defect answers its own request, so the pool (readerPool.ts) takes a Defect
 // message for the protocol failing. Typed through `OpsOf` and `serveOps`, never inferred against
 // the group (opsOf.ts).
-const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Layer<WorkerRunner.WorkerRunnerPlatform>) =>
+const serveReader = (
+  { dbPath, binLimits, javaScriptTools }: ReaderWorkerData,
+  runner: Layer.Layer<WorkerRunner.WorkerRunnerPlatform>
+) =>
   RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDefects: true }).pipe(
     Layer.provide(
       serveOps(
@@ -213,7 +219,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                 )
             ).pipe(Effect.provideService(WorkerAssembler, assembler))
         )
-      )
+      ).pipe(Layer.provide(Layer.succeed(JavaScriptTools, javaScriptTools ?? JAVASCRIPT_RELEASED)))
     ),
     Layer.provide(readerConnection(dbPath)),
     Layer.provide(RpcServer.layerProtocolWorkerRunner),

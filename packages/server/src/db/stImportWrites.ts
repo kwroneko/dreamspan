@@ -1,4 +1,5 @@
 import { commitPendingChat } from "./pendingChats.ts"
+import { newChatJavaScript } from "./javaScriptDefault.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { readSetting, putUserSetting } from "./settings.ts"
 import type { StImportPrefix } from "./stImportPrefix.ts"
@@ -397,6 +398,8 @@ export const makeStImportWriteHandlers = Effect.fnUntraced(function* (prefix: St
         return yield* new NotFound({ entity: "import record", id: parentRecordId! })
       const [currentFork] =
         yield* sql<ForkRow>`SELECT f.* FROM forks f JOIN chats c ON c.current_fork_id = f.id WHERE c.id = ${chatId}`
+      if (into === null)
+        for (const event of yield* newChatJavaScript) yield* insertEvent(userId, chatId, null, event, currentFork!.id)
       const parent = parentPayload === null ? currentFork : yield* recordFork(parentPayload)
       const fork =
         into === null

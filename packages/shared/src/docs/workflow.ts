@@ -21,12 +21,10 @@ import {
   WORKFLOW_SLUG_PATTERN,
   WorkflowStageKind
 } from "../builtins/slots.ts"
+import { JavaScriptMode } from "../javaScriptMode.ts"
 import { McpConnectionId } from "../mcp.ts"
 import { ConnectionId, ModelId } from "../providers.ts"
-import {
-  ContinuityMode,
-  StageThinkingPreservation
-} from "../thinkingPreservation.ts"
+import { ContinuityMode, StageThinkingPreservation } from "../thinkingPreservation.ts"
 
 export { ModelSlotCardinality, SlotScope, ToolSlotSuggestedKind, WorkflowStageKind }
 
@@ -117,7 +115,11 @@ export const WorkflowStage = Schema.Struct({
   /** Per-stage thinking preservation override (`inherit` follows the chat setting). */
   thinkingPreservation: Schema.optionalKey(StageThinkingPreservation),
   /** Number of recent turns to keep when `thinkingPreservation === "last_n"`. */
-  thinkingLastN: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
+  thinkingLastN: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Whether the stage calls its tools from JavaScript (spec/JAVASCRIPT.md §3); absent inherits, an explicit Off included as a choice. */
+  javaScript: Schema.optionalKey(JavaScriptMode),
+  /** The mode an imported file asked for. A suggestion shown in the editor, never used by a run until adopted as `javaScript`. */
+  importedJavaScript: Schema.optionalKey(JavaScriptMode)
 })
 export type WorkflowStage = typeof WorkflowStage.Type
 

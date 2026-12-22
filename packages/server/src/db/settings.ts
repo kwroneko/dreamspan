@@ -20,6 +20,7 @@ import { CostRules } from "@dreamspan/shared/costFormulas.ts"
 import { DecisionPointSetting } from "@dreamspan/shared/decisions.ts"
 import { SplitWorkflowMode } from "@dreamspan/shared/docs/preset.ts"
 import { PostSyncModelDefault, PrepModelDefault } from "@dreamspan/shared/generation.ts"
+import { JavaScriptMode } from "@dreamspan/shared/javaScriptMode.ts"
 import { LcmDefaults, ModelChoice } from "@dreamspan/shared/lcmSettings.ts"
 import { RefusalRetrySettings } from "@dreamspan/shared/refusalRetry.ts"
 import { GlobalScripts } from "@dreamspan/shared/regexScripts.ts"
@@ -150,6 +151,8 @@ const definitions: ReadonlyArray<SettingDefinition> = [
   // Refusal auto-retry, ordered fallback chains, and soft-refusal settings (spec/REFUSAL-RETRY.md).
   { id: "refusal.retry", scope: "user", schema: RefusalRetrySettings },
   { id: "generation.lcm", scope: "user", schema: Schema.NullOr(LcmDefaults) },
+  // How agents that inherit call their tools (spec/JAVASCRIPT.md §3): the user's, so no `agent` entry.
+  { id: "generation.javascript", scope: "user", schema: Schema.NullOr(JavaScriptMode) },
   { id: "regex.global", scope: "user", schema: GlobalScripts },
   // Subagents' models and limits (spec/SUBAGENTS.md §5, §6.2): consent and spend, so never an
   // agent's write (no `agent` entry).

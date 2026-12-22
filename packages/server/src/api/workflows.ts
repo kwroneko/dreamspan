@@ -12,6 +12,7 @@ import type { WorkflowApi } from "@dreamspan/shared/workflowApi.ts"
 import { Effect } from "effect"
 import { CacheWarmth } from "../chat/CacheWarmth.ts"
 import { Notices } from "../chat/Notices.ts"
+import { AppConfig } from "../config.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import { internal } from "./internal.ts"
 
@@ -20,6 +21,7 @@ export const makeWorkflowHandlers = Effect.gen(function* () {
   const writer = yield* Writer
   const notices = yield* Notices
   const warmth = yield* CacheWarmth
+  const { javaScriptTools } = yield* AppConfig
   const userId = Effect.map(CurrentUser, (user) => user.id)
 
   return {
@@ -100,6 +102,8 @@ export const makeWorkflowHandlers = Effect.gen(function* () {
         notices.publish(owner, { _tag: "LibraryChanged" })
         return ref
       }).pipe(internal("DuplicateBuiltinPreset")),
+
+    GetJavaScriptSettings: () => Effect.succeed({ enabled: javaScriptTools }),
 
     GetSlotBindings: () =>
       Effect.flatMap(userId, (id) => reader.GetSlotBindings({ userId: id })).pipe(internal("GetSlotBindings")),

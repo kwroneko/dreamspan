@@ -1,5 +1,6 @@
 import { SceneBackground } from "./chatBackgrounds.ts"
 import { LcmSettings, StageLcmSettings, type StageLcmFields } from "./lcmSettings.ts"
+import { JavaScriptMode } from "./javaScriptMode.ts"
 import { ThinkingPreservationSettings } from "./thinkingPreservation.ts"
 import type { RefusalRetryKindConfig } from "./refusalRetry.ts"
 // Chat state on the graph (DESIGN §3.4, DATA-MODEL §5). Every change to chat state is
@@ -341,6 +342,17 @@ export const StateEventData = Schema.Union([
    */
   event("agent.spoiler_safe", Schema.Struct({ on: Schema.NullOr(Schema.Boolean) })),
   /**
+   * A Workshop branch's own JavaScript mode (spec/JAVASCRIPT.md §3); null inherits again.
+   * Branch-owned, so neither a message's position nor a swipe changes it.
+   */
+  event("agent.javascript", Schema.Struct({ mode: Schema.NullOr(JavaScriptMode) })),
+  /**
+   * Whether the branch's tool runs follow the account's JavaScript default. Written on when a chat
+   * is made; a chat without it was made before the feature and stays off. Branch-owned, so the
+   * branches made from any of its messages keep the choice.
+   */
+  event("agent.javascript_default", Schema.Struct({ on: Schema.Boolean })),
+  /**
    * Per-branch Prep / tools model lock for split-model agentic RP (spec/AGENTIC-RP.md):
    * `"same"`, `"summary"`, or `"<connection> <model>"`; null unlocks to follow preset → account default.
    * Connection/model ids are checked at use against the owner's own connections (matching `subagents.models`).
@@ -607,6 +619,8 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
   "agent.mcp": { ids: { connection: { table: "mcp_connection" } } },
   "agent.mcp_helper": { ids: { connection: { table: "mcp_connection" } } },
   "agent.spoiler_safe": { ids: {} },
+  "agent.javascript": { ids: {} },
+  "agent.javascript_default": { ids: {} },
   "agent.split_mode": { ids: {} },
   "agent.prep_model": { ids: {} },
   "agent.post_sync": { ids: {} },
@@ -890,6 +904,10 @@ export interface ChatState {
   readonly agentMcpHelper?: Readonly<Record<string, boolean>>
   /** `agent.spoiler_safe`: spoiler-safe steps (DM mode); absent or false: normal step display. */
   readonly spoilerSafe?: boolean
+  /** `agent.javascript`: a Workshop branch's own JavaScript mode; absent inherits. */
+  readonly javaScript?: JavaScriptMode
+  /** `agent.javascript_default`: tool runs follow the account's JavaScript default; absent is the compatibility Off. */
+  readonly javaScriptFollowsAccount?: true
   /** `agent.split_mode`: per-branch turn workflow mode lock. */
   readonly splitMode?: "single" | "agent_writer" | "research_writer" | "research_agent"
   /** `agent.prep_model`: per-branch Prep / tools model lock (`"same"`, `"summary"`, or `"<connection> <model>"`). */
@@ -1254,6 +1272,14 @@ const applyCore = (
       const { spoilerSafe: _was, ...rest } = state
       return data.value.on === null ? rest : { ...rest, spoilerSafe: data.value.on }
     }
+    case "agent.javascript": {
+      const { javaScript: _was, ...rest } = state
+      return data.value.mode === null ? rest : { ...rest, javaScript: data.value.mode }
+    }
+    case "agent.javascript_default": {
+      const { javaScriptFollowsAccount: _was, ...rest } = state
+      return data.value.on ? { ...rest, javaScriptFollowsAccount: true } : rest
+    }
     case "agent.split_mode": {
       const { splitMode: _was, ...rest } = state
       return data.value.mode === null ? rest : { ...rest, splitMode: data.value.mode }
@@ -1375,6 +1401,12 @@ const applyCore = (
 
 // The base registrations live for this module's lifetime. Their installation uses exactly
 // the public API, including declaration validation; scoped overrides restore these entries.
+const BRANCH_KEYS: ReadonlySet<StateEventData["key"]> = new Set([
+  "card.swap",
+  "workshop.paired",
+  "agent.javascript",
+  "agent.javascript_default"
+])
 const builtinScope = Effect.runSync(Scope.make())
 for (const member of StateEventData.members) {
   const id = member.fields.key.literal
@@ -1384,7 +1416,7 @@ for (const member of StateEventData.members) {
         id,
         value: member.fields.value,
         ids: stateKeyIds[id] as StateKeyDeclaration,
-        scope: id === "card.swap" || id === "workshop.paired" ? "branch" : "positional",
+        scope: BRANCH_KEYS.has(id) ? "branch" : "positional",
         apply: (state, value, scope) => applyCore(state, { data: { key: id, value } as StateEventData, scope })
       }),
       builtinScope

@@ -6,6 +6,7 @@
 - Structured tool results and script projection in §§4 and 6 are implemented. Paged results can include `next` with continuation arguments. Session integration, image handle lifetime and total budget enforcement are pending.
 - The disposable QuickJS runtime, host bridge, readiness check, operator limits and memory accounting in §5 are implemented. The stack is 512 KiB on Linux and 192 KiB on Windows. The runtime is not yet exposed to agents.
 - Direct and dispatched calls use the shared executor in §6. Nested callers can use its ordering, approval, cancellation and recording hooks. Connecting those hooks to the script journal and the runtime is pending.
+- The §3 account, Workshop and stage settings, import suggestions and shared resolver are implemented behind a development flag. Existing chats default to Off. The account default lives in Settings → Assistant tools → JavaScript.
 
 **[D]** records owner decisions. **[P]** is a proposed implementation, including example names, limits and defaults. **[O]** identifies choices that remain open. Section status applies to its contents unless marked otherwise.
 
