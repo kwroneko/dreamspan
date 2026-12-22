@@ -16,6 +16,7 @@ import { SqlClient } from "effect/sql"
 import { mediaHeldBy, rolloutMediaHeldBy } from "./media.ts"
 import { recoveredOperationText } from "./operationReceipts.ts"
 import { NotFound, type ReadOps, type WriteOps } from "./ops.ts"
+import { linkCall, readDetails, saveDetails } from "./scriptDetails.ts"
 import {
   callDigest,
   callEvidence,
@@ -35,17 +36,17 @@ import { query, transaction } from "./tx.ts"
 
 type Sql = SqlClient.SqlClient
 
-const refuse = (reason: ScriptRefused["reason"], message: string) => new ScriptRefused({ reason, message })
-const live = (status: string) => status === "running" || status === "created"
+export const refuse = (reason: ScriptRefused["reason"], message: string) => new ScriptRefused({ reason, message })
+export const live = (status: string) => status === "running" || status === "created"
 
-const ownedRun = Effect.fnUntraced(function* (sql: Sql, userId: string, rolloutId: string) {
+export const ownedRun = Effect.fnUntraced(function* (sql: Sql, userId: string, rolloutId: string) {
   const [run] = yield* sql<{ chat_id: string; status: string }>`SELECT r.chat_id, r.status
     FROM rollouts r JOIN chats c ON c.id = r.chat_id
     WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
   return run ?? (yield* new NotFound({ entity: "rollout", id: rolloutId }))
 })
 
-const ownedScript = Effect.fnUntraced(function* (sql: Sql, userId: string, scriptId: string) {
+export const ownedScript = Effect.fnUntraced(function* (sql: Sql, userId: string, scriptId: string) {
   const [script] = yield* sql<ScriptRow>`${scriptColumns(sql)} JOIN chats c ON c.id = r.chat_id
     WHERE s.id = ${scriptId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
   return script ?? (yield* new NotFound({ entity: "script", id: scriptId }))
@@ -69,7 +70,7 @@ const recordedResult = Effect.fnUntraced(function* (sql: Sql, chatId: string, ro
   return { text: String(text ?? ""), isError: script.is_error === 1 }
 })
 
-const callCount = (sql: Sql, scriptId: string) =>
+export const callCount = (sql: Sql, scriptId: string) =>
   Effect.map(
     sql<{ n: number }>`SELECT count(*) AS n FROM script_calls WHERE script_id = ${scriptId}`,
     ([row]) => row!.n
@@ -121,7 +122,7 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
         return { state: "started" as const, scriptId: id }
       }).pipe(transaction(sql, "StartScript")),
 
-    IssueScriptCall: ({ userId, scriptId, tool, recovery, args, repeatUncertain }) =>
+    IssueScriptCall: ({ userId, scriptId, tool, recovery, args, repeatUncertain, frame }) =>
       Effect.gen(function* () {
         const script = yield* ownedScript(sql, userId, scriptId)
         if (script.status !== "running" || script.started_at === null || !live(script.rollout_status))
@@ -155,6 +156,7 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
           args_bytes: bytes,
           issued_at: Date.now()
         })}`
+        if (frame !== undefined) yield* linkCall(sql, scriptId, ordinal, frame)
         return { callId, receiptId, ordinal }
       }).pipe(transaction(sql, "IssueScriptCall")),
 
@@ -206,7 +208,7 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
         return { status: outcome.status, recorded: true }
       }).pipe(transaction(sql, "SettleScriptCall")),
 
-    FinishScript: ({ userId, scriptId, status, result, error, media, counters }) =>
+    FinishScript: ({ userId, scriptId, status, result, error, media, counters, details }) =>
       Effect.gen(function* () {
         const script = yield* ownedScript(sql, userId, scriptId)
         if (script.status !== "running") {
@@ -217,6 +219,7 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
         if (open) return yield* refuse("unsettled", "Settle the script's open calls first, or interrupt it.")
         if (Buffer.byteLength(result.text) > SCRIPT_LIMITS.resultBytes)
           return yield* refuse("limit", `The result is larger than ${SCRIPT_LIMITS.resultBytes / 1024} KiB.`)
+        yield* saveDetails(sql, scriptId, details, status === "completed")
         yield* closeScript(
           sql,
           script,
@@ -232,13 +235,14 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
         return { ...result, replayed: false }
       }).pipe(transaction(sql, "FinishScript")),
 
-    InterruptScript: ({ userId, scriptId, stopped }) =>
+    InterruptScript: ({ userId, scriptId, stopped, details }) =>
       Effect.gen(function* () {
         const script = yield* ownedScript(sql, userId, scriptId)
         if (script.status !== "running") {
           const recorded = yield* recordedResult(sql, script.chat_id, script.rollout_id, script.receipt_id)
           return { ...(recorded ?? { text: "", isError: true }), replayed: true }
         }
+        yield* saveDetails(sql, scriptId, details, false)
         return { ...(yield* interruptScript(sql, script, stopped)), replayed: false }
       }).pipe(transaction(sql, "InterruptScript")),
 
@@ -356,6 +360,13 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
         )
         const media = (json: string) => ids(json).map((id) => ({ id, available: available.has(id) }))
         const error = (json: string | null) => (json === null ? null : (JSON.parse(json) as ScriptError))
+        const details = detail
+          ? yield* readDetails(
+              sql,
+              scripts.map((script) => script.id),
+              live(run.status)
+            )
+          : undefined
         const byScript = grouped(calls, (call) => call.script_id)
 
         return scripts.map((script): ScriptRun => {
@@ -419,7 +430,8 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
               issuedAt: call.issued_at,
               dispatchedAt: call.dispatched_at,
               endedAt: call.ended_at
-            }))
+            })),
+            ...(details ? { details: details.get(script.id)! } : {})
           }
         })
       }).pipe(query("RolloutScripts")),

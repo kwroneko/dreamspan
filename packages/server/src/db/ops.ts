@@ -1,4 +1,11 @@
 import {
+  ScratchReport,
+  ScratchReset,
+  ScriptEndDetails,
+  ScriptFunctionEnd,
+  ScriptFunctionRef
+} from "@dreamspan/shared/scriptDetails.ts"
+import {
   ScriptCounters,
   ScriptError,
   ScriptFinish,
@@ -5707,7 +5714,9 @@ const ScriptJournalWriteOps = RpcGroup.make(
       tool: Schema.String,
       recovery: ScriptRecovery,
       args: Schema.Unknown,
-      repeatUncertain: Schema.optionalKey(Schema.Boolean)
+      repeatUncertain: Schema.optionalKey(Schema.Boolean),
+      /** The running function whose code asked for it (`StartScriptFunction`). */
+      frame: Schema.optionalKey(Schema.Int)
     },
     success: Schema.Struct({ callId: Schema.String, receiptId: Schema.String, ordinal: Schema.Int }),
     error: Schema.Union([NotFound, ScriptRefused, StorageError])
@@ -5750,16 +5759,22 @@ const ScriptJournalWriteOps = RpcGroup.make(
       error: Schema.optionalKey(ScriptError),
       /** The images the script chose to show. */
       media: Schema.optionalKey(Schema.Array(Schema.String)),
-      counters: Schema.optionalKey(ScriptCounters)
+      counters: Schema.optionalKey(ScriptCounters),
+      details: Schema.optionalKey(ScriptEndDetails)
     },
     success: Schema.Struct({ ...ScriptResult.fields, replayed: Schema.Boolean }),
     error: Schema.Union([NotFound, ScriptRefused, StorageError])
   }),
   /** End a script that can't return: its open calls are settled and the result says what they did. */
   Rpc.make("InterruptScript", {
-    payload: { userId: UserId, scriptId: Schema.String, stopped: Schema.Boolean },
+    payload: {
+      userId: UserId,
+      scriptId: Schema.String,
+      stopped: Schema.Boolean,
+      details: Schema.optionalKey(ScriptEndDetails)
+    },
     success: Schema.Struct({ ...ScriptResult.fields, replayed: Schema.Boolean }),
-    error: Schema.Union([NotFound, StorageError])
+    error: Schema.Union([NotFound, ScriptRefused, StorageError])
   }),
   /** Close what an ended run's scripts left open; those that may start again are listed. */
   Rpc.make("ReconcileRolloutScripts", {
@@ -5768,6 +5783,59 @@ const ScriptJournalWriteOps = RpcGroup.make(
       closed: Schema.Int,
       restartable: Schema.Array(Schema.Struct({ outerCallId: Schema.String, receiptId: Schema.String }))
     }),
+    error: Schema.Union([NotFound, StorageError])
+  })
+)
+
+/** A script's details for Steps (spec/JAVASCRIPT.md §§4, 7–9; db/scriptDetailOps.ts). */
+const ScriptDetailWriteOps = RpcGroup.make(
+  /**
+   * Before a stored function's code runs: which exact revision, and the frame that called it.
+   * `frame` is null once the script has as many as are kept; the function still runs.
+   */
+  Rpc.make("StartScriptFunction", {
+    payload: {
+      userId: UserId,
+      scriptId: Schema.String,
+      parent: Schema.NullOr(Schema.Int),
+      ...ScriptFunctionRef.fields
+    },
+    success: Schema.Struct({ frame: Schema.NullOr(Schema.Int) }),
+    error: Schema.Union([NotFound, ScriptRefused, StorageError])
+  }),
+  /** The function returned or threw. The first end stands. */
+  Rpc.make("SettleScriptFunction", {
+    payload: {
+      userId: UserId,
+      scriptId: Schema.String,
+      frame: Schema.Int,
+      status: ScriptFunctionEnd,
+      error: Schema.optionalKey(ScriptError)
+    },
+    success: Schema.Struct({ recorded: Schema.Boolean }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Details of a script that is left open because its run stops. */
+  Rpc.make("RecordScriptDetails", {
+    payload: { userId: UserId, scriptId: Schema.String, details: ScriptEndDetails },
+    success: Schema.Struct({ recorded: Schema.Boolean }),
+    error: Schema.Union([NotFound, ScriptRefused, StorageError])
+  }),
+  /** What became of scratch changes that waited for the script's result to be stored. */
+  Rpc.make("SettleScriptScratch", {
+    payload: { userId: UserId, scriptId: Schema.String, report: ScratchReport },
+    success: Schema.Struct({ recorded: Schema.Boolean }),
+    error: Schema.Union([NotFound, ScriptRefused, StorageError])
+  }),
+  /** The actor's scratch was cleared: kept with the last script that ran with it, if any. */
+  Rpc.make("RecordScratchReset", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      scope: Schema.NullOr(Schema.String),
+      reset: ScratchReset
+    },
+    success: Schema.Struct({ scriptId: Schema.NullOr(Schema.String) }),
     error: Schema.Union([NotFound, StorageError])
   })
 )
@@ -5940,7 +6008,8 @@ export class WriteOpsLibrary extends mergeOps(
   WorkflowWriteOps,
   RolloutMaintenanceWriteOps,
   ThinkingPreservationWriteOps,
-  ScriptJournalWriteOps
+  ScriptJournalWriteOps,
+  ScriptDetailWriteOps
 ) {}
 
 /** Every write operation. Database.ts types the writer's client from the two halves. */

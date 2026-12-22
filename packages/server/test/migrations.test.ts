@@ -217,7 +217,8 @@ describe("0002_files", () => {
           "lcm_note_inputs",
           "run_boundaries",
           "in_run_summary_stage",
-          "script_journal"
+          "script_journal",
+          "script_details"
         ]
       )
       // The existing row is kept, an image by default.
@@ -641,7 +642,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0057_lcm_note_inputs",
       "0058_run_boundaries",
       "0059_in_run_summary_stage",
-      "0061_script_journal"
+      "0061_script_journal",
+      "0063_script_details"
     ])
   }).pipe(Effect.provide(layer()))
 )
@@ -959,7 +961,8 @@ describe("released migrations", () => {
       "migrationGuidanceTarget.ts",
       "migrationReasoningStats.ts",
       "migrationNativeReasoning.ts",
-      "migrationPendingChats.ts"
+      "migrationPendingChats.ts",
+      "migrationScriptDetails.ts"
     ]
     for (const module of modules)
       assert.deepStrictEqual(
