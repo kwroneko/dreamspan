@@ -501,6 +501,7 @@ const categories: Record<string, readonly string[]> = {
   "Working context": ["pin_context", "unpin_context"],
   "Reference files": ["ref_list_files", "ref_search_files", "ref_read_file"],
   Dice: ["roll_dice"],
+  Maps: ["read_board", "preview_board", "query_board", "edit_board"],
   "Cast & cards": ["set_presence", "edit_card"],
   "Visual assets": [
     "list_assets",

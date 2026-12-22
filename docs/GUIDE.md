@@ -54,6 +54,12 @@ Open **Chat actions → Maps** in a roleplay chat. Try **Ruined chapel** and cho
 3. Choose **Add to chat** to put the destination and measurement in your draft. Add what you want to try and send it when ready. Selecting a destination leaves the pieces where they are.
 4. To try the change yourself, open **Edit map**, select the oak door and check **Open door**. Choose **Save**, then measure again. The entrance is clear.
 
+### Let the Game Master draw
+
+Choose **TTRPG (GM + Writer)**, **TTRPG + Illustrated** or **TTRPG (Research + GM Writer)**. Try asking the GM to draw the next encounter, check the routes and show the scene when you enter. On a later turn, ask to open a door or move a token. The GM can draw with shapes and symbols alone. A picture can also serve as its backdrop.
+
+For a custom workflow, open the stage's **Built-in tools → Maps**. Enable reading, previewing, measuring and editing as needed. To create background images with a provider, also enable image generation under **Visual assets** and configure an image model. To ask a separate helper to prepare a map, enable the story helper under **Subagents**. The GM chooses whether to ask and whether to save the result. The [agent guide](BOARD-TOOLS.md) shows how a script can draw and test a map in one call.
+
 ### Make and manage scenes
 
 - **Map library** lists the maps on this branch. Start with **Blank or image** or customize a scene. Clear **Show in chat after saving** to prepare a second scene offstage. Choose **Use map** when the party arrives. **Put away** hides the current scene and keeps it available.
