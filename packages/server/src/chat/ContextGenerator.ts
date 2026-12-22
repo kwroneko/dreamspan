@@ -2,6 +2,7 @@ import { Notices } from "./Notices.ts"
 import { admitsEffect, outsideEffect } from "../agent/effects.ts"
 import { toolForKind } from "../execution.ts"
 import { storyReadStamp, type ContinuousSnapshot } from "../agent/continuity.ts"
+import { javaScriptAssembly, projectJavaScript } from "../assembler/javaScriptPrompt.ts"
 import { AppConfig } from "../config.ts"
 import { hydrateMessageImages } from "./messageImages.ts"
 import { executionRegistry } from "../execution.ts"
@@ -1114,7 +1115,8 @@ export const layer = Layer.effect(
                           ...(turnNotes.length ? { turnNotes } : {}),
                           ...(pendingReminders?.length ? { pendingReminders } : {}),
                           ...(plan.assembly?.response ? { response: plan.assembly.response } : {}),
-                          ...(markerSkills ? { skills: markerSkills } : {})
+                          ...(markerSkills ? { skills: markerSkills } : {}),
+                          ...(agentic ? javaScriptAssembly(javaScriptPlan?.javaScript) : {})
                         }
                       }
                     : {})
@@ -1235,6 +1237,7 @@ export const layer = Layer.effect(
               tools: offer.tools,
               offered: frozenTools
             })
+            ;({ generation, snapshot } = projectJavaScript({ generation, snapshot }, javaScript.javaScript))
             const { model } = generation
             if (model === null)
               return yield* new GenerationFailed({
@@ -1542,7 +1545,10 @@ export const layer = Layer.effect(
             if (!replyHasTools) return { instructions: "" }
             return {
               instructions: replyContractText(replyContract, { noReply: replyNoReply }),
-              guidance: toolGuidance(offeredIds)
+              guidance: toolGuidance(
+                offeredIds,
+                replyJavaScript?._tag === "Run" && replyJavaScript.javaScript.mode === "only"
+              )
             }
           }
 
@@ -1813,7 +1819,8 @@ export const layer = Layer.effect(
                   ...(replyStage.sendNudge?.trim() ? { sendNudge: replyStage.sendNudge.trim() } : {}),
                   ...(replyToolsResolved.hasRefTools && referenceManifest ? { referenceManifest } : {}),
                   ...(replyAssetsManifest ? { assetsManifest: replyAssetsManifest } : {}),
-                  ...(markerSkills ? { skills: markerSkills } : {})
+                  ...(markerSkills ? { skills: markerSkills } : {}),
+                  ...(replyHasTools ? javaScriptAssembly(runningJavaScript.get(replyStage.id)) : {})
                 }
               }
               replyAssembly = assembly
@@ -1917,6 +1924,14 @@ export const layer = Layer.effect(
               tools: offer.tools,
               offered: frozenTools
             })
+            ;({
+              generation,
+              snapshot,
+              assembly: replyAssembly
+            } = projectJavaScript(
+              { generation, snapshot, ...(replyAssembly ? { assembly: replyAssembly } : {}) },
+              javaScript.javaScript
+            ))
             const prepared = yield* prepareToolSnapshots(runTools, {
               userId,
               chatId,
@@ -2495,6 +2510,7 @@ export const layer = Layer.effect(
                   ...(stageTools.hasRefTools && referenceManifest ? { referenceManifest } : {}),
                   ...(stageAssetsManifest ? { assetsManifest: stageAssetsManifest } : {}),
                   ...(stageMarkerSkills ? { skills: stageMarkerSkills } : {}),
+                  ...javaScriptAssembly(runningJavaScript.get(stage.id)),
                   ...(seesReply ? { writtenReply: tracker.text() } : {}),
                   ...(seesReply && stage.receiveReplyReasoning !== false && tracker.writtenReasoning()
                     ? { writtenReasoning: tracker.writtenReasoning() }
@@ -2527,9 +2543,9 @@ export const layer = Layer.effect(
                   Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
                 )
 
-              let stageGen = JSON.parse(assembled.generation) as Generation
+              const assembledGen = JSON.parse(assembled.generation) as Generation
               const stageSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
-              const stageModel = stageGen.model
+              const stageModel = assembledGen.model
               if (stageModel === null) {
                 return yield* new GenerationFailed({
                   class: "no_model",
@@ -2558,6 +2574,16 @@ export const layer = Layer.effect(
                   ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                   : [])
               ]
+              const stageJavaScriptRun = freezeJavaScript({
+                javaScript: runningJavaScript.get(stage.id),
+                tools: stageLoading.offer.tools,
+                offered: stageFrozen
+              })
+              const projected = projectJavaScript(
+                { generation: assembledGen, snapshot: stageSnapshot, assembly: stageAssembly },
+                stageJavaScriptRun.javaScript
+              )
+              let stageGen = projected.generation
 
               const prepared = yield* prepareToolSnapshots(offeredTools, {
                 userId,
@@ -2611,14 +2637,10 @@ export const layer = Layer.effect(
                     turnCap
                   },
                   mode: "default",
-                  ...freezeJavaScript({
-                    javaScript: runningJavaScript.get(stage.id),
-                    tools: stageLoading.offer.tools,
-                    offered: stageFrozen
-                  }),
+                  ...stageJavaScriptRun,
                   recentPrefix: stageSnapshot.lcm?.measure?.recentNow,
                   ...persistentStageOf(stage),
-                  assembly: stageAssembly,
+                  assembly: projected.assembly,
                   ...carriedOn(stage.id),
                   allowsOutside: false,
                   tools: stageLoading.offer.tools,
@@ -2979,7 +3001,8 @@ export const layer = Layer.effect(
                     ...(volatileReplyHandoffs ? { stageHandoffs: volatileReplyHandoffs } : {}),
                     ...(replyToolsResolved.hasRefTools && referenceManifest ? { referenceManifest } : {}),
                     ...(replyAssetsManifest ? { assetsManifest: replyAssetsManifest } : {}),
-                    ...(replyMarkerSkills ? { skills: replyMarkerSkills } : {})
+                    ...(replyMarkerSkills ? { skills: replyMarkerSkills } : {}),
+                    ...(replyHasTools ? javaScriptAssembly(runningJavaScript.get(replyStage.id)) : {})
                   }
                 }
                 const writerAssembled = yield* reader
@@ -3068,10 +3091,19 @@ export const layer = Layer.effect(
                       ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                       : [])
                   ]
+                  const writeJavaScript = freezeJavaScript({
+                    javaScript: runningJavaScript.get(replyStage.id),
+                    tools: writeLoading.offer.tools,
+                    offered: writeFrozen
+                  })
+                  const projected = projectJavaScript(
+                    { generation: writerGen, snapshot: writerSnapshot, assembly: writerAssembly },
+                    writeJavaScript.javaScript
+                  )
                   const writerOutput = outputStrategy.create({
                     prefix: null,
                     request,
-                    generation: writerGen,
+                    generation: projected.generation,
                     rolloutId
                   })
                   const writeMcpIdSet = new Set(replyToolsResolved.mcpServers.map((s) => s.connection.id))
@@ -3087,7 +3119,7 @@ export const layer = Layer.effect(
                   const rawReply = agentStrategy.run({
                     purpose: profile.purpose,
                     request,
-                    generation: writerGen,
+                    generation: projected.generation,
                     rolloutId,
                     output: writerOutput,
                     providers,
@@ -3102,14 +3134,10 @@ export const layer = Layer.effect(
                       },
                       ...(writerSendNudge === undefined ? {} : { sendNudge: writerSendNudge }),
                       mode: "default",
-                      ...freezeJavaScript({
-                        javaScript: runningJavaScript.get(replyStage.id),
-                        tools: writeLoading.offer.tools,
-                        offered: writeFrozen
-                      }),
+                      ...writeJavaScript,
                       recentPrefix: writerRecentPrefix,
                       ...persistentStageOf(replyStage),
-                      assembly: writerAssembly,
+                      assembly: projected.assembly,
                       ...carriedOn(replyStage.id),
                       allowsOutside: false,
                       tools: writeLoading.offer.tools,

@@ -47,6 +47,7 @@ import type {
   LoreDecisionInput
 } from "./types.ts"
 import { replySectionsOf } from "@dreamspan/shared/replySections.ts"
+import { fillGuidance, type JavaScriptAssembly } from "./javaScriptPrompt.ts"
 import { ASSEMBLER_VERSION, AssemblyFailed, historyLeafOf } from "./types.ts"
 import { effectiveProviderCompaction, type LcmDefaults, type ResolvedLcm } from "@dreamspan/shared/lcmSettings.ts"
 import { nativeCompactionStrategy } from "../providers/compaction.ts"
@@ -254,6 +255,11 @@ export interface AssemblyRequest {
   readonly loreFallback?: ContextSnapshot["loreFallback"]
   /** An agent reply's assembly (spec/AGENTIC.md §6): frozen in the snapshot, so a rebuild matches. */
   readonly agent?: AgentAssembly
+  /**
+   * An earlier run's JavaScript, for a request that must begin as that run's did: its live
+   * compaction, or an estimate of what the cache still holds. A run's own is its `agent`'s.
+   */
+  readonly javaScript?: JavaScriptAssembly
   /** Stage-level thinking-preservation overrides for plain replies without an agent run. */
   readonly thinkingOverrides?: {
     readonly continuity?: "per_turn" | "persistent"
@@ -686,6 +692,7 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
       ...(assembly.noteInputs ? { noteInputs: [...assembly.noteInputs].sort() } : {}),
       ...(assembly.notesWithheld?.length ? { notesWithheld: assembly.notesWithheld } : {}),
       ...(request.agent ? { agentAssembly: request.agent } : {}),
+      ...(request.javaScript ? { javaScriptAssembly: request.javaScript } : {}),
       // The workflow Reply stage's own nudge (spec/WORKFLOWS.md §6.1), macros expanded.
       ...(request.agent && !request.agent.workshop && request.agent.sendNudge?.trim()
         ? { sendNudge: need(assembly, "macros").preview("workflow:sendNudge", request.agent.sendNudge.trim()) }
@@ -776,5 +783,7 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
         : {})
     }
     for (const transform of transforms.list()) snapshot = yield* transform.run(snapshot, request)
-    return snapshot
+    // Known already in a rebuild or beside an earlier run; a new run's planner fills it (`projectJavaScript`).
+    const guidance = (request.javaScript ?? request.agent?.javaScript)?.guidance
+    return guidance === undefined ? snapshot : fillGuidance(snapshot, guidance)
   })

@@ -8,16 +8,20 @@ import type { UtilityPrompts } from "./docs/preset.ts"
 export type ReplyContract = "final_text" | "send_message" | "both" | "several"
 
 /** The default tool guidance: advice, given the tools actually offered. A preset can replace it. */
-export const toolGuidance = (offered: ReadonlyArray<string>) =>
+export const toolGuidance = (
+  offered: ReadonlyArray<string>,
+  /** JavaScript alone calls tools, so nothing is said about how to make direct calls. */
+  scriptsOnly = false
+) =>
   [
     offered.length > 0
-      ? "Before writing, you may use your tools when helpful. Batch independent tool calls in parallel in one step rather than sequentially."
+      ? `Before writing, you may use your tools when helpful.${scriptsOnly ? "" : " Batch independent tool calls in parallel in one step rather than sequentially."}`
       : "",
     offered.includes("ref_read_file")
       ? "Use ref_list_files, ref_search_files, and ref_read_file for the chat's read-only reference folder."
       : "",
     offered.includes("pin_context")
-      ? "Use pin_context (preferring call_id over copying text) to keep active scene references in <working_context> across turns, and unpin/replace stale ones. Keep notes concise rather than copying large passages."
+      ? `Use pin_context (preferring call_id${scriptsOnly ? ", a result's callId," : ""} over copying text) to keep active scene references in <working_context> across turns, and unpin/replace stale ones. Keep notes concise rather than copying large passages.`
       : "",
     offered.includes("roll_dice")
       ? "Use roll_dice for random checks, saves, attacks, or tables instead of inventing numbers (hidden=true for secret DM rolls)."

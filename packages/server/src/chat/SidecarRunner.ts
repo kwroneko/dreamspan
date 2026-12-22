@@ -37,6 +37,7 @@ import {
   offersWork,
   planStageJavaScript
 } from "../agent/javaScript.ts"
+import { javaScriptAssembly, projectJavaScript } from "../assembler/javaScriptPrompt.ts"
 import { type BoundImageModel, type FrozenTool, type RolloutTool, frozenTool, offeredFor } from "../agent/tools.ts"
 import { type McpWorkshopEntry, mcpLoadingOverrides, mcpSkillOf } from "../agent/tools/mcp.ts"
 import { VISUAL_MEDIA_TOOL_IDS } from "../agent/tools/visualMedia.ts"
@@ -396,6 +397,7 @@ export class SidecarRunner extends Context.Service<
                 ...(input.referenceManifest ? { referenceManifest: input.referenceManifest } : {}),
                 ...(assetsManifest ? { assetsManifest } : {}),
                 ...(markerSkills ? { skills: markerSkills } : {}),
+                ...javaScriptAssembly(input.javaScript?.javaScript),
                 ...(input.briefs?.length
                   ? { pendingReminders: input.briefs.map(({ kind, title, content }) => ({ kind, title, content })) }
                   : {}),
@@ -420,9 +422,9 @@ export class SidecarRunner extends Context.Service<
               })
               .pipe(Effect.mapError((e) => new Error(String(e))))
 
-            const sidecarGen = JSON.parse(assembled.generation) as Generation
-            const assembledSnapshot = JSON.parse(assembled.snapshot) as ContextSnapshot
-            const sidecarModel = sidecarGen.model
+            const freshGen = JSON.parse(assembled.generation) as Generation
+            const freshSnapshot = JSON.parse(assembled.snapshot) as ContextSnapshot
+            const sidecarModel = freshGen.model
             if (!sidecarModel) {
               return yield* Effect.fail(new Error(`Model for background stage "${input.stageName}" is unavailable.`))
             }
@@ -453,6 +455,11 @@ export class SidecarRunner extends Context.Service<
               tools: sidecarLoading.offer.tools,
               offered: sidecarFrozen
             })
+            const {
+              generation: sidecarGen,
+              snapshot: assembledSnapshot,
+              assembly: sentAssembly
+            } = projectJavaScript({ generation: freshGen, snapshot: freshSnapshot, assembly }, javaScript.javaScript)
             const effectiveTurnCap = input.plannedStage.stage.requestCap ?? input.turnCap ?? 12
             const snapshot = JSON.stringify({
               ...assembledSnapshot,
@@ -575,7 +582,7 @@ export class SidecarRunner extends Context.Service<
                       }
                     }
                   : {}),
-                assembly,
+                assembly: sentAssembly,
                 allowsOutside: false,
                 tools: sidecarLoading.offer.tools,
                 offered: sidecarFrozen,

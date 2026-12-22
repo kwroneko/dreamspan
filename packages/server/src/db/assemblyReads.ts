@@ -427,6 +427,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             frozen: taken.frozen,
             random: Math.random,
             ...(taken.agentAssembly ? { agent: taken.agentAssembly } : {}),
+            ...(taken.javaScriptAssembly ? { javaScript: taken.javaScriptAssembly } : {}),
             ...(taken.noteAgent === undefined ? {} : { noteAgent: taken.noteAgent }),
             ...(taken.decisionAssembly ? { decisions: taken.decisionAssembly } : {}),
             ...(taken.summaryJob
@@ -539,6 +540,9 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           ...(warmContinuity === "persistent" ? { persistentHistory: true } : {}),
           ...(warmWorkflowInfo ? { workflowKey: warmWorkflowInfo.workflowKey } : {})
         })
+        const saved = last ? yield* hydratePayloadValue<ContextSnapshot>(sql, last.snapshot, last.snapshot_blob) : null
+        // The next run's guidance is known only at dispatch: compare as if its tools stay the same.
+        const lastJavaScript = saved?.agentAssembly?.javaScript
         const next = yield* assembler
           .assemble({
             now: Date.now(),
@@ -546,6 +550,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             frozen: {},
             random: Math.random,
             noteAgent: WRITER_AGENT,
+            ...(lastJavaScript?.guidance === undefined ? {} : { javaScript: lastJavaScript }),
             ...(warmOverrides && Object.keys(warmOverrides).length > 0 ? { thinkingOverrides: warmOverrides } : {}),
             ...(isWorkshop ? { agent: workshopPreview(chat.kind, builtinWorkshop) } : {})
           })
@@ -736,7 +741,6 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
               }
             : {})
         }
-        const saved = last ? yield* hydratePayloadValue<ContextSnapshot>(sql, last.snapshot, last.snapshot_blob) : null
         if (next instanceof AssemblyFailed || !next.inputs.model || !last || !saved || last.model_id === null) {
           return { ...boundary, warmth: null }
         }

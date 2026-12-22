@@ -35,6 +35,7 @@ const ISOLATED_SERVER_FILES = [
   "test/externalMediaDns.test.ts",
   "test/externalMediaStreaming.test.ts",
   "test/filesRaces.test.ts",
+  "test/javaScriptPromptRuns.test.ts",
   "test/globalSetup.test.ts",
   "test/imageSmoke.test.ts",
   "test/javascriptHelperFaults.test.ts",

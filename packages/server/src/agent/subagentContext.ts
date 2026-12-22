@@ -58,9 +58,14 @@ export const inheritContext = (
   return { text: lines.map((line) => "\n\n" + line).join("") }
 }
 
-export const forkCapabilities = (names: ReadonlyArray<string>, skills: ReadonlyArray<Skill>) =>
+export const forkCapabilities = (
+  names: ReadonlyArray<string>,
+  skills: ReadonlyArray<Skill>,
+  /** Its parent calls tools from JavaScript alone, and so does it. */
+  scriptsOnly = false
+) =>
   [
     "The tool definitions above belong to the parent. Your calls are restricted to this list and remain subject to approval.",
-    `Effective tools: ${names.join(", ") || "none"}.`,
+    `Effective tools${scriptsOnly ? ", called through run_js" : ""}: ${names.join(", ") || "none"}.`,
     `Available skills: ${skills.map((s) => s.id).join(", ") || "none"}.`
   ].join("\n")

@@ -5423,6 +5423,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       runCost: Schema.optionalKey(Schema.Number),
       /** How the follow-up calls its tools (JSON, agent/javaScript.ts), in place of its source's; null: none. */
       javaScript: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      /** Its system message, where how it calls its tools changes what its source was told. */
+      system: Schema.optionalKey(Schema.String),
       /** The parent's message that holds the `message_agent` call: where the child's chat state goes. */
       versionId: Schema.optionalKey(Schema.String)
     },
@@ -7758,6 +7760,13 @@ const ReadOpsOwn = RpcGroup.make(
                 })
               ),
               loadable: Schema.Array(Schema.String)
+            })
+          ),
+          /** The run calls tools from JavaScript (assembler/javaScriptPrompt.ts); left out when it's off. */
+          javaScript: Schema.optionalKey(
+            Schema.Struct({
+              mode: Schema.Literals(["mixed", "only"]),
+              guidance: Schema.optionalKey(Schema.String)
             })
           )
         })

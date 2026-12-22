@@ -1,5 +1,6 @@
 import type { LoreReceipt, LoreTimingState } from "./loreTiming.ts"
 import type { SummaryPrefix } from "../lcm/prefix.ts"
+import type { JavaScriptAssembly } from "./javaScriptPrompt.ts"
 // The assembler's data, all plain JSON (DATA-MODEL §7.1; ARCHITECTURE §15).
 import type { ContextDisplay, ContextMessage, ContextSource, SourceActivation } from "@dreamspan/shared/inspectorApi.ts"
 import { ContextBudget } from "@dreamspan/shared/inspectorApi.ts"
@@ -14,7 +15,10 @@ import type { LegacyPresetDoc as PresetDoc, PromptCondition } from "@dreamspan/s
 import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { Schema } from "effect"
 
-/** Bump whenever identical inputs would assemble differently. Missing means version 0. */
+/**
+ * Bump whenever identical inputs would assemble differently. Missing means version 0. New optional
+ * inputs, such as an agent's `javaScript`, don't: what was saved without them still rebuilds as sent.
+ */
 export const ASSEMBLER_VERSION = 99
 
 export type Role = "system" | "user" | "assistant"
@@ -475,6 +479,8 @@ export interface AgentAssembly {
    * freezes them. Absent: the markers send nothing.
    */
   readonly skills?: AgentSkills
+  /** The run calls tools from JavaScript (`javaScriptPrompt.ts`). Absent: off, or from before the feature. */
+  readonly javaScript?: JavaScriptAssembly
 }
 
 export interface AgentSkills {
@@ -516,6 +522,8 @@ export interface ContextSnapshot {
   readonly notesWithheld?: ReadonlyArray<string>
   /** An agent reply's assembly options, for a rebuild. */
   readonly agentAssembly?: AgentAssembly
+  /** `AssemblyRequest.javaScript`, for a rebuild. */
+  readonly javaScriptAssembly?: JavaScriptAssembly
   /** One-time workshop events included in this rollout, acknowledged on dispatch. */
   readonly turnEvents?: ReadonlyArray<string>
   /**
