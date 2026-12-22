@@ -596,7 +596,7 @@ describe("a made item changed since", () => {
       const [key] = yield* f.editKeys(["c1"])
       assert.strictEqual(yield* outcome(api.UndoRolloutEffect(key!)), "EffectUndoRefused")
       const report = yield* api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
-      assert.include(report.refused[0]?.reason, "A chat uses this item")
+      assert.include(report.refused[0]?.reason, "Still in use: “Story”.")
       assert.isEmpty(report.undone)
       assert.isNotNull((yield* api.UndoRolloutEffect({ ...key!, binAnyway: true })).undoneAt)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))

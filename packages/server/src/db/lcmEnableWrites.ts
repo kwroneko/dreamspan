@@ -5,7 +5,7 @@ import { requireSummaries } from "./chatKindPolicy.ts"
 import { eventApplies, forkAt } from "./forkState.ts"
 import { stateOfKeys } from "./stateRead.ts"
 import { resolveStateWorkflow, WORKFLOW_STATE_KEYS } from "./workflowReads.ts"
-import { readDefaults } from "./generationSettings.ts"
+import { orderProblem, readDefaults } from "./generationSettings.ts"
 import { resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
 import type { ContextLcmChange } from "@dreamspan/shared/lcmSettings.ts"
 import { persistentAgents, stageLcmFields, stateWorkflowRef } from "@dreamspan/shared/stageLcm.ts"
@@ -49,17 +49,6 @@ import type { ImportedSummary } from "./lcmImported.ts"
 import { NotFound, StorageError, type WriteOps } from "./ops.ts"
 import { LcmSettingsInvalid } from "@dreamspan/shared/lcm.ts"
 import { transaction } from "./tx.ts"
-
-/** Why settings with a target at or above its maximum can't be stored, or null. */
-export const orderProblem = (s: Record<string, unknown>) => {
-  const over = (target: string, max: string) =>
-    typeof s[target] === "number" && typeof s[max] === "number" && (s[target] as number) >= (s[max] as number)
-  return over("recentTarget", "recentMax")
-    ? `The recent messages' target (${(s.recentTarget as number).toLocaleString("en-US")}) must be below their maximum (${(s.recentMax as number).toLocaleString("en-US")}).`
-    : over("layerTarget", "layerMax")
-      ? `The summary block's target (${(s.layerTarget as number).toLocaleString("en-US")}) must be below its maximum (${(s.layerMax as number).toLocaleString("en-US")}).`
-      : null
-}
 
 /** The effective version after the covered run is shown; deleted/failed text still has none. */
 const effective = (sql: SqlClient.SqlClient, fork: string | null) =>

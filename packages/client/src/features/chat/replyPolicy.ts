@@ -7,6 +7,7 @@ import {
   mulberry32,
   naturalOrder,
   pooledOrder,
+  REPLY_ORDERS,
   TALKATIVENESS_DEFAULT
 } from "@dreamspan/shared/naturalOrder.ts"
 import { makeRegistry } from "../../registry.ts"
@@ -210,7 +211,7 @@ replyPolicies.register({ id: "round-robin", next: roundRobin, unnamedReply: noCh
 // ST's four reply strategies (`group_activation_strategy`), in its order, chosen per chat in This chat.
 replyPolicies.register({
   id: "natural",
-  label: "Natural order",
+  label: REPLY_ORDERS.natural,
   description:
     "Anyone you name replies first, then each character who feels like it, by how talkative they are. The default.",
   autoDetail: "Anyone you name first, then others by how talkative they are",
@@ -219,7 +220,7 @@ replyPolicies.register({
 })
 replyPolicies.register({
   id: "list",
-  label: "List order",
+  label: REPLY_ORDERS.list,
   description:
     "Every character replies, in the cast's order. One at a time: the first after your message, then the next each time you ask for another reply.",
   autoDetail: "In the cast's order",
@@ -228,7 +229,7 @@ replyPolicies.register({
 })
 replyPolicies.register({
   id: "pooled",
-  label: "Pooled order",
+  label: REPLY_ORDERS.pooled,
   description:
     "Someone who hasn't spoken since your last message replies, at random; once all have, anyone but the last to speak.",
   autoDetail: "At random, among those who haven't spoken since your message",
@@ -237,7 +238,7 @@ replyPolicies.register({
 })
 replyPolicies.register({
   id: "manual",
-  label: "Manual",
+  label: REPLY_ORDERS.manual,
   description:
     "No one replies to what you send unless you pick them under Next or use Speak now; Send with nothing typed picks someone at random.",
   autoDetail: "No one replies to what you send; an empty Send picks at random",

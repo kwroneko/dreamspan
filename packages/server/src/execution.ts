@@ -311,6 +311,10 @@ export const executionRegistry = Effect.gen(function* () {
   return Context.get(context, ExecutionRegistry)
 })
 
+/** The tools a story's replies can be given: no external one ever is. */
+export const replyTools = (registry: Pick<ExecutionRegistry["Service"], "rolloutTools">) =>
+  registry.rolloutTools.list().filter((tool) => !outsideEffect(tool.effect) && tool.replyTool !== false)
+
 /** A kind may replace an ambiguous public tool name without changing story semantics. */
 export const toolForKind = (
   registry: ExecutionRegistry["Service"],

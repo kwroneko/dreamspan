@@ -156,7 +156,7 @@ describe("the story's workflow", () => {
         declined.asked.map((a) => a.title),
         [
           `Use the workflow “Plain chat” in “${title}”`,
-          `Use the preset “Agent preset” for a stage in “${title}”`,
+          `Use the preset “Agent preset” for stages in “${title}”`,
           `Lock the preset “Agent preset” in “${title}”`,
           `Lock the model “${f.story.connection.name} · ${f.story.model.key}” in “${title}”`
         ]

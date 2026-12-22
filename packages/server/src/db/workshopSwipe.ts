@@ -69,7 +69,11 @@ export const makeWorkshopSwipeHandlers = (
           const added = yield* ops.AddSelectedVersion(input)
           const seen = new Set<string>()
           const recipes: Array<LibraryRecipe> = []
-          for (const { effect } of groupCreationUndos(effects, (effect) => effect.targetId)) {
+          for (const { effect } of groupCreationUndos(
+            effects,
+            (effect) => effect.targetId,
+            (effect) => effect.undo?.operation !== undefined
+          )) {
             if (seen.has(effect.targetId)) continue
             seen.add(effect.targetId)
             if (effect.kind === "library.create") {

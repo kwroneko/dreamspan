@@ -110,5 +110,12 @@ export class ProviderError extends Schema.TaggedError<ProviderError>()("Provider
 export class EffectUndoRefused extends Schema.TaggedError<EffectUndoRefused>()("EffectUndoRefused", {
   message: Schema.String,
   /** The unconfirmed creation Undo can be retried with binAnyway. */
-  binConfirmation: Schema.optionalKey(Schema.Struct({ changed: Schema.Boolean, chats: Schema.Int }))
+  binConfirmation: Schema.optionalKey(
+    Schema.Struct({
+      changed: Schema.Boolean,
+      chats: Schema.Int,
+      /** What still uses the item, each named for the user. */
+      uses: Schema.optionalKey(Schema.Array(Schema.String))
+    })
+  )
 }) {}

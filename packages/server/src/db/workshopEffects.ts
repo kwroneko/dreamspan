@@ -5,6 +5,7 @@ import { displayEndOf, displayLength } from "./displayPath.ts"
 import type { ChatId, StoryAt } from "@dreamspan/shared/chat.ts"
 import { safeAgentDocument, validateAgentDocument } from "./agentDocuments.ts"
 import { historyCurrent, historyFork } from "./historyShared.ts"
+import { itemUses } from "./itemUses.ts"
 import { nextReceiptTime, pendingOperationResult, unwrapOperationResult } from "./operationReceipts.ts"
 import { isDeepStrictEqual } from "node:util"
 import {
@@ -13,6 +14,7 @@ import {
   previousLibraryDocument,
   operationSnapshotMatches,
   refuseOperation,
+  undoFirst,
   worded,
   type OperationHandlers
 } from "./operationPolicies.ts"
@@ -155,29 +157,25 @@ const usedByKept = Effect.fnUntraced(function* (
   return null
 })
 
-/** From effects already ordered newest first, schedule each creation at its newest standing effect. */
+/**
+ * From effects already ordered newest first, each at its place: what uses a made item is tried
+ * before the item, which takes the reply's edits of its text with it. A change of anything else of it
+ * (its name, archive or persona mark) is one by itself.
+ */
 export const groupCreationUndos = <A extends { kind: string }>(
   rows: ReadonlyArray<A>,
-  targetId: (row: A) => string
+  targetId: (row: A) => string,
+  ofOperation: (row: A) => boolean
 ) => {
   type Group = { effect: A; edits: Array<A> }
-  const made = new Map<string, Group>()
-  for (const row of rows) {
-    if (row.kind === "library.create") made.set(targetId(row), { effect: row, edits: [] })
-  }
+  const made = new Set(rows.flatMap((row) => (row.kind === "library.create" ? [targetId(row)] : [])))
+  const edits = new Map<string, Array<A>>()
   const groups: Array<Group> = []
-  const scheduled = new Set<Group>()
   for (const row of rows) {
-    const group = row.kind === "library.create" || row.kind === "library.revise" ? made.get(targetId(row)) : undefined
-    if (!group) {
-      groups.push({ effect: row, edits: [] })
-      continue
-    }
-    if (!scheduled.has(group)) {
-      groups.push(group)
-      scheduled.add(group)
-    }
-    if (row.kind === "library.revise") group.edits.push(row)
+    const id = targetId(row)
+    if (row.kind === "library.revise" && !ofOperation(row) && made.has(id))
+      edits.set(id, [...(edits.get(id) ?? []), row])
+    else groups.push({ effect: row, edits: row.kind === "library.create" ? (edits.get(id) ?? []) : [] })
   }
   return groups
 }
@@ -231,6 +229,15 @@ const creations: Readonly<Record<string, string>> = {
   AdoptRemoteCard: "library.write"
 }
 
+/** The version an operation on an entry found, or left, as an edit's recipe keeps it. */
+const operationStep = (snapshot: unknown) => {
+  const { ref } = snapshot as { ref: { id: string; head_revision_id: string; row_version: number } }
+  return {
+    refId: ref.id as unknown,
+    before: ref.head_revision_id as unknown,
+    beforeRowVersion: ref.row_version as unknown
+  }
+}
 // A reverse-order undo restores content through new revisions. Only those known restores
 // may advance a previous effect's expected head; a user's intervening edit still refuses.
 const checkedRef = (ctx: Pick<UndoContext, "sql" | "userId" | "creationEdits">, effect: RolloutEffect) =>
@@ -248,11 +255,33 @@ const checkedRef = (ctx: Pick<UndoContext, "sql" | "userId" | "creationEdits">, 
       AND undone_at IS NOT NULL AND undo_json IS NOT NULL AND undo_result_json IS NOT NULL
     ORDER BY undone_at, created_at DESC`
     const edges = [
-      ...edits,
-      ...restored.map((r) => {
-        const { refId, before, beforeRowVersion } = JSON.parse(r.undo_json) as Record<string, unknown>
+      ...edits.map((edit) =>
+        edit.operation === undefined
+          ? edit
+          : {
+              ...operationStep(edit.prior),
+              head: operationStep(edit.next).before,
+              rowVersion: operationStep(edit.next).beforeRowVersion
+            }
+      ),
+      ...restored.flatMap((r) => {
+        const undone = JSON.parse(r.undo_json) as Record<string, unknown>
         const result = JSON.parse(r.undo_result_json) as Record<string, unknown> | null
-        return { refId, before, beforeRowVersion, head: result?.restoredHead, rowVersion: result?.restoredRowVersion }
+        const left = { head: result?.restoredHead, rowVersion: result?.restoredRowVersion }
+        if (undone.operation === undefined) {
+          const { refId, before, beforeRowVersion } = undone
+          return [{ refId, before, beforeRowVersion, ...left }]
+        }
+        // Its Undo may have come after other changes: each is a step of its own.
+        const [prior, next] = [operationStep(undone.prior), operationStep(undone.next)]
+        const [before, beforeRowVersion] = (result?.restoredFrom as readonly [unknown, unknown] | undefined) ?? [
+          next.before,
+          next.beforeRowVersion
+        ]
+        return [
+          { ...prior, head: next.before, rowVersion: next.beforeRowVersion },
+          { refId: prior.refId, before, beforeRowVersion, ...left }
+        ]
       })
     ]
     // Recorded Undo can land on the starting point of another standing edit in the reply.
@@ -439,15 +468,17 @@ const createUndoer: Undoer = {
       const ref = yield* lib.ownedRef(ctx.userId, String(undo.refId))
       if (ref.entity_id !== effect.targetId) return yield* refuse()
       if (!ctx.binAnyway) {
-        const chats = yield* lib.usedByChats(ctx.userId, ref)
+        const uses = yield* itemUses(ctx.sql, ctx.userId, ref)
         const changed = yield* checkedCreation(ctx, effect).pipe(
           Effect.as(null),
           Effect.catchTag("EffectUndoRefused", Effect.succeed)
         )
-        if (changed || chats > 0)
+        if (changed || uses.names.length > 0)
           return yield* new EffectUndoRefused({
-            message: changed?.message ?? "A chat uses this item. Use this item's Undo to confirm moving it to the bin.",
-            binConfirmation: { changed: changed !== null, chats }
+            message:
+              changed?.message ??
+              `Still in use: ${uses.names.join(", ")}. Use this item's Undo to confirm moving it to the bin.`,
+            binConfirmation: { changed: changed !== null, chats: uses.chats, uses: uses.names }
           })
       }
       if (ref.kind === "card") {
@@ -641,7 +672,33 @@ const operationUndo: Undoer = {
       if (later || !operationSnapshotMatches(policy, current, expected)) {
         // A chat's or a setting's change has no history to open.
         const settings = policy.kind === "chat.change" || policy.kind === "setting.set"
-        if (!policy.stands)
+        // The assistant's other changes of it that still stand: what they left can be undone, too.
+        const standing = (yield* ctx.sql<{
+          undo_json: string
+          created_at: number
+        }>`SELECT undo_json, created_at FROM rollout_effects
+          WHERE target_kind = ${effect.targetKind} AND target_id = ${effect.targetId}
+            AND undone_at IS NULL AND undo_json IS NOT NULL
+            AND NOT (rollout_id = ${effect.rolloutId} AND tool_call_id = ${effect.toolCallId} AND seq = ${effect.seq})
+          ORDER BY created_at, seq`).map((row) => ({
+          recipe: JSON.parse(row.undo_json),
+          result: null,
+          later: row.created_at > effect.createdAt
+        }))
+        if (!policy.stands) {
+          let reached = expected
+          let held = false
+          for (const { recipe: later, later: after } of standing)
+            if (
+              policy.noun !== undefined &&
+              later.operation === policy.id &&
+              after &&
+              operationSnapshotMatches(policy, later.prior, reached)
+            ) {
+              reached = later.next
+              held = true
+            }
+          if (held && operationSnapshotMatches(policy, current, reached)) return yield* refuse(undoFirst(policy.noun!))
           return yield* refuse(
             policy.refusal
               ? yield* policy.refusal(ctx.sql, ctx.userId, recipe.input as never, current as never, expected as never)
@@ -649,12 +706,16 @@ const operationUndo: Undoer = {
                 ? "This was changed again since, so it can't be undone."
                 : undefined
           )
+        }
         yield* policy.stands(
           ctx.sql,
           ctx.userId,
           recipe.input as never,
+          recipe.prior as never,
           recipe.next as never,
-          undone.filter((edge) => String(edge.recipe.operation).startsWith("AddStateEvent"))
+          [...undone, ...standing].filter(
+            (other) => operationPolicies.get(String(other.recipe.operation))?.stands === policy.stands
+          )
         )
         expected = current
       }
@@ -665,7 +726,8 @@ const operationUndo: Undoer = {
           ctx.userId,
           recipe.input as never,
           recipe.prior as never,
-          expected as never
+          expected as never,
+          recipe.next as never
         )
         .pipe(
           // What it changed was just read, so what's missing is what it had before.
@@ -1842,7 +1904,11 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
                 OR rollout_id IN (SELECT id FROM rollouts WHERE spawned_by_rollout_id = ${input.rolloutId}))
               AND undone_at IS NULL
             ORDER BY created_at DESC, rollout_id DESC, tool_call_id DESC, seq DESC`
-          const groups = groupCreationUndos(rows, (row) => row.target_id)
+          const groups = groupCreationUndos(
+            rows,
+            (row) => row.target_id,
+            (row) => JSON.parse(row.undo_json ?? "{}").operation !== undefined
+          )
           const completed = new Map<string, RolloutEffect>()
           const key = (rollout: string, call: string, seq: number) => JSON.stringify([rollout, call, seq])
           const undone = () =>

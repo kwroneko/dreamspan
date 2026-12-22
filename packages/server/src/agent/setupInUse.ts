@@ -77,6 +77,18 @@ interface StageInUse {
 /** The account's defaults as they would be after a change to them. */
 export type DefaultsInstead = Partial<Pick<GenerationDefaults, "model" | "preset">>
 
+/** The preset a new default model brings, as the app saves it: that of another connection's own. */
+export const presetBrought = ({ reader, userId }: Pick<ToolContext, "reader" | "userId">, change: DefaultsInstead) =>
+  Effect.gen(function* () {
+    if (!change.model || change.preset !== undefined) return null
+    const saved = yield* reader.GetGenerationDefaults({ userId })
+    if (change.model.connection === saved.model?.connection) return null
+    const connection = yield* reader
+      .GetConnection({ userId, connectionId: change.model.connection })
+      .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+    return connection?.presetOverrideRefId ?? null
+  })
+
 /**
  * `workflow`: whether the chat's replies run its workflow, as a story's do. A workshop's, and a
  * story's in agent mode without a workflow, take the chat's preset or else the account's, and pass
