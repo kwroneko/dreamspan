@@ -1,7 +1,7 @@
 // `scratch`, the JSON an agent keeps between its scripts (agent/javascript/scratch.ts): what a
 // script can keep, when it's kept, what the caller and the model are told, and that no failed,
 // cleared or other actor's script changes or sees it.
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import { DATA_SHAPE } from "../src/agent/javascript/data.ts"
 import { isCompactJson } from "../src/agent/javascript/jsonCheck.ts"
 import { fromHelper } from "../src/agent/javascript/protocol.ts"
@@ -14,12 +14,25 @@ import {
   ScratchStore
 } from "../src/agent/javascript/scratch.ts"
 import { SCRATCH_KEYS, ScratchDraft } from "../src/agent/javascript/scratchData.ts"
-import { scratchMemory } from "../src/agent/javascript/scratchMemory.ts"
 
 const MiB = 2 ** 20
+const config = { memoryMb: 256, totalMemoryMb: 4096, activeSeconds: 15 }
+/** A script's process beside its heap (limits.ts). */
+const PROCESS_MB = 192
+
+const stores: Array<ScratchStore> = []
+const newStore = (options: Partial<ConstructorParameters<typeof ScratchStore>[0]> = {}) => {
+  const store = new ScratchStore({ config, ...options })
+  stores.push(store)
+  return store
+}
+afterEach(() => {
+  for (const store of stores.splice(0)) store.clear("ended")
+})
 
 const run = (scratch: ScratchStore | undefined, code: string, options: Partial<JavaScriptOptions> = {}) =>
   runJavaScript({
+    config,
     code,
     signal: new AbortController().signal,
     names: ["echo"],
@@ -41,7 +54,7 @@ const nothing = { outcome: "none", read: [], missing: [], changes: [] }
 
 describe("in a script", () => {
   it("keeps copies between fresh scripts, without waiting", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     const first = await step(
       store,
       `const rows = [{ id: 1 }]
@@ -83,7 +96,7 @@ describe("in a script", () => {
   })
 
   it("tells a missing key from a kept null, and reports it", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     await step(store, "scratch.set('empty', null)")
     const result = await step(store, "return [scratch.get('empty') === null, scratch.get('rows') === undefined]")
     expect(result.value).toEqual([true, true])
@@ -92,7 +105,7 @@ describe("in a script", () => {
   })
 
   it("doesn't call a key missing that the script then kept", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     const { scratch } = await step(store, "scratch.get('other'); if (!scratch.get('rows')) scratch.set('rows', [1])")
     // Steps still tells that it was missing.
     expect(scratch).toMatchObject({ outcome: "committed", missing: ["other", "rows"] })
@@ -106,7 +119,7 @@ describe("in a script", () => {
   })
 
   it("takes any key as plain text", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     const keys = ["__proto__", "constructor", "a\u0000b", "\ud800", "\ud801", 'é猫\n"', "k".repeat(200)]
     const list = JSON.stringify(keys)
     await step(store, `for (const key of ${list}) scratch.set(key, [key])`)
@@ -116,7 +129,7 @@ describe("in a script", () => {
   })
 
   it("refuses what isn't plain JSON, leaving the old value", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     const result = await step(
       store,
       `scratch.set("a", 1)
@@ -145,7 +158,7 @@ describe("in a script", () => {
   it("is absent without a store, and closed before and after the script", async () => {
     const without = await run(undefined, "return typeof scratch")
     expect(without).toEqual({ value: "undefined", logs: [], images: [] })
-    const store = new ScratchStore()
+    const store = newStore()
     const early = await step(store, "return problem", {
       bootstrap: "globalThis.problem = ''; try { scratch.set('a', 1) } catch (e) { problem = e.message }"
     })
@@ -157,7 +170,7 @@ describe("in a script", () => {
   })
 
   it("keeps working when a script replaces built-ins", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     const result = await step(
       store,
       `JSON.stringify = JSON.parse = () => "forged"
@@ -173,7 +186,7 @@ describe("in a script", () => {
 
 describe("limits", () => {
   it("bounds keys and values together, as UTF-8, without losing what fits", async () => {
-    const store = new ScratchStore({ maxBytes: 1000 })
+    const store = newStore({ maxBytes: 1000 })
     const result = await step(
       store,
       `const problem = (f) => { try { f() } catch (e) { return e.name + ": " + e.message } }
@@ -201,7 +214,7 @@ describe("limits", () => {
   })
 
   it("bounds the number of keys, and names at most 50 of each kind", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     const many = await step(
       store,
       `let problem
@@ -222,7 +235,7 @@ describe("limits", () => {
   })
 
   it("carries 16 MiB both ways, and charges reading it to the script's memory", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     const written = await step(
       store,
       `const row = { id: 1, name: "x".repeat(1000) }
@@ -238,53 +251,66 @@ describe("limits", () => {
     expect(small.error).toMatch(/ran out of memory \(limit 32 MiB\)$/)
   })
 
-  it("counts what stores hold between scripts in the memory budget", async () => {
-    const before = scratchMemory.bytes
-    const store = new ScratchStore({ maxBytes: 2 * MiB })
-    const { scratch } = await run(store, `scratch.set("a", "x".repeat(${MiB}))`)
-    const held = scratchMemory.bytes - before
-    expect(held).toBeGreaterThan(MiB)
-    expect(held).toBeLessThan(MiB + 2048)
-    store.publish(scratch!)
-    expect(scratchMemory.bytes - before).toBe(held)
-
-    // Room for two helpers, but not beside this store too.
-    const limits = { memoryBytes: 64 * MiB, totalMemoryBytes: 288 * MiB + before, queueMs: 20_000 }
-    const busy = new AbortController()
-    let started!: () => void
-    const running = new Promise<void>((resolve) => (started = resolve))
-    const first = run(undefined, "await tools.echo(); while (true) {}", {
-      limits,
-      signal: busy.signal,
-      call: async () => started()
-    })
-    await running
-    const refused = await run(undefined, "return 1", { limits: { ...limits, queueMs: 100 } })
-    expect(refused.error).toMatch(/too many scripts/)
-    const second = run(undefined, "return 1", { limits })
-    store.clear("ended")
-    expect(scratchMemory.bytes).toBe(before)
-    expect((await second).value).toBe(1)
-    busy.abort()
-    await first
+  it("ends a script that runs out of memory while a key or value is copied, with nothing changed", async () => {
+    const store = newStore()
+    await step(store, "scratch.set('kept', 'old')")
+    const limits = { memoryBytes: 32 * MiB }
+    // Fuller each time round, so what fails first is the script's own copy or the one out of it.
+    const attempts = [0, 1000, 100_000, 1_000_000, 3_000_000].map((size) =>
+      step(
+        store,
+        `const key = "\\ud800".repeat(200)
+         for (const hoard = [], value = "x".repeat(${size}); ; ) {
+           hoard.push("y".repeat(${Math.max(20_000, size / 5)}) + hoard.length)
+           scratch.set(key, value)
+           scratch.set("kept", value)
+         }`,
+        { limits }
+      )
+    )
+    for (const { error, scratch } of await Promise.all(attempts)) {
+      expect(error).toMatch(/ran out of memory \(limit 32 MiB\)$/)
+      expect(scratch).toMatchObject({ outcome: "discarded", discarded: "failed" })
+    }
+    expect(kept(store)).toEqual({ kept: "old" })
   })
 
-  it("counts in the memory budget", async () => {
-    // Room for one helper of this size, but not with two times 16 MiB more.
-    const limits = { memoryBytes: 64 * MiB, totalMemoryBytes: 300 * MiB + scratchMemory.bytes, queueMs: 100 }
-    const busy = new AbortController()
-    const first = run(undefined, "while (true) {}", { limits, signal: busy.signal })
-    expect((await run(undefined, "return 1", { limits })).value).toBe(1)
-    const refused = await run(new ScratchStore(), "return 1", { limits })
-    expect(refused).toEqual({ logs: [], images: [], error: expect.stringMatching(/too many scripts/) })
-    busy.abort()
-    await first
+  it("rewrites a full store beside a full heap within its process's memory", async () => {
+    const store = newStore()
+    const write = "for (let i = 0; i < 1000; i++) scratch.set('k' + i, '猫' + 'x'.repeat(16_000))"
+    const full = await step(
+      store,
+      `const hoard = []
+       for (let i = 0; i < 160; i++) hoard.push("y".repeat(${MiB}) + i)
+       for (let n = 0; n < 4; n++) ${write}`
+    )
+    expect([full.error, full.scratch.outcome]).toEqual([undefined, "committed"])
+  })
+
+  it("counts what stores hold in the memory for scripts", async () => {
+    // Room for one script, and 2 MiB kept beside it.
+    const small = { memoryMb: 16, totalMemoryMb: 16 + PROCESS_MB + 2, activeSeconds: 15 }
+    const [one, two] = [newStore({ config: small }), newStore({ config: small })]
+    const write = "scratch.set('a', 'x'.repeat(1_500_000)); return 1"
+    const first = await run(one, write, { config: small })
+    expect(first.scratch!.outcome).toBe("pending")
+    // Waiting to be published counts too. The script itself went well.
+    const second = await run(two, write, { config: small })
+    expect([second.value, second.scratch]).toMatchObject([1, { outcome: "discarded", discarded: "memory" }])
+    expect(scratchNote(second.scratch!)).toBe(
+      "This script's changes to scratch weren't kept, because the server has no memory left for it; keep less."
+    )
+    // Publishing takes no more. A script beside a small store still runs.
+    expect(one.publish(first.scratch!).outcome).toBe("committed")
+    expect((await step(two, "scratch.set('a', 1)", { config: small })).scratch.outcome).toBe("committed")
+    one.clear("ended")
+    expect((await step(two, write, { config: small })).scratch.outcome).toBe("committed")
   })
 })
 
 describe("keeping changes", () => {
   it("keeps nothing of a script that failed, however it ended", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     await step(store, "scratch.set('rows', 'old')")
     const change = "scratch.get('rows'); scratch.set('rows', 'new'); scratch.set('more', 1); "
     const endings = [
@@ -315,7 +341,7 @@ describe("keeping changes", () => {
   })
 
   it("says what a stopped script had done when it last waited", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     const stop = new AbortController()
     const { scratch } = await step(store, "scratch.set('a', 1); await tools.echo(); return 1", {
       signal: stop.signal,
@@ -349,7 +375,9 @@ describe("keeping changes", () => {
     const fatal = async () => {
       throw new JavaScriptCallError("stopped", "Refused", { fatal: true })
     }
-    const { error, scratch } = await step(new Watched(), "scratch.set('a', 1); await tools.echo()", { call: fatal })
+    const { error, scratch } = await step(new Watched({ config }), "scratch.set('a', 1); await tools.echo()", {
+      call: fatal
+    })
     expect(error).toBe("Refused")
     expect(scratch).toMatchObject({
       outcome: "discarded",
@@ -359,7 +387,7 @@ describe("keeping changes", () => {
 
     seen.length = 0
     await step(
-      new Watched(),
+      new Watched({ config }),
       "scratch.set('a', 1); for (let i = 0; i < 3; i++) { await tools.echo(); scratch.set('a', 2) }"
     )
     expect(seen).toEqual([false, true])
@@ -367,7 +395,7 @@ describe("keeping changes", () => {
 
   it("doesn't claim that a script ended from outside changed nothing", async () => {
     const stop = new AbortController()
-    const { scratch } = await step(new ScratchStore(), "await tools.echo(); scratch.set('a', 1); while (true) {}", {
+    const { scratch } = await step(newStore(), "await tools.echo(); scratch.set('a', 1); while (true) {}", {
       signal: stop.signal,
       call: async () => void setTimeout(() => stop.abort(), 200)
     })
@@ -376,7 +404,7 @@ describe("keeping changes", () => {
   })
 
   it("waits for the caller to publish or discard", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     const { scratch: report } = await run(store, "scratch.set('a', 1)")
     expect(report!.outcome).toBe("pending")
     expect(kept(store)).toEqual({})
@@ -394,7 +422,7 @@ describe("keeping changes", () => {
   })
 
   it("never writes over a reset or another script's changes", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     await step(store, "scratch.set('a', 1)")
     // Cleared while the script runs, and between its end and publishing.
     const during = await run(store, "await tools.echo(); scratch.set('a', scratch.get('a') + 1)", {
@@ -416,9 +444,9 @@ describe("keeping changes", () => {
   })
 
   it("doesn't start a script whose store was cleared while it waited for its turn", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     await step(store, "scratch.set('a', 1)")
-    const limits = { memoryBytes: 64 * MiB, totalMemoryBytes: 64 * MiB }
+    const limits = { memoryBytes: 64 * MiB, totalMemoryBytes: (64 + PROCESS_MB + 1) * MiB }
     const busy = new AbortController()
     const first = run(undefined, "while (true) {}", { limits, signal: busy.signal })
     let called = false
@@ -441,7 +469,7 @@ describe("keeping changes", () => {
         return now
       }
     }
-    const store = new Cleared()
+    const store = new Cleared({ config })
     let called = false
     const result = await run(store, "await tools.echo()", { call: async () => (called = true) })
     expect(result).toEqual({ logs: [], images: [], error: expect.stringMatching(/cleared while it waited$/) })
@@ -459,7 +487,7 @@ describe("keeping changes", () => {
   }
 
   it("answers for each report, whatever others did and however often it's asked", () => {
-    const store = new ScratchStore()
+    const store = newStore()
     const [a, b, c] = [draft(store, "a"), draft(store, "b"), draft(store, "c")]
     const late = store.begin()
     late.write("d", "1")
@@ -476,7 +504,7 @@ describe("keeping changes", () => {
     }
     expect(kept(store)).toEqual({ a: 1 })
 
-    const other = new ScratchStore()
+    const other = newStore()
     const mine = draft(store, "e")
     expect(other.publish(mine)).toMatchObject({ outcome: "discarded", discarded: "foreign" })
     expect(store.publish(mine).outcome).toBe("committed")
@@ -488,27 +516,20 @@ describe("keeping changes", () => {
   })
 
   it("holds on to only a few changes nobody publishes", () => {
-    const before = scratchMemory.bytes
-    const store = new ScratchStore()
-    const reports = Array.from({ length: 6 }, () => draft(store, "a"))
-    const four = scratchMemory.bytes - before
-    reports.push(draft(store, "a"))
-    expect(scratchMemory.bytes - before).toBe(four)
+    const store = newStore()
+    const reports = Array.from({ length: 7 }, () => draft(store, "a"))
     expect(store.publish(reports[2]!)).toMatchObject({ outcome: "discarded", discarded: "expired" })
     expect(store.publish(reports[3]!).outcome).toBe("committed")
     expect(store.publish(reports[4]!)).toMatchObject({ discarded: "superseded" })
-    expect(scratchMemory.bytes - before).toBe(four / 4)
-    store.clear("ended")
-    expect(scratchMemory.bytes).toBe(before)
   })
 
   it("keeps each store to itself", async () => {
-    const [writer, dm] = [new ScratchStore(), new ScratchStore()]
+    const [writer, dm] = [newStore(), newStore()]
     await Promise.all([step(writer, "scratch.set('who', 'writer')"), step(dm, "scratch.set('who', 'dm')")])
     const read = "return [scratch.keys(), scratch.get('who') ?? null]"
     expect((await step(writer, read)).value).toEqual([["who"], "writer"])
     // A child agent's script, run by its parent's.
-    const child = new ScratchStore()
+    const child = newStore()
     const parent = await step(dm, "return [(await tools.echo()).data, scratch.get('who')]", {
       call: async () => ({ data: (await step(child, `scratch.set('mine', 1); ${read}`)).value ?? null })
     })
@@ -523,7 +544,7 @@ describe("keeping changes", () => {
 
 describe("resets", () => {
   it("tells what was lost until the model has heard it", async () => {
-    const store = new ScratchStore()
+    const store = newStore()
     expect(store.reset).toBeUndefined()
     await step(store, "scratch.set('a', 1); scratch.set('b', 2)")
     expect(store.clear("stopped")).toEqual({ reason: "stopped", keys: 2 })
@@ -550,14 +571,14 @@ describe("resets", () => {
   })
 
   it("knows a store that replaces a lost one, and is quiet when nothing was", async () => {
-    const store = new ScratchStore({ after: "restarted" })
+    const store = newStore({ after: "restarted" })
     const { scratch } = await step(store, "scratch.set('a', 1)")
     expect(scratch.reset).toEqual({ reason: "restarted", keys: null })
     expect(scratchNote(scratch)).toBe("scratch was cleared because the server restarted. Anything kept before is gone.")
     const reasons: Array<ScratchResetReason> = ["ended", "stopped", "resumed", "edited", "permissions", "restarted"]
     for (const reason of reasons) {
       expect(scratchResetNote({ reason, keys: 1 })).toMatch(/^scratch was cleared because .+\. 1 kept key is gone\.$/)
-      expect(scratchResetNote(new ScratchStore().clear(reason))).toBeUndefined()
+      expect(scratchResetNote(newStore().clear(reason))).toBeUndefined()
     }
   })
 
@@ -570,7 +591,7 @@ describe("resets", () => {
 })
 
 it("cuts a value shown on demand", async () => {
-  const store = new ScratchStore()
+  const store = newStore()
   await step(store, "scratch.set('rows', [1, 2, 3])")
   expect(store.inspectValue("rows")).toEqual({ text: "[1,2,3]", truncated: false })
   expect(store.inspectValue("rows", 3)).toEqual({ text: "[1,", truncated: true })
@@ -578,7 +599,7 @@ it("cuts a value shown on demand", async () => {
 
 describe("what the helper claims", () => {
   it("is checked before it counts", () => {
-    const store = new ScratchStore({ maxBytes: 20 })
+    const store = newStore({ maxBytes: 20 })
     const seed = store.begin()
     expect(seed.write("kept", "12345")).toBe(true)
     expect(seed.observe('{"read":[],"missing":[],"changed":[["kept",9]]}', true)).toBe(true)
@@ -666,12 +687,12 @@ describe("what the helper claims", () => {
   })
 
   it("leaves out a key the script added and deleted again", () => {
-    const draft = new ScratchDraft(new Map([["old", "1"]]), 100)
-    draft.set("new", "1")
+    const draft = new ScratchDraft(new Map([["old", Buffer.from("1")]]), 100)
+    draft.set("new", Buffer.from("1"))
     draft.delete("new")
     draft.delete("old")
-    draft.set("old", "2")
-    expect([...draft.changes()]).toEqual([["old", "2"]])
+    draft.set("old", Buffer.from("2"))
+    expect([...draft.changes()]).toEqual([["old", Buffer.from("2")]])
     expect(draft.get("new")).toBeUndefined()
   })
 })
@@ -705,7 +726,7 @@ it("saves the second of two scripts a repeated search", async () => {
   }
   const without = await play(undefined, "", "SEARCH")
   const load = "scratch.get('rows') ?? SEARCH"
-  const store = new ScratchStore()
+  const store = newStore()
   const kept = await play(store, "scratch.set('rows', rows)", load)
   expect(kept.titles).toEqual(["Relic 0", "Relic 1", "Relic 2"])
   expect(kept.picked).toEqual(records[1])

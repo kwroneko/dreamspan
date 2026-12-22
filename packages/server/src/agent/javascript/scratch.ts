@@ -2,8 +2,11 @@
 // one actor in one live stage run or Workshop rollout, and whoever runs that creates it, clears
 // it and never shares it. It exists only in memory. A script works on a copy: what it changed
 // waits here until the caller publishes it, and a store cleared since then refuses it.
+import type { Holding, Retained } from "./admission.ts"
 import { DATA_SHAPE, withinShape } from "./data.ts"
 import { isCompactJson } from "./jsonCheck.ts"
+import type { JavaScriptConfig } from "./limits.ts"
+import { retainJavaScriptMemory } from "./runtime.ts"
 import {
   SCRATCH_BYTES,
   SCRATCH_KEY_LENGTH,
@@ -12,7 +15,6 @@ import {
   type ScratchActivity,
   scratchEntryBytes
 } from "./scratchData.ts"
-import { scratchAccount } from "./scratchMemory.ts"
 
 const RESETS = {
   ended: "the run ended",
@@ -39,9 +41,10 @@ interface ScratchChange {
 
 /**
  * `superseded`: another script's changes were published first. `expired`: nobody published them
- * while several later scripts ended. `foreign`: the report isn't one of this store's.
+ * while several later scripts ended. `memory`: the server had no room to keep them. `foreign`: the
+ * report isn't one of this store's.
  */
-type ScratchDiscardReason = "failed" | "cleared" | "superseded" | "expired" | "foreign"
+type ScratchDiscardReason = "failed" | "cleared" | "superseded" | "expired" | "memory" | "foreign"
 
 /** What one script did, for its step and for the model. Keys and sizes only, at most 50 in each list. */
 export interface ScratchReport {
@@ -75,7 +78,8 @@ export interface ScratchSession {
   readonly write: (key: string, text: string | undefined) => boolean
   /** Whether all of it is in and the store could hold the result. For a script that succeeded. */
   readonly settled: () => boolean
-  readonly finish: (succeeded: boolean) => ScratchReport
+  /** Once the script's process has ended. `script`: what that held. */
+  readonly finish: (succeeded: boolean, script?: Holding) => ScratchReport
 }
 
 /** Reports waiting to be published at once. One actor's scripts take turns, so this many means some were forgotten. */
@@ -83,10 +87,9 @@ const PENDING = 4
 /** What one kept key takes beside its bytes: the key's own string, a Buffer and their places. */
 const ENTRY_BYTES = 1024
 
-const sizeOf = (key: string, value: Buffer) => Buffer.byteLength(key) + value.length
 const heldBytes = (entries: Entries | Written) => {
   let bytes = entries.size * ENTRY_BYTES
-  for (const [key, value] of entries) if (value) bytes += sizeOf(key, value)
+  for (const [key, value] of entries) if (value) bytes += scratchEntryBytes(key, value)
   return bytes
 }
 /** In memory of its own: a small one from Node's shared pool would keep 8 KiB alive. */
@@ -102,6 +105,9 @@ const validKey = (key: unknown): key is string =>
 const listOf = <A>(value: unknown, valid: (item: unknown) => item is A): value is ReadonlyArray<A> =>
   Array.isArray(value) && value.length <= SCRATCH_LISTED && value.every(valid)
 
+/** A store its run forgot to clear must not keep others from the memory for good. */
+const forgotten = new FinalizationRegistry<Retained>((memory) => memory.release())
+
 export class ScratchStore {
   readonly maxBytes: number
   #entries: Entries = new Map()
@@ -111,14 +117,21 @@ export class ScratchStore {
   readonly #pending = new Map<ScratchReport, { readonly written: Written; readonly bytes: number }>()
   /** What became of each report that was pending, for a caller that asks again. */
   readonly #settled = new WeakMap<ScratchReport, ScratchReport>()
-  readonly #account = scratchAccount(this)
+  /** Counts all of it in the memory for scripts: what's kept and what waits to be published. */
+  readonly #memory: Retained
   #reset: ScratchReset | undefined
   /** The model hasn't been told of the reset yet. */
   #untold = false
 
   /** `after`: this store replaces one that went with the process or with an earlier run. */
-  constructor(options: { readonly maxBytes?: number; readonly after?: "resumed" | "restarted" } = {}) {
+  constructor(options: {
+    readonly config: JavaScriptConfig
+    readonly maxBytes?: number
+    readonly after?: "resumed" | "restarted"
+  }) {
     this.maxBytes = options.maxBytes ?? SCRATCH_BYTES
+    this.#memory = retainJavaScriptMemory(options.config)
+    forgotten.register(this, this.#memory)
     if (options.after) {
       this.#reset = { reason: options.after, keys: null }
       this.#untold = true
@@ -147,7 +160,7 @@ export class ScratchStore {
     this.#entries = new Map()
     this.#clears++
     for (const report of this.#pending.keys()) this.#discard(report, "cleared")
-    this.#count()
+    this.#shrink()
     return this.#reset
   }
 
@@ -177,16 +190,16 @@ export class ScratchStore {
     this.#commits++
     const committed = this.#settle(report, { ...report, outcome: "committed" })
     for (const other of this.#pending.keys()) this.#discard(other, "superseded")
-    this.#count()
+    this.#shrink()
     return committed
   }
 
   /** Drops a successful script's changes, when its step failed after it. Too late once published. */
   discard(report: ScratchReport): ScratchReport {
     if (!this.#pending.has(report)) return this.#answer(report)
-    const discarded = this.#discard(report, "failed")
-    this.#count()
-    return discarded
+    const answer = this.#discard(report, "failed")
+    this.#shrink()
+    return answer
   }
 
   /** What is kept now, by key: sizes only. */
@@ -196,7 +209,7 @@ export class ScratchStore {
     readonly entries: ReadonlyArray<{ readonly key: string; readonly bytes: number }>
     readonly reset?: ScratchReset
   } {
-    const entries = Array.from(this.#entries, ([key, value]) => ({ key, bytes: sizeOf(key, value) }))
+    const entries = Array.from(this.#entries, ([key, value]) => ({ key, bytes: scratchEntryBytes(key, value) }))
     return {
       bytes: entries.reduce((sum, { bytes }) => sum + bytes, 0),
       maxBytes: this.maxBytes,
@@ -218,7 +231,7 @@ export class ScratchStore {
   begin(): ScratchSession {
     // Sizes only, so a store cleared or changed meanwhile frees its values.
     const kept: ReadonlyMap<string, number> = new Map(
-      Array.from(this.#entries, ([key, value]) => [key, sizeOf(key, value)])
+      Array.from(this.#entries, ([key, value]) => [key, scratchEntryBytes(key, value)])
     )
     const clears = this.#clears
     const commits = this.#commits
@@ -261,9 +274,9 @@ export class ScratchStore {
           written.set(key, undefined)
           return true
         }
-        writtenBytes += scratchEntryBytes(key, text)
-        if (writtenBytes > this.maxBytes) return false
         const value = toBuffer(text)
+        writtenBytes += scratchEntryBytes(key, value)
+        if (writtenBytes > this.maxBytes) return false
         // Never parsed in this process: a later script does that, in its own.
         if (!isCompactJson(value, DATA_SHAPE)) return false
         written.set(key, value)
@@ -273,16 +286,16 @@ export class ScratchStore {
         if (!complete) return false
         const next = new Map(kept)
         for (const [key, value] of written) {
-          if (value) next.set(key, sizeOf(key, value))
+          if (value) next.set(key, scratchEntryBytes(key, value))
           else next.delete(key)
         }
         let bytes = 0
         for (const size of next.values()) bytes += size
         return next.size <= SCRATCH_KEYS && bytes <= this.maxBytes
       },
-      finish: (succeeded) => {
+      finish: (succeeded, script) => {
         const changes = succeeded
-          ? Array.from(written, ([key, value]) => changeOf(key, value ? sizeOf(key, value) : null))
+          ? Array.from(written, ([key, value]) => changeOf(key, value ? scratchEntryBytes(key, value) : null))
           : activity.changed.map(([key, bytes]) => changeOf(key, bytes))
         const truncated = activity.truncated || changes.length > SCRATCH_LISTED
         const report: ScratchReport = {
@@ -300,8 +313,9 @@ export class ScratchStore {
         if (clears !== this.#clears) return discarded(report, "cleared")
         if (commits !== this.#commits) return discarded(report, "superseded")
         if (this.#pending.size >= PENDING) this.#discard(this.#pending.keys().next().value!, "expired")
-        this.#pending.set(report, { written, bytes: heldBytes(written) })
-        this.#count()
+        const bytes = heldBytes(written)
+        if (!this.#memory.resize(this.#held() + bytes, script)) return discarded(report, "memory")
+        this.#pending.set(report, { written, bytes })
         return report
       }
     }
@@ -323,10 +337,14 @@ export class ScratchStore {
     return this.#settle(report, discarded(report, reason))
   }
 
-  #count(): void {
+  #held(): number {
     let bytes = heldBytes(this.#entries)
     for (const pending of this.#pending.values()) bytes += pending.bytes
-    this.#account.set(bytes)
+    return bytes
+  }
+
+  #shrink(): void {
+    this.#memory.resize(this.#held())
   }
 }
 
@@ -356,6 +374,7 @@ const DISCARDED: Record<ScratchDiscardReason, string> = {
   cleared: "because it was cleared meanwhile",
   superseded: "because another script changed it meanwhile",
   expired: "because later scripts ended before they were saved",
+  memory: "because the server has no memory left for it; keep less",
   foreign: "because it isn't the scratch this script used"
 }
 

@@ -14,8 +14,8 @@ const MAX_HEADER = 16_384
 export const GUEST_STACK_BYTES = process.platform === "win32" ? 192 * 1024 : 512 * 1024
 export const V8_STACK_KB = process.platform === "win32" ? 984 : 3900
 
-/** WebAssembly memory above the guest's heap limit: the interpreter, and text on its way in or out. */
-export const WASM_HEADROOM_BYTES = 96 * 2 ** 20
+/** What the interpreter's own data and stack take of its WebAssembly memory, before any guest's. */
+export const INTERPRETER_BYTES = 5 * 2 ** 20
 
 export interface Frame {
   readonly header: unknown
@@ -38,12 +38,16 @@ export type ToHelper =
   /** One kept value, before `start`. */
   | { readonly type: "scratch"; readonly key: string }
 
-/** `idle`: nothing left to run until another result, having received `results` of them. */
+/**
+ * `ready`: first and once, before any guest code runs. `idle`: nothing left to run until another
+ * result, having received `results` of them.
+ */
 export type FromHelper =
+  | { readonly type: "ready" }
   | { readonly type: "call"; readonly id: number; readonly name: string }
   | { readonly type: "log" }
   | { readonly type: "image" }
-  | { readonly type: "idle"; readonly results: number; readonly memoryBytes: number }
+  | { readonly type: "idle"; readonly results: number }
   | { readonly type: "done"; readonly outcome: "value" | "empty" | "error" }
   /** What the script did with `scratch` so far, or in all. */
   | { readonly type: "scratchActivity"; readonly final: boolean }
@@ -55,15 +59,16 @@ const count = (value: unknown): value is number => Number.isSafeInteger(value) &
 /** The header as a message, or undefined when it isn't one. */
 export const fromHelper = (header: unknown): FromHelper | undefined => {
   if (typeof header !== "object" || header === null) return undefined
-  const { type, id, name, results, memoryBytes, outcome, final, key, deleted } = header as Record<string, unknown>
+  const { type, id, name, results, outcome, final, key, deleted } = header as Record<string, unknown>
   switch (type) {
     case "call":
       return count(id) && typeof name === "string" ? { type, id, name } : undefined
+    case "ready":
     case "log":
     case "image":
       return { type }
     case "idle":
-      return count(results) && count(memoryBytes) ? { type, results, memoryBytes } : undefined
+      return count(results) ? { type, results } : undefined
     case "done":
       return outcome === "value" || outcome === "empty" || outcome === "error" ? { type, outcome } : undefined
     case "scratchActivity":

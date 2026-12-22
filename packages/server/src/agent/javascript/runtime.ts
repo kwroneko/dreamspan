@@ -3,15 +3,20 @@
 // Whatever the helper sends is checked as if the script had written it.
 import { readFile } from "node:fs/promises"
 import type { ChildProcess } from "node:child_process"
-import { DATA_SHAPE, makeEncoder, withinShape } from "./data.ts"
-import { launchHelper } from "./launch.ts"
-import { type JavaScriptLimits, resolveLimits } from "./limits.ts"
-import { encodeFrame, FrameReader, fromHelper, type Start, WASM_HEADROOM_BYTES } from "./protocol.ts"
+import { admit, type Holding, type Refusal, retain, type Retained } from "./admission.ts"
+import { DATA_SHAPE, type DataLimits, makeEncoder, withinShape } from "./data.ts"
+import { errorCode, findProtection, type JavaScriptProtection, launchHelper, report } from "./launch.ts"
+import { HELPER_OVERHEAD_BYTES, type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./limits.ts"
+import { encodeFrame, FrameReader, fromHelper, type Start } from "./protocol.ts"
 import type { ScratchReport, ScratchStore } from "./scratch.ts"
 import { SCRATCH_ACTIVITY_BYTES } from "./scratchData.ts"
-import { scratchMemory } from "./scratchMemory.ts"
+
+/** One running script, as its calls know it. */
+export type JavaScriptInvocation = Holding
 
 export interface JavaScriptOptions {
+  /** `AppConfig.javaScript`. */
+  readonly config: JavaScriptConfig
   /** The body of a strict async function. */
   readonly code: string
   readonly signal: AbortSignal
@@ -22,7 +27,17 @@ export interface JavaScriptOptions {
    * become usable by `showImage`. Reject with a JavaScriptCallError to tell the script why: any
    * other rejection reaches it as a general failure. `signal` ends with the invocation.
    */
-  readonly call: (name: string, args: Record<string, unknown>, context: { signal: AbortSignal }) => Promise<unknown>
+  readonly call: (
+    name: string,
+    args: Record<string, unknown>,
+    context: { readonly signal: AbortSignal; readonly invocation: JavaScriptInvocation }
+  ) => Promise<unknown>
+  /**
+   * The `invocation` of the call this script runs for, however far down, when that call waits for
+   * it. Without it a script inside another can wait for memory only its own end would free, until
+   * `queueMs`. Leave it out for work the outer script doesn't wait for.
+   */
+  readonly parent?: JavaScriptInvocation | undefined
   /**
    * Trusted, synchronous guest code run first, for globals such as `lib`, `catalog` and `fn`. It
    * can still compile strings (stored function bodies), can't call tools yet, and must freeze
@@ -66,114 +81,200 @@ export class JavaScriptCallError extends Error {
 const STOPPED = "The script was stopped"
 const CLEARED = "The script wasn't started, because scratch was cleared while it waited"
 const CRASHED = "The JavaScript runtime stopped unexpectedly"
-const encode = makeEncoder()
-
-/** A helper with an empty guest: measured at about 82 MiB resident, WebAssembly's first 16 included. */
-const PROCESS_BYTES = 80 * 2 ** 20
-/**
- * What `scratch` adds, in store sizes. Rewriting a full 16 MiB store in a full guest came to 483 MiB,
- * 147 more than counted without one, and the server's own copies on the way to 90.
- */
-const SCRATCH_COPIES = 15
-/** What a script's helper counts for beside the guest. */
-const helperBytes = ({ scratch }: JavaScriptOptions) =>
-  PROCESS_BYTES + (scratch ? SCRATCH_COPIES * scratch.maxBytes : 0)
-/** A helper's resident memory above its guest's limit before it's ended (Linux). */
-const RESIDENT_HEADROOM_BYTES = 320 * 2 ** 20
-const TICK_MS = 250
-
-interface Permit {
-  /** Changes what this helper counts for. Growing never waits, so a resumed script can't deadlock. */
-  readonly resize: (bytes: number) => void
-}
-interface Waiter {
-  readonly bytes: number
-  readonly budget: number
-  readonly admit: () => void
-}
-let reserved = 0
-const waiters: Array<Waiter> = []
-const admitWaiters = () => {
-  while (waiters[0] && (reserved === 0 || reserved + scratchMemory.bytes + waiters[0].bytes <= waiters[0].budget)) {
-    reserved += waiters[0].bytes
-    waiters.shift()!.admit()
-  }
+const UNAVAILABLE = "JavaScript isn't available on this server: its process couldn't start"
+const REFUSALS: Record<Refusal, string> = {
+  stopped: STOPPED,
+  busy: "The server is running too many scripts; try again in a moment",
+  too_large: "JavaScript isn't available on this server: its memory limit has no room for one script",
+  nested:
+    "This script can't run while the script that started this work waits for it: the server's memory for scripts has no room for both. Do this step without a script"
 }
 
-scratchMemory.onFreed(admitWaiters)
-
-/** Waits, first come first served, until the helper's largest size fits the server's budget. */
-const admission = (limits: JavaScriptLimits, size: number, signal: AbortSignal): Promise<Permit | string> =>
-  new Promise((resolve) => {
-    let bytes = size
-    const settle = (result: Permit | string) => {
-      clearTimeout(timer)
-      signal.removeEventListener("abort", stop)
-      resolve(result)
-    }
-    const leave = (reason: string) => {
-      waiters.splice(waiters.indexOf(waiter), 1)
-      settle(reason)
-      admitWaiters()
-    }
-    const stop = () => leave(STOPPED)
-    const waiter: Waiter = {
-      bytes,
-      budget: limits.totalMemoryBytes,
-      admit: () =>
-        settle({
-          resize: (next) => {
-            reserved += next - bytes
-            bytes = next
-            admitWaiters()
-          }
-        })
-    }
-    const timer = setTimeout(
-      () => leave("The server is running too many scripts; try again in a moment"),
-      limits.queueMs
-    )
-    signal.addEventListener("abort", stop, { once: true })
-    waiters.push(waiter)
-    admitWaiters()
-  })
+const TICK_MS = 100
+/** How long encoding a result may hold the event loop at a time: first at once, then in turns. */
+const FIRST_SLICE_MS = 2
+const SLICE_MS = 8
+/** Values between two looks at the clock. */
+const SLICE_VALUES = 1000
+/** How long a failed readiness check holds. */
+const RECHECK_MS = 30_000
 
 const residentBytes = async (child: ChildProcess): Promise<number> => {
   const status = await readFile(`/proc/${child.pid}/status`, "utf8")
   return Number(/^VmRSS:\s+(\d+)/m.exec(status)?.[1] ?? 0) * 1024
 }
 
-/** Never rejects: a stop, a limit or a failed script is an `error`, beside what was logged by then. */
-export const runJavaScript = async (options: JavaScriptOptions): Promise<JavaScriptResult> => {
-  const refused = (error: string): JavaScriptResult => ({ logs: [], images: [], error })
-  // As of the call: whoever clears the store means the scripts asked for by then, also those still waiting.
-  const generation = options.scratch?.generation
-  const stale = () => options.scratch?.generation !== generation
-  const limits = resolveLimits(options.limits)
-  if (Buffer.byteLength(options.code) > limits.sourceBytes)
-    return refused(`The script is larger than ${limits.sourceBytes} bytes`)
-  if (Buffer.byteLength(options.bootstrap ?? "") > limits.bootstrapBytes)
-    return refused(`The tool catalog is larger than ${limits.bootstrapBytes} bytes; turn off some tools or servers`)
-  if (new Set(options.names).size !== options.names.length) return refused("Two tools have the same name")
-  if (options.signal.aborted) return refused(STOPPED)
-  const permit = await admission(limits, limits.memoryBytes + helperBytes(options), options.signal)
-  if (typeof permit === "string") return refused(permit)
+const encoder = makeEncoder()
+let turn: Promise<void> = Promise.resolve()
+/** One at a time, so many large results don't add up between two turns of the event loop. */
+const nextTurn = () => (turn = turn.then(() => new Promise((resolve) => setImmediate(resolve))))
+
+/** A tool's result as JSON, made in slices. Undefined once `over`; "oversized" past the length limit. */
+const encodeResult = async (
+  value: unknown,
+  limits: DataLimits,
+  over: () => boolean
+): Promise<Buffer | "oversized" | undefined> => {
+  const encoding = encoder.start(value, "The tool's result", limits)
+  const parts: Array<Buffer> = []
   try {
-    if (stale()) return refused(CLEARED)
-    const child = await launchHelper()
-    return await converse(child, options, limits, permit, stale())
-  } catch {
-    return refused("JavaScript isn't available on this server: its process couldn't start")
-  } finally {
-    permit.resize(0)
+    for (;;) {
+      const until = performance.now() + (parts.length === 0 ? FIRST_SLICE_MS : SLICE_MS)
+      let text = ""
+      while (!encoding.done && performance.now() < until) text += encoding.next(SLICE_VALUES)
+      parts.push(Buffer.from(text))
+      if (encoding.done) return parts.length === 1 ? parts[0] : Buffer.concat(parts)
+      await nextTurn()
+      if (over()) return undefined
+    }
+  } catch (error) {
+    if (encoding.oversized) return "oversized"
+    throw error
   }
 }
 
+/** Settles with the promise, or with undefined as soon as the signal ends. */
+const untilStopped = async <A>(promise: Promise<A>, signal: AbortSignal): Promise<A | undefined> => {
+  let stop!: () => void
+  const stopped = new Promise<undefined>((resolve) => (stop = () => resolve(undefined)))
+  signal.addEventListener("abort", stop, { once: true })
+  try {
+    return signal.aborted ? undefined : await Promise.race([promise, stopped])
+  } finally {
+    signal.removeEventListener("abort", stop)
+  }
+}
+
+export type JavaScriptReadiness =
+  | { readonly available: true; readonly protection: JavaScriptProtection }
+  | { readonly available: false; readonly reason: string }
+
+let readiness: { readonly result: Promise<JavaScriptReadiness>; until: number } | undefined
+
+const checkReadiness = async (config: JavaScriptConfig): Promise<JavaScriptReadiness> => {
+  try {
+    const protection = await findProtection()
+    const { value, error } = await runJavaScript({
+      config,
+      code: "return 1",
+      names: [],
+      call: () => Promise.reject(new Error("No tools")),
+      signal: new AbortController().signal,
+      limits: { memoryBytes: 16 * 2 ** 20, queueMs: 1000 }
+    })
+    // Without room to try, there are scripts running.
+    if (value === 1 || error === REFUSALS.busy) return { available: true, protection }
+  } catch (error) {
+    startFailed(errorCode(error))
+  }
+  return { available: false, reason: UNAVAILABLE }
+}
+
+/**
+ * Whether scripts can run here, to decide what a model is offered. Runs one the first time, then
+ * answers from memory: until a process fails to start, or for a while after a failed check. Never
+ * rejects.
+ */
+export const javaScriptReadiness = async (config: JavaScriptConfig): Promise<JavaScriptReadiness> => {
+  const { memoryBytes, totalMemoryBytes } = resolveLimits(config)
+  if (memoryBytes + HELPER_OVERHEAD_BYTES > totalMemoryBytes) return { available: false, reason: REFUSALS.too_large }
+  if (!readiness || performance.now() > readiness.until) {
+    const check = { result: checkReadiness(config), until: Infinity }
+    readiness = check
+    const { available } = await check.result
+    if (!available) check.until = performance.now() + RECHECK_MS
+  }
+  return readiness.result
+}
+
+/**
+ * Charges data kept on the server between scripts, such as a run's scratch, to the memory scripts
+ * share. Take one for each owner and `release` it when the data goes. It never waits: `resize`
+ * says no when running scripts leave no room, or when one script would no longer fit beside all
+ * that's kept.
+ */
+export const retainJavaScriptMemory = (config: JavaScriptConfig): Retained => {
+  const { memoryBytes, totalMemoryBytes } = resolveLimits(config)
+  return retain(totalMemoryBytes, memoryBytes + HELPER_OVERHEAD_BYTES)
+}
+
+const startFailed = (cause: string) => {
+  if (readiness) readiness.until = -Infinity
+  report("warning", `The agent JavaScript process couldn't start: ${cause}`)
+}
+
+/** Never rejects: a stop, a limit or a failed script is an `error`, beside what was logged by then. */
+export const runJavaScript = async (options: JavaScriptOptions): Promise<JavaScriptResult> => {
+  try {
+    return await attempt(options)
+  } catch (error) {
+    report("warning", `Agent JavaScript failed on the server's side: ${errorCode(error)}`)
+    return { logs: [], images: [], error: CRASHED }
+  }
+}
+
+const attempt = async (options: JavaScriptOptions): Promise<JavaScriptResult> => {
+  const refused = (error: string): JavaScriptResult => ({ logs: [], images: [], error })
+  const { code, bootstrap = "", names, signal, scratch } = options
+  // As of the call: whoever clears the store means the scripts asked for by then, also those still waiting.
+  const generation = scratch?.generation
+  const stale = () => scratch?.generation !== generation
+  const limits = resolveLimits(options.config, options.limits)
+  if (Buffer.byteLength(code) > limits.sourceBytes)
+    return refused(`The script is larger than ${limits.sourceBytes} bytes`)
+  if (Buffer.byteLength(bootstrap) > limits.bootstrapBytes)
+    return refused(`The tool catalog is larger than ${limits.bootstrapBytes} bytes; turn off some tools or servers`)
+  if (new Set(names).size !== names.length) return refused("Two tools have the same name")
+  if (signal.aborted) return refused(STOPPED)
+  try {
+    if ((await untilStopped(findProtection(), signal)) === undefined) return refused(STOPPED)
+  } catch (error) {
+    startFailed(errorCode(error))
+    return refused(UNAVAILABLE)
+  }
+  const admission = await admit({
+    bytes: limits.memoryBytes + HELPER_OVERHEAD_BYTES,
+    total: limits.totalMemoryBytes,
+    queueMs: limits.queueMs,
+    parent: options.parent,
+    signal
+  })
+  if (typeof admission === "string") return refused(REFUSALS[admission])
+  try {
+    if (stale()) return refused(CLEARED)
+    const message: Start = { code, bootstrap, names, limits, ...(scratch && { scratchBytes: scratch.maxBytes }) }
+    const start = encodeFrame({ type: "start" }, JSON.stringify(message))
+    let child: ChildProcess
+    try {
+      child = await launchHelper()
+    } catch (error) {
+      startFailed(errorCode(error))
+      return refused(UNAVAILABLE)
+    }
+    return await converse(child, start, options, limits, admission.holding, stale())
+  } finally {
+    admission.release()
+  }
+}
+
+/** What Node or setpriv says on its way out, as one of a few known causes. Its own words may quote data. */
+const CAUSES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/heap out of memory|heap limit/i, "out of memory outside the guest"],
+  [/ERR_ACCESS_DENIED/, "Node's permissions refused a file"],
+  [/MODULE_NOT_FOUND|ENOENT/, "a file or package is missing"],
+  [/bad option/, "this Node lacks an option"],
+  [/WebAssembly/, "WebAssembly failed"],
+  [/^setpriv:/, "setpriv failed"]
+]
+const STDERR_LENGTH = 8192
+
+/** Resolves once the process has ended. */
 const converse = (
   child: ChildProcess,
+  start: Buffer,
   options: JavaScriptOptions,
   limits: JavaScriptLimits,
-  permit: Permit,
+  invocation: JavaScriptInvocation,
   stale: boolean
 ): Promise<JavaScriptResult> =>
   new Promise((resolve) => {
@@ -183,15 +284,17 @@ const converse = (
     const handles = new Set<string>()
     const calls = new AbortController()
     const queue: Array<{ id: number; name: string; args: Record<string, unknown> }> = []
+    const launchedAt = performance.now()
     let over = false
-    let heard = false
+    let ready = false
+    let stderr = ""
     let issued = 0
     let running = 0
     let sent = 0
     let logged = 0
     let bridged = 0
-    /** The helper's own time: from here on, unless it's waiting for results. */
-    let since: number | undefined = performance.now()
+    /** The helper's own time: from when it's ready, unless it's waiting for results. */
+    let since: number | undefined
     let elapsedMs = 0
 
     const finish = (outcome: { value?: unknown; error?: string }) => {
@@ -204,19 +307,32 @@ const converse = (
     }
     const fail = (error: string) => finish({ error })
     /** The helper broke the protocol, which guest code alone can't do. */
-    const distrust = () => fail(CRASHED)
+    const distrust = () => {
+      report("warning", "An agent JavaScript process was ended: it broke its protocol")
+      fail(CRASHED)
+    }
+    const notStarted = (cause: string) => {
+      startFailed(cause)
+      fail(UNAVAILABLE)
+    }
 
     const stop = () => fail(STOPPED)
+    let sampling = false
     const timer = setInterval(() => {
+      if (over) return
+      if (!ready && performance.now() - launchedAt > limits.launchMs) return notStarted("it took too long")
       if (elapsedMs + (since === undefined ? 0 : performance.now() - since) > limits.elapsedMs)
         return fail(`The script ran longer than its limit of ${limits.elapsedMs / 1000} s`)
-      if (process.platform !== "linux" || over) return
-      residentBytes(child).then(
-        (bytes) => {
-          if (bytes > limits.memoryBytes + RESIDENT_HEADROOM_BYTES) fail("The script used too much memory")
-        },
-        () => undefined
-      )
+      if (process.platform !== "linux" || sampling) return
+      sampling = true
+      residentBytes(child)
+        .then(
+          (bytes) => {
+            if (bytes > limits.memoryBytes + HELPER_OVERHEAD_BYTES) fail("The script used too much memory")
+          },
+          () => undefined
+        )
+        .finally(() => (sampling = false))
     }, TICK_MS)
 
     const bridge = (bytes: number): boolean => {
@@ -225,13 +341,10 @@ const converse = (
       fail(`The script's tool calls and results are larger than ${limits.bridgeBytes} bytes together`)
       return false
     }
-    const reply = (id: number, ok: boolean, payload: string) => {
+    const reply = (id: number, ok: boolean, payload: string | Buffer) => {
       if (over || !bridge(Buffer.byteLength(payload))) return
       sent++
-      if (since === undefined) {
-        since = performance.now()
-        permit.resize(limits.memoryBytes + helperBytes(options))
-      }
+      since ??= performance.now()
       child.stdin!.write(encodeFrame({ type: "result", id, ok }, payload))
     }
     const replyError = (id: number, error: unknown) => {
@@ -245,17 +358,18 @@ const converse = (
     const perform = async ({ id, name, args }: (typeof queue)[number]) => {
       running++
       try {
-        const value = await options.call(name, args, { signal: calls.signal })
+        const value = await options.call(name, args, { signal: calls.signal, invocation })
         if (over) return
-        let payload: string
+        let payload: Awaited<ReturnType<typeof encodeResult>>
+        const left = limits.bridgeBytes - bridged
         try {
-          payload = encode(value === undefined ? null : value, "The tool's result", {
-            length: limits.bridgeBytes,
-            ...DATA_SHAPE
-          })
+          payload = await encodeResult(value === undefined ? null : value, { length: left, ...DATA_SHAPE }, () => over)
         } catch (error) {
+          if (over) return
           return replyError(id, new JavaScriptCallError("invalid_result", (error as Error).message))
         }
+        if (over || payload === undefined) return
+        if (payload === "oversized") return void bridge(left + 1)
         const images = (value as { images?: unknown } | null | undefined)?.images
         if (Array.isArray(images))
           for (const image of images) if (typeof image?.handle === "string") handles.add(image.handle)
@@ -274,8 +388,12 @@ const converse = (
 
     const receive = (header: unknown, payload: string) => {
       const message = fromHelper(header)
-      if (!message) return distrust()
+      if (!message || (message.type === "ready") === ready) return distrust()
       switch (message.type) {
+        case "ready":
+          ready = true
+          since = performance.now()
+          return
         case "call": {
           if (message.id !== ++issued || !names.has(message.name) || !withinShape(payload, DATA_SHAPE))
             return distrust()
@@ -298,11 +416,11 @@ const converse = (
           if (message.results > sent) return distrust()
           // Results sent since then have it running again already.
           if (message.results < sent || since === undefined) return
+          // Its clock stops only for a call the server still owes a result.
+          if (issued === sent) return distrust()
           elapsedMs += performance.now() - since
           since = undefined
-          return permit.resize(
-            Math.min(message.memoryBytes, limits.memoryBytes + WASM_HEADROOM_BYTES) + helperBytes(options)
-          )
+          return
         case "scratchActivity":
           return scratch?.observe(payload, message.final) ? undefined : distrust()
         case "scratchWrite":
@@ -327,7 +445,6 @@ const converse = (
     )
     child.stdout!.on("data", (chunk: Buffer) => {
       if (over) return
-      heard = true
       try {
         for (const { header, payload } of reader.push(chunk)) {
           receive(header, payload)
@@ -337,29 +454,30 @@ const converse = (
         distrust()
       }
     })
+    child.stderr!.on("data", (chunk: Buffer) => {
+      if (stderr.length < STDERR_LENGTH) stderr += chunk.toString("latin1", 0, STDERR_LENGTH)
+    })
     // A helper that ended says so through "close"; a write that crossed with it doesn't matter.
     child.stdin!.on("error", () => undefined)
-    const end = () => {
-      fail(heard ? CRASHED : "JavaScript isn't available on this server: its process couldn't start")
+    child.once("close", (code, signal) => {
+      if (!over) {
+        const cause = CAUSES.find(([pattern]) => pattern.test(stderr))?.[1]
+        const ending = `${signal === null ? `exit code ${code}` : signal}${cause ? `, ${cause}` : ""}`
+        if (ready) {
+          const during = since === undefined ? "waiting for a tool" : "running a script"
+          report("warning", `An agent JavaScript process ended by itself while ${during}: ${ending}`)
+          fail(CRASHED)
+        } else notStarted(ending)
+      }
       clearInterval(timer)
       options.signal.removeEventListener("abort", stop)
-      if (scratch && !result.scratch) result.scratch = scratch.finish(result.error === undefined)
+      if (scratch) result.scratch = scratch.finish(result.error === undefined, invocation)
       resolve(result)
-    }
-    child.once("error", end)
-    child.once("close", end)
+    })
     options.signal.addEventListener("abort", stop, { once: true })
     if (options.signal.aborted) return stop()
     if (stale) return fail(CLEARED)
     for (const [key, value] of scratch?.entries() ?? [])
       child.stdin!.write(encodeFrame({ type: "scratch", key }, value))
-    const { code, bootstrap = "" } = options
-    const start: Start = {
-      code,
-      bootstrap,
-      names: options.names,
-      limits,
-      ...(scratch && { scratchBytes: scratch.maxBytes })
-    }
-    child.stdin!.write(encodeFrame({ type: "start" }, JSON.stringify(start)))
+    child.stdin!.write(start)
   })

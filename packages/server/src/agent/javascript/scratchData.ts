@@ -12,7 +12,8 @@ export const SCRATCH_LISTED = 50
 /** The largest `ScratchActivity` as JSON: three lists of keys, each character escaped in six. */
 export const SCRATCH_ACTIVITY_BYTES = 3 * SCRATCH_LISTED * (6 * SCRATCH_KEY_LENGTH + 32) + 256
 
-export const scratchEntryBytes = (key: string, text: string) => Buffer.byteLength(key) + Buffer.byteLength(text)
+/** `value` is JSON as UTF-8. */
+export const scratchEntryBytes = (key: string, value: Buffer) => Buffer.byteLength(key) + value.length
 
 /** What a script did so far, as the helper reports it: keys and sizes, never values. */
 export interface ScratchActivity {
@@ -27,7 +28,7 @@ export interface ScratchActivity {
 
 export class ScratchDraft {
   readonly #kept: ReadonlySet<string>
-  readonly #entries: Map<string, string>
+  readonly #entries: Map<string, Buffer>
   readonly #maxBytes: number
   #bytes = 0
   readonly #changed = new Set<string>()
@@ -37,28 +38,28 @@ export class ScratchDraft {
   #news = false
 
   /** Takes over `entries`. */
-  constructor(entries: Map<string, string>, maxBytes: number) {
+  constructor(entries: Map<string, Buffer>, maxBytes: number) {
     this.#entries = entries
     this.#kept = new Set(entries.keys())
     this.#maxBytes = maxBytes
-    for (const [key, text] of entries) this.#bytes += scratchEntryBytes(key, text)
+    for (const [key, value] of entries) this.#bytes += scratchEntryBytes(key, value)
   }
 
-  get(key: string): string | undefined {
-    const text = this.#entries.get(key)
+  get(key: string): Buffer | undefined {
+    const value = this.#entries.get(key)
     // The script's own changes tell nothing about what was kept.
-    if (!this.#changed.has(key)) this.#note(text === undefined ? this.#missing : this.#read, key)
-    return text
+    if (!this.#changed.has(key)) this.#note(value ? this.#read : this.#missing, key)
+    return value
   }
 
   /** The problem, when it doesn't fit. Nothing changed then. */
-  set(key: string, text: string): string | undefined {
+  set(key: string, value: Buffer): string | undefined {
     const old = this.#entries.get(key)
     if (old === undefined && this.#entries.size >= SCRATCH_KEYS) return `scratch holds at most ${SCRATCH_KEYS} keys`
-    const bytes = this.#bytes + scratchEntryBytes(key, text) - (old === undefined ? 0 : scratchEntryBytes(key, old))
+    const bytes = this.#bytes + scratchEntryBytes(key, value) - (old === undefined ? 0 : scratchEntryBytes(key, old))
     if (bytes > this.#maxBytes)
       return `scratch holds at most ${this.#maxBytes} bytes with its keys, and this would make ${bytes}; delete keys or keep less`
-    this.#entries.set(key, text)
+    this.#entries.set(key, value)
     this.#bytes = bytes
     this.#changed.add(key)
     this.#news = true
@@ -81,8 +82,8 @@ export class ScratchDraft {
     return [...this.#entries.keys()].sort()
   }
 
-  /** Every changed key with its new text, or undefined when deleted. */
-  *changes(): Generator<[key: string, text: string | undefined]> {
+  /** Every changed key with its new value, or undefined when deleted. */
+  *changes(): Generator<[key: string, value: Buffer | undefined]> {
     for (const key of this.#changed) yield [key, this.#entries.get(key)]
   }
 
@@ -94,9 +95,9 @@ export class ScratchDraft {
   activity(): ScratchActivity {
     this.#news = false
     const changed: Array<[string, number | null]> = []
-    for (const [key, text] of this.changes()) {
+    for (const [key, value] of this.changes()) {
       if (changed.length === SCRATCH_LISTED) break
-      changed.push([key, text === undefined ? null : scratchEntryBytes(key, text)])
+      changed.push([key, value ? scratchEntryBytes(key, value) : null])
     }
     const truncated = this.#truncated || this.#changed.size > SCRATCH_LISTED
     return { read: [...this.#read], missing: [...this.#missing], changed, truncated }

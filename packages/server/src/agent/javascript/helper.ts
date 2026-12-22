@@ -4,7 +4,12 @@
 // limits and what the tools returned.
 import { writeSync } from "node:fs"
 import variant from "@jitl/quickjs-wasmfile-release-sync"
-import { newQuickJSWASMModuleFromVariant, newVariant, type QuickJSHandle } from "quickjs-emscripten-core"
+import {
+  newQuickJSWASMModuleFromVariant,
+  newVariant,
+  type QuickJSHandle,
+  type QuickJSSyncVariant
+} from "quickjs-emscripten-core"
 import { DATA_SHAPE, makeEncoder } from "./data.ts"
 import { guestPrelude, type GuestConfig, type GuestHost } from "./guest.ts"
 import { SCRATCH_KEY_LENGTH, ScratchDraft } from "./scratchData.ts"
@@ -13,9 +18,9 @@ import {
   FrameReader,
   type FromHelper,
   GUEST_STACK_BYTES,
+  INTERPRETER_BYTES,
   type Start,
-  type ToHelper,
-  WASM_HEADROOM_BYTES
+  type ToHelper
 } from "./protocol.ts"
 
 /** Node's own global, which its types leave to the browser's. */
@@ -31,7 +36,7 @@ const SCRIPT = "script.js"
 const BEFORE = "async function () {\n"
 
 /** Synchronous, so what a script did reaches the server even if it never yields again. */
-const send = (header: FromHelper, payload?: string) => {
+const send = (header: FromHelper, payload?: string | Buffer) => {
   const frame = encodeFrame(header, payload)
   for (let sent = 0; sent < frame.length;) {
     try {
@@ -43,18 +48,54 @@ const send = (header: FromHelper, payload?: string) => {
   }
 }
 
-const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, kept: Map<string, string>) => {
+/** Free guest memory that must remain for this side's small allocations each time it acts in the guest. */
+const HOST_ROOM = 64 * 1024
+const COLLECT_BYTES = 8 * 2 ** 20
+
+const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, entries: Map<string, Buffer>) => {
+  // This maximum is the heap limit. QuickJS's own can't be: compiled to WebAssembly it counts a
+  // few bytes for each allocation, whatever its size, and so refuses only single large ones.
   const memory = new WebAssembly.Memory({
     initial: 256,
-    maximum: Math.ceil((limits.memoryBytes + WASM_HEADROOM_BYTES) / PAGE)
+    maximum: Math.floor((limits.memoryBytes + INTERPRETER_BYTES) / PAGE)
   })
-  const quickjs = await newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmMemory: memory }))
+  const own = newVariant(variant, { wasmMemory: memory })
+  let wasm!: { readonly _malloc: (size: number) => number; readonly _free: (at: never) => void }
+  const kept: QuickJSSyncVariant = {
+    ...own,
+    importModuleLoader: async () => {
+      const imported = await own.importModuleLoader()
+      const inner = "default" in imported ? imported.default : imported
+      const load = "default" in inner ? inner.default : inner
+      return async (options) => {
+        const loaded = await load(options)
+        wasm = loaded
+        return loaded
+      }
+    }
+  }
+  const quickjs = await newQuickJSWASMModuleFromVariant(kept)
+  // All of it loaded: what fails from here on is the script's run, not the server's setup.
+  send({ type: "ready" })
   const runtime = quickjs.newRuntime()
   runtime.setMemoryLimit(limits.memoryBytes)
   runtime.setMaxStackSize(GUEST_STACK_BYTES)
   const context = runtime.newContext()
 
-  const scratch = new ScratchDraft(kept, scratchBytes ?? 0)
+  let copied = 0
+  for (const value of entries.values()) copied += value.length
+  /**
+   * Before `scratch` copies another text of this size. V8 lets the last copies pile up past what
+   * this process may use beside a full guest.
+   */
+  const copying = (bytes: number) => {
+    if (copied > COLLECT_BYTES) {
+      copied = 0
+      globalThis.gc?.()
+    }
+    copied += bytes
+  }
+  const scratch = new ScratchDraft(entries, scratchBytes ?? 0)
   let sentActivity = ""
   /** Before anything that may end the script from outside, and once at its own end. */
   const sendActivity = (final: boolean) => {
@@ -84,18 +125,37 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
     done = true
     sendActivity(true)
     if (outcome !== "error")
-      for (const [key, value] of scratch.changes())
+      for (const [key, value] of scratch.changes()) {
+        copying(value?.length ?? 0)
         send({ type: "scratchWrite", key, deleted: value === undefined }, value)
+      }
     send({ type: "done", outcome }, text)
   }
+  const outOfMemory = () =>
+    finish("error", `The script ran out of memory (limit ${Math.floor(limits.memoryBytes / 2 ** 20)} MiB)`)
+  /**
+   * Whether the guest has room for these at once. Asked before this side puts anything in it,
+   * because the library doesn't check its allocations: it would write over the interpreter.
+   */
+  const room = (...sizes: Array<number>): boolean => {
+    const places = [...sizes, HOST_ROOM].map((size) => wasm._malloc(size))
+    for (const place of places) if (place !== 0) wasm._free(place as never)
+    return !places.includes(0)
+  }
+  /** For text's copy as UTF-8, and as the guest's own string: a byte a character within Latin-1. */
+  const roomForText = (value: string) =>
+    room(Buffer.byteLength(value) + 1, value.length * (/[^\0-\xff]/.test(value) ? 2 : 1) + 64)
   const scriptLines = code.split("\n").length
   const finishError = (name: string, message: string, stack: string) => {
     if (expired) return finish("error", `The script ran longer than its limit of ${limits.activeMs / 1000} s`)
-    const memoryLimit = `(limit ${Math.floor(limits.memoryBytes / 2 ** 20)} MiB)`
-    if (message.startsWith("out of memory")) return finish("error", `The script ran out of memory ${memoryLimit}`)
+    // Text that doesn't fit when it's read comes out empty.
+    if (message.startsWith("out of memory") || (name === "" && message === "" && stack === "")) return outOfMemory()
     // What QuickJS throws when there's no room for an error either, though a script can too.
     if (message === "The script threw null")
-      return finish("error", `The script threw null, usually because it ran out of memory ${memoryLimit}`)
+      return finish(
+        "error",
+        `The script threw null, usually because it ran out of memory (limit ${Math.floor(limits.memoryBytes / 2 ** 20)} MiB)`
+      )
     const at = /script\.js:(\d{1,9})(?::(\d{1,9}))?/.exec(stack)
     const line = at ? Math.min(scriptLines, Math.max(1, Number(at[1]) - 1)) : 0
     const place = at ? ` (line ${line}${at[2] ? `, column ${at[2]}` : ""})` : ""
@@ -104,6 +164,10 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
 
   /** Runs guest code on the script's clock. False once the script is over. */
   const enter = (run: () => { error?: QuickJSHandle | undefined }): boolean => {
+    if (!room()) {
+      outOfMemory()
+      return false
+    }
     enteredAt = performance.now()
     try {
       const { error } = run()
@@ -129,22 +193,29 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
   const text = (handle: QuickJSHandle) => context.getString(handle)
   let logged = 0
   let logs = 0
-  /** JSON is never empty: that's what QuickJS gives when it has no memory left for the copy. */
+  /** JSON is never empty, unless there was no room to read it. */
   const jsonOf = (handle: QuickJSHandle | undefined) => {
     const json = text(handle!)
-    if (json === "") throw Object.assign(new Error("out of memory"), { name: "InternalError" })
+    if (json === "") outOfMemory()
     return json
   }
-  const keyOf = (handle: QuickJSHandle | undefined) => JSON.parse(jsonOf(handle)) as string
-  const textOrNone = (value: string | undefined) => (value === undefined ? context.undefined : context.newString(value))
+  /** Undefined, with the script over, when there was no room to read the key. */
+  const keyOf = (handle: QuickJSHandle | undefined) => {
+    const json = jsonOf(handle)
+    return json === "" ? undefined : (JSON.parse(json) as string)
+  }
+  const newText = (value: string) => (roomForText(value) ? context.newString(value) : outOfMemory())
   const host: { [Name in keyof GuestHost]: (...args: Array<QuickJSHandle>) => QuickJSHandle | void } = {
     call: (id, name, args) => {
       const payload = text(args!)
+      const tool = text(name!)
+      // Neither is ever empty, unless there was no room to read it.
+      if (payload === "" || tool === "") return outOfMemory()
       if (Buffer.byteLength(payload) > limits.argumentBytes)
         throw new TypeError(`arguments is larger than ${limits.argumentBytes} bytes of JSON`)
       issued++
       sendActivity(false)
-      send({ type: "call", id: context.getNumber(id!), name: text(name!) }, payload)
+      send({ type: "call", id: context.getNumber(id!), name: tool }, payload)
     },
     log: (line) => {
       if (logs >= MAX_LOGS || logged >= limits.logBytes) return
@@ -156,14 +227,37 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
       logged += payload.length
       send({ type: "log" }, payload.toString())
     },
-    image: (handle) => send({ type: "image" }, text(handle!)),
-    scratchGet: (key) => textOrNone(scratch.get(keyOf(key))),
-    scratchSet: (key, value) => textOrNone(scratch.set(keyOf(key), jsonOf(value))),
-    scratchDelete: (key) => (scratch.delete(keyOf(key)) ? context.true : context.false),
-    scratchKeys: () => context.newString(JSON.stringify(scratch.keys())),
+    image: (handle) => {
+      const chosen = text(handle!)
+      if (chosen === "") return outOfMemory()
+      send({ type: "image" }, chosen)
+    },
+    scratchGet: (handle) => {
+      const key = keyOf(handle)
+      const value = key === undefined ? undefined : scratch.get(key)
+      if (!value) return
+      copying(value.length)
+      return newText(value.toString())
+    },
+    scratchSet: (handle, value) => {
+      const key = keyOf(handle)
+      copying(0)
+      const json = jsonOf(value)
+      if (key === undefined || json === "") return
+      const bytes = Buffer.from(json)
+      copying(bytes.length)
+      const problem = scratch.set(key, bytes)
+      return problem === undefined ? undefined : newText(problem)
+    },
+    scratchDelete: (handle) => {
+      const key = keyOf(handle)
+      return key !== undefined && scratch.delete(key) ? context.true : context.false
+    },
+    scratchKeys: () => newText(JSON.stringify(scratch.keys())),
     value: (value) => {
       if (context.typeof(value!) === "undefined") return finish("empty")
       const payload = text(value!)
+      if (payload === "") return outOfMemory()
       if (Buffer.byteLength(payload) > limits.returnBytes)
         return finish("error", `TypeError: The returned value is larger than ${limits.returnBytes} bytes of JSON`)
       finish("value", payload)
@@ -176,7 +270,11 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
     context.setProp(
       hostObject,
       name,
-      context.newFunction(name, (...args) => implementation(...args))
+      context.newFunction(name, (...args) => {
+        if (done) return
+        if (room()) return implementation(...args)
+        outOfMemory()
+      })
     )
   const config: GuestConfig = {
     names,
@@ -192,6 +290,7 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
   /** The value of fixed or already checked source, or undefined when it failed. */
   const evaluate = (source: string, file: string) => {
     let value: QuickJSHandle | undefined
+    if (!roomForText(source)) return void outOfMemory()
     enter(() => {
       const result = context.evalCode(source, file, { type: "global", strict: true })
       if (!result.error) value = result.value
@@ -206,9 +305,10 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
   const drain = () => {
     while (!done && runtime.hasPendingJob()) enter(() => runtime.executePendingJobs(1))
     if (done) return
+    if (!room()) return outOfMemory()
     if (issued === settled) return finish("error", "The script is waiting for a promise that nothing will settle")
     sendActivity(false)
-    send({ type: "idle", results: settled, memoryBytes: memory.buffer.byteLength })
+    send({ type: "idle", results: settled })
   }
 
   const prelude = evaluate(`(${guestPrelude.toString()})`, "prelude.js")!
@@ -226,13 +326,17 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
   if (!done) {
     const source = `${BEFORE}${code}\n}`
     const body = evaluate(`(${source})`, SCRIPT)
-    if (body && !done) call(run, body, context.newString(source))
+    if (body && !done) {
+      if (roomForText(source)) call(run, body, context.newString(source))
+      else outOfMemory()
+    }
     drain()
   }
 
   return (id: number, ok: boolean, payload: string) => {
     if (done) return
     settled++
+    if (!roomForText(payload)) return outOfMemory()
     let value: QuickJSHandle | undefined
     enter(() => {
       value = context.newString(payload)
@@ -250,13 +354,13 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
 }
 
 const reader = new FrameReader(Number.MAX_SAFE_INTEGER)
-const kept = new Map<string, string>()
+const entries = new Map<string, Buffer>()
 let settle: Promise<Awaited<ReturnType<typeof start>>> | undefined
 process.stdin.on("data", (chunk: Buffer) => {
   for (const { header, payload } of reader.push(chunk)) {
     const message = header as ToHelper
-    if (message.type === "start") settle = start(JSON.parse(payload) as Start, kept)
-    else if (message.type === "scratch") kept.set(message.key, payload)
+    if (message.type === "start") settle = start(JSON.parse(payload) as Start, entries)
+    else if (message.type === "scratch") entries.set(message.key, Buffer.from(payload))
     else void settle!.then((run) => run(message.id, message.ok, payload))
   }
 })

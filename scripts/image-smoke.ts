@@ -157,9 +157,12 @@ console.log(JSON.stringify({font:'/'+font.slice(dist.length),asset:'/'+asset.sli
 
 // The script runtime as the image runs it: its helper process, WebAssembly file and packages.
 const IMAGE_JAVASCRIPT = String.raw`
-const { runJavaScript } = await import('/app/packages/server/src/agent/javascript/runtime.ts');
+const { javaScriptReadiness, runJavaScript } = await import('/app/packages/server/src/agent/javascript/runtime.ts');
+const config = { memoryMb: 256, totalMemoryMb: 512, activeSeconds: 15 };
+const ready = await javaScriptReadiness(config);
+if (!ready.available) throw Error(ready.reason);
 const result = await runJavaScript({
-  code: 'return (await tools.double({ n: 21 })).data + typeof process',
+  config, code: 'return (await tools.double({ n: 21 })).data + typeof process',
   signal: new AbortController().signal, names: ['double'], call: async (_name, args) => ({ data: args.n * 2 })
 });
 if (result.value !== '42undefined') throw Error(result.error ?? 'wrong script result');
