@@ -25,6 +25,7 @@ import type { CapabilityMode, RolloutEffectRecord } from "@dreamspan/shared/work
 import { Effect } from "effect"
 import type { ImageGenerationMeta } from "../../db/ops.ts"
 import type { McpConnectionsShape, McpProgress } from "../../mcp/McpConnections.ts"
+import { callsNamed, plainCallId, sharedCallId } from "../callIdentity.ts"
 import { MCP_CAPABILITY } from "../capabilities.ts"
 import { boundedJson, type DataOmission, type JsonValue, scrubbedJsonText } from "../structuredData.ts"
 import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
@@ -666,9 +667,6 @@ export const mcpToolFromFrozen = (
 ): RolloutTool<never> | undefined =>
   mcp && frozen.mcp ? (toolFor(mcp, frozen, frozen.mcp) as unknown as RolloutTool<never>) : undefined
 
-/** A provider's call id, shown back to the model only when it is plain (they're source text). */
-const plainCallId = (call: string) => /^[A-Za-z0-9_.:-]{1,128}$/.test(call)
-
 /** The model sees a bounded first page; the full quoted result stays in the story transcript. */
 export const storyMcpResultPage = (text: string, call: string, frame?: string) => {
   const more = (end: number) =>
@@ -680,7 +678,8 @@ export const storyMcpResultPage = (text: string, call: string, frame?: string) =
 
 /**
  * The rest of a long server or script result in a story (spec/MCP.md §9): pages a result of this
- * run's own transcript, by its call id, and nothing else, so it never reads another run.
+ * run's own transcript, by its call id as the model knows it, and nothing else, so it never reads
+ * another run.
  */
 export const readResultTool: RolloutTool<{ readonly call: string; readonly offset?: number }> = {
   source: import.meta.url,
@@ -697,7 +696,11 @@ export const readResultTool: RolloutTool<{ readonly call: string; readonly offse
   execute: (context, { call, offset = 0 }) =>
     Effect.sync((): ToolOutput => {
       const offered = context.offer?.tools ?? []
-      const result = (context.transcript?.() ?? []).find((m) => m.role === "toolResult" && m.toolCallId === call) as
+      const transcript = context.transcript?.() ?? []
+      const shared = sharedCallId(transcript, call)
+      if (shared !== null) return { text: shared, isError: true }
+      const id = callsNamed(transcript, call)[0] ?? call
+      const result = transcript.find((m) => m.role === "toolResult" && m.toolCallId === id) as
         | {
             readonly toolName: string
             readonly content: ReadonlyArray<{ type: string; text?: string }>

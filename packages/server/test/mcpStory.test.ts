@@ -108,7 +108,8 @@ const story = (handler: (request: Recorded, res: ServerResponse) => void) =>
     const api = yield* client()
     const { chat, version, events } = yield* generateReply(api, {
       connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
-      model: {},
+      // The assumed context is so small that a long result's first page would be cut to fit it.
+      model: { context: 200_000 },
       state: [
         { key: "agent.enabled", value: { on: true } },
         { key: "agent.tools", value: { tools: [] } },

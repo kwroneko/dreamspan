@@ -3,7 +3,7 @@ import type { Message } from "@earendil-works/pi-ai"
 import { newResultRef, resultRecovery } from "./resultRecovery.ts"
 import { detachedReports } from "./detachedWork.ts"
 import { workshopBlocks } from "./workshopBlocks.ts"
-import { claimCall, DUPLICATE_CALL, registerCalls } from "./callIdentity.ts"
+import { claimCall, DUPLICATE_CALL, nameOfCall, registerCalls, sharedCallId } from "./callIdentity.ts"
 import { placedSteps } from "./steps.ts"
 import { toolData, toolDataPage, toolDataParts, TOOL_RESULT_CHARS } from "./toolData.ts"
 import { admitsEffect } from "./effects.ts"
@@ -100,7 +100,7 @@ import {
   type StageHandoffPayload,
   type StageInspectionMeta
 } from "./workflowEngine.ts"
-import { forTarget, rolloutRequest } from "./wire.ts"
+import { forTarget, rolloutRequest, servingModel } from "./wire.ts"
 import { CommandSession } from "./commandSession.ts"
 import { Mailbox } from "./mailbox.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
@@ -777,6 +777,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       let passed = false
       let prepHandoff: PrepHandoff | undefined
       let stageHandoff: StageHandoffPayload | undefined
+      /** The handoff sent back once for an id several calls share: it stands if the stage doesn't finish again. */
+      let returnedHandoff: StageHandoffPayload | undefined
       let postDone = false
       let sidecarDone = false
       const send = (message: string) => {
@@ -819,6 +821,30 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     content: [{ type: "text", text: parsed.error }],
                     details: null,
                     isError: true
+                  }
+                }
+                // An id that could mean several calls hands on none of them. The model may correct it
+                // once, while it still has a request with tools to do so.
+                if (
+                  returnedHandoff === undefined &&
+                  requests + 1 < cap &&
+                  stageRun.plannedStage.outboundHandoffs.length
+                ) {
+                  const shared = (parsed.payload.includeCallIds ?? []).flatMap(
+                    (id) => sharedCallId(agent.state.messages, id.trim()) ?? []
+                  )
+                  if (shared.length > 0) {
+                    returnedHandoff = parsed.payload
+                    return {
+                      content: [
+                        {
+                          type: "text",
+                          text: `Not finished yet. ${[...new Set(shared)].join(" ")} Call ${FINISH_STAGE} again with ids that mean one call, or without these: they hand on no result.`
+                        }
+                      ],
+                      details: null,
+                      isError: true
+                    }
                   }
                 }
                 stageHandoff = parsed.payload
@@ -1545,7 +1571,13 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         if (!workshopData)
           return text.length <= TOOL_RESULT_CHARS
             ? null
-            : { sentText: storyMcpResultPage(body.text, callId, body.frame) }
+            : {
+                sentText: storyMcpResultPage(
+                  body.text,
+                  nameOfCall(agent.state.messages, callId, servingModel(activeTarget)),
+                  body.frame
+                )
+              }
         const resultRef = newResultRef(rolloutId)
         const recovery = resultRecovery(resultRef)
         const page = (limit: number) => toolDataPage(body.text, { limit, frame: body.frame, more: () => recovery }).text
@@ -1889,7 +1921,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               quoted && fullText.length > TOOL_RESULT_CHARS
                 ? workshopData
                   ? page(TOOL_RESULT_CHARS) || recovery
-                  : storyMcpResultPage(source.text, toolCallId, source.frame)
+                  : storyMcpResultPage(
+                      source.text,
+                      nameOfCall(agent.state.messages, toolCallId, servingModel(activeTarget)),
+                      source.frame
+                    )
                 : fullText
             const sentText = await fitResult(
               initial,
@@ -2800,8 +2836,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       const finishStage = () => {
         if (stageRun?.role === "stage") {
           let handoff: StageHandoffPayload
-          if (stageHandoff !== undefined) {
-            handoff = stageHandoff
+          const given = stageHandoff ?? returnedHandoff
+          if (given !== undefined) {
+            handoff = given
           } else {
             const fallbackText = lastUnsent(agent.state.messages).trim()
             const singleTarget =
