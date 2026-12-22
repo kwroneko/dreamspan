@@ -55,13 +55,16 @@ export type ToHelper =
  * `ready`: first and once, before any guest code runs. `idle`: nothing left to run until another
  * result, having received `results` of them. `call`, `begin` and `end` each get a result, and share
  * one count of ids. A function's use is named by its `begin`'s id: `frame` in its calls and its end,
- * `caller` in the uses its code begins. Absent, or 0: the script's own code.
+ * `caller` in the uses its code begins. Absent, or 0: the script's own code. `closed`: that code is
+ * over while calls it caused are unsettled, so those not started yet mustn't start. Its `end` comes
+ * once they're all answered.
  */
 export type FromHelper =
   | { readonly type: "ready" }
   | { readonly type: "call"; readonly id: number; readonly name: string; readonly frame?: number }
   | { readonly type: "begin"; readonly id: number; readonly name: string; readonly caller: number }
   | { readonly type: "end"; readonly id: number; readonly frame: number; readonly ok: boolean }
+  | { readonly type: "closed"; readonly frame: number }
   | { readonly type: "log" }
   | { readonly type: "image" }
   | { readonly type: "idle"; readonly results: number }
@@ -96,6 +99,8 @@ export const fromHelper = (header: unknown): FromHelper | undefined => {
       return count(id) && typeof name === "string" && count(caller) ? { type, id, name, caller } : undefined
     case "end":
       return count(id) && count(frame) && typeof ok === "boolean" ? { type, id, frame, ok } : undefined
+    case "closed":
+      return count(frame) ? { type, frame } : undefined
     case "ready":
     case "log":
     case "image":

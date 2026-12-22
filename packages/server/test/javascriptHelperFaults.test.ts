@@ -229,6 +229,7 @@ it("believes nothing about saved functions that it didn't grant", async () => {
   const begin = (id: number, caller = 0, name = "check") => send({ type: "begin", id, name, caller })
   const callIn = (id: number, frame: number) => send({ type: "call", id, name: "echo", frame }, "{}")
   const end = (id: number, frame: number) => send({ type: "end", id, frame, ok: true })
+  const closed = (frame: number) => send({ type: "closed", frame })
   const together = (...all: ReadonlyArray<ReturnType<typeof send>>) => ({
     send: Buffer.concat(all.map((step) => Buffer.from(step.send, "base64"))).toString("base64")
   })
@@ -243,6 +244,12 @@ it("believes nothing about saved functions that it didn't grant", async () => {
     "an end of no use": [ready, end(1, 1)],
     "an end with a call still running": [...granted, callIn(2, 1), end(3, 1)],
     "a call after the end": [...granted, end(2, 1), "result", callIn(3, 1)],
+    "a call after its code closed": [...granted, callIn(2, 1), closed(1), callIn(3, 1)],
+    "a use begun after its code closed": [...granted, callIn(2, 1), closed(1), begin(3, 1)],
+    "a call by a use after the script closed": [...granted, callIn(2, 1), closed(0), callIn(3, 1)],
+    "a close of no use": [ready, closed(1)],
+    "a second close": [...granted, closed(1), closed(1)],
+    "a second close of the script": [ready, closed(0), closed(0)],
     "a second end": [...granted, end(2, 1), "result", end(3, 1)],
     "a result while a use is open": [...granted, done]
   }

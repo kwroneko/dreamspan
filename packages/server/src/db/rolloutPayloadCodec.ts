@@ -319,6 +319,13 @@ export const extractSentMeta = (parsed: unknown): string => {
   return JSON.stringify(meta)
 }
 
+/** Whether a sent context holds a request, rather than only what was saved for a turn before its first one. */
+const wasSent = (sent: object) => "messages" in sent || "stages" in sent || "phases" in sent
+
+/** A sent context as its readers take it: null until a request was recorded in it. */
+export const sentWire = <T extends object>(sent: T | null | undefined): T | null =>
+  sent && wasSent(sent) ? sent : null
+
 /**
  * Counts counted rollout steps (tool calls + refusal branches) per stage ID from a persisted
  * transcript JSON string containing `rpStage` or `rpSplitPhase` markers. Returns null when the

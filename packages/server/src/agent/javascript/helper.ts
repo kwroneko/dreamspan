@@ -463,6 +463,8 @@ const start = async (
       return closed && realm.newString(whatOf(closed))
     },
     close: () => {
+      // At once, not with its end: that waits for these calls, and most may not have started.
+      if (actor.open && actor.waiting > 0) send({ type: "closed", frame: actor.id })
       actor.open = false
       return realm.newNumber(actor.waiting)
     },
