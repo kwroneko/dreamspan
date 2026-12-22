@@ -16,6 +16,7 @@ import { Effect, Layer } from "effect"
 import type { SqlClient } from "effect/sql"
 import { AssemblySources, type PositionedEvent } from "../assembler/pipeline.ts"
 import { mediaHeldBy } from "./media.ts"
+import { newChatJavaScript } from "./javaScriptDefault.ts"
 import type { CardInput, HistoryEntry, NoteInput, PresetInput } from "../assembler/types.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
 import { sqlSources } from "./assemblySources.ts"
@@ -71,6 +72,7 @@ export const draftSources = (sql: SqlClient.SqlClient, draft: Draft) =>
       ...(preset === null || typeof preset === "string"
         ? [at({ key: "preset.binding", value: preset === null ? {} : { ref: preset } })]
         : []),
+      ...(yield* newChatJavaScript).map(at),
       ...joined.map((entity) => at({ key: "participant.join", value: { entity } } as FoldableEvent["data"])),
       ...(draft.persona === null
         ? []

@@ -19,6 +19,7 @@ import { Icon } from "../../ui/Icon.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Badge } from "../../ui/Surface.tsx"
 import { NumberField, TextField } from "./controls.tsx"
+import { StageJavaScript } from "./StageJavaScript.tsx"
 import type { WorkflowView } from "./WorkflowEditor.tsx"
 import { addStage, bypass, descendants, toggled, workflowRows } from "./workflowGraph.ts"
 
@@ -177,7 +178,7 @@ export function WorkflowStages(props: Props) {
 }
 
 type StageProps = WorkflowView & { stage: WorkflowStage }
-function StageFields({ doc, stage, store }: StageProps) {
+function StageFields({ doc, stage, store, session }: StageProps) {
   const { id, kind, after, toolSlots, builtinTools } = stage
   const reply = kind === "reply"
   const path = pathOf(id)
@@ -336,6 +337,16 @@ function StageFields({ doc, stage, store }: StageProps) {
           ))}
         </fieldset>
       )}
+      <StageJavaScript
+        stage={stage}
+        hasTools={hasTools}
+        disabled={!store}
+        session={session}
+        change={(mode, accepted) => {
+          if (mode !== stage.javaScript) write("javaScript", mode)
+          if (accepted) write("importedJavaScript", undefined)
+        }}
+      />
       {(builtinTools.includes(STORY_HELPER) || stage.subagentModelSlot || toolSlots.length > 0) && (
         <Field
           label="Subagent model slot"

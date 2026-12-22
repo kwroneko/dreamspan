@@ -16,6 +16,7 @@ import {
 } from "@dreamspan/shared/docs/note.ts"
 import { PRESET_SCHEMA_VERSION } from "@dreamspan/shared/docs/preset.ts"
 import { WORKFLOW_SCHEMA_VERSION } from "@dreamspan/shared/docs/workflow.ts"
+import { JavaScriptMode } from "@dreamspan/shared/javaScriptMode.ts"
 import { ImportIssue, ImportReport, ReportBuilder, shownList } from "@dreamspan/shared/importReport.ts"
 import type { Doc, EntityKind } from "@dreamspan/shared/library.ts"
 import { Context, Effect, Layer, Predicate, Schema } from "effect"
@@ -350,7 +351,9 @@ const WORKFLOW_STAGE_KEYS = new Set([
   "allowPass",
   "outputContract",
   "sendNudge",
-  "requestCap"
+  "requestCap",
+  "javaScript",
+  "importedJavaScript"
 ])
 const WORKFLOW_HANDOFF_KEYS = new Set(["to", "mode", "allowEmpty"])
 
@@ -359,6 +362,43 @@ const collectUnexpectedKeys = (obj: unknown, allowed: ReadonlySet<string>, prefi
   for (const key of Object.keys(obj)) {
     if (!allowed.has(key)) found.push(prefix ? `${prefix}.${key}` : key)
   }
+}
+
+const isJavaScriptMode = Schema.is(JavaScriptMode)
+
+/**
+ * An imported stage's JavaScript mode is only a suggestion (spec/JAVASCRIPT.md §3): it moves to
+ * `importedJavaScript`, and runs inherit the local choice until the user adopts it in the editor.
+ */
+const suggestJavaScript = (parsed: { [key: string]: unknown }, r: ReportBuilder) => {
+  if (!Array.isArray(parsed.stages)) return
+  const kept: Array<string> = []
+  const dropped: Array<string> = []
+  for (const [i, stage] of parsed.stages.entries()) {
+    if (!Predicate.isObject(stage) || Array.isArray(stage)) continue
+    const own = stage as { [key: string]: unknown }
+    const asked = own.javaScript ?? own.importedJavaScript
+    const named = "javaScript" in own || "importedJavaScript" in own
+    delete own.javaScript
+    delete own.importedJavaScript
+    const name = typeof own.name === "string" && own.name !== "" ? own.name : `stages[${i}]`
+    if (isJavaScriptMode(asked)) {
+      own.importedJavaScript = asked
+      kept.push(name)
+    } else if (named) dropped.push(name)
+  }
+  if (kept.length > 0)
+    r.add(
+      "info",
+      "workflow.javascript_suggested",
+      `The file sets Tool calls for ${shownList(kept.slice(0, 20))}. These stages use your own default until you accept the file's setting in the workflow editor.`
+    )
+  if (dropped.length > 0)
+    r.add(
+      "warning",
+      "workflow.javascript_unknown",
+      `An unknown Tool calls setting was left out for ${shownList(dropped.slice(0, 20))}.`
+    )
 }
 
 const workflowImporter: Importer = {
@@ -409,6 +449,7 @@ const workflowImporter: Importer = {
           `Unexpected or instance-local workflow fields were stripped on import: ${shownList(unexpected.slice(0, 20))}.`
         )
       }
+      suggestJavaScript(parsed, r)
       const checked = validateDoc("workflow", parsed)
       if (!checked.ok) {
         for (const problem of checked.problems) r.add("error", "workflow.invalid", problem)

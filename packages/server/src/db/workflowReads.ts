@@ -23,6 +23,7 @@ import type {
 import { type ChatState, foldState, FoldableEvent } from "@dreamspan/shared/state.ts"
 import { CurrentProviderDefinitions } from "../providers/definitions.ts"
 import { eventApplies } from "./forkState.ts"
+import { stageHasTools } from "@dreamspan/shared/javaScriptMode.ts"
 import { activePathSlots } from "./thinkingPreservation.ts"
 import {
   connectionColumns,
@@ -517,12 +518,10 @@ export const readWorkflowThinkingInfo = (
     const resolved = yield* resolveStateWorkflow(sql, userId, state)
     if (!resolved) return undefined
     const enabledStages = resolved.doc.stages.filter((s) => s.enabled)
-    const stageHasTools = (stage: (typeof enabledStages)[number]) =>
-      stage.builtinTools.length > 0 ||
-      stage.toolSlots.some((slotId) => (resolved.resolvedSlots.tools[slotId]?.items.length ?? 0) > 0)
+    const { tools } = resolved.resolvedSlots
     const replyStage = enabledStages.find((s) => s.kind === "reply")
     const replyContinuity: ContinuityMode = replyStage?.continuity ?? "per_turn"
-    const replyHasTools = replyStage ? stageHasTools(replyStage) : false
+    const replyHasTools = replyStage ? stageHasTools(replyStage, tools) : false
     const replyPick = replyStage?.thinkingPreservation ?? "inherit"
     const replyThinkingMode: ThinkingPreservationMode = replyPick === "inherit" ? chatThinking.mode : replyPick
     const replyThinkingLastN =
@@ -546,7 +545,7 @@ export const readWorkflowThinkingInfo = (
       const continuity: ContinuityMode = stage.continuity ?? "per_turn"
       const pick = stage.thinkingPreservation ?? "inherit"
       const mode = pick === "inherit" ? chatThinking.mode : pick
-      const hasTools = stageHasTools(stage)
+      const hasTools = stageHasTools(stage, tools)
       const modelChoice = resolved.resolvedSlots.models[stage.modelSlot]?.models[0] ?? null
       let modelKey: string | null = null
       let binding: StageThinkingHealth["binding"] = "prefix_bound"

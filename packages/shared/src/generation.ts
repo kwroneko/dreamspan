@@ -1,4 +1,5 @@
 import { LcmDefaults, LcmSettingsChange, ModelChoice } from "./lcmSettings.ts"
+import { JavaScriptMode } from "./javaScriptMode.ts"
 import { ThinkingPreservationDefaults } from "./thinkingPreservation.ts"
 // What a user's generations use when a chat doesn't choose (DATA-MODEL §5.4): a default
 // model and a default preset, both the user's own.
@@ -60,7 +61,9 @@ export class GenerationDefaults extends Schema.Class<GenerationDefaults>("Genera
   /** Account default Story Workflow (`"builtin:<id>"` or Library `RefId`); absent or null defaults to `builtin:plain`. */
   workflow: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)))),
   /** Account defaults for thinking preservation and context discipline (new RP chats and Workshops). */
-  thinkingDefaults: Schema.optionalKey(ThinkingPreservationDefaults)
+  thinkingDefaults: Schema.optionalKey(ThinkingPreservationDefaults),
+  /** JavaScript tool calls in agent runs that inherit (spec/JAVASCRIPT.md §3); absent or null is the release default. */
+  javaScript: Schema.optionalKey(Schema.NullOr(JavaScriptMode))
 }) {}
 
 /**
@@ -90,7 +93,9 @@ export const GenerationDefaultsChange = Schema.Struct({
   /** The summarization defaults for new chats (DESIGN §8), one at a time; null restores the built-in. */
   lcm: Schema.optionalKey(LcmSettingsChange),
   /** Account defaults for thinking preservation and context discipline. */
-  thinkingDefaults: Schema.optionalKey(Schema.NullOr(ThinkingPreservationDefaults))
+  thinkingDefaults: Schema.optionalKey(Schema.NullOr(ThinkingPreservationDefaults)),
+  /** The account's JavaScript default; null restores the release default. */
+  javaScript: Schema.optionalKey(Schema.NullOr(JavaScriptMode))
 })
 export type GenerationDefaultsChange = typeof GenerationDefaultsChange.Type
 

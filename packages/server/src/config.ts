@@ -1,6 +1,7 @@
 import { serverEnvironment } from "./serverEnvironment.ts"
 import { fileURLToPath } from "node:url"
 import { Config, Context, Layer, Schema } from "effect"
+import { JAVASCRIPT_RELEASED } from "@dreamspan/shared/javaScriptMode.ts"
 
 const defaultClientDist = fileURLToPath(new URL("../../client/dist", import.meta.url))
 
@@ -143,6 +144,14 @@ const AppConfigFromEnv = Config.all({
   mcpLocalPrograms: Config.String(serverEnvironment.MCP_LOCAL_PROGRAMS).pipe(
     Config.withDefault("off"),
     Config.map((value) => value === "on")
+  ),
+  /**
+   * `on` shows the JavaScript tool-call settings before their release (spec/JAVASCRIPT.md §3) and
+   * marks new chats as following the account default. On for everyone once `JAVASCRIPT_RELEASED`.
+   */
+  javaScriptTools: Config.String(serverEnvironment.JAVASCRIPT_TOOLS).pipe(
+    Config.withDefault("off"),
+    Config.map((value) => JAVASCRIPT_RELEASED || value === "on")
   )
 })
 

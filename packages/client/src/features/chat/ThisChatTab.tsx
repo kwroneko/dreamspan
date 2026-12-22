@@ -472,7 +472,7 @@ const promptGroups = [
 const groups: Record<ChatDetail, string[]> = {
   context: ["settings.context", "settings.merge-layout"],
   thinking: ["settings.thinking-preservation"],
-  access: ["settings.agent-permissions"],
+  access: ["settings.agent-permissions", "settings.javascript"],
   prompt: promptGroups.flatMap(({ ids }) => ids),
   decisions: ["settings.decisions"]
 }
@@ -564,7 +564,11 @@ export function ThisChatTab({ session, active }: { session: ChatSession; active:
                 />
               )}
               {section("settings.thinking-preservation", "thinking")}
-              {section("settings.agent-permissions", "access")}
+              {/* One Model access row: a story's names its permissions, a workshop's its tool calls. */}
+              {section(
+                visible("settings.agent-permissions") ? "settings.agent-permissions" : "settings.javascript",
+                "access"
+              )}
               {groups.prompt.some(visible) && (
                 <ChatSettingRow
                   detail="prompt"

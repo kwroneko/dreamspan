@@ -169,6 +169,10 @@ const toEvent = (change: Exclude<CastChange, { readonly _tag: "Persona" }>): Sta
       return { key: "agent.mcp_helper", value: { connection: change.connection, on: change.on } }
     case "SpoilerSafe":
       return { key: "agent.spoiler_safe", value: { on: change.on } }
+    case "JavaScriptMode":
+      return { key: "agent.javascript", value: { mode: change.mode } }
+    case "JavaScriptDefault":
+      return { key: "agent.javascript_default", value: { on: change.follow } }
     case "SplitMode":
       return { key: "agent.split_mode", value: { mode: change.mode } }
     case "PrepModel":
@@ -878,6 +882,8 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
       ...(state.agentMcp ? { agentMcp: state.agentMcp } : {}),
       ...(state.agentMcpHelper ? { agentMcpHelper: state.agentMcpHelper } : {}),
       ...(state.spoilerSafe === undefined ? {} : { spoilerSafe: state.spoilerSafe }),
+      ...(state.javaScript === undefined ? {} : { javaScript: state.javaScript }),
+      ...(state.javaScriptFollowsAccount ? { javaScriptFollowsAccount: true as const } : {}),
       ...(state.splitMode === undefined ? {} : { splitMode: state.splitMode }),
       ...(state.prepModel === undefined ? {} : { prepModel: state.prepModel }),
       ...(state.postSync === undefined ? {} : { postSync: state.postSync }),
@@ -1225,6 +1231,9 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
         // its cast change and its greetings are written together, so a first send or another
         // change from another tab sees both or neither.
         const chat = yield* reader.GetChat({ userId: id, chatId })
+        // A story's stages choose for themselves; only a Workshop branch has a mode of its own.
+        if (change._tag === "JavaScriptMode" && chat.kind !== "workshop")
+          return yield* new NotFound({ entity: "workshop", id: chatId })
         // Asked for on the pending page, but a first send from another tab started the chat
         // first: an ordinary cast change, after what was said, not at its start.
         if (shownPending === true && asked === null && chat.status !== "pending") slotId = chat.activeLeafSlotId

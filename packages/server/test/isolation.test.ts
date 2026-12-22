@@ -4752,6 +4752,12 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         assert.isFalse((yield* owner.api.ListLibrary({ kind: "preset" })).some((r) => r.id === duplicated.id))
       })
   },
+  GetJavaScriptSettings: {
+    probe: (actor) =>
+      Effect.gen(function* () {
+        assert.deepStrictEqual(Object.keys(yield* actor.api.GetJavaScriptSettings({})), ["enabled"])
+      })
+  },
   GetSlotBindings: {
     probe: (actor, owner) =>
       Effect.gen(function* () {

@@ -156,6 +156,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   DeleteWorkflow: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   DuplicateBuiltinWorkflow: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   DuplicateBuiltinPreset: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
+  GetJavaScriptSettings: "User-only security, consent, account, credential or network configuration.",
   GetSlotBindings: "User-only security, consent, account, credential or network configuration.",
   SetSlotModelBinding: "User-only security, consent, account, credential or network configuration.",
   SetSlotPresetBinding: "User-only security, consent, account, credential or network configuration.",

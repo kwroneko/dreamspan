@@ -78,6 +78,7 @@ The slow startup refusal tests preserve the shipped `packages/server` and siblin
 | `THUMBNAIL_WORKERS` | `1` | Thumbnail worker count, at least 1: how many thumbnails are made at once on request, in workers apart from the format workers (§14.5b) |
 | `DB_ALLOW_NETWORK_FS` | `false` | Override the refusal of filesystems not known to be local (§3.4) |
 | `SHELL_PASS_PAUSE_MS` | `0` | A wait before the shell's summary parts but a library pass's first; tests hold a pass half done with it (§12, "Branch lists while the first pass runs") |
+| `JAVASCRIPT_TOOLS` | `off` | `on` shows the unreleased JavaScript tool-call settings and marks new chats as following the account default ("JavaScript mode settings and resolution") |
 | `DB_WORKERS` | `bundle` in production, else `source` | Worker entry points, the format workers' too (§3.6) |
 | `AUTH_MODE` | `single` | `single` or `proxy` (§4) |
 | `AUTH_PROXY_HEADER` | `remote-user` | Identity header in proxy mode |
@@ -5050,6 +5051,21 @@ Each persistent agent reads the common story and its own selected work. Its mode
 - **Drafts and tabs.** A summary's edit, its text tab, and the instruction's draft and tab are kept per agent (`stage` in the tab's URL).
 - **Search and replace** uses the displayed agent and character. An edit to an inherited summary creates a private copy for that agent. Shared message edits still apply to the story.
 - **Tests:** `shared/test/stageLcm.test.ts`, `server/test/stageLcmSettings.test.ts`, `client/test/summaryStage.test.ts`.
+
+### JavaScript mode settings and resolution (`spec/JAVASCRIPT.md` §3)
+
+Only the settings and the resolver exist. No planner reads them yet, there is no runtime, and nothing here changes a request. The Context preview and Request Inspector rows of §3 aren't built.
+
+- **Mode.** `JavaScriptMode` is `off`, `mixed` or `only` (`@dreamspan/shared/javaScriptMode.ts`); absent means inherit. With no account choice the default is `mixed` (`JAVASCRIPT_RELEASE_DEFAULT`).
+- **The switch.** The settings are hidden while `JAVASCRIPT_RELEASED` is false, unless the server runs with `JAVASCRIPT_TOOLS=on` (`config.javaScriptTools`). `GetJavaScriptSettings` tells the client. The database workers get it in their worker data (`JavaScriptTools`, `db/javaScriptDefault.ts`). To release, set the constant to true once the planners resolve the mode and the runtime runs. Chats made with the switch off stay off afterwards.
+- **Account default.** `GenerationDefaults.javaScript`, stored as the `generation.javascript` setting. Null in a change restores the release default.
+- **Existing and new chats.** No migration: a new chat is marked `agent.javascript_default { on: true }` while the switch is on, and a chat without the mark is off. `newChatJavaScript` writes it wherever a chat is made: `CreateChat`, the greeting chats (`StartChat`, `OpenDraftChat`), workshops and a chat file's first import. A chat not made yet (`draftSources.ts`) assumes it. `ChangeCast { JavaScriptDefault }` follows the account default or stops.
+- **Workshops.** `agent.javascript { mode }` is a workshop branch's own mode, null to inherit, written by `ChangeCast { JavaScriptMode }`, which refuses a story. Both keys are branch-owned like `card.swap`: they hold for the whole branch whatever message is read, swipes don't change them, and later forks inherit them.
+- **Stages.** `WorkflowStage.javaScript` in the workflow document. Built-in workflows don't set it.
+- **Resolution.** `resolveStageJavaScript` takes the stage's mode, then the chat's compatibility Off, then the account default. `resolveWorkshopJavaScript` does the same with the branch's own mode. The result names its source. A stage without tools (`stageHasTools`) never inherits a mode; its own choice still applies and is marked `addsToolRun`. When the runtime isn't available, an inherited mode resolves to `off` with the mode in `withheld`, and an explicit one gives `Unavailable` with a message to show before inference.
+- **Import.** `workflowImporter` moves a stage's `javaScript` to `importedJavaScript` and reports it. The resolver ignores that field. Use it in the editor copies it to `javaScript`; Dismiss drops it. Exports carry both fields as stored.
+- **UI.** Settings → Assistant tools → JavaScript holds the account default (`chat/JavaScriptSetting.tsx`). A stage's Tool calls field is in the workflow editor (`editor/StageJavaScript.tsx`): Inherit names the mode it gives, and a choice that makes a plain Reply a tool run says so. This chat → Model access holds the chat's choice to follow the account default and, in a workshop, Tool calls with Reset.
+- **Tests:** `packages/shared/test/javaScriptMode.test.ts`, `packages/server/test/javaScriptSettings.test.ts`, `packages/client/test/javaScriptSettings.test.ts`.
 
 ### Agent history (`spec/PERSISTENT-AGENTS.md` §6)
 

@@ -4,11 +4,12 @@ import type { EntityId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { GenerationDefaults } from "@dreamspan/shared/generation.ts"
 import { ThinkingPreservationDefaults } from "@dreamspan/shared/thinkingPreservation.ts"
+import { JavaScriptMode } from "@dreamspan/shared/javaScriptMode.ts"
 import { newChatLcm } from "@dreamspan/shared/lcmSettings.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import type { GlobalRegex } from "@dreamspan/shared/regexScripts.ts"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import type { SqlClient } from "effect/sql"
 import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
 import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
@@ -29,6 +30,7 @@ export const DEFAULT_JUDGE = "generation.judge"
 export const JUDGE_ENDINGS = "generation.judge_endings"
 export const DEFAULT_LCM = "generation.lcm"
 export const DEFAULT_THINKING = "generation.thinking"
+export const DEFAULT_JAVASCRIPT = "generation.javascript"
 /** The account's global regex scripts and their revision (`GlobalRegex`). */
 export const GLOBAL_REGEX = "regex.global"
 
@@ -74,6 +76,8 @@ const setting = (sql: SqlClient.SqlClient, userId: UserId, key: string) =>
   }>`SELECT value_json FROM settings WHERE scope = 'user' AND scope_id = ${userId} AND key = ${key}`.pipe(
     Effect.map(([row]) => (row ? (JSON.parse(row.value_json) as unknown) : null))
   )
+
+const isJavaScriptMode = Schema.is(JavaScriptMode)
 
 export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
   Effect.gen(function* () {
@@ -157,6 +161,7 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
     const thinkingRaw = yield* setting(sql, userId, DEFAULT_THINKING)
     const thinkingDefaults =
       thinkingRaw && typeof thinkingRaw === "object" ? (thinkingRaw as typeof ThinkingPreservationDefaults.Type) : null
+    const javaScript = yield* setting(sql, userId, DEFAULT_JAVASCRIPT)
     return new GenerationDefaults({
       persona: personaOk ? (persona as EntityId) : null,
       model: modelOk ? { connection: model!.connection as ConnectionId, model: model!.model as ModelId } : null,
@@ -174,7 +179,8 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
       ...((yield* setting(sql, userId, JUDGE_ENDINGS)) === true ? { judgeEndings: true } : {}),
       preset: presetOk ? (preset as RefId) : null,
       ...(workflow !== null ? { workflow } : {}),
-      ...(thinkingDefaults ? { thinkingDefaults } : {})
+      ...(thinkingDefaults ? { thinkingDefaults } : {}),
+      ...(isJavaScriptMode(javaScript) ? { javaScript } : {})
     })
   })
 
