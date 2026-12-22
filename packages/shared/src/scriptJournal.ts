@@ -1,6 +1,7 @@
 // The durable record of one `run_js` call and the tool calls its code made (spec/JAVASCRIPT.md §7).
 // The provider's transcript holds only the outer call and its one result; these rows sit beside it.
 import { Schema } from "effect"
+import { ScriptDetails } from "./scriptDetails.ts"
 
 /**
  * Every child call's id starts with this. Providers' own ids must not: a run refuses such a call
@@ -147,20 +148,22 @@ export const ScriptRun = Schema.Struct({
   createdAt: Schema.Number,
   startedAt: Schema.NullOr(Schema.Number),
   endedAt: Schema.NullOr(Schema.Number),
-  calls: Schema.Array(ScriptCall)
+  calls: Schema.Array(ScriptCall),
+  /** With `steps`: console output, scratch activity and stored-function calls. */
+  details: Schema.optionalKey(ScriptDetails)
 })
 export type ScriptRun = typeof ScriptRun.Type
 
 /**
  * The journal refused a step:
  * - `reserved_id`: the provider's call id is in the child ids' namespace;
- * - `not_running`: the run or the script has ended;
+ * - `not_running`: the run, the script or the calling function has ended, or one that called it has;
  * - `busy`: this outer call's script is already running;
  * - `changed`: the outer call id was recorded with other code;
  * - `limit`: a size or count is over its limit;
  * - `approval`: the call's question isn't answered, or was refused;
  * - `uncertain`: the same action may already have happened and nobody chose to repeat it;
- * - `unsettled`: a script can't finish while its calls are open.
+ * - `unsettled`: a script can't finish while its calls are open, nor keep scratch changes before it has.
  */
 export class ScriptRefused extends Schema.TaggedError<ScriptRefused>()("ScriptRefused", {
   reason: Schema.Literals([

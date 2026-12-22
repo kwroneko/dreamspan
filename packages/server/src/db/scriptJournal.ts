@@ -15,6 +15,7 @@ import { createHash } from "node:crypto"
 import { Cause, Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { toolData } from "../agent/toolData.ts"
+import { cloneDetails, closeFunctionUses, dropWaitingScratch } from "./scriptDetails.ts"
 import { nextReceiptTime, recoveredOperationText } from "./operationReceipts.ts"
 import { StorageError } from "./ops.ts"
 
@@ -423,6 +424,9 @@ export const closeScript = Effect.fnUntraced(function* (
     ? end.error
     : { code: "already_recorded", message: "This call already had a recorded result. That result was kept." }
   const media = boundedList(end.media ?? [], 0).kept
+  yield* closeFunctionUses(sql, script.id, now)
+  // Replays discard this attempt's changes even if the earlier receipt had exactly the same text.
+  if (end.status !== "completed" || recorded !== null) yield* dropWaitingScratch(sql, script.id)
   yield* sql`UPDATE script_runs SET status = ${status}, ended_at = ${now},
       result_hash = ${yield* putPayload(sql, script.chat_id, result.text)}, is_error = ${result.isError ? 1 : 0},
       error_json = ${error ? JSON.stringify(boundedError(error)) : null}, media_json = ${JSON.stringify(media)},
@@ -556,6 +560,7 @@ export const cloneScripts = Effect.fnUntraced(function* (
       SELECT ${id}, ordinal, call_id, receipt_id, tool, recovery, status, digest, args_hash,
         args_bytes, output_hash, truncated, error_json, media_json, loads_json, issued_at, dispatched_at, ended_at
       FROM script_calls WHERE script_id = ${script.id}`
+    yield* cloneDetails(sql, script.id, id)
     if (input.receipts)
       yield* sql`INSERT OR IGNORE INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
         SELECT ${input.targetRolloutId}, t.tool_call_id, t.result_json, t.is_error, t.created_at FROM rollout_receipts t

@@ -218,7 +218,8 @@ describe("0002_files", () => {
           "run_boundaries",
           "in_run_summary_stage",
           "script_journal",
-          "stored_functions"
+          "stored_functions",
+          "script_details"
         ]
       )
       // The existing row is kept, an image by default.
@@ -643,7 +644,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0058_run_boundaries",
       "0059_in_run_summary_stage",
       "0061_script_journal",
-      "0062_stored_functions"
+      "0062_stored_functions",
+      "0063_script_details"
     ])
   }).pipe(Effect.provide(layer()))
 )
@@ -961,7 +963,10 @@ describe("released migrations", () => {
       "migrationGuidanceTarget.ts",
       "migrationReasoningStats.ts",
       "migrationNativeReasoning.ts",
-      "migrationPendingChats.ts"
+      "migrationPendingChats.ts",
+      "migrationScriptJournal.ts",
+      "migrationStoredFunctions.ts",
+      "migrationScriptDetails.ts"
     ]
     for (const module of modules)
       assert.deepStrictEqual(
