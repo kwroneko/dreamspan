@@ -47,6 +47,7 @@ import {
 import { Effect, Result, Schema } from "effect"
 import { SqlClient, type SqlError } from "effect/sql"
 import { ownedModel, ownedPreset, readDefaults } from "./generationSettings.ts"
+import type { GenerationDefaults } from "@dreamspan/shared/generation.ts"
 import { recipientNames } from "./noteRecipients.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { readSetting } from "./settings.ts"
@@ -275,6 +276,7 @@ export const resolveStoryWorkflow = (
         }
       | null
       | undefined
+    readonly defaults?: Partial<Pick<GenerationDefaults, "model" | "preset">> | undefined
   }
 ) =>
   Effect.gen(function* () {
@@ -287,7 +289,7 @@ export const resolveStoryWorkflow = (
       mainModelBinding,
       mainPresetBinding
     } = input
-    const defaults = yield* readDefaults(sql, userId)
+    const defaults = { ...(yield* readDefaults(sql, userId)), ...input.defaults }
     const accountBindings = yield* readSlotBindings(sql, userId)
     // Workflows are per-chat (`workflow.binding`); new chats inherit `workflow.default` at
     // creation time, while existing chats without a binding stay on Plain chat.

@@ -5,6 +5,7 @@ import { assert, describe, it } from "@effect/vitest"
 import type { ForkId } from "@dreamspan/shared/chat.ts"
 import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
 import { Effect } from "effect"
+import { Writer } from "../src/db/Database.ts"
 import { serverLayer, testConfig } from "./support/config.ts"
 import { besideStory, factsIn, type Step } from "./support/sideChat.ts"
 
@@ -203,7 +204,7 @@ describe("the story's workflow", () => {
       const doomed = yield* f.api.CreateWorkflow({ label: "Doomed", doc: getBuiltinWorkflow("ttrpg-gm")!.doc })
       yield* f.change({ _tag: "Workflow", ref: doomed.id })
       yield* f.api.DeleteWorkflow({ refId: doomed.id })
-      const workshop = yield* f.beside()
+      const workshop = yield* f.beside([{ capability: "library.presets", mode: "allow" }])
       assert.include((yield* f.facts(workshop)).workflow!.note, "gone")
       const run = yield* f.reply(workshop, [
         changeOf(f, { _tag: "SlotPreset", stage: "Game Master", ref: null }),
@@ -226,7 +227,8 @@ describe("locks taken off", () => {
       const own = yield* f.preset("Story preset", "STORY WORDS")
       yield* f.change({ _tag: "Preset", ref: own.id })
       const { here, there } = yield* sibling(f)
-      const workshop = yield* f.beside([], here)
+      // What it follows again isn't in view yet: sideChatReach.test.ts.
+      const workshop = yield* f.beside([{ capability: "library.presets", mode: "allow" }], here)
       const run = yield* f.reply(workshop, [changeOf(f, { _tag: "DefaultPreset" })])
       ok(run)
       const { preset } = factsIn(run.results[0]!.text)
@@ -247,7 +249,7 @@ describe("locks taken off", () => {
     Effect.gen(function* () {
       const f = yield* besideStory
       const account = f.story.preset.ref
-      const workshop = yield* f.beside()
+      const workshop = yield* f.beside([{ capability: "library.presets", mode: "allow" }])
       ok(yield* f.reply(workshop, [changeOf(f, { _tag: "Preset", ref: account.id })]))
       assert.strictEqual((yield* f.facts(workshop)).preset.from, "this chat")
       yield* undoNewest(f, workshop.id)
@@ -295,6 +297,63 @@ describe("locks taken off", () => {
       assert.strictEqual((yield* cast(f)).model?.model, other.id)
       ok(yield* f.reply(workshop, unlock, "allow"))
       assert.notInclude(yield* f.storyRequest, '"model":"other"')
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("takes no lock off with Set up chats off", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      yield* f.change({ _tag: "Preset", ref: f.story.preset.ref.id })
+      yield* f.change({ _tag: "Model", connection: f.story.connection.id, model: f.story.model.id })
+      const before = yield* cast(f)
+      const run = yield* f.reply(yield* f.beside([{ capability: "chats.setup", mode: "off" }]), [
+        changeOf(f, { _tag: "DefaultPreset" }),
+        changeOf(f, { _tag: "DefaultModel" })
+      ])
+      assert.isTrue(run.results.every((r) => r.isError))
+      assert.lengthOf(run.asked, 0)
+      assert.deepStrictEqual(yield* cast(f), before)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("Undo locks the chat to the version of its preset it stayed on", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Story preset", "OLD WORDS")
+      const { ref, doc } = yield* f.api.OpenEditor({ refId: own.id })
+      const writer = yield* Writer
+      yield* writer.EditRef({
+        userId: f.userId,
+        refId: own.id,
+        doc: JSON.parse(JSON.stringify(doc).replace("OLD WORDS", "NEW WORDS")),
+        expectedRowVersion: ref.rowVersion,
+        message: null,
+        commitDraft: null
+      })
+      const pinned = own.headRevisionId
+      const at = yield* f.api.GetChat({ chatId: f.story.chat.id })
+      yield* writer.AddStateEvent({
+        userId: f.userId,
+        chatId: at.id,
+        forkId: at.currentForkId,
+        slotId: at.activeLeafSlotId,
+        versionId: null,
+        scope: null,
+        data: { key: "preset.binding", value: { ref: own.id, revision: pinned } }
+      })
+      const workshop = yield* f.beside([{ capability: "library.presets", mode: "allow" }])
+      for (const change of [{ _tag: "DefaultPreset" }, { _tag: "Preset", ref: own.id }]) {
+        ok(yield* f.reply(workshop, [changeOf(f, change)]))
+        assert.isUndefined((yield* f.facts(workshop)).preset.revision)
+        yield* undoNewest(f, workshop.id)
+        const { preset } = yield* f.facts(workshop)
+        assert.strictEqual(preset.id, own.id)
+        assert.strictEqual(preset.revision, pinned)
+        assert.strictEqual(preset.from, "this chat")
+      }
+      const sent = yield* f.storyRequest
+      assert.include(sent, "OLD WORDS")
+      assert.notInclude(sent, "NEW WORDS")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 })
