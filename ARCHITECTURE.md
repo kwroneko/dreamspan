@@ -5704,6 +5704,15 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
 
 - **Tests**: `packages/server/test/javascriptAcceptance.test.ts` covers a hit on two turns, a miss, no guard, the label alone, a connection deleted between lookup and fetch, and the same offer with `javaScriptTools` on. Except for the label and the deleted connection, every case checks the order of requests, calls and server lookups, that nothing asked for approval, and that the Writer got exactly the roll summaries and the brief. With `--reporter=verbose` it prints the table and wall times. `javascriptAcceptanceStory.test.ts` tests the support itself: parallel results with an error on each wire, requests broken in each way above, scripts that throw or reject, a stopped turn and leaks to the Writer.
 
+### Saved functions across turns and stories, tested live (`spec/JAVASCRIPT.md` §10 JS4, 2026-12-22)
+
+`packages/server/test/javascriptReuse.test.ts` plays JS4's reuse on a real server, each case in Mixed and in JavaScript only. The runs, scripts, journal and storage are real. Only the model is scripted, on a loopback provider.
+
+- **Another stage, a turn later.** A GM stage saves `check`, calls it, revises it and calls it again. On the next turn a scribe stage calls `check` and gets the new revision. The scribe has no `roll_dice`: `strike`, a function of the GM's that rolls, works for the GM and fails for the scribe without a call, since a function has its caller's tools. The script gets `TypeError: not a function` with the function's name, line and column, which doesn't name the missing tool.
+- **A Workshop's function in two stories.** A Workshop's script creates a library function, and the user attaches it to two stories. The Workshop revises it on its next turn, and one story's pin is moved. Each story then runs its own pinned revision, and the other shows `updateAvailable`. The Workshop has its default permissions (`library.write` allowed, `library.functions` Ask first). It opens and revises what it made on an earlier turn without a question, because the changes of a kept `run_js` call count as made on the path.
+- **Hundreds.** With 300 functions saved, scripts find one through `catalog.search` and `list_functions`, archive a group of 100 and restore one. The next script no longer has the archived ones. The GM's first request of a turn grows by at most 1,000 characters over one with nothing saved, a turn of history included, and names at most 12 functions. The 300 are seeded through storage, not by scripts.
+- **In every case** nothing waits for the user, and the Writer is one request without tools. In the first two, the records name the exact revision of each use, and no source reaches a later turn of the story, another stage or a story it is attached to.
+
 ### Scratch and logs of `run_js` (`spec/JAVASCRIPT.md` §§4, 7, 8, 2026-12-22)
 
 `javaScriptTool(host)` (`packages/server/src/agent/javascript/runTool.ts`) uses the run's scratch when `host.scratch` is its `ScratchActor`, and records each script's console output and scratch report with its result. **No session gives it an actor yet.**
