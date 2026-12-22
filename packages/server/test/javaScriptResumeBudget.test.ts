@@ -1,27 +1,33 @@
 // The size check of a Resume on another model (spec/AGENTIC.md §12.3), for a run with JavaScript
-// (spec/JAVASCRIPT.md §§3, 7): it counts the definitions the run's plan sends, made again for that
-// model, which are the ones its next request has. Without JavaScript they're the direct ones, as
-// before. `countedOffer` alone is tested in javascriptSession.test.ts. Synthetic data only.
+// (spec/JAVASCRIPT.md §§3, 10): before a new version is made it counts the definitions the run's plan
+// sends, made again for that model, which are the ones its next request has. Without JavaScript they're
+// the direct ones, as before. `countedOffer` alone is tested in javascriptSession.test.ts. Synthetic
+// data only.
 import { assert, describe, it } from "@effect/vitest"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { ChatId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { JavaScriptMode } from "@dreamspan/shared/javaScriptMode.ts"
 import type { ConnectionId } from "@dreamspan/shared/providers.ts"
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Effect, Stream } from "effect"
-import { CALL_TOOL } from "../src/agent/dispatcher.ts"
+import { CALL_TOOL, DISPATCH_DEFINITIONS } from "../src/agent/dispatcher.ts"
 import { type RunJavaScript, runWire } from "../src/agent/javaScript.ts"
+import { loadedBy } from "../src/agent/toolLoading.ts"
 import type { FrozenTool } from "../src/agent/tools.ts"
-import { Reader } from "../src/db/Database.ts"
+import { javaScriptGuidance } from "../src/assembler/javaScriptPrompt.ts"
+import { Reader, Writer } from "../src/db/Database.ts"
 import { client } from "./support/config.ts"
 import { eventually, generateReply } from "./support/generation.ts"
 import {
   account,
   type Api,
+  type At,
   type Body,
   DICE,
   ended,
   plainAnswer,
   resumeTurn,
+  rowVersion,
   savedSnapshot,
   server,
   setup,
@@ -33,36 +39,108 @@ import { tempDir } from "./support/tempDir.ts"
 
 type Marked = { readonly name: string; readonly deferred?: boolean }
 const names = (tools: ReadonlyArray<Marked>) => tools.map((t) => t.name)
-/** The definitions a request declares for use now, on either API: not those it says are to be loaded. */
-const declared = (request: Recorded | undefined) =>
-  (
-    (request?.body?.["tools"] ?? []) as ReadonlyArray<{
-      readonly name?: string
-      readonly function?: { readonly name: string }
-      readonly defer_loading?: boolean
-    }>
-  ).flatMap((t) => (t.defer_loading ? [] : [t.function?.name ?? t.name]))
+const times = (text: string, part: string) => text.split(part).length - 1
+
+interface Definition {
+  readonly name: string
+  readonly description: string
+  readonly schema: unknown
+}
+type Schema = { readonly properties?: unknown; readonly required?: unknown }
+/** A counted tool as Chat Completions declares it: its whole schema. */
+const whole = ({ name, description, parameters }: FrozenTool): Definition => ({ name, description, schema: parameters })
+/** The same as pi-ai declares it to Anthropic, which is given a schema's properties and what it requires. */
+const anthropic = ({ name, description, parameters }: FrozenTool): Definition => {
+  const { properties = {}, required = [] } = parameters as Schema
+  return { name, description, schema: { type: "object", properties, required } }
+}
+interface Declared {
+  readonly name: string
+  readonly description: string
+  readonly input_schema?: unknown
+  readonly parameters?: unknown
+  readonly defer_loading?: boolean
+}
+/** pi-ai's own, declared to Anthropic beside a run's tools. The provider never shows it to the model. */
+const PLACEHOLDER = "__pi_deferred_placeholder__"
+/** The definitions a request declares, on either API: those for use now, and those it says are to be loaded. */
+const declared = (request: Recorded) => {
+  const tools = ((request.body?.["tools"] ?? []) as ReadonlyArray<Declared & { readonly function?: Declared }>).map(
+    (t): Declared => t.function ?? t
+  )
+  const read = (t: Declared): Definition => ({
+    name: t.name,
+    description: t.description,
+    schema: t.input_schema ?? t.parameters
+  })
+  return {
+    now: tools.filter((t) => !t.defer_loading).map(read),
+    waiting: tools.filter((t) => t.defer_loading && t.name !== PLACEHOLDER).map(read)
+  }
+}
 
 type Count = Parameters<Reader["Service"]["CountRolloutContext"]>[0]
+interface Agent {
+  readonly javaScript?: RunJavaScript
+  readonly tools: ReadonlyArray<FrozenTool>
+}
 interface Saved {
   readonly contextBudget: { readonly maximum: number; readonly responseReserve: number }
-  readonly agent: { readonly javaScript?: RunJavaScript; readonly tools: ReadonlyArray<FrozenTool> }
+  readonly agent: Agent
 }
 const saved = (api: Api, id: VersionId) => Effect.map(savedSnapshot(api, id), (s) => s as unknown as Saved)
 
-/** What the server counts, in order; the size check of a Resume is the first after it's asked for. */
+/** What the server counts, and where in that order a resumed version is made. */
 const counts = Effect.gen(function* () {
   const reader = (yield* Reader) as { CountRolloutContext: Reader["Service"]["CountRolloutContext"] }
-  const original = reader.CountRolloutContext
-  const inputs: Array<Count> = []
+  const writer = (yield* Writer) as { StartResumedVersion: Writer["Service"]["StartResumedVersion"] }
+  const { CountRolloutContext } = reader
+  const { StartResumedVersion } = writer
+  const log: Array<Count | "started"> = []
   reader.CountRolloutContext = ((input: Count) => {
-    inputs.push(input)
-    return original(input)
+    log.push(input)
+    return CountRolloutContext(input)
   }) as never
-  return { inputs, count: (input: Count, tools: unknown) => original({ ...input, tools: JSON.stringify(tools) }) }
+  writer.StartResumedVersion = ((input: Parameters<typeof StartResumedVersion>[0]) => {
+    log.push("started")
+    return StartResumedVersion(input)
+  }) as never
+  return {
+    /** The size check of what `resumed` resumes: the one count before its version is made. Later ones are the run's own. */
+    checkOf: <A, E, R>(resumed: Effect.Effect<A, E, R>) =>
+      Effect.gen(function* () {
+        const from = log.length
+        const value = yield* resumed
+        const started = log.indexOf("started", from)
+        assert.isAtLeast(started, from, "a version was made")
+        const before = log.slice(from, started).filter((entry) => entry !== "started")
+        assert.lengthOf(before, 1, "counted once before the version was made")
+        const checked = before[0]!
+        return { checked, tools: JSON.parse(checked.tools) as ReadonlyArray<FrozenTool>, value }
+      }),
+    versions: () => log.filter((entry) => entry === "started").length,
+    count: (input: Count, tools: ReadonlyArray<FrozenTool>) =>
+      CountRolloutContext({ ...input, tools: JSON.stringify(tools) }),
+    countText: (input: Count, text: string) => CountRolloutContext({ ...input, text })
+  }
 })
 
-const REPLY = 256
+/** Only's guidance is in what is counted and in what is sent, once in each; no other mode has any. */
+const assertGuidance = (checked: Count, request: Recorded, { javaScript }: Agent) => {
+  const guidance = javaScriptGuidance(javaScript)
+  assert.strictEqual(guidance !== null, javaScript?.mode === "only")
+  const prompts = [
+    JSON.stringify((JSON.parse(checked.request) as { readonly messages: unknown }).messages),
+    JSON.stringify([request.body?.["system"], request.body?.["messages"]])
+  ]
+  for (const prompt of prompts) {
+    assert.strictEqual(times(prompt, "Do all work through run_js."), guidance === null ? 0 : 1)
+    if (guidance !== null) assert.strictEqual(times(prompt, JSON.stringify(guidance).slice(1, -1)), 1)
+  }
+}
+
+/** Also what a run that grew its context keeps for its reply, so one at its limit still has room to answer. */
+const REPLY = 2048
 /** The chat goes on with another model of the same connection, with this much room. */
 const switchTo = (
   api: Api,
@@ -95,43 +173,65 @@ const RESEARCH = [
   "write_note",
   "edit_note"
 ]
-/** A roll, then a failure: a run stopped with work to carry on. */
-const failAfterRoll = (body: Body) =>
-  JSON.stringify(body.messages).includes('"role":"tool"')
-    ? ({ fail: true } as const)
-    : ({ call: { name: "roll_dice", args: { expression: "1d20", reason: "Crossing" }, id: "roll" } } as const)
+const ROLL = { expression: "1d20", reason: "Crossing" }
+/** A roll, then a failure: a run stopped with work to carry on. Only can roll in a script alone. */
+const failAfterRoll = (mode: JavaScriptMode) => (body: Body) => {
+  if (JSON.stringify(body.messages).includes('"role":"tool"')) return { fail: true } as const
+  const code = `return (await tools.roll_dice(${JSON.stringify(ROLL)})).text`
+  return {
+    call:
+      mode === "only" ? { name: "run_js", args: { code }, id: "roll" } : { name: "roll_dice", args: ROLL, id: "roll" }
+  } as const
+}
 
 describe("a reply resumed on another model", () => {
   const stopped = (mode: JavaScriptMode, builtinTools: ReadonlyArray<string>) =>
     Effect.gen(function* () {
       const { api, control, requests, story } = yield* setup
-      control.answer = failAfterRoll
+      control.answer = failAfterRoll(mode)
       const { chat, connection, events, version } = yield* story([
         stage({ id: "reply", builtinTools: [...builtinTools], javaScript: mode })
       ])
       assert.strictEqual(version.status, "failed")
       control.answer = plainAnswer
-      const { inputs, count } = yield* counts
+      const { checkOf, count, versions } = yield* counts
       const at = { chatId: chat.id, slotId: version.slotId }
       const on = (key: string, context: number) => switchTo(api, at, connection.id, key, context)
       const refused = Effect.gen(function* () {
-        const sent = requests().length
+        const [sent, made] = [requests().length, versions()]
         const error = yield* Effect.flip(resumeTurn(api, version))
         assert.include(JSON.stringify(error), "too large for this model's context window")
         assert.lengthOf(requests(), sent)
+        assert.strictEqual(versions(), made)
       })
+      /** It completes with one more request, which has the definitions that were counted. */
+      const completes = <E, R>(resume: (at: At) => Effect.Effect<{ readonly id: VersionId }, E, R>) =>
+        Effect.gen(function* () {
+          const sent = requests().length
+          const { checked, tools, value } = yield* checkOf(
+            Effect.flatMap(resume(version), ({ id }) => ended(events, id))
+          )
+          assert.strictEqual(value.status, "complete", JSON.stringify(value.error))
+          assert.lengthOf(requests(), sent + 1)
+          const request = requests()[sent]!
+          assert.deepStrictEqual(declared(request), { now: tools.map(whole), waiting: [] })
+          const { agent, contextBudget } = yield* saved(api, value.id)
+          assertGuidance(checked, request, agent)
+          return { checked, contextBudget, tools }
+        })
       const { agent } = yield* saved(api, version.id)
-      // The first try finds what the check counts; the next two are at its limit.
+      // The first try finds what the check counts; `atItsLimit` then goes to its limit.
       yield* on("model-a", 100_000)
-      const from = inputs.length
-      const sent = requests().length
-      const roomy = yield* Effect.exit(resumeTurn(api, version))
-      assert.strictEqual(roomy._tag, "Success")
-      if (roomy._tag === "Success") yield* ended(events, roomy.value.id)
-      const checked = inputs[from]!
-      const tools = JSON.parse(checked.tools) as ReadonlyArray<FrozenTool>
-      assert.deepStrictEqual(declared(requests()[sent]), names(tools), "what is counted is what is sent")
-      return { api, agent, checked, count, events, on, refused, tools, version }
+      const { checked, tools } = yield* completes((from) => resumeTurn(api, from))
+      const rolled = (JSON.parse(checked.transcript) as ReadonlyArray<AgentMessage>).filter(
+        (m) => m.role === "toolResult"
+      )
+      assert.deepStrictEqual(
+        rolled.map((m) => m.isError),
+        [false],
+        "the roll is carried on"
+      )
+      return { api, agent, checked, completes, count, on, refused, tools }
     })
   type Stopped = Effect.Success<ReturnType<typeof stopped>>
   /** It goes on with exactly the room its request takes, and not with one token less. */
@@ -140,9 +240,8 @@ describe("a reply resumed on another model", () => {
       yield* run.on("model-b", tokens + REPLY - 1)
       yield* run.refused
       yield* run.on("model-c", tokens + REPLY)
-      const resumed = yield* resumeTurn(run.api, run.version)
-      yield* ended(run.events, resumed.id)
-      const { contextBudget } = yield* saved(run.api, resumed.id)
+      const { checked, contextBudget, tools } = yield* run.completes((from) => resumeTurn(run.api, from))
+      assert.strictEqual(yield* run.count(checked, tools), tokens)
       assert.deepInclude(contextBudget, { maximum: tokens + REPLY, responseReserve: REPLY })
     })
 
@@ -157,17 +256,28 @@ describe("a reply resumed on another model", () => {
     }).pipe(Effect.scoped, Effect.provide(server(tempDir("javascript-budget"))))
   )
 
-  it.live("in Mixed takes its direct tools and run_js", () =>
+  it.live("in Mixed takes its direct tools and run_js, also from one of its steps", () =>
     Effect.gen(function* () {
       const run = yield* stopped("mixed", DICE.builtinTools)
       assert.deepStrictEqual(names(run.tools), [...names(run.agent.tools), "run_js"])
       const tokens = yield* run.count(run.checked, run.tools)
       assert.isAbove(tokens, yield* run.count(run.checked, run.tools.slice(0, -1)))
       yield* atItsLimit(run, tokens)
+      yield* run.on("model-d", 100_000)
+      const step = yield* run.completes((from) =>
+        Effect.gen(function* () {
+          return (yield* run.api.ResumeFromStep({
+            versionId: from.id,
+            step: 0,
+            expectedRowVersion: yield* rowVersion(run.api, from)
+          })).version
+        })
+      )
+      assert.deepStrictEqual(step.tools, run.tools)
     }).pipe(Effect.scoped, Effect.provide(server(tempDir("javascript-budget"))))
   )
 
-  it.live("without JavaScript takes its direct tools as they were frozen", () =>
+  it.live("without JavaScript takes its direct tools, here the ones it was frozen with", () =>
     Effect.gen(function* () {
       const run = yield* stopped("off", DICE.builtinTools)
       assert.strictEqual(run.agent.javaScript?.mode, "off")
@@ -197,21 +307,34 @@ const anthropicTurn = (block: object, delta: object, stop: string) => [
   { type: "message_stop" }
 ]
 const said = (text: string) => anthropicTurn({ type: "text", text: "" }, { type: "text_delta", text }, "end_turn")
-const search = anthropicTurn(
-  { type: "tool_use", id: "toolu_load", name: "tool_search", input: {} },
-  { type: "input_json_delta", partial_json: JSON.stringify({ query: "select:read_card" }) },
-  "tool_use"
-)
+const calls = (name: string, args: unknown) =>
+  anthropicTurn(
+    { type: "tool_use", id: "toolu_load", name, input: {} },
+    { type: "input_json_delta", partial_json: JSON.stringify(args) },
+    "tool_use"
+  )
+/** How each mode loads `read_card`: with the loader itself, or in a script, which is all Only can call. */
+const LOAD = {
+  mixed: { name: "tool_search", args: { query: "select:read_card" } },
+  only: { name: "run_js", args: { code: `await tools.tool_search({ query: "select:read_card" })` } }
+}
+/** Each result of a transcript that loaded something: its tool, and what it loaded. */
+const loadsIn = (transcript: string) =>
+  (JSON.parse(transcript) as ReadonlyArray<AgentMessage>).flatMap((message) => {
+    const loaded = loadedBy(message)
+    return message.role === "toolResult" && loaded.length ? [[message.toolName, loaded] as const] : []
+  })
 
 /** A workshop reply that loaded `read_card` on a wire that defers tools, then failed. */
 const stoppedWorkshop = (mode: "mixed" | "only") =>
   Effect.gen(function* () {
     let turns = 0
+    const { name, args } = LOAD[mode]
     const mock = yield* mockProvider((request, res) => {
       if (!(request.body?.["tools"] as ReadonlyArray<unknown> | undefined)?.length)
         return anthropicSse(res, said("Hello."))
       const turn = turns++
-      if (turn === 0) return anthropicSse(res, search)
+      if (turn === 0) return anthropicSse(res, calls(name, args))
       if (turn > 1) return anthropicSse(res, said("Done."))
       res.writeHead(400, { "content-type": "application/json" })
       res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Again." } }))
@@ -232,39 +355,54 @@ const stoppedWorkshop = (mode: "mixed" | "only") =>
     yield* eventually(() => events.length > 0)
     const failed = yield* ended(events, yield* task(api, chat, "read a card"))
     assert.strictEqual(failed.status, "failed")
-    const { inputs } = yield* counts
-    /** Resumes it on that model: the tools counted, the plan it goes on with and its first request. */
+    const { checkOf, count, countText } = yield* counts
+    /** Resumes it on that model: what was counted, the plan it goes on with and its one request. */
     const resumeOn = (on: ConnectionId, key: string, requests: () => ReadonlyArray<Recorded>) =>
       Effect.gen(function* () {
         yield* switchTo(api, { chatId: chat.id, slotId: failed.slotId }, on, key, 150_000)
-        const [from, sent] = [inputs.length, requests().length]
-        const resumed = yield* ended(events, (yield* resumeTurn(api, failed)).id)
-        assert.strictEqual(resumed.status, "complete", JSON.stringify(resumed.error))
-        const { agent } = yield* saved(api, resumed.id)
-        const tools = JSON.parse(inputs[from]!.tools) as ReadonlyArray<FrozenTool>
-        const wire = runWire(agent.javaScript)!
-        return { agent, tools, wire, sent: declared(requests()[sent]) }
+        const sent = requests().length
+        const { checked, tools, value } = yield* checkOf(
+          Effect.flatMap(resumeTurn(api, failed), ({ id }) => ended(events, id))
+        )
+        assert.strictEqual(value.status, "complete", JSON.stringify(value.error))
+        assert.lengthOf(requests(), sent + 1)
+        const request = requests()[sent]!
+        const { agent } = yield* saved(api, value.id)
+        assertGuidance(checked, request, agent)
+        // The tool waits in the run's own offer, and the transcript that was counted has it loaded.
+        assert.isTrue(agent.tools.find((t) => t.name === "read_card")?.deferred)
+        assert.deepStrictEqual(loadsIn(checked.transcript), [[name, ["read_card"]]])
+        return { agent, checked, request, sent: declared(request), tools, wire: runWire(agent.javaScript)! }
       })
-    return { api, connection, mock, resumeOn }
+    return { api, connection, count, countText, mock, resumeOn }
   })
+const immediate = (tools: ReadonlyArray<FrozenTool>) => tools.filter((t) => !t.deferred)
+const deferred = (tools: ReadonlyArray<FrozenTool>) => tools.filter((t) => t.deferred)
 
 describe("a workshop reply resumed on another model", () => {
   it.live("in Mixed is counted with the definitions sent and those loaded so far", () =>
     Effect.gen(function* () {
       const { connection, mock, resumeOn } = yield* stoppedWorkshop("mixed")
-      const { sent, tools, wire } = yield* resumeOn(connection.id, "claude-haiku-4-5", mock.requests)
+      const { request, sent, tools, wire } = yield* resumeOn(connection.id, "claude-haiku-4-5", mock.requests)
       assert.isFalse(wire.dispatch)
-      assert.isAbove(wire.deferred.length, 1, "others still wait")
-      assert.include(sent, "run_js")
-      const loaded = tools.filter((t) => t.deferred)
-      assert.deepStrictEqual(names(loaded), ["read_card"])
-      assert.deepStrictEqual(names(tools.filter((t) => !t.deferred)), sent)
+      assert.include(names(sent.now), "run_js")
+      assert.deepStrictEqual(sent.now, immediate(tools).map(anthropic))
+      assert.deepStrictEqual(names(sent.waiting), names(wire.deferred))
+      assert.isAbove(sent.waiting.length, 1, "others still wait")
+      assert.deepStrictEqual(names(deferred(tools)), ["read_card"])
+      assert.deepStrictEqual(
+        sent.waiting.filter((t) => t.name === "read_card"),
+        deferred(tools).map(anthropic)
+      )
+      const messages = JSON.stringify(request.body!["messages"])
+      assert.strictEqual(times(messages, '"type":"tool_reference"'), 1)
+      assert.include(messages, '{"type":"tool_reference","tool_name":"read_card"}')
     }).pipe(Effect.scoped, Effect.provide(server(tempDir("javascript-budget"))))
   )
 
   it.live("in Mixed is counted as the dispatcher sends it where the new model needs one", () =>
     Effect.gen(function* () {
-      const { api, resumeOn } = yield* stoppedWorkshop("mixed")
+      const { api, count, countText, resumeOn } = yield* stoppedWorkshop("mixed")
       const second = yield* mockProvider((_request, res) => sse(res, completionChunks(["Done."], {})))
       const other = yield* api.CreateConnection({
         kind: "openai-chat",
@@ -279,23 +417,40 @@ describe("a workshop reply resumed on another model", () => {
         }
       })
       const completions = () => second.requests().filter((r) => r.path === "/v1/chat/completions")
-      const { sent, tools, wire } = yield* resumeOn(other.id, "mock-model", completions)
+      const { checked, request, sent, tools, wire } = yield* resumeOn(other.id, "mock-model", completions)
       assert.isTrue(wire.dispatch)
-      assert.includeMembers(sent, [CALL_TOOL, "run_js"])
-      assert.deepStrictEqual(names(tools.filter((t) => !t.deferred)), sent)
-      assert.deepStrictEqual(names(tools.filter((t) => t.deferred)), names(wire.deferred))
-      assert.include(names(wire.deferred), "read_card")
+      assert.includeMembers(names(sent.now), [CALL_TOOL, "run_js"])
+      assert.deepStrictEqual(sent, { now: immediate(tools).map(whole), waiting: [] })
+      assert.deepStrictEqual(names(deferred(tools)), names(wire.deferred))
+
+      // Only the loaded definition travels, as text at its load point.
+      const text = ({ name, description, parameters }: FrozenTool) => JSON.stringify({ name, description, parameters })
+      const loaded = tools.find((t) => t.name === "read_card")!
+      const waiting = deferred(tools).filter((t) => t !== loaded)
+      assert.isAbove(waiting.length, 1, "others still wait")
+      const messages = request.body!["messages"] as ReadonlyArray<{ readonly role: string; readonly content: unknown }>
+      const [result, ...more] = messages.filter((m) => m.role === "tool").map((m) => String(m.content))
+      assert.isEmpty(more)
+      assert.strictEqual(result!.split(`${DISPATCH_DEFINITIONS}\n`)[1], text(loaded))
+
+      // So that's all the check charges for: those that wait cost nothing.
+      const tokens = yield* count(checked, tools)
+      assert.strictEqual(yield* count(checked, [...immediate(tools), loaded]), tokens)
+      const unloaded = yield* count(checked, [...immediate(tools), ...waiting])
+      assert.isAtLeast(tokens - unloaded, yield* countText(checked, text(loaded)))
     }).pipe(Effect.scoped, Effect.provide(server(tempDir("javascript-budget"))))
   )
 
-  it.live("in Only is counted with run_js and its controls, whatever was loaded", () =>
+  it.live("in Only is counted with run_js and its controls, though a script loaded a tool", () =>
     Effect.gen(function* () {
       const { connection, mock, resumeOn } = yield* stoppedWorkshop("only")
-      const { agent, sent, tools } = yield* resumeOn(connection.id, "claude-haiku-4-5", mock.requests)
+      const { agent, request, sent, tools, wire } = yield* resumeOn(connection.id, "claude-haiku-4-5", mock.requests)
       assert.deepStrictEqual(names(tools), ["run_js", "ask_user"])
-      assert.deepStrictEqual(sent, names(tools))
-      assert.isEmpty(tools.filter((t) => t.deferred))
+      assert.deepStrictEqual(sent, { now: tools.map(anthropic), waiting: [] })
+      assert.isEmpty(deferred(tools))
+      assert.isEmpty(wire.deferred)
       assert.isAbove(agent.tools.length, tools.length)
+      assert.notInclude(JSON.stringify(request.body!["messages"]), "tool_reference")
     }).pipe(Effect.scoped, Effect.provide(server(tempDir("javascript-budget"))))
   )
 })
