@@ -285,6 +285,20 @@ describe("a tool's output as a script gets it", () => {
     assert.isFalse(project(await run(readResultTool.execute(context, { call: "other" }))).ok)
   })
 
+  it("read_result pages a script's result too, and no other app tool's", async () => {
+    const text = toolData("a long result", "What this script did. Don't repeat it.")
+    const of = (toolName: string) =>
+      ({
+        offer: { tools: [{ name: toolName }] },
+        transcript: () => [{ role: "toolResult", toolCallId: "b1", toolName, content: [{ type: "text", text }] }]
+      }) as unknown as ToolContext
+    const read = async (toolName: string) =>
+      project(await run(readResultTool.execute(of(toolName), { call: "b1", offset: 2 })))
+    const page = await read("run_js")
+    assert.strictEqual(page.ok && page.result.text, "long result")
+    assert.isFalse((await read("list_library")).ok)
+  })
+
   it("rejects a failed call with a bounded message", () => {
     const projected = project({ text: "x".repeat(10_000), isError: true, data: { ignored: true } })
     assert.isFalse(projected.ok)
