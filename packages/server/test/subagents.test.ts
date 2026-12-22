@@ -606,7 +606,7 @@ describe("subagents", () => {
         undone.undone.map((e) => e.toolCallId),
         ["child-create"]
       )
-      assert.isNull(undone.refused)
+      assert.isEmpty(undone.refused)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 })

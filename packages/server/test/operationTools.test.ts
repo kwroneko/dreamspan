@@ -68,14 +68,16 @@ describe("operation tools", () => {
       events.length = 0
       yield* f.api.UndoRolloutEffect(effect)
       yield* eventually(changed)
-      assert.isFalse(
+      // Unset: it follows the preset's default again.
+      assert.isUndefined(
         (yield* f.api.GetCast({ chatId: story.id, forkId: story.currentForkId, slotId: null })).agentEnabled
       )
       assert.isUndefined((yield* run("grouped")).isError)
       events.length = 0
       yield* f.api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
       yield* eventually(changed)
-      assert.isFalse(
+      // Unset: it follows the preset's default again.
+      assert.isUndefined(
         (yield* f.api.GetCast({ chatId: story.id, forkId: story.currentForkId, slotId: null })).agentEnabled
       )
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))

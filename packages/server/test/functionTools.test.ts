@@ -598,7 +598,7 @@ layer(storageOnly, { excludeTestServices: true, timeout: "120 seconds" })("funct
         "Edited the function check"
       ])
       const undone = yield* t.writer.UndoRolloutEffects({ userId: t.userId, chatId, rolloutId: ctx.rolloutId })
-      assert.deepStrictEqual([undone.undone.length, undone.refused], [3, null])
+      assert.deepStrictEqual([undone.undone.length, undone.refused], [3, []])
       assert.isTrue(ok(yield* call(ctx, WORKSHOP, "read_library_function", { id: made.id })).deleted)
     })
   )

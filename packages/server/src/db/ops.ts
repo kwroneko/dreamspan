@@ -4072,7 +4072,13 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     error: Schema.Union([NotFound, EffectUndoRefused, StorageError])
   }),
   Rpc.make("UndoRolloutEffect", {
-    payload: { userId: UserId, ...EffectKey, binAnyway: Schema.optionalKey(Schema.Boolean) },
+    payload: {
+      userId: UserId,
+      ...EffectKey,
+      binAnyway: Schema.optionalKey(Schema.Boolean),
+      /** Newer changes of the same reply that couldn't be taken back: an item one still uses stays. */
+      kept: Schema.optionalKey(Schema.Array(Schema.Struct(EffectKey)))
+    },
     success: RolloutEffect,
     error: Schema.Union([NotFound, EffectUndoRefused, StorageError])
   }),

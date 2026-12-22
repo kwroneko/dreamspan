@@ -300,7 +300,7 @@ The built Undo restores the previous revision only while the head is still the a
 
 **Created items.** Undo bins the item, as built. If it was changed since, or a chat uses it, it asks first ("Ove Brekke was changed since and is in 1 chat. Move it to the bin anyway? You can restore it from the bin."), instead of refusing.
 
-**Undo all of this reply** (built) becomes Revert all of this reply with the same steps per item, newest first, stopping at the first conflict and saying so.
+**Undo all of this reply** (built) becomes Revert all of this reply with the same steps per item, newest first. (Built since: a change that can't be taken back stays with its own reason, and the rest go on.)
 
 ### 8.2 What the model sees [P]
 

@@ -18,6 +18,7 @@ import {
   EFFECTS_KEY,
   effectId,
   groupByReply,
+  keptByReason,
   type ReplyChanges,
   type RolloutEffect,
   undoAllOffered
@@ -136,19 +137,13 @@ function ReplyGroup({ chatId, group, binned }: { chatId: ChatId; group: ReplyCha
             variant="ghost"
             className="ml-auto h-7 px-2 text-xs"
             pending={action.pending}
-            hint="Takes back everything this reply changed, newest first: edits are reverted, keeping later edits, and new items go to the bin. It stops at a change that can’t be taken back."
+            hint="Takes back everything this reply changed, newest first: edits are reverted, keeping later edits, and new items go to the bin. A change that can’t be taken back stays."
             onClick={() => void undoAll()}
           >
             Revert all of this reply
           </Button>
         )}
       </div>
-      {report && <UndoAllOutcome report={report} />}
-      {action.error && (
-        <p role="alert" className="text-xs text-danger [overflow-wrap:anywhere]">
-          Not undone: {action.error.message}
-        </p>
-      )}
       <ul className="flex flex-col gap-2" aria-label="Changes of this reply">
         {group.effects.map((effect) => (
           <li key={effectId(effect)} className="border-t border-border pt-2 first:border-t-0 first:pt-0">
@@ -156,16 +151,23 @@ function ReplyGroup({ chatId, group, binned }: { chatId: ChatId; group: ReplyCha
           </li>
         ))}
       </ul>
+      {/* Below the changes, so the button and the rows stay where they are. */}
+      {report && <UndoAllOutcome report={report} />}
+      {action.error && (
+        <p role="alert" className="text-xs text-danger [overflow-wrap:anywhere]">
+          Not undone: {action.error.message}
+        </p>
+      )}
     </li>
   )
 }
 
 const undidText = (n: number) => (n === 1 ? "Took back 1 change." : `Took back ${n} changes.`)
 
-/** What "Revert all of this reply" did, and what it couldn't. */
-function UndoAllOutcome({ report }: { report: UndoAllReport }) {
+/** What "Revert all of this reply" did, and what it couldn't, each with its reason. */
+export function UndoAllOutcome({ report }: { report: UndoAllReport }) {
   const undone = report.undone.length
-  if (report.refused === null)
+  if (report.refused.length === 0)
     return (
       <p role="status" className="text-xs text-muted" data-undo-all-report="">
         {undone === 0 ? "Nothing left to take back." : undidText(undone)}
@@ -174,15 +176,11 @@ function UndoAllOutcome({ report }: { report: UndoAllReport }) {
   return (
     <div role="alert" className="flex flex-col gap-1 text-xs [overflow-wrap:anywhere]" data-undo-all-report="">
       {undone > 0 && <p className="text-muted">{undidText(undone)}</p>}
-      <p className="text-danger">
-        Not taken back: {report.refused.effect.title}. {report.refused.reason}
-      </p>
-      {report.left.length > 0 && (
-        <p className="text-muted">
-          Left as {report.left.length === 1 ? "it is" : "they are"}, since a newer change couldn’t be taken back:{" "}
-          {report.left.map((e) => e.title).join("; ")}.
+      {keptByReason(report).map(({ reason, titles }) => (
+        <p key={reason} className="text-danger">
+          Not taken back: {titles.join("; ")}. {reason}
         </p>
-      )}
+      ))}
     </div>
   )
 }

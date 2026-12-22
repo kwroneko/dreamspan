@@ -1749,7 +1749,7 @@ describe("side-chat write positions under review", () => {
         }
       ])
       yield* f.api.UndoRolloutEffect((yield* f.api.ListRolloutEffects({ chatId: f.side.id }))[0]!)
-      assert.deepStrictEqual((yield* enabled(f.forkId)).at(-1), { on: false })
+      assert.deepStrictEqual((yield* enabled(f.forkId)).at(-1), { on: null })
       assert.deepStrictEqual(yield* enabled(f.sibling.id), [])
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
@@ -1793,8 +1793,8 @@ it.live("sidechat2: setup at a structural tip stays before an inserted tail, inc
     assert.deepStrictEqual(yield* enabledAt(tip), [{ on: true }])
     const effect = (yield* f.api.ListRolloutEffects({ chatId: f.side.id }))[0]!
     yield* f.api.UndoRolloutEffect(effect)
-    assert.deepStrictEqual((yield* enabledAt(tip)).at(-1), { on: false })
-    assert.deepStrictEqual((yield* enabledAt(inserted.slotId)).at(-1), { on: false })
+    assert.deepStrictEqual((yield* enabledAt(tip)).at(-1), { on: null })
+    assert.deepStrictEqual((yield* enabledAt(inserted.slotId)).at(-1), { on: null })
   }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
 })
 

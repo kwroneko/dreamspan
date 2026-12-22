@@ -177,13 +177,12 @@ export const ReversalOptions = {
   dryRun: Schema.optionalKey(Schema.Boolean)
 }
 /**
- * What "Undo all of this reply" did: the changes it undid, newest first; the one it couldn't undo
- * and why; and the older ones it left untried because of it.
+ * What "Revert all of this reply" did: the changes it took back, and those it couldn't, each with
+ * its own reason; both newest first.
  */
 export const UndoAllReport = Schema.Struct({
   undone: Schema.Array(RolloutEffect),
-  refused: Schema.NullOr(Schema.Struct({ effect: RolloutEffect, reason: Schema.String })),
-  left: Schema.Array(RolloutEffect)
+  refused: Schema.Array(Schema.Struct({ effect: RolloutEffect, reason: Schema.String }))
 })
 export type UndoAllReport = typeof UndoAllReport.Type
 export const ReplyEffects = { chatId: Chat.fields.id, rolloutId: Schema.String }
@@ -540,7 +539,7 @@ export class WorkshopApi extends RpcGroup.make(
     success: ReversalOutcome,
     error: Schema.Union([NotFound, EffectUndoRefused, ServerError])
   }),
-  /** Undoes every change one reply made, newest first, stopping at the first that can't be undone. */
+  /** Undoes every change one reply made, newest first; one that can't be undone stays, with its reason. */
   Rpc.make("UndoRolloutEffects", {
     payload: ReplyEffects,
     success: UndoAllReport,

@@ -245,7 +245,7 @@ describe("notes and files tools: review", () => {
       yield* f.ok("edit_library_note", { note: made.id, content: "Twice a day, mostly." }, "r-edit")
       yield* f.ok("delete_note", { note: made.id }, "r-bin")
       const all = yield* f.api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
-      assert.isNull(all.refused, JSON.stringify(all.refused))
+      assert.deepStrictEqual(all.refused, [])
       assert.strictEqual(yield* outcome(f.api.OpenEditor({ refId: made.id as never })), "NotFound")
       assert.strictEqual(yield* outcome(f.api.OpenEditor({ refId: linked.id as never })), "NotFound")
       // The user's own notes are as they were.
