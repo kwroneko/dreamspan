@@ -307,13 +307,15 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
       if (tool.id === "agent" && !own.isError && own.subagent?.detached) deps.irreversible(parent)
       // Skills are the intentionally approved instruction channel; loading returns app-owned
       // frozen definitions. Every other fresh workshop result crosses the same data boundary.
-      // An MCP server's result is quoted data in a story too (spec/MCP.md §9).
-      const serverData = deps.quotesAll || tool.mcp !== undefined
+      // An MCP server's result is quoted data in a story too (spec/MCP.md §9), and so is what a tool
+      // made of its own calls' results.
+      const serverData = deps.quotesAll || tool.mcp !== undefined || tool[nestedCaller] === true
       const quote =
         serverData &&
         !(["tool_search", "load_skill"].includes(tool.id) && !raw.isError && !raw.dataOnly) &&
         !raw.replayed &&
-        ![BAD_ARGS, missingTool(tool.id)].includes(own.text)
+        // The app's own refusals, unless the text comes with a frame: only a result has one.
+        (own.frame !== undefined || ![BAD_ARGS, missingTool(tool.id)].includes(own.text))
       const result: ToolOutput =
         quote && !raw.dataOnly && cache.get(`tool-data:${id}`) !== raw.text
           ? { ...raw, text: toolData(raw.text, raw.frame), dataOnly: true }

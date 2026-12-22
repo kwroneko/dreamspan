@@ -3,9 +3,10 @@
 **Status — In progress, 2026-12-22.** [Architecture](../ARCHITECTURE.md) describes the implemented parts. Build this before maps, encounter tools or changes to workflow scheduling.
 
 - The callable catalog, paged help, math and geometry libraries, and prompt builders in §4 are implemented. They are not yet connected to a live agent run. The complete request cost check in JS3 is pending.
-- Structured tool results and script projection in §§4 and 6 are implemented. Paged results can include `next` with continuation arguments. Session integration, image handle lifetime and total budget enforcement are pending.
+- Structured tool results and script projection in §§4 and 6 are implemented. Paged results can include `next` with continuation arguments. Image handles last for one script. Session integration is pending.
 - The disposable QuickJS runtime, host bridge, readiness check, operator limits and memory accounting in §5 are implemented. The stack is 512 KiB on Linux and 192 KiB on Windows. The runtime is not yet exposed to agents.
-- Direct and dispatched calls use the shared executor in §6. Nested callers can use its ordering, approval, cancellation and recording hooks. Connecting those hooks to the script journal and the runtime is pending.
+- Direct and dispatched calls use the shared executor in §6. Nested callers can use its ordering, approval, cancellation and recording hooks. The script journal in §7 is implemented.
+- The `run_js` tool that joins the catalog, runtime, executor and journal is implemented and tested on its own: ordered calls, approval, Stop, recorded replay, notices of what was done, and chosen images. No session, workflow stage or Workshop offers it yet. Settings, planning, Steps, charges, scratch and saved functions are pending.
 
 **[D]** records owner decisions. **[P]** is a proposed implementation, including example names, limits and defaults. **[O]** identifies choices that remain open. Section status applies to its contents unless marked otherwise.
 
