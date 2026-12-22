@@ -10,6 +10,8 @@ import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Context, Effect, FiberSet, Layer, Option, type Scope } from "effect"
 import { ImageTokenCounts } from "./ImageTokenCounts.ts"
+import { javaScriptAvailability } from "../agent/javascript/availability.ts"
+import { AppConfig } from "../config.ts"
 import { ExecutionRegistry } from "../execution.ts"
 import { Reader } from "../db/Database.ts"
 import { Providers } from "../providers/Providers.ts"
@@ -70,6 +72,12 @@ export class CacheWarmth extends Context.Service<
       const reader = yield* Reader
       const execution = yield* Effect.serviceOption(ExecutionRegistry)
       const builtinWorkshop = () => Option.isNone(execution) || execution.value.previewsWorkshopDefaults()
+      const config = yield* Effect.serviceOption(AppConfig)
+      const scriptsRun = Effect.suspend(() =>
+        Option.isNone(config)
+          ? Effect.succeed(false)
+          : Effect.map(javaScriptAvailability(config.value), (now) => now.available)
+      )
       const hub = yield* ChatHub
       const run = yield* FiberSet.runtime(yield* FiberSet.make())()
       const watched = new Map<ChatId, Watched>()
@@ -112,7 +120,15 @@ export class CacheWarmth extends Context.Service<
           return { uncounted, next: nextCost ? { ...rest, nextCost } : rest }
         })
       const estimate = (chatId: ChatId, entry: Watched) =>
-        reader.CacheWarmth({ userId: entry.userId, chatId, builtinWorkshop: builtinWorkshop() }).pipe(
+        scriptsRun.pipe(
+          Effect.flatMap((javaScriptAvailable) =>
+            reader.CacheWarmth({
+              userId: entry.userId,
+              chatId,
+              builtinWorkshop: builtinWorkshop(),
+              javaScriptAvailable
+            })
+          ),
           Effect.flatMap((raw) => enrich(entry.userId, raw)),
           Effect.flatMap(({ uncounted, next }) =>
             Effect.gen(function* () {
@@ -271,7 +287,8 @@ export class CacheWarmth extends Context.Service<
               chatId,
               leafSlotId,
               forkId,
-              builtinWorkshop: builtinWorkshop()
+              builtinWorkshop: builtinWorkshop(),
+              javaScriptAvailable: yield* scriptsRun
             })
             const { next } = yield* enrich(userId, raw)
             return next

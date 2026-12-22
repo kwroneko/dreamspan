@@ -1577,6 +1577,9 @@ const stageHandoffsAt = (assembly: Assembly): "order" | "end" | null => {
   return hasLaterNonTail ? "order" : "end"
 }
 
+/** How `finish_stage` names a result that a script got. */
+const SCRIPT_CALL_IDS = "In include_call_ids, use the callId of a result you got in run_js."
+
 /**
  * Stage instructions come directly from the workflow stage, or are the app's reply contract after
  * its tool guidance, which the preset can word (`toolGuidance`). They're never overridden by the preset's
@@ -1604,6 +1607,8 @@ const agentInstructionsText = (assembly: Assembly): Text | null => {
     }
   }
   if (!raw) return null
+  // Said here, also after a workflow's own text: calls inside a script have no id the model saw.
+  if (agent.javaScript && contract.includes("include_call_ids")) raw = `${raw}\n\n${SCRIPT_CALL_IDS}`
   const env = need(assembly, "macros")
   const piece = env.piece(
     "agent:instructions",
@@ -2636,6 +2641,7 @@ const composeStage = sync("compose", (assembly) => {
   // A workshop's Skills and Card skills markers (spec/WORKSHOP-CONTEXT.md §4.2): the skills the
   // run's load_skill offers, listed by the same function the loading plan freezes them with.
   // A card's own skills go by name only: their words reach the model once the user allows one.
+  const scriptsOnly = assembly.request.agent?.javaScript?.mode === "only"
   const skillsInput = assembly.request.summarizing ? undefined : assembly.request.agent?.skills
   const filledMarkers: Array<string> = []
   if (skillsInput) {
@@ -2649,8 +2655,8 @@ const composeStage = sync("compose", (assembly) => {
       skillsInput.loadable
     )
     for (const [identifier, what, text] of [
-      ["skillsIndex", "Skills", skillsIndexText(skills)],
-      ["cardSkills", "Card skills", cardSkillsText(skills)]
+      ["skillsIndex", "Skills", skillsIndexText(skills, scriptsOnly)],
+      ["cardSkills", "Card skills", cardSkillsText(skills, scriptsOnly)]
     ] as const)
       // Only where the preset has the marker (a marker, not a prompt of the user's that shares
       // its identifier) and it's on: a preset without one sends nothing more.
@@ -2777,6 +2783,16 @@ const composeStage = sync("compose", (assembly) => {
       kind: "pinned",
       barrier: true
     })
+  // An earlier run's, where the request must begin as that run's did. A story's summary request is
+  // no run of its own, so it takes only what it's given.
+  const javaScript =
+    assembly.request.javaScript ??
+    (assembly.request.summarizing && !assembly.request.agent?.workshop ? undefined : assembly.request.agent?.javaScript)
+  const guidance = javaScript?.mode === "only" && javaScript.guidance?.trim() ? javaScript.guidance : null
+  const guidancePiece =
+    guidance === null
+      ? null
+      : env.verbatim("javascript:guidance", { kind: "assembler", what: "JavaScript tools" }, guidance)
   const placement = (placed: typeof notes) => {
     const collection = [...baseCollection]
     const layer: Array<StMessage> = []
@@ -2932,7 +2948,7 @@ const composeStage = sync("compose", (assembly) => {
       if (override || (!sections && instructions)) {
         at = insert(at, "workshop:instructions", "Workshop instructions", override?.content ?? instructions)
       } else if (facts && !sections) {
-        for (const { prompt } of workshopDefaults(purposeInMain)) {
+        for (const { prompt } of workshopDefaults(purposeInMain, javaScript?.mode === "only")) {
           at = insert(
             at,
             `workshop:inherited:${prompt.identifier}`,
@@ -2951,6 +2967,23 @@ const composeStage = sync("compose", (assembly) => {
         if (facts.capabilities) at = insert(at, "workshop:facts", "Workshop capabilities", facts.capabilities)
         if (facts.sideChat) insert(at, "workshop:side-chat", "Side chat", facts.sideChat)
       }
+    }
+    // Last before the history, so it's cached as the tool definitions it stands for are.
+    if (guidance !== null && guidancePiece !== null) {
+      const history = collection.findIndex((p) => p.identifier === "chatHistory")
+      collection.splice(history < 0 ? collection.length : history, 0, {
+        generated: true,
+        identifier: "javascript:guidance",
+        role: "system",
+        content: guidance,
+        piece: guidancePiece,
+        system_prompt: false,
+        injection_position: "relative",
+        injection_depth: 0,
+        injection_order: 100,
+        forbid_overrides: true,
+        kind: "prefix"
+      })
     }
     const layerCost = layer.reduce((n, message) => n + countMessage(message), 0)
     return { collection, beside, injections, layer, layerCost }

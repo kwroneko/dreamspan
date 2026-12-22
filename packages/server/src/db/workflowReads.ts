@@ -23,7 +23,7 @@ import type {
 import { type ChatState, foldState, FoldableEvent } from "@dreamspan/shared/state.ts"
 import { CurrentProviderDefinitions } from "../providers/definitions.ts"
 import { eventApplies } from "./forkState.ts"
-import { stageHasTools } from "@dreamspan/shared/javaScriptMode.ts"
+import { type JavaScriptMode, stageHasTools } from "@dreamspan/shared/javaScriptMode.ts"
 import { activePathSlots } from "./thinkingPreservation.ts"
 import {
   connectionColumns,
@@ -463,10 +463,49 @@ export const WORKFLOW_STATE_KEYS = [
 
 const decodeFoldableEvent = Schema.decodeUnknownResult(FoldableEvent)
 
+/** The chat's state of some keys along a path, folded: what applies to a reply after it on that branch. */
+export const readFoldedState = (
+  sql: SqlClient.SqlClient,
+  chatId: string,
+  pathSlotIds: ReadonlyArray<string>,
+  forkId: string | null,
+  keys: ReadonlyArray<string>
+): Effect.Effect<ChatState, SqlError.SqlError> =>
+  Effect.gen(function* () {
+    const rows = yield* sql<{
+      readonly key: string
+      readonly scope: string | null
+      readonly value_json: string
+    }>`
+      SELECT e.key, e.scope, e.value_json
+      FROM state_events e
+      WHERE e.chat_id = ${chatId}
+        AND (e.slot_id IS NULL ${pathSlotIds.length > 0 ? sql`OR e.slot_id IN ${sql.in(pathSlotIds)}` : sql``})
+        AND e.key IN ${sql.in(keys)}
+        AND ${eventApplies(sql, forkId, "e")}
+      ORDER BY e.seq ASC, e.id ASC`
+    const events: Array<FoldableEvent> = []
+    for (const row of rows) {
+      try {
+        const parsed = decodeFoldableEvent({
+          scope: row.scope,
+          data: { key: row.key, value: JSON.parse(row.value_json) }
+        })
+        if (Result.isSuccess(parsed)) events.push(parsed.success)
+      } catch {
+        // Ignore malformed historical state rows
+      }
+    }
+    return foldState(events)
+  })
+
 export interface WorkflowThinkingInfo {
   readonly workflowKey: string
   readonly replyContinuity: ContinuityMode
   readonly replyHasTools: boolean
+  readonly replyStageId: string | undefined
+  /** The Reply stage's own choice of JavaScript; undefined inherits. */
+  readonly replyJavaScript: JavaScriptMode | undefined
   readonly replyStageName: string | null
   readonly replyThinkingMode: ThinkingPreservationMode
   readonly replyThinkingLastN: number
@@ -490,31 +529,7 @@ export const readWorkflowThinkingInfo = (
   Effect.gen(function* () {
     const path = yield* activePathSlots(sql, chatId, leafSlotId)
     const pathSlotIds = path.map((p) => p.slotId)
-    const eventRows = yield* sql<{
-      readonly key: string
-      readonly scope: string | null
-      readonly value_json: string
-    }>`
-      SELECT e.key, e.scope, e.value_json
-      FROM state_events e
-      WHERE e.chat_id = ${chatId}
-        AND (e.slot_id IS NULL ${pathSlotIds.length > 0 ? sql`OR e.slot_id IN ${sql.in(pathSlotIds)}` : sql``})
-        AND e.key IN ${sql.in(WORKFLOW_STATE_KEYS)}
-        AND ${eventApplies(sql, forkId, "e")}
-      ORDER BY e.seq ASC, e.id ASC`
-    const events: Array<FoldableEvent> = []
-    for (const row of eventRows) {
-      try {
-        const parsed = decodeFoldableEvent({
-          scope: row.scope,
-          data: { key: row.key, value: JSON.parse(row.value_json) }
-        })
-        if (Result.isSuccess(parsed)) events.push(parsed.success)
-      } catch {
-        // Ignore malformed historical state rows
-      }
-    }
-    const state = foldState(events)
+    const state = yield* readFoldedState(sql, chatId, pathSlotIds, forkId, WORKFLOW_STATE_KEYS)
     const resolved = yield* resolveStateWorkflow(sql, userId, state)
     if (!resolved) return undefined
     const enabledStages = resolved.doc.stages.filter((s) => s.enabled)
@@ -532,6 +547,8 @@ export const readWorkflowThinkingInfo = (
         workflowKey: resolved.workflowKey,
         replyContinuity,
         replyHasTools,
+        replyStageId: replyStage?.id,
+        replyJavaScript: replyStage?.javaScript,
         replyStageName: replyStage?.name ?? null,
         replyThinkingMode,
         replyThinkingLastN,
@@ -594,6 +611,8 @@ export const readWorkflowThinkingInfo = (
       workflowKey: resolved.workflowKey,
       replyContinuity,
       replyHasTools,
+      replyStageId: replyStage?.id,
+      replyJavaScript: replyStage?.javaScript,
       replyStageName: replyStage?.name ?? null,
       replyThinkingMode,
       replyThinkingLastN,

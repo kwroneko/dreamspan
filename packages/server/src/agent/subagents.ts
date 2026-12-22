@@ -47,6 +47,7 @@ import { ExecutionRegistry, executionRegistry } from "../execution.ts"
 import { askUser, makePermit, offeredByGrants } from "./approvals.ts"
 import { makeLibrarySight } from "./librarySight.ts"
 import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
+import { withJavaScriptGuidance, withSystem } from "../assembler/javaScriptPrompt.ts"
 import { forkCapabilities, inheritContext, inheritanceParameters, type Inheritance } from "./subagentContext.ts"
 import { LOAD_SKILL, TOOL_SEARCH, loadSkillDescription, skillsFor, type Skill } from "./toolLoading.ts"
 import { loadingWireFor } from "./loadingPlan.ts"
@@ -1117,22 +1118,6 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
         tools.map((t) => t.id).join(", ") +
         ". No writes or commands. Finish with a plain text report."
       : type.instructions
-    const request: AssembledRequest = fork
-      ? input.generation.request
-      : {
-          messages: [
-            { role: "system", content: instructions },
-            {
-              role: "user",
-              content: `Today is ${date}.${workspace ? `\n\n${workspaceLine(workspace)}` : ""}${inheritance.text}\n\nYour task:\n${task}`
-            }
-          ],
-          prefill: null,
-          samplers: input.generation.request.samplers,
-          useSystemPrompt: true,
-          breakpoints: [],
-          names: input.generation.request.names
-        }
     const forkWire: ForkWire | undefined = fork
       ? {
           wireTools: host.wireTools,
@@ -1157,6 +1142,23 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
     })
     if (planned._tag === "Refused") return refuse(planned.message)
     const scriptRun = planned.run
+    // A fork's request has its parent's guidance already, for the definitions it repeats.
+    const request: AssembledRequest = fork
+      ? input.generation.request
+      : {
+          messages: [
+            { role: "system", content: withJavaScriptGuidance(instructions, scriptRun.javaScript) },
+            {
+              role: "user",
+              content: `Today is ${date}.${workspace ? `\n\n${workspaceLine(workspace)}` : ""}${inheritance.text}\n\nYour task:\n${task}`
+            }
+          ],
+          prefill: null,
+          samplers: input.generation.request.samplers,
+          useSystemPrompt: true,
+          breakpoints: [],
+          names: input.generation.request.names
+        }
     const generation = childGeneration(host, request, model, input.generation.leafSlotId)
     const rolloutId = uuidv7()
     const subagent: SubagentSnapshot = {
@@ -1256,7 +1258,8 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
                     "\n\n" +
                     forkCapabilities(
                       tools.map((t) => t.id),
-                      skills
+                      skills,
+                      scriptRun.javaScript?.mode === "only"
                     ) +
                     "\n" +
                     forkBudget(caps, runCost),
@@ -1679,6 +1682,17 @@ const preparePriorSubagent = (
       if (again._tag === "Refused") return { ok: false as const, error: again.message }
       scriptRun = again.run
     }
+    // A follow-up under another record is told what that record says, in place of what its source was.
+    // One that keeps its record keeps its request, byte for byte.
+    const only = [scriptRun.javaScript, snapshot.agent?.javaScript as RunJavaScript | undefined].some(
+      (record) => record?.mode === "only"
+    )
+    const told = snapshot.subagent?.instructions
+    const system =
+      !keep && only && told !== undefined && snapshot.request!.messages[0]?.role === "system"
+        ? withJavaScriptGuidance(told, scriptRun.javaScript)
+        : undefined
+    const request = system === undefined ? snapshot.request! : withSystem(snapshot.request!, system)
     // A follow-up gets a new budget on the still-allowed model. Resume keeps
     // the budget frozen when that particular run started (§8).
     const caps = continuation || !snapshot.subagent?.caps ? capsFor(kind, now, entry.caps) : snapshot.subagent.caps
@@ -1698,7 +1712,8 @@ const preparePriorSubagent = (
         runConcurrent: now.runConcurrent,
         accountConcurrent: now.accountConcurrent
       },
-      generation: childGeneration(host, snapshot.request!, model, host.input.generation.leafSlotId),
+      generation: childGeneration(host, request, model, host.input.generation.leafSlotId),
+      ...(system === undefined ? {} : { system }),
       keepCopy: () => {
         dropOnExit = false
       }
@@ -1757,7 +1772,8 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
         content:
           forkCapabilities(
             tools.map((t) => t.id),
-            start.skills
+            start.skills,
+            start.javaScript?.mode === "only"
           ) +
           "\n" +
           forkBudget(caps, runCost),
@@ -2785,6 +2801,7 @@ const continueChild = (
         perRun: prepared.now.perRun,
         runCost: prepared.limits.runCost,
         javaScript: prepared.scriptRun.javaScript ? JSON.stringify(prepared.scriptRun.javaScript) : null,
+        ...(prepared.system === undefined ? {} : { system: prepared.system }),
         versionId: ctx.versionId
       })
       .pipe(Effect.option)

@@ -5,6 +5,8 @@ import { chatNotesAt } from "../chat/chatNotesAt.ts"
 import { offeredGreetings, greetingPick } from "@dreamspan/shared/greetings.ts"
 import { EditRefused } from "@dreamspan/shared/editorApi.ts"
 import { CacheWarmth } from "../chat/CacheWarmth.ts"
+import { javaScriptAvailability } from "../agent/javascript/availability.ts"
+import { AppConfig } from "../config.ts"
 // RPC handlers for chat setup, speakers and the send queue (@dreamspan/shared/chatSetupApi.ts).
 // Every handler acts as the authenticated user; storage enforces ownership, so another
 // user's ids are NotFound. Changes are published to the chat's subscribers.
@@ -301,6 +303,7 @@ export const drawGreeters = <E>(
  */
 export const makeDraftPreviewHandlers = Effect.gen(function* () {
   const execution = yield* Effect.serviceOption(ExecutionRegistry)
+  const config = yield* Effect.serviceOption(AppConfig)
   const reader = yield* Reader
   const sources = yield* Effect.serviceOption(CardSources)
   return {
@@ -381,7 +384,8 @@ export const makeDraftPreviewHandlers = Effect.gen(function* () {
           chatId,
           leafSlotId,
           forkId: forkId ?? null,
-          builtinWorkshop: Option.isNone(execution) || execution.value.previewsWorkshopDefaults()
+          builtinWorkshop: Option.isNone(execution) || execution.value.previewsWorkshopDefaults(),
+          javaScriptAvailable: Option.isSome(config) && (yield* javaScriptAvailability(config.value)).available
         })
       }).pipe(internal("GetNextRequest")),
 

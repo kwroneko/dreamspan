@@ -19,8 +19,7 @@ export const traceImages = (message: ImageMessage) => {
   const trace = message.workshopHistory ?? (message.workshopMessage ? [message.workshopMessage] : [])
   let count = 0
   for (const turn of trace)
-    if (typeof turn.content !== "string")
-      for (const part of turn.content) if (part.type === "image") count++
+    if (typeof turn.content !== "string") for (const part of turn.content) if (part.type === "image") count++
   return count
 }
 

@@ -70,6 +70,7 @@ import { planTurn } from "../agent/modes.ts"
 import { ChatHub } from "../chat/ChatHub.ts"
 import { SidecarRunner } from "../chat/SidecarRunner.ts"
 import { Generations } from "../chat/Generations.ts"
+import { finalJavaScript, javaScriptAssembly } from "../assembler/javaScriptPrompt.ts"
 import { shownModel } from "../chat/shownModel.ts"
 import { Generator } from "../chat/Generator.ts"
 import { Reader, Writer } from "../db/Database.ts"
@@ -726,13 +727,6 @@ const agentVersionResumer = Effect.gen(function* () {
         )
         if (planned instanceof StepNotResumable) return yield* refuse(planned.message)
         checkBudget = modelChanged
-        let rebuilt: ContextSnapshot = modelChanged
-          ? forModel(frozen, {
-              model,
-              samplers: fresh.request.samplers,
-              ...(fresh.contextBudget ? { budget: fresh.contextBudget } : {})
-            })
-          : frozen
         const tools = frozenAgent?.tools
           ? yield* toolsNow({
               userId,
@@ -744,35 +738,62 @@ const agentVersionResumer = Effect.gen(function* () {
               frozen: frozenAgent.tools
             })
           : undefined
-        if (tools) rebuilt = { ...rebuilt, agent: { ...frozenAgent, tools } } as ContextSnapshot
+        let offered = tools ?? frozenAgent?.tools
         if (modelChanged && frozenAgent?.tools) {
-          const real = ((rebuilt as Frozen).agent?.tools ?? []).filter((t) => t.name !== CALL_TOOL)
+          const real = (offered ?? []).filter((t) => t.name !== CALL_TOOL)
           const dispatcher = loadingWireFor(execution, model)?.dispatcher && real.some((t) => t.deferred)
           const transport = frozenAgent.tools.find((t) => t.name === CALL_TOOL)
-          rebuilt = {
-            ...rebuilt,
-            agent: {
-              ...(rebuilt as Frozen).agent,
-              tools: [
-                ...real,
-                ...(dispatcher
-                  ? [transport ?? { ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" }]
-                  : [])
-              ]
-            }
-          } as ContextSnapshot
+          offered = [
+            ...real,
+            ...(dispatcher
+              ? [transport ?? { ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
+              : [])
+          ]
         }
+        let record = javaScript?.javaScript
         // Its tools or its model changed, so its JavaScript plan follows: its settings stay as frozen.
-        if ((modelChanged || tools) && javaScript && frozenAgent?.tools) {
-          const agent = (rebuilt as Frozen).agent
-          const replanned = replannedJavaScript(javaScript.javaScript, frozenAgent.tools, {
-            offered: agent?.tools ?? [],
+        if ((modelChanged || tools) && record && frozenAgent?.tools) {
+          const replanned = replannedJavaScript(record, frozenAgent.tools, {
+            offered: offered ?? [],
             loadingWire: loadingWireFor(execution, model),
             images: model.vision !== false
           })
           if (replanned._tag === "Refused") return yield* refuse(replanned.message)
-          rebuilt = { ...rebuilt, agent: { ...agent, javaScript: replanned.javaScript } } as ContextSnapshot
+          record = replanned.javaScript
         }
+        // What the new plan says about its tools is part of the prompt: that is assembled again from
+        // what the run read, so the request, its pieces and its wire agree with the record. A plan that
+        // says the same leaves every byte as it was.
+        const told = finalJavaScript(javaScriptAssembly(javaScript?.javaScript), record)
+        let base = frozen
+        if (told) {
+          const unbuilt = (message: string) =>
+            Effect.fail(
+              new NotResumable({
+                versionId,
+                message: `Its request can't be built for the tools it has now: ${message}`,
+                savedRequest: true
+              })
+            )
+          const again = yield* reader
+            .RebuildContext({ userId, snapshot: material.snapshot, javaScript: told.javaScript ?? null })
+            .pipe(Effect.catchTag("AssemblyFailed", (error) => unbuilt(error.message)))
+          if (again._tag !== "Rebuilt")
+            return yield* unbuilt("the app changed how requests are built since it was written.")
+          base = JSON.parse(again.snapshot) as ContextSnapshot
+        }
+        let rebuilt: ContextSnapshot = modelChanged
+          ? forModel(base, {
+              model,
+              samplers: fresh.request.samplers,
+              ...(fresh.contextBudget ? { budget: fresh.contextBudget } : {})
+            })
+          : base
+        if (tools || (modelChanged && frozenAgent?.tools))
+          rebuilt = {
+            ...rebuilt,
+            agent: { ...(rebuilt as Frozen).agent, tools: offered, ...(record ? { javaScript: record } : {}) }
+          } as ContextSnapshot
         if (modelChanged || tools) snapshot = JSON.stringify(rebuilt)
         if (modelChanged) chosen = { connection: model.connectionId as ConnectionId, model: model.modelId as ModelId }
       }

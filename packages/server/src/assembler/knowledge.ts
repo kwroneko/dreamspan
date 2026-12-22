@@ -343,9 +343,7 @@ export const isOtherSpeakerEntry = (
   const speaker = cast?.speaker?.entity ?? null
   if (speaker === null) return false
   const entrySpeaker =
-    entry.speaker ??
-    (entry.side === "user" ? cast?.personas[0]?.entity : cast?.characters[0]?.entity) ??
-    null
+    entry.speaker ?? (entry.side === "user" ? cast?.personas[0]?.entity : cast?.characters[0]?.entity) ?? null
   if (entrySpeaker === null) return false
   if (entrySpeaker === speaker) return false
   const aliases =

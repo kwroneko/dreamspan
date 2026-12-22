@@ -403,11 +403,13 @@ export const rolloutPrefix = (request: AssembledRequest, model: ModelInput): Pro
       ? { thinking: { type: "enabled", clear_thinking: false } }
       : {}
   const ephemeralInstructionsPayload =
-    request.ephemeralTail && supportsOpenAIEphemeralInstructions(model)
-      ? { instructions: request.ephemeralTail }
-      : {}
+    request.ephemeralTail && supportsOpenAIEphemeralInstructions(model) ? { instructions: request.ephemeralTail } : {}
   if (!settings) {
-    if (!responsesContext && !Object.keys(glmThinkingPayload).length && !Object.keys(ephemeralInstructionsPayload).length)
+    if (
+      !responsesContext &&
+      !Object.keys(glmThinkingPayload).length &&
+      !Object.keys(ephemeralInstructionsPayload).length
+    )
       return base
     return {
       ...base,
@@ -677,7 +679,9 @@ const previewThinkingOf = (request: AssembledRequest): Map<number, WireThinking>
       } else if (
         wm.api === "google-generative-ai" &&
         ((part.type === "text" && typeof part.textSignature === "string" && part.textSignature.trim() !== "") ||
-          (part.type === "toolCall" && typeof part.thoughtSignature === "string" && part.thoughtSignature.trim() !== ""))
+          (part.type === "toolCall" &&
+            typeof part.thoughtSignature === "string" &&
+            part.thoughtSignature.trim() !== ""))
       ) {
         signed = true
       }

@@ -39,6 +39,7 @@ import {
   planStageJavaScript
 } from "../agent/javaScript.ts"
 import { mcpOutputs } from "../agent/javascript/toolDocs.ts"
+import { finalJavaScript, javaScriptAssembly, sameRunModel, tellJavaScript } from "../assembler/javaScriptPrompt.ts"
 import { type BoundImageModel, type FrozenTool, type RolloutTool, frozenTool, offeredFor } from "../agent/tools.ts"
 import { type McpWorkshopEntry, mcpLoadingOverrides, mcpSkillOf } from "../agent/tools/mcp.ts"
 import { VISUAL_MEDIA_TOOL_IDS } from "../agent/tools/visualMedia.ts"
@@ -367,7 +368,7 @@ export class SidecarRunner extends Context.Service<
                     stage: input.summaries
                   })
                 : input.partialBatch
-            const assembly: StageAssembly = {
+            const stageAssembly: StageAssembly = {
               ...(partialBatch ? { partialBatch } : {}),
               includeVersionState: true,
               workflowKey: input.workflowKey,
@@ -406,25 +407,29 @@ export class SidecarRunner extends Context.Service<
                 ...(input.writtenReasoning ? { writtenReasoning: input.writtenReasoning } : {})
               }
             }
-            const assembled = yield* reader
-              .AssembleContext({
-                noteAgent: input.noteAgent,
-                userId: input.userId,
-                chatId: input.chatId,
-                slotId: input.slotId,
-                versionId: input.versionId,
-                forkId: input.forkId,
-                now: input.assemblyNow ?? Date.now(),
-                timeZone: "UTC",
-                frozen: null,
-                model: input.model,
-                ...assembly
-              })
-              .pipe(Effect.mapError((e) => new Error(String(e))))
+            const told = javaScriptAssembly(input.javaScript?.javaScript)
+            const assembly = tellJavaScript(stageAssembly, told)
+            const assemblyNow = input.assemblyNow ?? Date.now()
+            const assembleSidecar = (of: StageAssembly) =>
+              reader
+                .AssembleContext({
+                  noteAgent: input.noteAgent,
+                  userId: input.userId,
+                  chatId: input.chatId,
+                  slotId: input.slotId,
+                  versionId: input.versionId,
+                  forkId: input.forkId,
+                  now: assemblyNow,
+                  timeZone: "UTC",
+                  frozen: null,
+                  model: input.model,
+                  ...of
+                })
+                .pipe(Effect.mapError((e) => new Error(String(e))))
+            const assembled = yield* assembleSidecar(assembly)
 
-            const sidecarGen = JSON.parse(assembled.generation) as Generation
-            const assembledSnapshot = JSON.parse(assembled.snapshot) as ContextSnapshot
-            const sidecarModel = sidecarGen.model
+            const freshGen = JSON.parse(assembled.generation) as Generation
+            const sidecarModel = freshGen.model
             if (!sidecarModel) {
               return yield* Effect.fail(new Error(`Model for background stage "${input.stageName}" is unavailable.`))
             }
@@ -459,7 +464,7 @@ export class SidecarRunner extends Context.Service<
                 forkId: input.forkId,
                 slotId: input.slotId,
                 versionId: input.versionId,
-                noteAgent: sidecarGen.noteAgent
+                noteAgent: freshGen.noteAgent
               },
               // One that had finished sends nothing more, so it needs no plan.
               javaScript: finished ? undefined : input.javaScript?.javaScript,
@@ -475,6 +480,16 @@ export class SidecarRunner extends Context.Service<
             if (frozen._tag === "Refused") return yield* Effect.fail(new Error(frozen.message))
             const { offered: sidecarFrozen } = frozen.offer
             const javaScript = finished ? input.javaScript?.javaScript : frozen.run.javaScript
+            // Only's guidance is known now, or a default it can't use became Off: assembled as it's sent.
+            const final = finalJavaScript(told, javaScript)
+            const sentAssembly = final === undefined ? assembly : tellJavaScript(stageAssembly, final)
+            const sent = final === undefined ? assembled : yield* assembleSidecar(sentAssembly)
+            const sidecarGen = JSON.parse(sent.generation) as Generation
+            const assembledSnapshot = JSON.parse(sent.snapshot) as ContextSnapshot
+            if (!sameRunModel(sidecarModel, sidecarGen.model))
+              return yield* Effect.fail(
+                new Error(`The settings of the model for background stage "${input.stageName}" changed. Try again.`)
+              )
             const effectiveTurnCap = input.plannedStage.stage.requestCap ?? input.turnCap ?? 12
             const snapshot = JSON.stringify({
               ...assembledSnapshot,
@@ -597,7 +612,7 @@ export class SidecarRunner extends Context.Service<
                       }
                     }
                   : {}),
-                assembly,
+                assembly: sentAssembly,
                 allowsOutside: false,
                 ...frozen.offer,
                 kind: "rp",

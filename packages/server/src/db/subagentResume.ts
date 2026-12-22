@@ -6,6 +6,7 @@
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import type { UserId } from "@dreamspan/shared/domain.ts"
+import { withSystem } from "../assembler/javaScriptPrompt.ts"
 import { ownedModel } from "./generationSettings.ts"
 import { NotFound, type WriteOps } from "./ops.ts"
 import { cloneRolloutPayload, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
@@ -134,6 +135,7 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
       perRun,
       runCost,
       javaScript,
+      system,
       versionId
     }) =>
       Effect.gen(function* () {
@@ -195,6 +197,9 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
             snap.subagent !== null && typeof snap.subagent === "object" && !Array.isArray(snap.subagent)
               ? {
                   ...snap,
+                  ...(system === undefined
+                    ? {}
+                    : { request: withSystem(snap.request as { readonly messages: ReadonlyArray<object> }, system) }),
                   agent: {
                     ...(snap.agent as Record<string, unknown>),
                     turnCap: caps.requests,

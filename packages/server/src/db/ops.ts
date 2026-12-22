@@ -5426,6 +5426,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       runCost: Schema.optionalKey(Schema.Number),
       /** How the follow-up calls its tools (JSON, agent/javaScript.ts), in place of its source's; null: none. */
       javaScript: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      /** Its system message, where how it calls its tools changes what its source was told. */
+      system: Schema.optionalKey(Schema.String),
       /** The parent's message that holds the `message_agent` call: where the child's chat state goes. */
       versionId: Schema.optionalKey(Schema.String)
     },
@@ -6238,6 +6240,12 @@ export class WriteOpsLibrary extends mergeOps(
 
 /** Every write operation. Database.ts types the writer's client from the two halves. */
 export class WriteOps extends mergeOps(WriteOpsChat, WriteOpsLibrary) {}
+
+/** `JavaScriptAssembly` (assembler/javaScriptPrompt.ts). */
+const JavaScriptAssemblyFields = Schema.Struct({
+  mode: Schema.Literals(["mixed", "only"]),
+  guidance: Schema.optionalKey(Schema.String)
+})
 
 const ReadOpsOwn = RpcGroup.make(
   Rpc.make("GetPluginPins", {
@@ -7762,7 +7770,9 @@ const ReadOpsOwn = RpcGroup.make(
               ),
               loadable: Schema.Array(Schema.String)
             })
-          )
+          ),
+          /** The run calls tools from JavaScript (assembler/javaScriptPrompt.ts); left out when it's off. */
+          javaScript: Schema.optionalKey(JavaScriptAssemblyFields)
         })
       ),
       /** What decision models decided (spec/AGENTIC.md §7): the lorebook entries they admitted. */
@@ -7795,9 +7805,16 @@ const ReadOpsOwn = RpcGroup.make(
   /**
    * A context built again from a snapshot taken before, reading what its sources pinned
    * (`SourcePins` in assembler/types.ts) rather than the chat as it is now (invariant 6).
+   * `javaScript` replaces what the run was told about JavaScript (null: nothing): the rest of what the
+   * snapshot holds about its run stays, and its request, pieces, wire and inspection follow.
    */
   Rpc.make("RebuildContext", {
-    payload: { userId: UserId, snapshot: Schema.String, thinkingForkId: Schema.optionalKey(ForkId) },
+    payload: {
+      userId: UserId,
+      snapshot: Schema.String,
+      thinkingForkId: Schema.optionalKey(ForkId),
+      javaScript: Schema.optionalKey(Schema.NullOr(JavaScriptAssemblyFields))
+    },
     success: Schema.Union([
       Schema.Struct({ _tag: Schema.Literal("Rebuilt"), snapshot: Schema.String }),
       Schema.Struct({
@@ -8728,6 +8745,8 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("CacheWarmth", {
     payload: {
       builtinWorkshop: Schema.optionalKey(Schema.Boolean),
+      /** Scripts can run on this server now (`javaScriptAvailability`); absent: they can't. */
+      javaScriptAvailable: Schema.optionalKey(Schema.Boolean),
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
@@ -8778,6 +8797,8 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("NextRequest", {
     payload: {
       builtinWorkshop: Schema.optionalKey(Schema.Boolean),
+      /** Scripts can run on this server now (`javaScriptAvailability`); absent: they can't. */
+      javaScriptAvailable: Schema.optionalKey(Schema.Boolean),
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),

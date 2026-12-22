@@ -278,14 +278,17 @@ export const ownModel = (api: Api, first: Effect.Success<ReturnType<typeof gener
 
 /** Sets a stage's own mode in the "Synthetic" workflow. */
 export const chooseMode = (api: Api, stageId: string, mode: JavaScriptMode) =>
+  changeStage(api, stageId, "javaScript", mode)
+/** Saves one setting of a stage of the story's workflow, as its editor does. */
+export const changeStage = (api: Api, stageId: string, setting: keyof WorkflowStage, value: unknown) =>
   Effect.gen(function* () {
     const ref = (yield* api.ListLibrary({ kind: "workflow" })).find((r) => r.label === "Synthetic")!
     const { ref: head } = yield* api.OpenEditor({ refId: ref.id })
     const draft = yield* api.SaveEditorDraft({
       refId: ref.id,
-      field: valueField(["stages", `id=${stageId}`, "javaScript"]),
+      field: valueField(["stages", `id=${stageId}`, setting]),
       draftId: null,
-      content: JSON.stringify(mode),
+      content: JSON.stringify(value),
       expectedRowVersion: null,
       expectedSession: null,
       baseRevisionId: head.headRevisionId

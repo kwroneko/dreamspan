@@ -67,6 +67,7 @@ import { previousStartIn, selectedStageRun } from "./historyStart.ts"
 import { historyGap, sentSummaryNotes } from "./historyGap.ts"
 import { displayThrough } from "./displayPath.ts"
 import { readDefaults, readGlobalRegex } from "./generationSettings.ts"
+import { type LastRequest, nextJavaScript } from "./nextJavaScript.ts"
 import { readWorkflowThinkingInfo } from "./workflowReads.ts"
 import { readCardPromptUse, readLorebookPresets } from "./lorebookSettings.ts"
 import { makeDisplayPrefsReadHandlers } from "./displayPrefs.ts"
@@ -234,6 +235,44 @@ const estimateOf = (
     return { estimate, view }
   })
 
+/** The chat's last request that reached its provider, on any branch: what the provider's cache may hold. */
+const lastRequestOf = (sql: SqlClient.SqlClient, userId: UserId, chatId: ChatId) =>
+  sql<{
+    rollout_id: string
+    leaf_slot_id: string | null
+    started_at: number
+    cache_read: number | null
+    cache_write: number | null
+    model_id: string | null
+    sent_context_json: string | null
+    sent_context_blob: Uint8Array | null
+    snapshot: string | null
+    snapshot_blob: Uint8Array | null
+  }>`
+  SELECT r.id AS rollout_id, r.leaf_slot_id, q.started_at, q.cache_read, q.cache_write, q.model_id,
+    p.context_snapshot_json AS snapshot, p.context_snapshot_blob AS snapshot_blob,
+    p.sent_context_json, p.sent_context_blob
+  FROM llm_requests q JOIN rollout_payloads p ON p.rollout_id = q.rollout_id
+    -- A decision model's request (the scene check, say) is no chat request: its snapshot has
+    -- no request messages or breakpoints, and it warms no cache the next reply reads. Nor
+    -- does a subagent's: its own instructions and task make a prefix no reply shares.
+    JOIN rollouts r ON r.id = q.rollout_id AND r.kind <> 'decision' AND r.spawned_by_rollout_id IS NULL
+  WHERE q.chat_id = ${chatId} AND q.owner_user_id = ${userId}
+    AND (q.status IN ('running', 'complete') OR q.first_token_at IS NOT NULL)
+  ORDER BY q.started_at DESC, q.id DESC LIMIT 1`.pipe(Effect.map((rows) => rows[0]))
+const toldRequest = (
+  last: Effect.Success<ReturnType<typeof lastRequestOf>>,
+  snapshot: ContextSnapshot | null
+): LastRequest | null =>
+  last
+    ? {
+        rolloutId: last.rollout_id,
+        leafSlotId: last.leaf_slot_id,
+        startedAt: last.started_at,
+        snapshot
+      }
+    : null
+
 export const makeAssemblyReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const assembler = yield* WorkerAssembler
@@ -359,7 +398,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           )
       }).pipe(readingOnce, inFork(sql, chatId, forkId, slotId), query("AssembleContext")),
 
-    RebuildContext: ({ userId, snapshot: json, thinkingForkId }) =>
+    RebuildContext: ({ userId, snapshot: json, thinkingForkId, javaScript }) =>
       Effect.gen(function* () {
         const stored = JSON.parse(json) as ContinuousSnapshot
         let taken = stored.continuity?.prefix ?? stored
@@ -411,8 +450,12 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
               target = { ...target, continues: { ...continued, text: continued.text.slice(prefix.length) } }
             }
           }
-          if (!changed) return { _tag: "Rebuilt" as const, snapshot: json }
+          if (!changed && javaScript === undefined) return { _tag: "Rebuilt" as const, snapshot: json }
           taken = { ...taken, sources: { ...taken.sources, target, history } }
+        }
+        if (javaScript !== undefined && taken.agentAssembly) {
+          const { javaScript: _was, ...agent } = taken.agentAssembly
+          taken = { ...taken, agentAssembly: { ...agent, ...(javaScript ? { javaScript } : {}) } }
         }
         const { inputs } = taken
         const sources = sqlSources(
@@ -427,6 +470,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             frozen: taken.frozen,
             random: Math.random,
             ...(taken.agentAssembly ? { agent: taken.agentAssembly } : {}),
+            ...(taken.javaScriptAssembly ? { javaScript: taken.javaScriptAssembly } : {}),
             ...(taken.noteAgent === undefined ? {} : { noteAgent: taken.noteAgent }),
             ...(taken.decisionAssembly ? { decisions: taken.decisionAssembly } : {}),
             ...(taken.summaryJob
@@ -447,10 +491,30 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
         const rebuilt = taken.summaryJob
           ? yield* fitSummaryOutput(assembled, taken.request.samplers.max_tokens)
           : assembled
+        // What the run was sent and what the inspector shows of it follow a changed prompt.
+        const told =
+          javaScript === undefined
+            ? undefined
+            : {
+                ...(rebuilt.inputs.model ? { wire: wireContext(rebuilt.request, rebuilt.inputs.model) } : {}),
+                ...(stored.agent
+                  ? {
+                      agent: {
+                        ...stored.agent,
+                        inspection: yield* inspectionInputs(
+                          sql,
+                          userId,
+                          { ...rebuilt, sources: sources.pins() },
+                          assembler
+                        )
+                      }
+                    }
+                  : {})
+              }
         return {
           _tag: "Rebuilt" as const,
           snapshot: JSON.stringify({
-            ...(thinkingForkId !== undefined ? stored : {}),
+            ...(thinkingForkId !== undefined || told ? stored : {}),
             ...rebuilt,
             ...(stored.continuity?.prefix
               ? {
@@ -470,7 +534,8 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             ...(!taken.summaryAssembly && rebuilt.summaryAssembly ? { summaryAssembly: undefined } : {}),
             sources: sources.pins(),
             ...(taken.agentToolState ? { agentToolState: taken.agentToolState } : {}),
-            ...(taken.wire ? { wire: taken.wire } : {})
+            ...(taken.wire ? { wire: taken.wire } : {}),
+            ...told
           })
         }
       }).pipe(query("RebuildContext")),
@@ -478,7 +543,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
     // The cache-warmth estimate (DESIGN §5.5): the chat's last request that reached its
     // provider and the next request's TTL eligibility and prefix at the end of the active path
     // compared up to its last breakpoint. Null when there's nothing to estimate.
-    CacheWarmth: ({ userId, chatId, leafSlotId, forkId, builtinWorkshop }) =>
+    CacheWarmth: ({ userId, chatId, leafSlotId, forkId, builtinWorkshop, javaScriptAvailable }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ id: string; kind: string }>`
           SELECT id, kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
@@ -490,10 +555,11 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'thinking.settings'
             AND ${eventApplies(sql, warmFork, "e")}
           ORDER BY seq DESC LIMIT 1`
+        const warmDefaults = yield* readDefaults(sql, userId)
         const warmThinking = resolveThinkingPreservation(
           isWorkshop,
           warmThinkingRow ? JSON.parse(warmThinkingRow.value_json) : null,
-          (yield* readDefaults(sql, userId)).thinkingDefaults ?? null
+          warmDefaults.thinkingDefaults ?? null
         )
         const warmWorkflowInfo = !isWorkshop
           ? yield* readWorkflowThinkingInfo(sql, userId, chatId, leafSlotId ?? null, warmFork, warmThinking)
@@ -509,27 +575,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
                   : {})
               }
             : undefined
-        const [last] = yield* sql<{
-          started_at: number
-          cache_read: number | null
-          cache_write: number | null
-          model_id: string | null
-          sent_context_json: string | null
-          sent_context_blob: Uint8Array | null
-          snapshot: string | null
-          snapshot_blob: Uint8Array | null
-        }>`
-          SELECT q.started_at, q.cache_read, q.cache_write, q.model_id,
-            p.context_snapshot_json AS snapshot, p.context_snapshot_blob AS snapshot_blob,
-            p.sent_context_json, p.sent_context_blob
-          FROM llm_requests q JOIN rollout_payloads p ON p.rollout_id = q.rollout_id
-            -- A decision model's request (the scene check, say) is no chat request: its snapshot has
-            -- no request messages or breakpoints, and it warms no cache the next reply reads. Nor
-            -- does a subagent's: its own instructions and task make a prefix no reply shares.
-            JOIN rollouts r ON r.id = q.rollout_id AND r.kind <> 'decision' AND r.spawned_by_rollout_id IS NULL
-          WHERE q.chat_id = ${chatId} AND q.owner_user_id = ${userId}
-            AND (q.status IN ('running', 'complete') OR q.first_token_at IS NOT NULL)
-          ORDER BY q.started_at DESC, q.id DESC LIMIT 1`
+        const last = yield* lastRequestOf(sql, userId, chatId)
         const sources = sqlSources(sql, {
           userId,
           chatId,
@@ -539,6 +585,17 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           ...(warmContinuity === "persistent" ? { persistentHistory: true } : {}),
           ...(warmWorkflowInfo ? { workflowKey: warmWorkflowInfo.workflowKey } : {})
         })
+        const saved = last ? yield* hydratePayloadValue<ContextSnapshot>(sql, last.snapshot, last.snapshot_blob) : null
+        const told = yield* nextJavaScript(sql, {
+          chatId,
+          leafSlotId: leafSlotId ?? null,
+          forkId: warmFork,
+          workshop: isWorkshop,
+          available: javaScriptAvailable === true,
+          account: warmDefaults.javaScript,
+          reply: warmWorkflowInfo,
+          last: toldRequest(last, saved)
+        })
         const next = yield* assembler
           .assemble({
             now: Date.now(),
@@ -546,6 +603,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             frozen: {},
             random: Math.random,
             noteAgent: WRITER_AGENT,
+            ...told,
             ...(warmOverrides && Object.keys(warmOverrides).length > 0 ? { thinkingOverrides: warmOverrides } : {}),
             ...(isWorkshop ? { agent: workshopPreview(chat.kind, builtinWorkshop) } : {})
           })
@@ -736,7 +794,6 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
               }
             : {})
         }
-        const saved = last ? yield* hydratePayloadValue<ContextSnapshot>(sql, last.snapshot, last.snapshot_blob) : null
         if (next instanceof AssemblyFailed || !next.inputs.model || !last || !saved || last.model_id === null) {
           return { ...boundary, warmth: null }
         }
@@ -915,7 +972,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
     // View request): assembled as `CacheWarmth` assembles it and counted as its `size` is, so the
     // two agree. Nothing is written and nothing leaves the worker. Null without a model, or when
     // it can't be assembled (`GetNextContext` says why).
-    NextRequest: ({ userId, chatId, leafSlotId, forkId, builtinWorkshop }) =>
+    NextRequest: ({ userId, chatId, leafSlotId, forkId, builtinWorkshop, javaScriptAvailable }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ id: string; kind: string }>`
           SELECT id, kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
@@ -927,10 +984,11 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'thinking.settings'
             AND ${eventApplies(sql, nextForkId, "e")}
           ORDER BY seq DESC LIMIT 1`
+        const nextDefaults = yield* readDefaults(sql, userId)
         const nextThinking = resolveThinkingPreservation(
           isWorkshop,
           nextThinkingRow ? JSON.parse(nextThinkingRow.value_json) : null,
-          (yield* readDefaults(sql, userId)).thinkingDefaults ?? null
+          nextDefaults.thinkingDefaults ?? null
         )
         const nextWorkflowInfo = !isWorkshop
           ? yield* readWorkflowThinkingInfo(sql, userId, chatId, leafSlotId ?? null, nextForkId, nextThinking)
@@ -955,6 +1013,20 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           ...(nextContinuity === "persistent" ? { persistentHistory: true } : {}),
           ...(nextWorkflowInfo ? { workflowKey: nextWorkflowInfo.workflowKey } : {})
         })
+        const last = yield* lastRequestOf(sql, userId, chatId)
+        const told = yield* nextJavaScript(sql, {
+          chatId,
+          leafSlotId: leafSlotId ?? null,
+          forkId: nextForkId,
+          workshop: isWorkshop,
+          available: javaScriptAvailable === true,
+          account: nextDefaults.javaScript,
+          reply: nextWorkflowInfo,
+          last: toldRequest(
+            last,
+            last ? yield* hydratePayloadValue<ContextSnapshot>(sql, last.snapshot, last.snapshot_blob) : null
+          )
+        })
         const next = yield* assembler
           .assemble({
             now: Date.now(),
@@ -962,6 +1034,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             frozen: {},
             random: Math.random,
             noteAgent: WRITER_AGENT,
+            ...told,
             ...(nextOverrides && Object.keys(nextOverrides).length > 0 ? { thinkingOverrides: nextOverrides } : {}),
             ...(isWorkshop ? { agent: workshopPreview(chat.kind, builtinWorkshop) } : {})
           })

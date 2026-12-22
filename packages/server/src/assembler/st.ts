@@ -605,7 +605,9 @@ const mergeMessages = (
   }
   if (merged.length === 0) merged.push({ role: "user", content: PROMPT_PLACEHOLDER, pieces: [], kind: "prefix" })
   if (!strict) return merged
-  const roles = merged.map((m, i): StMessage => (i > 0 && m.role === "system" && !m.clearAt ? { ...m, role: "user" } : m))
+  const roles = merged.map((m, i): StMessage =>
+    i > 0 && m.role === "system" && !m.clearAt ? { ...m, role: "user" } : m
+  )
   if (roles.length > 0 && placeholders) {
     const placeholder: StMessage = { role: "user", content: PROMPT_PLACEHOLDER, pieces: [], kind: "prefix" }
     if (roles[0]!.role === "system" && (roles.length === 1 || roles[1]!.role !== "user")) {

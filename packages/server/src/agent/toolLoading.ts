@@ -462,12 +462,18 @@ const indexLine = (s: Pick<Skill, "id" | "description" | "source">) =>
  * What the preset's Skills marker (`skillsIndex`) sends: the installed skills of the run, as
  * load_skill's own index lists them. Null when there are none.
  */
-export const skillsIndexText = (skills: ReadonlyArray<Pick<Skill, "id" | "description" | "source">>) => {
+export const skillsIndexText = (
+  skills: ReadonlyArray<Pick<Skill, "id" | "description" | "source">>,
+  /** JavaScript alone calls tools: the loader is called there, and nothing waits for it. */
+  scriptsOnly = false
+) => {
   const installed = skills.filter((s) => !s.source)
   return installed.length === 0
     ? null
     : [
-        "Skills you can load with load_skill (it returns their instructions and tools):",
+        scriptsOnly
+          ? "Skills you can read with tools.load_skill (it returns their instructions):"
+          : "Skills you can load with load_skill (it returns their instructions and tools):",
         ...installed.map(indexLine)
       ].join("\n")
 }
@@ -477,12 +483,15 @@ export const skillsIndexText = (skills: ReadonlyArray<Pick<Skill, "id" | "descri
  * carries, never their own words. A card is untrusted until the user approves its skill: its
  * description and instructions reach the model only in an approved load_skill result.
  */
-export const cardSkillsText = (skills: ReadonlyArray<Pick<Skill, "id" | "description" | "source">>) => {
+export const cardSkillsText = (
+  skills: ReadonlyArray<Pick<Skill, "id" | "description" | "source">>,
+  scriptsOnly = false
+) => {
   const carried = skills.filter((s) => s.source)
   return carried.length === 0
     ? null
     : [
-        "Skills from the card you speak as, loaded with load_skill. Loading one asks the user first and shows them its instructions; you see them once the user allows it:",
+        `Skills from the card you speak as, loaded with ${scriptsOnly ? "tools." : ""}load_skill. Loading one asks the user first and shows them its instructions; you see them once the user allows it:`,
         ...carried.map((s) => `- ${s.id}`)
       ].join("\n")
 }
