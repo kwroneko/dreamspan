@@ -75,19 +75,21 @@ export const toolCall = (call: Call, usage: Record<string, unknown>) => [
 
 /**
  * A loopback provider. `parent(messages)`: the reply's next turn, from its messages since the task
- * (a promise waits); `child(messages)`: a subagent's. `holdChild(at)` holds a subagent's request
- * after `at` of its results until `holdChild(null)`; `usage`: what each subagent answer reports.
+ * (a promise waits); `child(messages)`: a subagent's, the same way. `holdChild(at)` holds a
+ * subagent's request after `at` of its results until `holdChild(null)`; `usage`: what each
+ * subagent answer reports.
  */
 export const scripted = (options: {
   readonly parent: (messages: ReadonlyArray<Message>) => Reply | Promise<Reply>
-  readonly child: (messages: ReadonlyArray<Message>) => Reply
+  readonly child: (messages: ReadonlyArray<Message>) => Reply | Promise<Reply>
   readonly usage?: Record<string, unknown>
 }) => {
   let holdAt: number | null = null
   let held = false
   let release: (() => void) | null = null
   const usage = options.usage ?? {}
-  const send = (res: ServerResponse, r: Reply, u: Record<string, unknown>) => {
+  const send = async (res: ServerResponse, reply: Reply | Promise<Reply>, u: Record<string, unknown>) => {
+    const r = await reply
     if (res.destroyed || res.writableEnded) return
     sse(res, typeof r === "string" ? completionChunks([r], u) : toolCall(r.call, u))
   }
@@ -96,13 +98,13 @@ export const scripted = (options: {
     if (isChild(body)) {
       if (holdAt === toolsDone(body.messages)) {
         held = true
-        release = () => send(res, options.child(body.messages), usage)
+        release = () => void send(res, options.child(body.messages), usage)
         return
       }
-      return send(res, options.child(body.messages), usage)
+      return void send(res, options.child(body.messages), usage)
     }
     if (!JSON.stringify(body.messages).includes(TRIGGER)) return sse(res, completionChunks(["Ready."], {}))
-    void Promise.resolve(options.parent(sinceTask(body.messages))).then((r) => send(res, r, {}))
+    void send(res, options.parent(sinceTask(body.messages)), {})
   }
   return {
     handler,

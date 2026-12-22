@@ -232,9 +232,9 @@ interface SubagentHost {
   readonly invocation?: () => import("./javascript/runtime.ts").JavaScriptInvocation | undefined
   /**
    * What the scripts this run kept did, from their journal: their calls aren't in its transcript.
-   * In order, each with the model's call its script was.
+   * In order, each with the model's call its script was. Null: the journal couldn't be read.
    */
-  readonly scriptCalls?: Effect.Effect<ReadonlyArray<KeptScriptCall>>
+  readonly scriptCalls?: Effect.Effect<ReadonlyArray<KeptScriptCall> | null>
 }
 
 /** A script's call as its journal has it. `text`: what it answered, where it completed. */
@@ -243,6 +243,7 @@ export interface KeptScriptCall {
   readonly callId: string
   readonly tool: string
   readonly status: string
+  /** Undefined where they were too large to keep. */
   readonly args: unknown
   readonly text: string | null
 }

@@ -23,7 +23,10 @@ interface ScriptLaunch {
   readonly child: string
 }
 
-/** The jobs that scripts kept in `versions` started: no transcript has those calls, their runs' journals do. */
+/**
+ * The jobs that scripts kept in `versions` started: no transcript has those calls, their runs'
+ * journals do. A call whose answer was lost is `unknown` there. Its job is the proof that it started.
+ */
 const scriptLaunches = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   versions: ReadonlyArray<string>,
@@ -36,7 +39,7 @@ const scriptLaunches = Effect.fnUntraced(function* (
   const rows = yield* sql<{ version: string; outer: string; call: string }>`SELECT v.id AS version,
       s.outer_call_id AS outer, c.call_id AS call
     FROM versions v JOIN script_runs s ON s.rollout_id = v.rollout_id JOIN script_calls c ON c.script_id = s.id
-    WHERE v.id IN (SELECT value FROM json_each(${JSON.stringify(versions)})) AND c.status = 'completed'
+    WHERE v.id IN (SELECT value FROM json_each(${JSON.stringify(versions)})) AND c.status IN ('completed', 'unknown')
       AND c.call_id IN (SELECT value FROM json_each(${JSON.stringify([...byCall.keys()])}))`
   return rows.map(({ version, outer, call }): ScriptLaunch => ({ version, outer, child: byCall.get(call)! }))
 })

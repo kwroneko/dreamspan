@@ -1,0 +1,346 @@
+// What scripts' subagents wait for across replies, and what is still known of them when a script's
+// record is incomplete (spec/JAVASCRIPT.md §§5–7): a launch whose answer was lost, a message too
+// long to keep, a journal that can't be read. The real server, runtime and journal; the provider
+// is scripted and local, the data synthetic.
+import { assert, describe, it } from "@effect/vitest"
+import type { SubagentRow } from "@dreamspan/shared/agent.ts"
+import type { VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
+import { SqliteClient } from "@effect/sql-sqlite-node"
+import { Effect, Stream } from "effect"
+import { SqlClient } from "effect/sql"
+import { databaseFile } from "../src/db/connection.ts"
+import { Reader } from "../src/db/Database.ts"
+import { withSubagents } from "../src/db/subagents.ts"
+import { serverLayer, testConfig } from "./support/config.ts"
+import { eventually, finished } from "./support/generation.ts"
+import { fixtureSql } from "./support/lcmFixtures.ts"
+import { OPEN_LIBRARY } from "./support/libraryGrants.ts"
+import {
+  type Api,
+  childRollouts,
+  children,
+  gate,
+  liveRow,
+  type Message,
+  parents,
+  type Reply,
+  resume,
+  scripted,
+  stepsEvents,
+  task,
+  text,
+  toolResults,
+  toolsDone,
+  workshop
+} from "./support/subagentFlow.ts"
+
+const WAIT = 25_000
+/** `scripts`: how many fit in memory at once. */
+const config = (scripts = 4) =>
+  testConfig({
+    javaScriptTools: true,
+    javaScript: { memoryMb: 256, totalMemoryMb: 450 * scripts, activeSeconds: 15 }
+  })
+const run = (code: string, id = "outer"): Reply => ({ call: { name: "run_js", args: { code }, id } })
+const args = (extra: Record<string, unknown> = {}) => ({
+  type: "research",
+  task: "List the cards.",
+  name: "cards",
+  ...extra
+})
+const agent = (extra: Record<string, unknown> = {}) => `tools.agent(${JSON.stringify(args(extra))})`
+const complete = (events: ReadonlyArray<ChatEvent>, versionId: VersionId) =>
+  eventually(() => finished(events, versionId)?.status === "complete", WAIT)
+const occurrences = (value: unknown, words: string) => JSON.stringify(value).split(words).length - 1
+const until = (check: () => boolean) =>
+  new Promise<void>((resolve) => {
+    const poll = () => (check() ? resolve() : setTimeout(poll, 10))
+    poll()
+  })
+const reports = (messages: ReadonlyArray<Message>) =>
+  messages.filter((m) => m.role === "user" && text(m).includes("Subagent research-1 (cards)"))
+/** Stops the reply once it waits for its subagent, which holds a request. */
+const stopWaiting = (api: Api, events: ReadonlyArray<ChatEvent>, isHeld: () => boolean) =>
+  Effect.gen(function* () {
+    const waiting = () => stepsEvents(events).find((e) => e.waitingFor === 1)
+    yield* eventually(() => waiting() !== undefined && isHeld(), WAIT)
+    const versionId = waiting()!.versionId as VersionId
+    yield* api.StopGeneration({ versionId })
+    yield* eventually(() => finished(events, versionId)?.status === "stopped", WAIT)
+    return versionId
+  })
+
+describe("one script's room and subagents of two replies", () => {
+  const NESTED = "while the script that started this work waits for it"
+  /** Each subagent, by its task, waits for its gate and then runs one script. */
+  const setup = Effect.gen(function* () {
+    const gates = { "first of A": gate(), "second of A": gate(), "only of B": gate() }
+    const isTask = (messages: ReadonlyArray<Message>, words: string) => messages.some((m) => text(m).includes(words))
+    const flow = yield* workshop(
+      scripted({
+        parent: (messages) => {
+          if (toolsDone(messages) > 0) return "Done."
+          return isTask(messages, "reply A")
+            ? run(`await ${agent({ task: "first of A", background: true })}
+                return (await ${agent({ task: "second of A" })}).text`)
+            : { call: { name: "agent", args: args({ task: "only of B" }), id: "spawn" } }
+        },
+        child: async (messages) => {
+          if (toolsDone(messages) > 0) return "Report."
+          await Object.entries(gates).find(([words]) => isTask(messages, words))![1].promise
+          return run(`return "Ran inside."`, "inside")
+        }
+      }).handler
+    )
+    const { api, mock } = flow
+    yield* api.ChangeGenerationDefaults({ change: { javaScript: "mixed" } })
+    const other = yield* api.CreateWorkshop({ grants: OPEN_LIBRARY })
+    const events: Array<ChatEvent> = []
+    yield* api.SubscribeChat({ chatId: other.id }).pipe(
+      Stream.runForEach((batch) => Effect.sync(() => events.push(...batch))),
+      Effect.forkScoped
+    )
+    yield* eventually(() => events.length > 0)
+    return {
+      ...flow,
+      other: { chat: other, events },
+      gates,
+      /** What the subagent's script gave it. */
+      inside: (words: string) =>
+        children(mock.requests())
+          .filter((b) => isTask(b.messages, words))
+          .flatMap((b) => toolResults(b.messages))
+    }
+  })
+  const started = (dataDir: string, count: number) =>
+    Effect.gen(function* () {
+      for (let i = 0; i < 300 && (yield* childRollouts(dataDir)).length < count; i++) yield* Effect.sleep(20)
+      assert.lengthOf(yield* childRollouts(dataDir), count)
+      yield* Effect.sleep(300)
+    })
+
+  it.live("a run that started later but got the account's place first isn't left waiting for memory", () => {
+    const settings = config(1)
+    return Effect.gen(function* () {
+      const { api, chat, events, other, gates, inside } = yield* setup
+      yield* api.ChangeSubagentSettings({ limits: { runConcurrent: 1, accountConcurrent: 1 } })
+      const a = yield* task(api, chat, "reply A")
+      yield* started(settings.dataDir, 2)
+      const b = yield* task(api, other.chat, "reply B")
+      yield* eventually(() => liveRow(other.events, "spawn")?.status === "queued", WAIT)
+      // B's takes the account's place while A's second, which the script waits for, is only now in line.
+      gates["first of A"].open()
+      gates["second of A"].open()
+      yield* eventually(() => liveRow(other.events, "spawn")?.status === "running", WAIT)
+      yield* Effect.sleep(300)
+      gates["only of B"].open()
+      yield* complete(other.events, b)
+      yield* complete(events, a)
+      assert.lengthOf(inside("only of B"), 1)
+      assert.include(inside("only of B")[0]!, NESTED)
+      assert.include(inside("second of A")[0]!, NESTED)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+
+  it.live("a run of another reply that nothing waits for takes its turn, though it started first", () => {
+    const settings = config(1)
+    return Effect.gen(function* () {
+      const { api, chat, events, other, gates, inside } = yield* setup
+      yield* api.ChangeSubagentSettings({ limits: { runConcurrent: 1, accountConcurrent: 4 } })
+      const b = yield* task(api, other.chat, "reply B")
+      yield* started(settings.dataDir, 1)
+      const a = yield* task(api, chat, "reply A")
+      yield* started(settings.dataDir, 3)
+      gates["only of B"].open()
+      yield* Effect.sleep(700)
+      // In line for the script's room, not refused it.
+      assert.lengthOf(inside("only of B"), 0)
+      gates["first of A"].open()
+      gates["second of A"].open()
+      yield* complete(events, a)
+      yield* complete(other.events, b)
+      assert.include(inside("only of B")[0]!, "Ran inside.")
+      assert.include(inside("second of A")[0]!, NESTED)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+})
+
+describe("a detached task whose launch answer was lost", () => {
+  it.live("goes on after the reply, and reports to the next one once", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      const lost = gate()
+      const script = scripted({
+        parent: (messages) => {
+          if (!text(messages[0]!).includes("launch")) return "Ready."
+          return toolsDone(messages) === 0
+            ? run(`return (await ${agent({ detached: true })}).text`)
+            : lost.promise.then(() => "Ready.")
+        },
+        child: () => "A synthetic stanza."
+      })
+      script.holdChild(0)
+      const { api, chat, events, mock } = yield* workshop(script.handler)
+      yield* api.ChangeGenerationDefaults({ change: { javaScript: "mixed" } })
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "subagents.detached", mode: "allow" })
+      const versionId = yield* task(api, chat, "launch")
+      yield* eventually(() => script.isHeld() && parents(mock.requests()).some((b) => toolsDone(b.messages) > 0), WAIT)
+      // As `callEvidence` closes a call whose run is there and whose answer isn't.
+      const [, changed] = yield* fixtureSql(settings.dataDir, [
+        { sql: "DROP TRIGGER script_calls_final" },
+        { sql: "UPDATE script_calls SET status = 'unknown', output_hash = NULL WHERE tool = 'agent' RETURNING call_id" }
+      ])
+      assert.lengthOf(changed!, 1)
+      lost.open()
+      yield* complete(events, versionId)
+      // Its right to go on is checked every second.
+      yield* Effect.sleep("2500 millis")
+      const status = () => Effect.map(childRollouts(settings.dataDir), ([row]) => row?.["status"])
+      assert.strictEqual(yield* status(), "running")
+      script.holdChild(null)
+      for (let i = 0; i < 200 && (yield* status()) === "running"; i++) yield* Effect.sleep(30)
+      assert.strictEqual(yield* status(), "completed")
+      for (const words of ["read it", "one more"]) {
+        yield* complete(events, yield* task(api, chat, words))
+        assert.strictEqual(occurrences(parents(mock.requests()).at(-1)!.messages, "A synthetic stanza."), 1)
+      }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+})
+
+describe("a script's message its subagent hadn't read when the reply stopped", () => {
+  const flow = (launch: Reply, message: string) => {
+    const script = scripted({
+      parent: (messages) => {
+        if (reports(messages).length > 0) return "Summed up."
+        const done = toolsDone(messages)
+        if (done === 0) return launch
+        return done === 1
+          ? until(script.isHeld).then(() =>
+              run(`return (await tools.message_agent({ agent: "research-1", message: ${message} })).text`, "tell")
+            )
+          : "Waiting."
+      },
+      child: () => "Two cards."
+    })
+    script.holdChild(0)
+    return script
+  }
+
+  it.live("is reported missing when it was too long to keep, and never as delivered", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      // Within what a call may take, and in bytes over what the journal keeps of one.
+      const script = flow(run(`return (await ${agent({ background: true })}).text`), `"港".repeat(100_000)`)
+      const { api, chat, events, mock } = yield* workshop(script.handler)
+      yield* api.ChangeGenerationDefaults({ change: { javaScript: "mixed" } })
+      yield* task(api, chat, "in the background")
+      const stopped = yield* stopWaiting(api, events, script.isHeld)
+      assert.include(toolResults(parents(mock.requests()).at(-1)!.messages)[1]!, "Delivered to research-1.")
+      script.holdChild(null)
+      yield* complete(events, yield* resume(api, chat, stopped))
+      assert.strictEqual(occurrences(children(mock.requests()).at(-1)!.messages, "港"), 0)
+      const [report, ...more] = reports(parents(mock.requests()).at(-1)!.messages)
+      assert.isEmpty(more)
+      assert.include(text(report!), "Two cards.")
+      assert.include(text(report!), "It never read a message your script sent it")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+
+  it.live("is said to be in doubt when the scripts' record can't be read", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      const script = flow(
+        { call: { name: "agent", args: args({ background: true }), id: "spawn" } },
+        `"Count harbors."`
+      )
+      const { api, chat, events, mock } = yield* workshop(script.handler)
+      yield* api.ChangeGenerationDefaults({ change: { javaScript: "mixed" } })
+      yield* task(api, chat, "in the background")
+      const stopped = yield* stopWaiting(api, events, script.isHeld)
+      const [, broken] = yield* fixtureSql(settings.dataDir, [
+        // Storage refuses to write such a record itself.
+        { sql: "PRAGMA ignore_check_constraints = ON" },
+        {
+          sql: `UPDATE script_payloads SET json = '{' WHERE hash IN
+            (SELECT args_hash FROM script_calls WHERE tool = 'message_agent') RETURNING hash`
+        }
+      ])
+      assert.lengthOf(broken!, 1)
+      script.holdChild(null)
+      yield* complete(events, yield* resume(api, chat, stopped))
+      assert.strictEqual(occurrences(children(mock.requests()).at(-1)!.messages, "Count harbors."), 0)
+      const [report, ...more] = reports(parents(mock.requests()).at(-1)!.messages)
+      assert.isEmpty(more)
+      assert.include(text(report!), "Two cards.")
+      assert.include(text(report!), "couldn't read what your scripts sent it")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+})
+
+describe("the card of a subagent a script started", () => {
+  /** The cards the version's stored script calls get, read as Steps reads a run's calls. */
+  const cards = (dataDir: string, api: Api, versionId: VersionId) =>
+    Effect.gen(function* () {
+      const [rows] = yield* fixtureSql(
+        dataDir,
+        [{ sql: "SELECT rollout_id FROM versions WHERE id = ?", params: [versionId] }],
+        { readOnly: true }
+      )
+      const rolloutId = String(rows![0]!["rollout_id"])
+      const { id: userId } = yield* api.Whoami()
+      const calls = (yield* (yield* Reader).RolloutScripts({ userId, rolloutId })).flatMap((s) => s.calls)
+      const steps = calls.map(({ callId }): { kind: "tool"; id: string; subagent?: SubagentRow } => ({
+        kind: "tool",
+        id: callId
+      }))
+      const turn = [
+        {
+          role: "assistant",
+          timestamp: 0,
+          content: calls.map((call) => ({ type: "toolCall", id: call.callId, name: call.tool, arguments: {} }))
+        }
+      ] as unknown as ReadonlyArray<AgentMessage>
+      const read = yield* Effect.flatMap(SqlClient.SqlClient, (sql) => withSubagents(sql, rolloutId, steps, turn)).pipe(
+        Effect.provide(SqliteClient.layer({ filename: databaseFile(dataDir), readonly: true }))
+      )
+      return read.map(({ subagent }) => subagent)
+    })
+
+  it.live("is read from storage after a reload, also on the reply that kept the script", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      const script = scripted({
+        parent: (messages) =>
+          reports(messages).length > 0
+            ? "Summed up."
+            : toolsDone(messages) === 0
+              ? run(`await tools.list_library({ kind: "card" }); return (await ${agent({ background: true })}).text`)
+              : "Waiting.",
+        child: () => "Two cards."
+      })
+      script.holdChild(0)
+      const { api, chat, events } = yield* workshop(script.handler)
+      yield* api.ChangeGenerationDefaults({ change: { javaScript: "mixed" } })
+      yield* task(api, chat, "in the background")
+      const stopped = yield* stopWaiting(api, events, script.isHeld)
+      script.holdChild(null)
+      const resumed = yield* resume(api, chat, stopped)
+      yield* complete(events, resumed)
+      const [before, after] = yield* childRollouts(settings.dataDir)
+      const shown = (rows: ReadonlyArray<SubagentRow | undefined>) =>
+        rows.map((row) => row && [row.rolloutId, row.handle, row.status, row.resumed ?? false])
+      assert.deepStrictEqual(shown(yield* cards(settings.dataDir, api, stopped)), [
+        undefined,
+        [before!["id"], "research-1", "stopped", false]
+      ])
+      // The script ran in the reply before; its copy shows the run that carried its subagent on.
+      assert.deepStrictEqual(shown(yield* cards(settings.dataDir, api, resumed)), [
+        undefined,
+        [after!["id"], "research-1", "done", true]
+      ])
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+})

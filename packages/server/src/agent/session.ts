@@ -1680,8 +1680,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         !javaScript || pages
           ? storyMcpResultPage(text, callId, frame)
           : toolDataPage(text, { frame, more: () => SHORTENED_SCRIPT }).text || SHORTENED_SCRIPT
-      /** This run's scripts and their calls, as the journal has them. Their calls aren't in the transcript. */
-      const scriptCalls: Effect.Effect<ReadonlyArray<KeptScriptCall>> = javaScript
+      /**
+       * This run's scripts and their calls, as the journal has them. Their calls aren't in the
+       * transcript. Null: the journal couldn't be read.
+       */
+      const scriptCalls: Effect.Effect<ReadonlyArray<KeptScriptCall> | null> = javaScript
         ? journal.scripts({ detail: true }).pipe(
             Effect.map((scripts) =>
               scripts
@@ -1699,7 +1702,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             ),
             Effect.catchCause((cause) =>
               Effect.logWarning(`reading what the scripts of run ${rolloutId} did failed (${failureKind(cause)})`).pipe(
-                Effect.as([])
+                Effect.as(null)
               )
             )
           )
@@ -2965,7 +2968,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           )
         )
         if (background && outer.size > 0)
-          for (const call of yield* scriptCalls) {
+          for (const call of (yield* scriptCalls) ?? []) {
             if (!outer.has(call.outerCallId) || reported.has(call.callId)) continue
             if (call.status !== "completed" && call.status !== "unknown") continue
             const tool = runTools.find((t) => t.id === call.tool)
