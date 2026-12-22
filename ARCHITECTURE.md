@@ -5451,6 +5451,28 @@ The same story request is 1,241–1,310 tokens when off and 509–537 in Only wi
 - **Limits.** Counts are of the JSON body with a local tokenizer. Providers render tools in their own form, and `o200k_base` and `gemma2` stand in for Claude's and Gemini's tokenizers, so billed counts will differ. Prices are pi-ai's catalog, for input only, with the cache-write price as Anthropic's uncached one. A computation-only run that had no tools before also pays the provider's own tool-use overhead, not measured. No provider was contacted.
 - **Tests**: `packages/server/test/javascriptWireOffer.test.ts` checks the three modes on all five wires through the real serializers: declared names, load points, the cached prefix, signed turns, call and result pairing, controls, forks, reused call ids and refusals. `packages/server/test/javascriptWireCost.test.ts` prints the table and holds Mixed to 256 tokens.
 
+### Mixed's prompt cost in live sessions (`spec/JAVASCRIPT.md` §3, §10 JS3, 2026-12-22)
+
+The release check of the 256-token budget, on requests that the real session planned, assembled, froze and sent to a loopback provider. **Every measured path is within it: Mixed adds 150–190 tokens to a run's first request.** Nothing about the offer had to be trimmed.
+
+- **The pair.** A stage with seven story tools and `finish_stage`, then a plain Writer, and a Workshop with the app's full offer. Each reply is swiped Off, Mixed and Off again. Only the account's default changes, which the stage, the Writer and the Workshop inherit. The chat, message, ids and tools are therefore the same. The two Off requests must be the same bytes, so none of the difference is noise.
+- **What differs.** Mixed's request must equal Off's in everything but the `run_js` definition, the place of the cache marker on the tools and, in a stage that hands results over, the one line about `callId`. That line is why a stage costs about 20 tokens more than a Workshop. The model takes images, so the definition is the longest one: `tools`, `fn`, `showImage` and `scratch`.
+- **The Writer.** It inherits Mixed too, and its request is the same bytes as when Off: one request, no tools and nothing about JavaScript.
+- **Measured.** Tokens are of the whole HTTP body, by local tokenizer. *Loading* is how the Workshop's deferred tools are sent. The session chose it, except for "every tool", a connection setting.
+
+| Wire (tokenizer) | Loading | Stage, Off → Mixed | Added | Workshop, Off → Mixed | Added |
+|---|---|---|---|---|---|
+| OpenAI-compatible (`deepseek-v4`) | dispatcher | 1,621 → 1,811 | 190 | 5,329 → 5,497 | 168 |
+| OpenAI-compatible (`deepseek-v4`) | every tool | 1,623 → 1,813 | 190 | 28,405 → 28,573 | 168 |
+| Responses (`o200k_base`) | at load | 1,523 → 1,696 | 173 | 4,910 → 5,063 | 153 |
+| Anthropic Messages (`o200k_base`) | declared | 1,613 → 1,783 | 170 | 26,566 → 26,716 | 150 |
+| Gemini (`gemma2`) | dispatcher | 1,528 → 1,714 | 186 | 5,132 → 5,293 | 161 |
+| OpenRouter Claude, Chat Completions (`o200k_base`) | declared | 1,580 → 1,756 | 176 | 27,464 → 27,620 | 156 |
+
+- **Reading it.** Totals move by a few tokens between runs with new ids; the added tokens were the same on the four paths (OpenAI-compatible twice, Responses, Gemini) that were read twice. Declared requests carry every deferred definition, which the provider leaves out of the prompt until it's loaded, so those totals overstate the prompt. The Workshop figures agree with the synthetic ones above (150–163), give or take 5. The stage's are higher by the `callId` line, which requests built without assembly don't have.
+- **Limits.** These are estimates: `o200k_base` and `gemma2` stand in for Claude's and Gemini's tokenizers, and providers render tools in their own form, so billed counts will differ. OpenRouter speaks Messages to Claude by default, which is the Anthropic row's format and wasn't measured separately. Subagents, background stages and Only weren't measured here. No provider was contacted.
+- **Tests**: `packages/server/test/javascriptLiveCost.test.ts` holds each path to 256 tokens and checks the pairing, what differs and the Writer's request. With `--reporter=verbose` it prints the table.
+
 ### Agent JavaScript scratch storage (`spec/JAVASCRIPT.md` §8, 2026-12-22)
 
 `ScratchStore` (`packages/server/src/agent/javascript/scratch.ts`) holds the JSON one actor keeps between scripts of one live stage run or Workshop rollout, in the server's memory only. It's made with `{ config }`, `AppConfig.javaScript`. `runJavaScript({ …, scratch: store })` gives that script synchronous `scratch.set/get/keys/delete`; without a store there is no `scratch`. Its owner and lifetime are under "Live scratch owners and revoked access", and its use by the tool under "Scratch and logs of `run_js`".
