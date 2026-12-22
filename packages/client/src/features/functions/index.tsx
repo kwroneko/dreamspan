@@ -95,7 +95,7 @@ export function WorkshopFunctions({ session }: { session: ChatSession }) {
   return useJavaScriptSettings().enabled ? <FunctionsButton session={session} /> : null
 }
 
-/** Settings → Assistant tools: the library, where no chat is open. Hidden until the server turns the settings on. */
+/** Settings → Assistant tools: the library, where no chat is open. Hidden on a server without the settings. */
 export function FunctionLibrarySection() {
   const { enabled } = useJavaScriptSettings()
   if (!enabled) return null

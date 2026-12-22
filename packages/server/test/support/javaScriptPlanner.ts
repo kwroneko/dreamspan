@@ -9,10 +9,11 @@ import { valueField } from "@dreamspan/shared/editing.ts"
 import type { JavaScriptMode } from "@dreamspan/shared/javaScriptMode.ts"
 import type { StateEventData } from "@dreamspan/shared/state.ts"
 import { assert } from "@effect/vitest"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Stream } from "effect"
 import { type RunJavaScript, savedStageJavaScript } from "../../src/agent/javaScript.ts"
 import type { AgentRun } from "../../src/agent/session.ts"
 import type { FrozenTool } from "../../src/agent/tools.ts"
+import type { AppConfigShape } from "../../src/config.ts"
 import { databaseFile } from "../../src/db/connection.ts"
 import { Reader } from "../../src/db/Database.ts"
 import { StorageError } from "../../src/db/ops.ts"
@@ -24,7 +25,7 @@ import { Summarizer } from "../../src/lcm/Summarizer.ts"
 import { client, serverLayer, testConfig } from "./config.ts"
 import { eventually, finished, generateReply } from "./generation.ts"
 import { completionChunks, json, type Recorded, sse, startMockProvider } from "./mockProvider.ts"
-import { type Call, toolCall } from "./subagentFlow.ts"
+import { type Call, task, toolCall } from "./subagentFlow.ts"
 
 /** The waits for summaries and the decision points asked before replies: what a turn may pay for early. */
 export interface Auxiliary {
@@ -42,9 +43,14 @@ export const countedSummaries = (counts: Auxiliary) =>
     }))
   ).pipe(Layer.provide(Summarizer.layer))
 /** Functions are only stored here, so nothing checks their bodies (`FunctionBodyCheck`). */
-export const server = (dataDir: string, javaScriptTools = true, counts?: Auxiliary) =>
+export const server = (
+  dataDir: string,
+  javaScriptTools = true,
+  counts?: Auxiliary,
+  more: Partial<AppConfigShape> = {}
+) =>
   serverLayer(
-    testConfig({ dataDir, javaScriptTools }),
+    testConfig({ dataDir, javaScriptTools, ...more }),
     undefined,
     counts ? countedSummaries(counts) : Summarizer.layer
   ).pipe(Layer.provideMerge(Layer.succeed(FunctionBodyCheck)(() => Effect.void)))
@@ -124,6 +130,20 @@ export const captureRuns = Effect.gen(function* () {
   return runs
 })
 
+/** Another turn of a chat, at its latest message. */
+export const ask = (api: Api, chatId: Parameters<Api["GetChat"]>[0]["chatId"]) =>
+  Effect.gen(function* () {
+    const events: Array<ChatEvent> = []
+    yield* api.SubscribeChat({ chatId }).pipe(
+      Stream.runForEach((batch) => Effect.sync(() => events.push(...batch))),
+      Effect.forkScoped
+    )
+    yield* eventually(() => events.length > 0)
+    const versionId = yield* task(api, yield* api.GetChat({ chatId }), "Say hello.")
+    yield* eventually(() => finished(events, versionId) !== undefined)
+    return finished(events, versionId)!
+  })
+
 export const followsAccount = (on: boolean): StateEventData => ({ key: "agent.javascript_default", value: { on } })
 
 export const setup = Effect.gen(function* () {
@@ -132,8 +152,8 @@ export const setup = Effect.gen(function* () {
   const runs = yield* captureRuns
   const api = yield* client()
   const requests = () => mock.requests().filter((r) => r.path === "/v1/chat/completions")
-  /** A story turn on a workflow of these stages; the chat follows the account default unless told not to. */
-  const story = (stages: ReadonlyArray<WorkflowStage>, follows = true) =>
+  /** Saves a workflow of these stages. */
+  const workflowOf = (stages: ReadonlyArray<WorkflowStage>) =>
     Effect.gen(function* () {
       const workflow = yield* api.CreateWorkflow({
         label: "Synthetic",
@@ -143,20 +163,29 @@ export const setup = Effect.gen(function* () {
           stages: [...stages]
         }
       })
+      return workflow.id as string
+    })
+  /**
+   * A story turn on a workflow of these stages, or a saved or built-in one by its ref. The chat follows
+   * the account default unless told not to; null leaves it as it was made.
+   */
+  const story = (workflow: ReadonlyArray<WorkflowStage> | string, follows: boolean | null = true) =>
+    Effect.gen(function* () {
+      const ref = typeof workflow === "string" ? workflow : yield* workflowOf(workflow)
       return yield* generateReply(api, {
         connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1`, providerSettings: { toolLoading: "every" } },
         model: { tools: true },
-        state: [followsAccount(follows)],
+        state: follows === null ? [] : [followsAccount(follows)],
         before: (chat) =>
           api.ChangeCast({
             chatId: chat.id,
             forkId: chat.currentForkId,
             slotId: chat.activeLeafSlotId,
-            change: { _tag: "Workflow", ref: workflow.id }
+            change: { _tag: "Workflow", ref }
           })
       })
     })
-  return { control, requests, runs, api, story }
+  return { control, requests, runs, api, story, workflowOf }
 })
 
 /** What a run froze, less its plan. */

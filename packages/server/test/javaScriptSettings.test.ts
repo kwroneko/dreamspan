@@ -118,7 +118,7 @@ describe("JavaScript tool-call settings", () => {
           Effect.provide(serverLayer(testConfig({ dataDir: tempDir("javascript-unavailable"), ...config }))),
           Effect.scoped
         )
-      // As after the release, with JAVASCRIPT_TOOLS=off.
+      // With JAVASCRIPT_TOOLS=off.
       assert.deepStrictEqual(yield* seen({ javaScriptTools: true, javaScriptDisabled: true }), {
         enabled: true,
         unavailable: "JavaScript tool calls are turned off on this server",

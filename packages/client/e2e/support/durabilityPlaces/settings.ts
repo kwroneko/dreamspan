@@ -41,7 +41,6 @@ const functionDialog = (page: Page) => page.getByRole("dialog", { name: "Functio
 const functionCode = (page: Page) => functionDialog(page).getByRole("textbox", { name: "Code", exact: true })
 
 export const settingsPlaces = [
-  // Needs JAVASCRIPT_TOOLS=on, which the spec's server has.
   place({
     name: "New library function: code",
     source: "features/functions/DefinitionEditor.tsx:77",
