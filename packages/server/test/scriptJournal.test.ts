@@ -636,6 +636,64 @@ describe("actions that may have happened", () => {
       assert.strictEqual(yield* reason(third.issue(outer.scriptId!, action)), "uncertain")
     }))
 
+  test("parallel stages' direct calls with one provider id keep their own evidence, also when cut", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir, "generation")
+      yield* t.sql({
+        sql: "INSERT INTO mcp_connections(id,owner_user_id,name,key,transport,url,created_at,updated_at) VALUES('server',?,'S','s','streamable-http','https://mcp.example.test/',1,1)",
+        params: [t.userId]
+      })
+      const stage = (stageId: string, ...messages: ReadonlyArray<AgentMessage>) => [
+        stageBoundaryMessage({ stageId, stageName: stageId, kind: "stage" }),
+        ...messages
+      ]
+      const send = (id: string) => call(id, "mcp_s_send")
+      const kept = stage("b", send("call_0"), answer("call_0", "sent", "mcp_s_send"))
+      const transcript = [
+        ...stage("a", send("call_0")),
+        ...kept,
+        // Older runs kept the bare id: unanswered, it may be either stage's.
+        ...stage("c", send("old")),
+        ...stage("d", send("old")),
+        // Only one stage has this one, so its answer counts.
+        ...stage("e", send("alone")),
+        // One question that only waited says nothing of the other stage's action.
+        ...stage("f", call("asked", "bash")),
+        ...stage("g", call("asked", "bash"))
+      ]
+      yield* t.sql(
+        mcpCall(t, "a:call_0", "timeout"),
+        mcpCall(t, "b:call_0", "complete"),
+        mcpCall(t, "old", "interrupted"),
+        mcpCall(t, "alone", "complete"),
+        {
+          sql: `INSERT INTO tool_approvals(rollout_id,tool_call_id,digest,capability,prompt_json,status,created_at)
+            VALUES(?,'g:asked','d','c','{}','pending',1)`,
+          params: [t.rolloutId]
+        }
+      )
+      yield* t.end(t.rolloutId, t.versionId, "interrupted", transcript)
+      yield* t.resume(t.versionId, ["b:call_0", "call_0"], kept, "resumed-run")
+      const open = yield* t.reader.UncertainDirectCalls({ userId: t.userId, rolloutId: "resumed-run" })
+      assert.deepStrictEqual(
+        open.map((c) => [c.stage, c.toolCallId, c.server]),
+        [
+          ["a", "call_0", "open"],
+          ["c", "old", "open"],
+          ["d", "old", "open"],
+          ["f", "asked", null]
+        ]
+      )
+      const ledger = (toolCallId: string, bareCallId: string) =>
+        Effect.map(
+          t.reader.McpCallsFor({ userId: t.userId, rolloutId: "resumed-run", toolCallId, bareCallId }),
+          (rows) => rows.map((row) => row.status)
+        )
+      assert.deepStrictEqual(yield* ledger("a:call_0", "call_0"), ["timeout"])
+      assert.deepStrictEqual(yield* ledger("b:call_0", "call_0"), ["complete"])
+      assert.deepStrictEqual(yield* ledger("c:old", "old"), ["interrupted"])
+    }))
+
   test("a subagent carried on finds them too", (dataDir) =>
     Effect.gen(function* () {
       const t = yield* setup(dataDir)

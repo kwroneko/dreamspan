@@ -231,21 +231,55 @@ export const uncertainActions = (messages: ReadonlyArray<AgentMessage>): Array<U
     return typeof digest === "string" ? [{ toolCallId: message.toolCallId, digest }] : []
   })
 
+/** A direct call as it was made. */
+interface DirectAction {
+  /** With its workflow stage: stages share these and can reuse a provider's id. */
+  readonly toolCallId: string
+  readonly tool: string
+  /** As its tool took them, after its schema converted what the model wrote. Kept in memory only. */
+  readonly args: unknown
+}
+
 /**
- * The run's direct actions that may have happened. Several calls can have made the same one, so a
- * call that turns out to have a definite end takes only itself away.
+ * The direct actions of a rollout that may have happened, one set for all its workflow stages.
+ * Several calls can have made the same one, so a call that turns out to have a definite end takes
+ * only itself away.
  */
-export const uncertainDirect = (known: ReadonlyArray<UncertainAction>) => {
-  const calls = new Map<string, Set<string>>()
-  const add = ({ toolCallId, digest }: UncertainAction) => {
-    calls.set(digest, (calls.get(digest) ?? new Set()).add(toolCallId))
-  }
-  known.forEach(add)
+export const makeUncertainDirect = () => {
+  const open = new Map<string, { readonly action?: DirectAction; readonly digest?: string }>()
+  /** Calls a stage has spoken for since it started: storage may still tell of them as they were. */
+  const spoken = new Set<string>()
+  const key = ({ toolCallId, tool, args }: DirectAction) => JSON.stringify([toolCallId, actionDigest(tool, args)])
   return {
-    has: (digest: string) => (calls.get(digest)?.size ?? 0) > 0,
-    add,
-    settle: ({ toolCallId, digest }: UncertainAction) => {
-      calls.get(digest)?.delete(toolCallId)
+    /** What a kept result says (`uncertainActions`). */
+    marked: (known: ReadonlyArray<UncertainAction>) => {
+      for (const { toolCallId, digest } of known) open.set(JSON.stringify([toolCallId, digest, "marked"]), { digest })
+    },
+    /** What storage says of earlier calls. `digest`: the action as a result recorded it. */
+    restore: (calls: ReadonlyArray<DirectAction & { readonly digest: string | null }>) => {
+      for (const { digest, ...action } of calls)
+        if (!spoken.has(key(action))) open.set(key(action), { action, ...(digest === null ? {} : { digest }) })
+    },
+    add: (action: DirectAction) => {
+      spoken.add(key(action))
+      open.set(key(action), { action })
+    },
+    settle: (action: DirectAction) => {
+      spoken.add(key(action))
+      open.delete(key(action))
+    },
+    /**
+     * Whether one of them is this action. `digestOf` is the asking run's own, applied to both sides:
+     * each run takes out the secrets it knows, as they are when it asks.
+     */
+    has: (tool: string, args: unknown, digestOf: (tool: string, args: unknown) => string) => {
+      const digest = digestOf(tool, args)
+      return [...open.values()].some(
+        (known) =>
+          known.digest === digest ||
+          (known.action?.tool === tool && digestOf(known.action.tool, known.action.args) === digest)
+      )
     }
   }
 }
+export type UncertainDirect = ReturnType<typeof makeUncertainDirect>

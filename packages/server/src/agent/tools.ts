@@ -57,6 +57,11 @@ export interface ToolContext {
   readonly versionId: VersionId
   readonly rolloutId: string
   readonly toolCallId: string
+  /**
+   * In a workflow stage: this call's id with the stage before it, as the run's receipts, its MCP
+   * ledger and its questions keep it, since stages share a run and can reuse a provider's ids.
+   */
+  readonly scopedCallId?: string
   /** A nested call's: the call in the transcript it is made inside. Absent: `toolCallId` is the transcript's own. */
   readonly parentCallId?: string
   /**
