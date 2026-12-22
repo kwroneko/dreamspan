@@ -814,6 +814,35 @@ describe("Undo of the rest", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
+  it.live("puts back the account's thinking defaults, unset or chosen", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const calls: ReadonlyArray<Step> = [
+        ["change_generation_defaults", { change: { thinkingDefaults: { rp: { mode: "all" } } } }]
+      ]
+      const defaults = f.api.GetGenerationDefaults()
+      const workshop = yield* f.beside()
+      const none = yield* defaults
+      yield* run(f, workshop, calls)
+      assert.deepStrictEqual((yield* defaults).thinkingDefaults, { rp: { mode: "all" } })
+      yield* undoNewest(f, workshop)
+      assert.deepStrictEqual(yield* defaults, none)
+      yield* f.api.ChangeGenerationDefaults({
+        change: { thinkingDefaults: { rp: { mode: "last_n", lastN: 2 }, workshop: { mode: "off" } } }
+      })
+      const own = yield* defaults
+      yield* run(f, workshop, calls)
+      yield* undoNewest(f, workshop)
+      assert.deepStrictEqual(yield* defaults, own)
+      // The user's newer choice stays.
+      yield* run(f, workshop, calls)
+      yield* f.api.ChangeGenerationDefaults({ change: { thinkingDefaults: { workshop: { mode: "all" } } } })
+      const newer = yield* defaults
+      yield* Effect.flip(undoNewest(f, workshop))
+      assert.deepStrictEqual(yield* defaults, newer)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
   it.live("following the default model again goes back to the model the chat was locked to", () =>
     Effect.gen(function* () {
       const f = yield* besideStory
