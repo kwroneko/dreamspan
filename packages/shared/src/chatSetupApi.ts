@@ -1,3 +1,4 @@
+import type { BoardIndicator } from "./board.ts"
 import { SceneBackground } from "./chatBackgrounds.ts"
 import { Draft } from "./drafts.ts"
 import { ChatBrowse, ChatFilterCounts } from "./chatBrowse.ts"
@@ -511,6 +512,14 @@ export class Cast extends Schema.Class<Cast>("Cast")({
    * GetCast at the display end reads it; absent: none.
    */
   pastMembers: Schema.optionalKey(Schema.Array(EntityId)),
+  /** The story's maps, without any of them (spec/BOARDS.md): GetBoards reads them; absent: none. */
+  boards: Schema.optionalKey(
+    Schema.Struct({
+      revision: Schema.String,
+      active: Schema.NullOr(Schema.String),
+      name: Schema.NullOr(Schema.String)
+    }) satisfies Schema.Codec<BoardIndicator>
+  ),
   /** Pre-swap card entity IDs mapped to their current replacement on this branch (`card.swap`); absent: none. */
   swappedCards: Schema.optionalKey(Schema.Record(Schema.String, EntityId))
 }) {}

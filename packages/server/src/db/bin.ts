@@ -16,7 +16,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Data, Effect } from "effect"
 import type { SqlClient, SqlError } from "effect/sql"
 import { reachableSlot } from "./graphReachability.ts"
-import { eraseUnreachableFunctions } from "./functionPurge.ts"
+import { eraseUnreachable } from "./functionPurge.ts"
 import { forkRecency, forksShowing, lastShown, onForkPath, sharedDepth } from "./forks.ts"
 import {
   displayThrough,
@@ -141,6 +141,7 @@ const chatRecordBytes = [
   `SELECT ${bytes("value_json")} AS n FROM state_events WHERE chat_id = ?`,
   `SELECT ${bytes("r.body")} + ${bytes("r.parameters_json")} FROM js_function_revisions r
    JOIN js_functions f ON f.id = r.function_id WHERE f.chat_id = ?`,
+  `SELECT byte_size AS n FROM story_boards WHERE chat_id = ?`,
   `SELECT ${bytes("error")} + ${bytes("cache_observed_json")} FROM rollouts WHERE chat_id = ?`,
   `SELECT ${bytes("p.context_snapshot_json")} + ${bytes("p.context_snapshot_blob")} + ${bytes("p.snapshot_meta_json")}
     + ${bytes("p.transcript_json")} + ${bytes("p.sent_context_json")} + ${bytes("p.sent_context_blob")} + ${bytes("p.sent_meta_json")}
@@ -1682,7 +1683,7 @@ export const makeBin = (sql: SqlClient.SqlClient, defaults: BinLimits, now: () =
       for (const item of erasedMessages)
         yield* sql`DELETE FROM bin_items WHERE kind = 'message' AND target_id = ${item.target_id}`
       for (const chatId of new Set(erasedMessages.map((item) => item.chat_id))) yield* relocateLeaf(chatId)
-      for (const { chat_id } of chats) yield* eraseUnreachableFunctions(sql, chat_id)
+      for (const { chat_id } of chats) yield* eraseUnreachable(sql, chat_id)
       return swept
     })
 

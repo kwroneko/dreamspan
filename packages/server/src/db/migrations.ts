@@ -3,6 +3,7 @@ import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import { runBoundariesMigration } from "./migrationRunBoundaries.ts"
 import { storedFunctionsMigration } from "./migrationStoredFunctions.ts"
+import { storyBoardsMigration } from "./migrationStoryBoards.ts"
 import { baseline } from "./baseline.ts"
 import { filesMigration } from "./migrationFiles.ts"
 import { previewMacroMigration } from "./migrationPreviewMacro.ts"
@@ -880,7 +881,8 @@ export const migrationDefinitions = {
   "0062_stored_functions": { statements: storedFunctionsMigration },
   "0063_script_details": { statements: scriptDetailsMigration },
   "0064_script_images": { statements: scriptImagesMigration },
-  "0065_script_image_sources": { statements: scriptImageSourcesMigration }
+  "0065_script_image_sources": { statements: scriptImageSourcesMigration },
+  "0066_story_boards": { statements: storyBoardsMigration }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>

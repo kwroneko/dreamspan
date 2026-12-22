@@ -157,6 +157,9 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   DuplicateBuiltinWorkflow: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   DuplicateBuiltinPreset: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   GetJavaScriptSettings: "User-only security, consent, account, credential or network configuration.",
+  // The map workspace reads any message of any branch. Agents have map tools bound to their reply.
+  GetBoards: "An agent reads the maps through its own reply's map tools.",
+  ChangeBoard: "The agent's map tools are bound to its reply and call receipt.",
   // The Functions panel can pick any branch or library entry. Agents use scoped function tools.
   ListBranchFunctions: "An agent lists functions in its own branch through its function tools.",
   GetBranchFunction: "An agent reads functions through its own branch bindings.",

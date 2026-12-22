@@ -479,6 +479,14 @@ export const StateEventData = Schema.Union([
   ),
   event("function.detach", Schema.Struct({ alias: FunctionName, agent: Schema.NullOr(NoteAgentId) })),
   /**
+   * The branch's maps (spec/BOARDS.md). Only the map operations write these (db/boardWrites.ts), after
+   * checking the revision they replace: a map as it stands from here on (`doc`, its document's key in
+   * `story_boards`, never the document), taken away, or the one the player sees (null: none).
+   */
+  event("board.put", Schema.Struct({ board: Schema.String, name: Schema.String, doc: Schema.String })),
+  event("board.remove", Schema.Struct({ board: Schema.String })),
+  event("board.active", Schema.Struct({ board: Schema.NullOr(Schema.String) })),
+  /**
    * A workshop beside a story (spec/WORKSHOP.md §4): chat-wide in the workshop, naming the story
    * it talks about. Only `CreateWorkshop { attachTo }` writes it; nothing is written in the story.
    */
@@ -682,6 +690,9 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
     }
   },
   "function.detach": { ids: {} },
+  "board.put": { ids: {} },
+  "board.remove": { ids: {} },
+  "board.active": { ids: {} },
   "chat.background": { ids: {} },
   "chat.asset": { ids: {} },
   "chat.asset_remove": { ids: {} },
@@ -868,6 +879,15 @@ export type FoldableEvent = typeof FoldableEvent.Type
 /** Whether a key is written only by the function operations, never as a plain state change. */
 export const isFunctionKey = (key: string) => key.startsWith("function.")
 
+/** The same for the map operations' keys. */
+export const isBoardKey = (key: string) => key.startsWith("board.")
+
+/** The maps at a position, in the order made: which documents they are, not what they hold. */
+export interface StoryBoards {
+  readonly active: string | null
+  readonly list: ReadonlyArray<{ readonly id: string; readonly name: string; readonly doc: string }>
+}
+
 /** A name of the branch's own functions: the revision it had last, and whether it can be called. */
 export interface FunctionBinding {
   readonly function: string
@@ -1007,6 +1027,8 @@ export interface ChatState {
   readonly functions?: Readonly<Record<string, FunctionBinding>>
   /** `function.attach`, `.detach`: library functions in reach, in the order attached; absent: none. */
   readonly functionAttachments?: ReadonlyArray<FunctionAttachment>
+  /** `board.put`, `.remove`, `.active`: the story's maps; absent: none. */
+  readonly boards?: StoryBoards
   /** `workshop.attached`: the story a side chat talks about; absent in every other chat. */
   readonly workshopAttached?: string
   /** `workshop.paired`: the story branch this workshop branch goes with. */
@@ -1470,6 +1492,30 @@ const applyCore = (
         (one) => one.alias !== data.value.alias || one.agent !== data.value.agent
       )
       return kept?.length ? { ...rest, functionAttachments: kept } : rest
+    }
+    case "board.put": {
+      const { board: id, name, doc } = data.value
+      const { active, list } = state.boards ?? { active: null, list: [] }
+      const next = { id, name, doc }
+      return {
+        ...state,
+        boards: {
+          active,
+          list: list.some((one) => one.id === id) ? list.map((one) => (one.id === id ? next : one)) : [...list, next]
+        }
+      }
+    }
+    case "board.remove": {
+      const { boards, ...rest } = state
+      const list = boards?.list.filter((one) => one.id !== data.value.board) ?? []
+      if (boards === undefined || list.length === 0) return rest
+      return { ...rest, boards: { active: boards.active === data.value.board ? null : boards.active, list } }
+    }
+    case "board.active": {
+      const { boards } = state
+      if (boards === undefined) return state
+      const active = boards.list.some((one) => one.id === data.value.board) ? data.value.board : null
+      return { ...state, boards: { ...boards, active } }
     }
     case "workshop.attached":
       return { ...state, workshopAttached: data.value.chat }

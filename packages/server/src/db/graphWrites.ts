@@ -12,6 +12,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import {
   branchOwned,
   foldState,
+  isBoardKey,
   isFunctionKey,
   type FoldableEvent,
   type WritableStateEvent
@@ -48,7 +49,9 @@ export const makeGraphWrites = (
   drafts: Bin["drafts"],
   creatingWorkshop = false,
   /** Only db/functionWrites.ts: it checks the revision a function change replaces. */
-  writingFunctions = false
+  writingFunctions = false,
+  /** Only db/boardWrites.ts, for the same reason. */
+  writingBoards = false
 ) => {
   const { carryChatNoteDrafts } = makeDraftCarry(sql, drafts)
   /** Fails with NotFound unless `query` counts exactly one row. */
@@ -303,6 +306,7 @@ export const makeGraphWrites = (
       // A plain state change would skip the check of the revision it replaces (spec/JAVASCRIPT.md §9).
       if (isFunctionKey(data.key) && !writingFunctions)
         return yield* new NotFound({ entity: "function change", id: chatId })
+      if (isBoardKey(data.key) && !writingBoards) return yield* new NotFound({ entity: "map change", id: chatId })
       if (
         (data.key === "lcm.settings" || data.key === "lcm.stage_settings") &&
         (slotId !== null || versionId !== null || scope !== null)
