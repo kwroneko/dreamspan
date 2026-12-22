@@ -194,10 +194,22 @@ export interface PermitDeps {
 }
 
 /**
- * Whether a call may run now. Interrupting it (Stop) while it waits cancels the approval, and
- * the call's result says it was stopped, as for any running tool.
+ * Whether a call may run now. `access`: whose grants, servers and live bindings it goes by, for a
+ * run's scratch, which is cleared once some of that is taken away (javascript/scratchAccess.ts).
  */
-export const makePermit =
+export interface Permit {
+  (input: PermitInput): Effect.Effect<PermitResult>
+  readonly access?: Omit<PermitDeps, "reader" | "writer"> | undefined
+}
+
+export const makePermit = ({ reader, writer, ...access }: PermitDeps): Permit =>
+  Object.assign(permitWith({ reader, writer, ...access }), { access })
+
+/**
+ * Interrupting it (Stop) while it waits cancels the approval, and the call's result says it was
+ * stopped, as for any running tool.
+ */
+const permitWith =
   (deps: PermitDeps) =>
   ({
     tool,

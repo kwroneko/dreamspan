@@ -1,40 +1,23 @@
-// What a running agent does about its JavaScript mode (spec/JAVASCRIPT.md §§3, 7): the frozen
-// record read back, or made from the run's final offer, and the small checks its loop asks for.
+// What a running agent does about its JavaScript mode (spec/JAVASCRIPT.md §§3, 7): the plan its
+// planner froze (javaScript.ts), checked against the run, and the small checks its loop asks for.
 // session.ts wires the results into the loop. Nothing here runs a script or calls a tool.
 //
-// A run never goes on another way than it was frozen: a record that can't be read, or that doesn't
-// match the run, is refused before a request is sent, not answered with direct calls.
+// A run never goes on another way than it was frozen: one without its whole plan, or whose plan
+// doesn't match what it sends, is refused before a request is sent. No part is ever made up here.
 import { isDeepStrictEqual } from "node:util"
-import { JAVASCRIPT_RELEASED } from "@dreamspan/shared/javaScriptMode.ts"
 import { SCRIPT_CALL_PREFIX } from "@dreamspan/shared/scriptJournal.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { AssistantMessage, Message, Tool } from "@earendil-works/pi-ai"
+import { Effect } from "effect"
 import { argsDigest } from "../approvals.ts"
 import { BAD_ARGS } from "../dispatcher.ts"
-import type { RunJavaScript } from "../javaScript.ts"
-import { loadedSet, type Skill } from "../toolLoading.ts"
+import { hasWholePlan, type RunJavaScript, runCatalog, runWire } from "../javaScript.ts"
+import { scrubbedJsonText } from "../structuredData.ts"
+import { loadedSet } from "../toolLoading.ts"
 import type { FrozenTool } from "../tools.ts"
-import { type CatalogInput, CatalogRefused, type JavaScriptCatalog, javaScriptCatalog, RUN_JS } from "./catalog.ts"
-import { forkOffer, freezeJavaScript, type FrozenJavaScript, type WireOffer, wireOffer } from "./wireOffer.ts"
-
-/** What a planner adds to the run's record where its offer is final. All of it, or none. */
-export interface FrozenRunFields {
-  readonly wire?: FrozenJavaScript
-  /** The offer as sent. `native`: null in Mixed. */
-  readonly offer?: {
-    readonly tools: ReadonlyArray<Tool>
-    readonly deferred: ReadonlyArray<Tool>
-    readonly dispatch: boolean
-    readonly native: ReadonlyArray<string> | null
-  }
-  /** What the catalog is made from; its `outputs` as a plain record. */
-  readonly catalog?: Omit<CatalogInput, "functions" | "outputs"> & {
-    readonly outputs?: Readonly<Record<string, unknown>>
-  }
-  /** Saved functions; none can run until the host binds them (`JavaScriptHost.prepare`). */
-  readonly functions?: ReadonlyArray<unknown>
-  readonly libraryVersion?: string
-}
+import { CatalogRefused, type JavaScriptCatalog, RUN_JS } from "./catalog.ts"
+import type { JavaScriptHost } from "./runTool.ts"
+import { forkOffer, type FrozenJavaScript, type WireOffer, wireOffer } from "./wireOffer.ts"
 
 export interface LiveJavaScript {
   readonly mode: FrozenJavaScript["mode"]
@@ -42,148 +25,83 @@ export interface LiveJavaScript {
   readonly catalog: JavaScriptCatalog
   /** `run_js` as this run sends it. */
   readonly tool: FrozenTool
+  /** The frozen offer, byte for byte. */
   readonly offer: WireOffer
+  /** What each script starts with beyond the catalog, where the run's host doesn't say. */
+  readonly prepare?: NonNullable<JavaScriptHost["prepare"]>
 }
 
 /** The run can't go on as it was frozen; the message is for the user. */
 export class LiveJavaScriptRefused extends Error {}
 
 const refused = (why: string) => new LiveJavaScriptRefused(`${why} Regenerate it.`)
-const UNREADABLE = "How this reply runs JavaScript couldn't be read, so it can't go on."
+const UNREADABLE = "How this reply runs JavaScript wasn't saved whole, so it can't go on."
 const MISMATCH = "This reply's tools don't match the ones it started with, so it can't go on."
 
-const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-const isTool = (value: unknown): value is Tool =>
-  isObject(value) &&
-  typeof value.name === "string" &&
-  typeof value.description === "string" &&
-  isObject(value.parameters)
-const isTools = (value: unknown): value is ReadonlyArray<Tool> => Array.isArray(value) && value.every(isTool)
-const isNames = (value: unknown): value is ReadonlyArray<string> =>
-  Array.isArray(value) && value.every((name) => typeof name === "string")
 const sameNames = (a: Iterable<string>, b: Iterable<string>) => {
   const [left, right] = [new Set(a), new Set(b)]
   return left.size === right.size && [...left].every((name) => right.has(name))
 }
 const names = (tools: ReadonlyArray<{ readonly name: string }>) => tools.map((tool) => tool.name)
 
-/** The planner's fields, checked for shape. Undefined when it added none of them. */
-const savedFields = (record: RunJavaScript & FrozenRunFields) => {
-  const { wire, offer, catalog, functions, libraryVersion } = record
-  if ([wire, offer, catalog, functions, libraryVersion].every((field) => field === undefined)) return undefined
-  if (
-    !isObject(wire) ||
-    wire.mode !== record.mode ||
-    !isTool(wire.tool) ||
-    wire.tool.name !== RUN_JS ||
-    !isNames(wire.controls) ||
-    !isObject(catalog) ||
-    !Array.isArray(catalog.tools) ||
-    !catalog.tools.every(isTool) ||
-    (functions !== undefined && !Array.isArray(functions)) ||
-    (offer !== undefined &&
-      (!isObject(offer) ||
-        !isTools(offer.tools) ||
-        !isTools(offer.deferred) ||
-        typeof offer.dispatch !== "boolean" ||
-        (record.mode === "only" ? !isNames(offer.native) : offer.native !== null)))
-  )
-    throw refused(UNREADABLE)
-  return { wire, offer, catalog, functions, libraryVersion }
-}
+/** `fn` for a run whose table is empty: there, with nothing in it. */
+const EMPTY_FUNCTIONS = `Object.defineProperty(globalThis, "fn", { value: Object.freeze(Object.create(null)), enumerable: true })`
 
 /**
- * The run's JavaScript as it goes out and as its scripts see it, or undefined when it's off.
- * Throws `LiveJavaScriptRefused`.
+ * The run's JavaScript as it goes out and as its scripts see it, or undefined when it's off: its
+ * frozen plan, by `runWire` and `runCatalog` alone. Throws `LiveJavaScriptRefused`.
+ *
+ * Tools the run has lost since (a server removed, a grant turned off) refuse nothing: the plan
+ * still names them, and a call to one fails as unavailable.
  */
 export const liveJavaScript = (input: {
   readonly javaScript: RunJavaScript | undefined
-  /** Every definition this actor may call, with its `deferred` flags; native controls included. */
-  readonly callable: ReadonlyArray<FrozenTool>
-  /** Definitions only its scripts may call. */
-  readonly scriptOnly: ReadonlyArray<FrozenTool>
-  /** The direct offer as it would go out without JavaScript. */
+  /** The direct offer as it would go out without JavaScript. A fork's: its parent's definitions. */
   readonly direct: ReadonlyArray<Tool>
   readonly deferred: ReadonlyArray<Tool>
   readonly dispatch: boolean
-  /** A fork's: its parent's definitions, exactly as sent. */
-  readonly parentTools: ReadonlyArray<Tool> | undefined
-  readonly skills: ReadonlyArray<Skill>
-  readonly vision: boolean
-  /** The host can bind saved functions and scratch (`JavaScriptHost.prepare`). */
-  readonly prepares: boolean
+  /** For a fork: the definitions it may use itself. */
+  readonly forkOwn?: ReadonlyArray<Pick<FrozenTool, "name">> | undefined
+  /** The run's host can bind saved functions (`JavaScriptHost.prepare`). */
+  readonly bindsFunctions: boolean
 }): LiveJavaScript | undefined => {
-  const record = input.javaScript as (RunJavaScript & FrozenRunFields) | undefined
-  if (record === undefined || record.mode === "off") return undefined
-  const { mode } = record
+  const { javaScript, direct, deferred, dispatch, forkOwn, bindsFunctions } = input
+  if (javaScript === undefined || javaScript.mode === "off") return undefined
+  const { mode, wire, functions } = javaScript
+  const offer = runWire(javaScript)
+  if (!hasWholePlan(javaScript) || !wire || !offer || wire.mode !== mode || wire.tool.name !== RUN_JS)
+    throw refused(UNREADABLE)
+  // Its bytes are the frozen ones. What they offer has to be what this run can answer.
+  const expected = forkOwn
+    ? forkOffer({
+        parent: { tools: direct, deferred: offer.deferred, dispatch: offer.dispatch },
+        javaScript: wire,
+        own: forkOwn
+      })
+    : wireOffer({ direct, deferred, dispatch, javaScript: wire })
+  if (
+    offer.dispatch !== expected.dispatch ||
+    !sameNames(names(offer.tools), names(expected.tools)) ||
+    !sameNames(names(offer.deferred), names(expected.deferred)) ||
+    (offer.native === null) !== (expected.native === null) ||
+    !sameNames(offer.native ?? [], expected.native ?? [])
+  )
+    throw refused(MISMATCH)
+  if (functions?.length && !bindsFunctions)
+    throw new LiveJavaScriptRefused(
+      "This reply has saved JavaScript functions, which can't run on this server yet. Set Tool calls to Off, or remove the functions."
+    )
   try {
-    const saved = savedFields(record)
-    // Only a server with the feature still off has records a planner didn't finish. They're made
-    // from the run's own frozen offer in the same mode, so it never goes on with direct calls.
-    if (!saved && JAVASCRIPT_RELEASED) throw refused("How this reply runs JavaScript wasn't saved, so it can't go on.")
-    if (!input.prepares && (saved?.functions?.length || saved?.catalog.scratch === true))
-      throw refused("This reply uses saved functions or kept values, which can't run here yet.")
-    const catalog = javaScriptCatalog(
-      saved
-        ? { ...saved.catalog, outputs: new Map(Object.entries(saved.catalog.outputs ?? {})) }
-        : { tools: [...input.callable, ...input.scriptOnly], groups: input.skills, images: input.vision }
-    )
-    if (saved?.libraryVersion !== undefined && saved.libraryVersion !== catalog.libraryVersion)
+    const catalog = runCatalog(javaScript)
+    if (catalog.libraryVersion !== javaScript.libraryVersion)
       throw refused("This reply started with another version of the JavaScript library, so it can't go on.")
-    // A script calls nothing the run doesn't have.
-    const own = new Set(names([...input.callable, ...input.scriptOnly]))
-    if (names(catalog.tools).some((name) => !own.has(name))) throw refused(MISMATCH)
-
-    const fork = input.parentTools
-    const parentTool = fork?.find((tool) => tool.name === RUN_JS)
-    if (fork && !parentTool) throw refused(MISMATCH)
-    // Also checks saved fields against this run: what's callable natively, and that nothing is lost.
-    const made = freezeJavaScript({
-      mode,
-      catalog,
-      direct: fork ? input.callable.filter((tool) => tool.name !== RUN_JS) : input.direct,
-      // Its parent's may wait there without being its own.
-      deferred: fork ? [] : input.deferred,
-      ...(saved?.catalog.controls ? { controls: saved.catalog.controls } : {})
-    })!
-    const wire: FrozenJavaScript =
-      saved?.wire ??
-      (fork
-        ? {
-            mode,
-            tool: { ...made.tool, ...parentTool! },
-            controls: names(fork).filter((name) => name !== RUN_JS),
-            guidance: null
-          }
-        : made)
-    const offer = fork
-      ? forkOffer({
-          parent: {
-            tools: fork,
-            deferred: mode === "only" ? [] : input.deferred,
-            dispatch: mode !== "only" && input.dispatch
-          },
-          javaScript: wire,
-          own: input.callable
-        })
-      : wireOffer({ direct: input.direct, deferred: input.deferred, dispatch: input.dispatch, javaScript: wire })
-    if (saved && !fork && mode === "only" && !sameNames(wire.controls, made.controls)) throw refused(MISMATCH)
-    if (!saved?.offer) return { mode, catalog, tool: wire.tool, offer }
-    // Its bytes are the ones sent before; what they offer has to be what this run can answer.
-    const { tools, deferred, dispatch, native } = saved.offer
-    if (
-      dispatch !== offer.dispatch ||
-      !sameNames(names(tools), names(offer.tools)) ||
-      !sameNames(names(deferred), names(offer.deferred)) ||
-      (native !== null && !sameNames(native, offer.native ?? []))
-    )
-      throw refused(MISMATCH)
     return {
       mode,
       catalog,
       tool: wire.tool,
-      offer: { tools: fork ?? tools, deferred, dispatch, native: offer.native }
+      offer,
+      // Null is a run whose scripts have no `fn` at all.
+      ...(functions === null ? {} : { prepare: () => Effect.succeed({ bootstrap: EMPTY_FUNCTIONS }) })
     }
   } catch (error) {
     if (error instanceof LiveJavaScriptRefused) throw error
@@ -191,6 +109,19 @@ export const liveJavaScript = (input: {
       throw new LiveJavaScriptRefused(`JavaScript can't be offered with this reply's tools. ${error.message}`)
     throw refused(UNREADABLE)
   }
+}
+
+/** Whether a kept transcript has a script in it, whose scratch went with the run that made it. */
+export const ranScript = (messages: ReadonlyArray<AgentMessage>): boolean =>
+  messages.some(
+    (message) =>
+      message.role === "assistant" && message.content.some((part) => part.type === "toolCall" && part.name === RUN_JS)
+  )
+
+/** A call's arguments as they are recorded: `scrub` run on every key, string and number in them. */
+export const scrubbedArgs = (args: unknown, scrub: (text: string) => string): unknown => {
+  const { text } = scrubbedJsonText(args, { scrub, maxChars: Number.POSITIVE_INFINITY })
+  return text === JSON.stringify(args) ? args : (JSON.parse(text) as unknown)
 }
 
 /**

@@ -13,10 +13,13 @@ import {
   refuseRepairedScripts,
   REPEAT_UNCHECKED,
   REPEATED_ACTION,
+  ranScript,
   RESERVED_CALL,
+  scrubbedArgs,
   uncertainActions,
   uncertainDirect
 } from "./javascript/liveRun.ts"
+import { type ScratchActor, ScratchActors } from "./javascript/scratchActors.ts"
 import { directRefusal, requestLoading, wireMessages, wireOffer } from "./javascript/wireOffer.ts"
 import { scriptJournal, usesReservedCallId } from "./scriptJournal.ts"
 import { placedSteps } from "./steps.ts"
@@ -87,7 +90,7 @@ import {
 } from "./workshopInputs.ts"
 import type { Clarification, ApprovalPrompt, RolloutStep, SubagentRow } from "@dreamspan/shared/agent.ts"
 import type { VersionStage } from "@dreamspan/shared/chat.ts"
-import type { PermitInput, PermitResult } from "./approvals.ts"
+import type { Permit } from "./approvals.ts"
 import {
   budgetResult,
   finishPostDefinition,
@@ -173,11 +176,24 @@ export interface AgentRun {
   readonly javaScript?: RunJavaScript
   /** Tools that only its scripts may call: never offered, nor taken, as a direct call. */
   readonly scriptTools?: ReadonlyArray<RolloutTool<never>>
-  /** What else its scripts get: saved functions, scratch, quotas, a caller's memory, reports. */
+  /**
+   * What else its scripts get: quotas, a caller's memory, reports, and saved functions. `prepare`
+   * is where those are bound: without it a run frozen with any is refused, and one with an empty
+   * table gets an empty `fn`. Scratch is the session's own.
+   */
   readonly scriptHost?: Partial<
     Pick<
       JavaScriptHost,
-      "limits" | "parent" | "onInvocation" | "gate" | "redact" | "imageAllowed" | "prepare" | "onCall" | "onEnd"
+      | "limits"
+      | "parent"
+      | "onInvocation"
+      | "gate"
+      | "redact"
+      | "scrub"
+      | "imageAllowed"
+      | "prepare"
+      | "onCall"
+      | "onEnd"
     >
   >
   readonly tools: ReadonlyArray<RolloutTool<never>>
@@ -210,12 +226,14 @@ export interface AgentRun {
     readonly receiptStart?: number
     /** The call the user gave new arguments (`ResumePlan.edited`). */
     readonly edited?: string
+    /** The server had stopped under it, rather than the user stopping it or it failing. */
+    readonly restarted?: boolean
   }
   /**
    * Whether a call may run now (approvals.ts): its capability's standing, asking the user first
    * where it says so. Absent: every offered call runs.
    */
-  readonly permit?: (input: PermitInput) => Effect.Effect<PermitResult>
+  readonly permit?: Permit
   /**
    * What the library tools may look at without asking, and the class questions beyond it
    * (librarySight.ts, spec/WORKSHOP-CARDS.md §2). Absent: no gate (outside a workshop).
@@ -1134,15 +1152,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         try: () =>
           liveJavaScript({
             javaScript: run.javaScript,
-            callable: toolOffer,
-            scriptOnly: (run.scriptTools ?? []).map(frozenTool),
             direct: piTools,
             deferred: deferredDefinitions,
             dispatch: dispatcher,
-            parentTools: run.wireTools,
-            skills: run.cardSkills ?? [],
-            vision: model.vision !== false,
-            prepares: run.scriptHost?.prepare !== undefined
+            forkOwn: run.wireTools ? toolOffer : undefined,
+            bindsFunctions: run.scriptHost?.prepare !== undefined
           }),
         catch: (error) =>
           new GenerationFailed({
@@ -1168,12 +1182,54 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         rolloutId,
         scope: receiptScope ?? null
       })
+      const callable = new Set(javaScript?.catalog.tools.map((t) => t.name))
+      /** One of each server's tools: they share its secrets. */
+      const guarded = new Map(
+        [...tools, ...(run.scriptTools ?? [])].flatMap((tool) =>
+          tool.secrets && callable.has(tool.id) ? [[tool.mcp?.connection ?? tool.id, tool.secrets] as const] : []
+        )
+      )
+      /** Takes the secrets of the servers its scripts can call out of a text that is recorded. */
+      let scrubServers: ((text: string) => string) | undefined
+      /** Read again for each script: a key or a sign-in can change meanwhile. False when it can't be. */
+      const readSecrets =
+        guarded.size > 0
+          ? Effect.forEach([...guarded.values()], (secrets) => secrets(request.userId)).pipe(
+              Effect.map((scrubs) => {
+                scrubServers = (text) => scrubs.reduce((out, scrub) => scrub(out), text)
+                return true
+              }),
+              Effect.catchCause((cause) =>
+                Effect.as(
+                  Effect.logWarning(`reading the secrets to keep out of scripts failed (${failureKind(cause)})`),
+                  false
+                )
+              )
+            )
+          : Effect.succeed(true)
+      if (javaScript) yield* readSecrets
+      const scrub = (text: string) => {
+        const clean = scrubServers?.(text) ?? text
+        return run.scriptHost?.scrub?.(clean) ?? clean
+      }
+      const redact = (tool: string, args: Readonly<Record<string, unknown>>): unknown => {
+        const clean = scrubServers || run.scriptHost?.scrub ? scrubbedArgs(args, scrub) : args
+        return run.scriptHost?.redact?.(tool, clean as Readonly<Record<string, unknown>>) ?? clean
+      }
+      /** What this run's scripts keep between them. Set before the first script can start. */
+      let scratch: ScratchActor | undefined
       const scriptTool =
         javaScript && scriptConfig
           ? (javaScriptTool({
+              ...(javaScript.prepare ? { prepare: javaScript.prepare } : {}),
               ...run.scriptHost,
               config: scriptConfig,
               catalog: javaScript.catalog,
+              redact,
+              scrub,
+              get scratch() {
+                return javaScript.catalog.scratch ? scratch : undefined
+              },
               // The journal adds the stage's scope itself.
               reader: run.reader,
               writer,
@@ -1183,8 +1239,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 Effect.gen(function* () {
                   const over = runOver()
                   if (over) return over
+                  // What it may use is gone, so what its scripts kept goes with it.
                   if (run.subagent?.authorize && !(yield* run.subagent.authorize))
-                    return "This work is no longer allowed."
+                    return { revoked: true as const, message: "This work is no longer allowed." }
+                  // Before the script starts: nothing of it could be recorded safely.
+                  if (tool === null && !(yield* readSecrets))
+                    return "The app couldn't read which secrets to keep out of its record. Try again."
                   return yield* run.scriptHost?.gate?.(tool) ?? Effect.succeed(undefined)
                 })
             }) as unknown as RolloutTool<never>)
@@ -1238,7 +1298,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         return yield* Queue.fail(queue, new GenerationFailed({ class: "contract", message: DUPLICATE_CALL }))
       /** One action as the journal compares it: with its secrets taken out. */
       const recordedArgs = (tool: string, args: unknown) =>
-        run.scriptHost?.redact ? run.scriptHost.redact(tool, (args ?? {}) as Readonly<Record<string, unknown>>) : args
+        redact(tool, (args ?? {}) as Readonly<Record<string, unknown>>)
       // What earlier runs of this one left open: a Resume from an earlier step drops the call and
       // its mark from the transcript, and an interrupted call never had a result.
       const leftOpen =
@@ -2931,6 +2991,49 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           showSteps(false)
       })
 
+      if (javaScript) {
+        // Acquired before the finalizer below, so the last script has ended before it's released.
+        const actors = Option.getOrUndefined(yield* Effect.serviceOption(ScratchActors))
+        // The workshop's assistant, whose own “Allow always” counts for the library.
+        const position = run.sight?.(baseContext("scratch"), () => undefined).position
+        const card = position
+          ? yield* position.pipe(
+              Effect.map((at) => at.card),
+              Effect.orElseSucceed(() => null)
+            )
+          : null
+        const acquired = actors
+          ? yield* actors
+              .acquire({
+                permit: run.permit?.access ?? {
+                  registries: execution,
+                  userId: request.userId,
+                  chatId: request.chatId,
+                  rolloutId
+                },
+                scope: receiptScope ?? null,
+                tools: runTools.filter((t) => callable.has(t.id)),
+                card,
+                // Only a run whose kept steps have a script can have lost what one kept.
+                ...(seed && ranScript(seed.slice(receiptStart))
+                  ? { after: run.resume?.restarted ? ("restarted" as const) : ("resumed" as const) }
+                  : {}),
+                onReset: journal.scratchReset
+              })
+              .pipe(Effect.option)
+          : Option.none()
+        if (Option.isNone(acquired))
+          return yield* Queue.fail(
+            queue,
+            new GenerationFailed({
+              class: "unavailable",
+              message: actors
+                ? "Another run of this reply still has its scripts open. Try again."
+                : "JavaScript couldn't be set up for this reply."
+            })
+          )
+        scratch = acquired.value
+      }
       yield* Effect.addFinalizer(() =>
         Effect.promise(async () => {
           if (!settled) stopped = true

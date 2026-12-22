@@ -1,6 +1,6 @@
 // How the planners carry an agent run's JavaScript mode (spec/JAVASCRIPT.md §3, §7): resolved once
 // for the run, frozen with it, passed to its AgentRun, and read back on Resume. Real turns against
-// a loopback provider; nothing here runs a script. What they freeze with the mode is
+// a loopback provider; one follow-up is sent by a script, in Only. What they freeze with the mode is
 // javaScriptPlanning.test.ts's. Synthetic data only.
 import { assert, describe, it } from "@effect/vitest"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"

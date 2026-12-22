@@ -12,26 +12,37 @@ import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { Effect, Stream } from "effect"
 import { BAD_ARGS, DISPATCH_DEFINITIONS, dispatchRefusal } from "../src/agent/dispatcher.ts"
-import type { RunJavaScript } from "../src/agent/javaScript.ts"
-import { javaScriptCatalog } from "../src/agent/javascript/catalog.ts"
+import { type FrozenWireOffer, freezeJavaScript, type RunJavaScript } from "../src/agent/javaScript.ts"
 import {
   actionDigest,
   countedOffer,
-  type FrozenRunFields,
   liveJavaScript,
   refuseRepairedScripts,
   REPEATED_ACTION,
   uncertainActions
 } from "../src/agent/javascript/liveRun.ts"
-import { freezeJavaScript } from "../src/agent/javascript/wireOffer.ts"
-import type { AgentRun } from "../src/agent/session.ts"
 import { TOOL_DATA_NOTICE, toolDataParts } from "../src/agent/toolData.ts"
-import { readResultTool } from "../src/agent/tools/mcp.ts"
 import { type FrozenTool, frozenTool, type RolloutTool } from "../src/agent/tools.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
-import { client, serverLayer, testConfig } from "./support/config.ts"
+import { client, serverLayer } from "./support/config.ts"
 import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
-import { eventually, finished, generateReply } from "./support/generation.ts"
+import { eventually, generateReply } from "./support/generation.ts"
+import {
+  type Mode,
+  MODES,
+  config,
+  names,
+  run,
+  turns,
+  outcome,
+  chosen,
+  description,
+  edit,
+  editCode,
+  changeRuns,
+  scriptsMay,
+  TOTAL
+} from "./support/javascriptSession.ts"
 import { OPEN_LIBRARY } from "./support/libraryGrants.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { completionChunks, type Recorded, sse } from "./support/mockProvider.ts"
@@ -45,7 +56,6 @@ import {
   type Reply,
   resume,
   resumeFromStep,
-  scripted,
   stepsEvents,
   task,
   toolCall,
@@ -54,48 +64,6 @@ import {
   workshop
 } from "./support/subagentFlow.ts"
 
-type Mode = "mixed" | "only"
-const MODES: ReadonlyArray<Mode> = ["mixed", "only"]
-const config = () => testConfig({ javaScriptTools: true })
-const names = (body: Body) => (body.tools ?? []).map((t) => t.function.name)
-const run = (code: string, id = "outer") => ({ call: { name: "run_js", args: { code }, id } })
-/** The reply's turns, one after each result. */
-const turns = (...replies: ReadonlyArray<Reply | (() => Promise<Reply>)>) =>
-  scripted({
-    parent: (messages) => {
-      const next = replies[toolsDone(messages)] ?? "Done."
-      return typeof next === "function" ? next() : next
-    },
-    child: () => ""
-  }).handler
-const outcome = (events: ReadonlyArray<ChatEvent>, versionId: VersionId) =>
-  eventually(() => finished(events, versionId) !== undefined).pipe(Effect.map(() => finished(events, versionId)!))
-const chosen = (api: Api, javaScript: Mode) => api.ChangeGenerationDefaults({ change: { javaScript } })
-const description = (api: Api) =>
-  Effect.gen(function* () {
-    const card = (yield* api.ListLibrary({ kind: "card" })).find((r) => r.label === "Assistant")!
-    return (yield* api.OpenEditor({ refId: card.id })).doc["description"]
-  })
-const edit = (text: string) => ({ card: "Assistant", changes: [{ field: "description", text }] })
-const editCode = (text: string) => `return (await tools.edit_card(${JSON.stringify(edit(text))})).text`
-
-/** Changes every agent run a planner starts, as a later planner would, and keeps them. */
-const changeRuns = (change: (agent: AgentRun) => Partial<AgentRun>) =>
-  Effect.gen(function* () {
-    const registry = yield* ExecutionRegistry
-    const strategy = registry.replyStrategies.get("agent")!
-    const runs: Array<AgentRun> = []
-    yield* registry.replyStrategies.register({
-      ...strategy,
-      run: (input) => {
-        if (!input.agent) return strategy.run(input)
-        const agent = { ...input.agent, ...change(input.agent) }
-        runs.push(agent)
-        return strategy.run({ ...input, agent })
-      }
-    })
-    return runs
-  })
 /** Offers a synthetic tool in workshops. */
 const offerTool = (tool: RolloutTool) =>
   Effect.gen(function* () {
@@ -492,7 +460,10 @@ describe("a workshop with JavaScript", () => {
         parameters: Type.Object({}),
         execute: () => Effect.succeed({ text: "forty-two" })
       } as RolloutTool
-      yield* changeRuns(() => ({ scriptTools: [only] }))
+      yield* changeRuns((agent) => ({
+        ...scriptsMay(agent, (tools) => [...tools, frozenTool(only as unknown as RolloutTool<never>)]),
+        scriptTools: [...(agent.scriptTools ?? []), only as unknown as RolloutTool<never>]
+      }))
       const { api, chat, events, mock } = yield* workshop(
         turns(
           { call: { name: "script_only", args: {}, id: "direct" } },
@@ -535,16 +506,17 @@ describe("a workshop with JavaScript", () => {
     return Effect.gen(function* () {
       let broken = false
       const runs = yield* changeRuns((agent) => {
-        const record = agent.javaScript!
-        const tools = agent.offered ?? []
-        const catalog = javaScriptCatalog({ tools })
-        const wire = freezeJavaScript({ mode: "only", catalog, direct: tools })!
-        const frozen = {
-          ...record,
-          wire: { ...wire, tool: { ...wire.tool, description: "Frozen words." } },
-          ...(broken ? {} : { catalog: { tools } })
+        const { catalog, ...plan } = agent.javaScript!
+        const said = <T extends { readonly name: string }>(tool: T): T =>
+          tool.name === "run_js" ? { ...tool, description: "Frozen words." } : tool
+        return {
+          javaScript: {
+            ...plan,
+            wire: { ...plan.wire!, tool: said(plan.wire!.tool) },
+            offer: { ...plan.offer!, tools: plan.offer!.tools.map(said) },
+            ...(broken ? {} : { catalog: catalog! })
+          }
         }
-        return { javaScript: frozen as RunJavaScript }
       })
       const { api, chat, events, mock } = yield* workshop(turns(run("return 1")))
       yield* chosen(api, "only")
@@ -555,7 +527,7 @@ describe("a workshop with JavaScript", () => {
       broken = true
       const failed = yield* outcome(events, yield* task(api, chat, "run it again"))
       assert.strictEqual(failed.status, "failed")
-      assert.include(JSON.stringify(failed.error), "couldn't be read")
+      assert.include(JSON.stringify(failed.error), "wasn't saved whole")
       assert.lengthOf(parents(mock.requests()), sent.length)
       assert.lengthOf(runs, 2)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
@@ -723,10 +695,11 @@ describe("a story with JavaScript", () => {
   for (const pager of [true, false])
     it.live(`pages a long result once ${pager ? "for read_result" : "without read_result"}`, () =>
       Effect.gen(function* () {
-        if (pager)
+        // A story's scripts have it, and nothing else does.
+        if (!pager)
           yield* changeRuns((agent) => ({
-            tools: [...agent.tools, readResultTool as unknown as RolloutTool<never>],
-            offered: [...(agent.offered ?? []), frozenTool(readResultTool as unknown as RolloutTool<never>)]
+            ...scriptsMay(agent, (tools) => tools.filter((t) => t.name !== "read_result")),
+            scriptTools: (agent.scriptTools ?? []).filter((t) => t.id !== "read_result")
           }))
         const { version, requests } = yield* story([stage({ id: "reply", javaScript: "only" })], (body) => {
           const done = toolsDone(body.messages)
@@ -760,78 +733,105 @@ const wire = ({ name, description: text }: FrozenTool): Tool => ({ name, descrip
 const work = frozen("read_card")
 const later = frozen("edit_card", { deferred: true })
 const ask = frozen("ask_user")
+const callTool = frozen("call_tool")
+const WIRES = {
+  dispatcher: { id: "dispatcher", declaresDeferred: false, dispatcher: true },
+  declared: { id: "declared", declaresDeferred: true },
+  late: { id: "late", declaresDeferred: false }
+}
+/** What a planner freezes for a run with these tools (`freezeJavaScript`): plain JSON. */
+const plan = (
+  mode: Mode,
+  over: Partial<Parameters<typeof freezeJavaScript>[0]> = {},
+  offered: ReadonlyArray<FrozenTool> = [work, later, ask, callTool]
+): RunJavaScript => {
+  const made = Effect.runSync(
+    freezeJavaScript({
+      actor: { execution: {}, reader: {}, userId: "user", chatId: "chat", forkId: null } as never,
+      javaScript: { mode, source: "stage", apiVersion: 1 },
+      offered,
+      tools: [],
+      cardSkills: [],
+      loadingWire: WIRES.dispatcher,
+      access: { functions: false, readResult: false },
+      images: false,
+      ...over
+    })
+  )
+  if (made._tag !== "Run") throw new Error(made.message)
+  return made.run.javaScript!
+}
 const live = (
   mode: Mode,
-  saved: FrozenRunFields | undefined = undefined,
+  javaScript: RunJavaScript | undefined = plan(mode),
   over: Partial<Parameters<typeof liveJavaScript>[0]> = {}
 ) =>
   liveJavaScript({
-    javaScript: { mode, source: "chat", apiVersion: 1, ...saved } as RunJavaScript,
-    callable: [work, later, ask],
-    scriptOnly: [],
-    direct: [wire(work), wire(ask), wire(frozen("call_tool"))],
+    javaScript,
+    direct: [wire(work), wire(ask), wire(callTool)],
     deferred: [wire(later)],
     dispatch: true,
-    parentTools: undefined,
-    skills: [],
-    vision: false,
-    prepares: false,
+    bindsFunctions: false,
     ...over
   })!
 const toolNames = (tools: ReadonlyArray<{ readonly name: string }>) => tools.map((t) => t.name)
-/** What a planner saves of a run: plain JSON. */
-const saved = (mode: Mode, change: object = {}): FrozenRunFields => {
-  const { catalog, tool, offer } = live(mode)
-  const direct = [wire(work), wire(ask), wire(frozen("call_tool"))]
-  return JSON.parse(
-    JSON.stringify({
-      wire: { ...freezeJavaScript({ mode, catalog, direct, deferred: [wire(later)] })!, tool },
-      offer: { ...offer, native: offer.native ? [...offer.native] : null },
-      catalog: { tools: [work, later, ask] },
-      libraryVersion: catalog.libraryVersion,
-      ...change
-    })
-  ) as FrozenRunFields
-}
 
 describe("a run's own JavaScript", () => {
   it("is off without a record or with Off", () => {
-    assert.isUndefined(live("mixed", undefined, { javaScript: undefined }))
-    assert.isUndefined(live("mixed", undefined, { javaScript: { mode: "off", source: "chat", apiVersion: 1 } }))
+    const over = { direct: [], deferred: [], dispatch: false, bindsFunctions: false }
+    assert.isUndefined(liveJavaScript({ javaScript: undefined, ...over }))
+    assert.isUndefined(liveJavaScript({ javaScript: { mode: "off", source: "chat", apiVersion: 1 }, ...over }))
   })
 
-  it("is read back as saved, and refused when a part is missing or doesn't match the run", () => {
+  it("is what was frozen, and refused when a part is missing or doesn't match the run", () => {
     for (const mode of MODES) {
-      const made = live(mode)
-      const again = live(mode, saved(mode))
-      assert.deepStrictEqual(JSON.parse(JSON.stringify(again.offer)), JSON.parse(JSON.stringify(made.offer)))
-      assert.deepStrictEqual(again.offer.native, made.offer.native)
-      assert.deepStrictEqual(toolNames(again.catalog.tools), ["read_card", "edit_card"])
+      const frozenPlan = plan(mode)
+      const made = live(mode, frozenPlan)
+      const { native, ...offer } = made.offer
+      assert.deepStrictEqual({ ...offer, native: native && [...native] }, frozenPlan.offer)
+      assert.deepStrictEqual(made.tool, frozenPlan.wire!.tool)
+      assert.deepStrictEqual([...toolNames(made.catalog.tools)].sort(), ["edit_card", "read_card"])
+      assert.isUndefined(made.prepare)
+      assert.isDefined(live(mode, { ...frozenPlan, functions: [] }).prepare)
+      // Never made up: a mode alone is no plan.
+      assert.throws(() => live(mode, { mode, source: "chat", apiVersion: 1 }), /wasn't saved whole/)
+      for (const part of ["wire", "offer", "loading", "catalog", "functions", "libraryVersion"] as const) {
+        const { [part]: _gone, ...rest } = frozenPlan
+        assert.throws(() => live(mode, rest), /wasn't saved whole/, part)
+      }
+      const other = plan(mode === "only" ? "mixed" : "only")
+      assert.throws(() => live(mode, { ...frozenPlan, wire: other.wire! }), /wasn't saved whole/)
+      assert.throws(() => live(mode, { ...frozenPlan, libraryVersion: "another" }), /another version/)
+      assert.throws(() => live(mode, { ...frozenPlan, functions: [TOTAL] }), /saved JavaScript functions/)
+      assert.doesNotThrow(() => live(mode, { ...frozenPlan, functions: [TOTAL] }, { bindsFunctions: true }))
     }
-    const refused: ReadonlyArray<readonly [Mode, object, RegExp]> = [
-      ["only", { wire: undefined }, /couldn't be read/],
-      ["only", { catalog: undefined }, /couldn't be read/],
-      ["only", { offer: { ...saved("only").offer, native: null } }, /couldn't be read/],
-      ["mixed", { wire: saved("only").wire }, /couldn't be read/],
-      ["mixed", { offer: { ...saved("mixed").offer, dispatch: false } }, /don't match/],
-      ["mixed", { offer: { ...saved("mixed").offer, tools: [wire(work)] } }, /don't match/],
-      ["only", { wire: { ...saved("only").wire, controls: [] } }, /don't match/],
-      ["mixed", { catalog: { tools: [work, frozen("other")] } }, /don't match/],
-      ["mixed", { libraryVersion: "another" }, /another version/],
-      ["mixed", { functions: [{ name: "total" }] }, /saved functions/]
-    ]
-    for (const [mode, change, message] of refused) assert.throws(() => live(mode, saved(mode, change)), message)
+    const changed = (mode: Mode, change: Partial<FrozenWireOffer>) => {
+      const frozenPlan = plan(mode)
+      return () => live(mode, { ...frozenPlan, offer: { ...frozenPlan.offer!, ...change } })
+    }
+    assert.throws(changed("only", { native: null }), /don't match/)
+    assert.throws(changed("mixed", { dispatch: false }), /don't match/)
+    assert.throws(changed("mixed", { tools: [wire(work)] }), /don't match/)
+    assert.throws(changed("mixed", { deferred: [] }), /don't match/)
+    assert.throws(() => live("mixed", undefined, { direct: [wire(work), wire(callTool)] }), /don't match/)
   })
 
   it("gives a fork its parent's definitions and its own tools", () => {
     for (const mode of MODES) {
-      const parent = live(mode).offer.tools
-      const fork = live(mode, undefined, { callable: [work], parentTools: parent })
-      assert.strictEqual(fork.offer.tools, parent)
-      assert.deepStrictEqual(toolNames(fork.catalog.tools), ["read_card"])
-      assert.deepStrictEqual(fork.offer.native, mode === "only" ? new Set(["run_js"]) : null)
-      assert.throws(() => live(mode, undefined, { callable: [work], parentTools: [wire(work)] }), /don't match/)
+      const parent = plan(mode)
+      const fork = plan(mode, { parent }, [work])
+      const over = { direct: parent.offer!.tools, forkOwn: [work] }
+      const made = live(mode, fork, over)
+      assert.deepStrictEqual(made.offer.tools, parent.offer!.tools)
+      assert.deepStrictEqual(toolNames(made.catalog.tools), ["read_card"])
+      assert.deepStrictEqual(made.offer.native, mode === "only" ? new Set(["run_js"]) : null)
+      assert.throws(() => live(mode, fork, { ...over, direct: [wire(work)] }), /don't match/)
     }
+    // A control its parent has and it hasn't is never its own.
+    assert.throws(() => {
+      const parent = plan("only")
+      return live("only", parent, { direct: parent.offer!.tools, forkOwn: [work] })
+    }, /don't match/)
   })
 
   it("counts the definitions each request sends", () => {
@@ -843,18 +843,28 @@ describe("a run's own JavaScript", () => {
       },
       { role: "toolResult", toolCallId: "a", toolName: "run_js", content: [], details: { scriptLoads: ["edit_card"] } }
     ] as unknown as ReadonlyArray<AgentMessage>
-    const counted = (over: object, messages: ReadonlyArray<AgentMessage>, mode: Mode = "mixed") =>
-      countedOffer(live(mode, undefined, over).offer, messages).map((t) => (t.deferred ? `${t.name}*` : t.name))
-    assert.deepStrictEqual(counted({}, loaded), ["read_card", "ask_user", "call_tool", "run_js", "edit_card*"])
-    assert.deepStrictEqual(counted({}, loaded, "only"), ["run_js", "ask_user"])
-    const undeclared = { direct: [wire(work)], dispatch: false }
-    assert.deepStrictEqual(counted(undeclared, []), ["read_card", "run_js"])
-    assert.deepStrictEqual(counted(undeclared, loaded), ["read_card", "run_js", "edit_card*"])
-    const declared = { direct: [wire(work), wire(later)], dispatch: false }
-    assert.deepStrictEqual(counted(declared, []), ["read_card", "run_js"])
+    const counted = (
+      loadingWire: (typeof WIRES)[keyof typeof WIRES],
+      messages: ReadonlyArray<AgentMessage>,
+      mode: Mode = "mixed"
+    ) => {
+      const { offer } = plan(mode, { loadingWire }, loadingWire === WIRES.dispatcher ? undefined : [work, later])
+      return countedOffer({ ...offer!, native: null }, messages).map((t) => (t.deferred ? `${t.name}*` : t.name))
+    }
+    assert.deepStrictEqual(counted(WIRES.dispatcher, loaded), [
+      "read_card",
+      "ask_user",
+      "call_tool",
+      "run_js",
+      "edit_card*"
+    ])
+    assert.deepStrictEqual(counted(WIRES.dispatcher, loaded, "only"), ["run_js", "ask_user"])
+    assert.deepStrictEqual(counted(WIRES.late, []), ["read_card", "run_js"])
+    assert.deepStrictEqual(counted(WIRES.late, loaded), ["read_card", "run_js", "edit_card*"])
+    assert.deepStrictEqual(counted(WIRES.declared, []), ["read_card", "run_js"])
     // Only defers nothing, so a load there marks nothing.
-    assert.deepStrictEqual(counted(declared, loaded, "only"), ["run_js"])
-    assert.deepStrictEqual(counted(declared, loaded), ["read_card", "edit_card*", "run_js"])
+    assert.deepStrictEqual(counted(WIRES.declared, loaded, "only"), ["run_js"])
+    assert.deepStrictEqual(counted(WIRES.declared, loaded), ["read_card", "edit_card*", "run_js"])
   })
 
   it("refuses a script whose arguments the parser had to repair", () => {

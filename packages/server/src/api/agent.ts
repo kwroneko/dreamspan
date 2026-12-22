@@ -10,10 +10,12 @@ import {
   replannedJavaScript,
   resumedJavaScript,
   type RunJavaScript,
+  runWire,
   savedStageJavaScript,
   type StageJavaScript
 } from "../agent/javaScript.ts"
 import { stageRecord, withRunJs } from "../agent/javascript/frozenTools.ts"
+import { countedOffer } from "../agent/javascript/liveRun.ts"
 import { AppConfig } from "../config.ts"
 import { isDeepStrictEqual } from "node:util"
 import { outsideEffect } from "../agent/effects.ts"
@@ -133,6 +135,7 @@ const forModel = (
 
 const agentVersionResumer = Effect.gen(function* () {
   const config = yield* AppConfig
+  const scratch = yield* ScratchActors
   const reader = yield* Reader
   const writer = yield* Writer
   const hub = yield* ChatHub
@@ -485,6 +488,9 @@ const agentVersionResumer = Effect.gen(function* () {
       )
       const steps = keptStageSteps(plan.kept, toolsOf)
       const rolloutId = uuidv7()
+      // What its scripts kept goes before anything can start again.
+      for (const run of [material.rolloutId, ...sidecars.map((s) => s.rolloutId)])
+        yield* scratch.endRun({ userId, rolloutId: run }, chosen ? "edited" : "resumed")
       const images = source.images?.filter((image) => !droppedMedia.has(image.mediaId))
       const added = yield* writer.PrepareSplitSwipe({
         userId,
@@ -577,7 +583,8 @@ const agentVersionResumer = Effect.gen(function* () {
             stageName: s.stageName,
             messages: messagesOf(s.transcript)
           })),
-          unfinished
+          unfinished,
+          ...(material.status === "interrupted" ? { restarted: true } : {})
         }
       })
       return entry
@@ -835,14 +842,17 @@ const agentVersionResumer = Effect.gen(function* () {
             : []
         )
         const loaded = loadedSet(planned.transcript, deferred)
+        const javaScriptOffer = runWire(resumedSnapshot.agent?.javaScript as RunJavaScript | undefined)
         const count = yield* reader.CountRolloutContext({
           model: JSON.stringify(resumedSnapshot.inputs.model),
           request: JSON.stringify(resumedSnapshot.request),
           transcript: JSON.stringify(planned.transcript),
           tools: JSON.stringify(
-            offered.some((t) => t.name === CALL_TOOL)
-              ? offered
-              : offered.filter((t) => !deferred.has(t.name) || loaded.has(t.name))
+            javaScriptOffer
+              ? countedOffer(javaScriptOffer, planned.transcript)
+              : offered.some((t) => t.name === CALL_TOOL)
+                ? offered
+                : offered.filter((t) => !deferred.has(t.name) || loaded.has(t.name))
           ),
           ...(planned.continuation === undefined ? {} : { continuation: planned.continuation })
         })
@@ -851,6 +861,8 @@ const agentVersionResumer = Effect.gen(function* () {
             "The saved run is too large for this model's context window. Choose a model with more room, then resume."
           )
       }
+      // What its scripts kept goes before anything can start again.
+      yield* scratch.endRun({ userId, rolloutId: material.rolloutId }, reason === "edit" ? "edited" : "resumed")
       const added = yield* writer.StartResumedVersion({
         userId,
         versionId,
@@ -889,7 +901,8 @@ const agentVersionResumer = Effect.gen(function* () {
           snapshot,
           transcript: planned.transcript,
           ...(planned.continuation === undefined ? {} : { continuation: planned.continuation }),
-          ...(planned.edited === undefined ? {} : { edited: planned.edited })
+          ...(planned.edited === undefined ? {} : { edited: planned.edited }),
+          ...(material.status === "interrupted" ? { restarted: true } : {})
         }
       })
       return entry
