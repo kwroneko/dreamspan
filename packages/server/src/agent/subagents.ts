@@ -79,6 +79,7 @@ import {
   type OfferContext,
   type RolloutTool,
   type ToolContext,
+  ToolInputRefused,
   type ToolOutput
 } from "./tools.ts"
 
@@ -877,7 +878,9 @@ const wantsCopyOf = (type: Pick<SubagentType, "isolation">, copy: boolean | unde
 
 /**
  * Under Ask first (Change your files or Run commands, §3.3), making a copy asks on the call's
- * step, saying what's copied, where to, and on which new branch.
+ * step, saying what's copied, where to, and on which new branch. Declined or withdrawn, no copy is
+ * made, and a nested call's caller ends with it (`ToolContext.userDenied`). It asks for Change your
+ * files alone; the files host checks both permissions again once it's answered.
  */
 const approveCopy =
   (ctx: ToolContext, host: Host): ApproveCopy =>
@@ -900,9 +903,15 @@ const approveCopy =
           ],
           uncertain: false
         },
-        onWaiting: host.wait
+        onWaiting: host.wait,
+        callerEnded: ctx.callerEnded
       }
-    ).pipe(Effect.map((answer) => answer.allow))
+    ).pipe(
+      Effect.tap(({ denied }) => Effect.sync(() => denied && ctx.userDenied?.(denied))),
+      Effect.flatMap(({ allow, callerEnded }) =>
+        callerEnded === undefined ? Effect.succeed(allow) : Effect.fail(new ToolInputRefused(callerEnded))
+      )
+    )
 
 /** A copy made for a subagent that didn't start: removed, since nothing worked in it. */
 const dropCopy = (userId: string, copy: SubagentCopyRecord) =>
@@ -1401,7 +1410,8 @@ interface ChildSnapshot {
  * The call's subagent from before the reply stopped (§8): a finished one answers with its report;
  * a stopped one carries on where it stopped, its finished calls answered from their receipts and a
  * call that may have happened asking again; one whose run can't be carried on asks the user
- * whether to start its task again, listing what its first attempt changed.
+ * whether to start its task again, listing what its first attempt changed. Only a call the reply's
+ * own transcript holds gets here (`carried`), never a nested one.
  */
 const prepareCarry = (
   ctx: ToolContext,
@@ -1488,9 +1498,12 @@ const prepareCarry = (
               uncertain: false,
               restart: { handle: prior.handle, effects: effects.map((e) => e.title) }
             },
-            onWaiting: host.wait
+            onWaiting: host.wait,
+            callerEnded: ctx.callerEnded
           }
         )
+        // Nobody chose to leave it, so nothing is recorded of it. Never so today: see above.
+        if (asked.callerEnded !== undefined) return refuse(asked.callerEnded)
         if (!asked.allow)
           return yield* answer(
             "not_resumed",

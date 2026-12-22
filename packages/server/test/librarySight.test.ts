@@ -162,19 +162,21 @@ describe("library sight", () => {
       const parent = "sight-parent"
       const child = "sight-child"
       const next = "sight-next"
+      const later = "sight-later"
       const insert = `INSERT INTO rollouts
         (id,chat_id,kind,status,role,request_class,created_at,updated_at,spawned_by_rollout_id,spawned_by_call_id,agent_handle)
         VALUES (?,?,'workshop','running','assistant','interactive',1,1,?,?,?)`
       yield* fixtureSql(config.dataDir, [
         { sql: insert, params: [parent, chat.id, null, null, null] },
         { sql: insert, params: [child, chat.id, parent, "agent-call", "helper-1"] },
-        { sql: insert, params: [next, chat.id, null, null, null] }
+        { sql: insert, params: [next, chat.id, null, null, null] },
+        { sql: insert, params: [later, chat.id, null, null, null] }
       ])
       const reader = yield* Reader
       const writer = yield* Writer
       const registries = yield* ExecutionRegistry
       const prompts: Array<ApprovalPrompt> = []
-      const access = (rolloutId: string, toolCallId: string) =>
+      const access = (rolloutId: string, toolCallId: string, callerEnded?: () => string | undefined) =>
         makeLibrarySight({ reader, writer, registries, userId: user.id, chatId: chat.id, rolloutId })(
           {
             userId: user.id,
@@ -193,7 +195,7 @@ describe("library sight", () => {
           (prompt) => {
             if (prompt) prompts.push(prompt)
           }
-        ).gate("library.cards", "It wants to look through your cards.")
+        ).gate("library.cards", "It wants to look through your cards.", undefined, callerEnded)
 
       const first = yield* access(parent, "first").pipe(Effect.forkScoped)
       const second = yield* access(child, "second").pipe(Effect.forkScoped)
@@ -210,6 +212,26 @@ describe("library sight", () => {
       yield* eventually(() => prompts.length === 2)
       yield* answer(api, prompts[1]!, "allow")
       assert.deepStrictEqual(yield* Fiber.join(fresh), { ok: true })
+
+      // Asked for code that ended meanwhile: the answer is still the reply's, for whoever waits for it.
+      const over = { ok: false, text: "over", reason: "caller_ended" } as const
+      assert.deepStrictEqual(yield* access(later, "never", () => "over"), over)
+      assert.lengthOf(prompts, 2)
+      let ended = false
+      const callerEnded = () => (ended ? "over" : undefined)
+      const asker = yield* access(later, "asker", callerEnded).pipe(Effect.forkScoped)
+      yield* eventually(() => prompts.length === 3)
+      // Each is asked about its code right before it joins the open question.
+      let joining = 0
+      const joined = yield* access(later, "joined", () => (joining++, callerEnded())).pipe(Effect.forkScoped)
+      const waiting = yield* access(later, "waiting", () => void joining++).pipe(Effect.forkScoped)
+      yield* eventually(() => joining === 2)
+      ended = true
+      yield* answer(api, prompts[2]!, "allow")
+      assert.deepStrictEqual(yield* Fiber.join(asker), over)
+      assert.deepStrictEqual(yield* Fiber.join(joined), over)
+      assert.deepStrictEqual(yield* Fiber.join(waiting), { ok: true })
+      assert.lengthOf(prompts, 3)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
