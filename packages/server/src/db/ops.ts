@@ -8278,7 +8278,9 @@ const ReadOpsOwn = RpcGroup.make(
       Schema.Struct({
         rolloutId: Schema.String,
         status: Schema.Literals(["pending", "allowed", "denied", "cancelled", "used"]),
-        note: Schema.NullOr(Schema.String)
+        note: Schema.NullOr(Schema.String),
+        /** The question already said that the call may have run before a stop. */
+        uncertain: Schema.Boolean
       })
     ),
     error: Schema.Union([NotFound, StorageError])
@@ -9418,6 +9420,26 @@ const ScriptJournalReadOps = RpcGroup.make(
   Rpc.make("StepScriptFunction", {
     payload: { userId: UserId, versionId: VersionId, scriptId: Schema.String, frame: Schema.Int },
     success: Schema.NullOr(StepFunction),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /**
+   * The direct calls of the runs this one carries on that may have acted, though its own transcript
+   * needn't have them any more: those marked so (`digest`), and those nothing answered. For the
+   * latter the caller knows the tool, and whether it acts at all. One that a later run, or this one,
+   * settled is left out.
+   */
+  Rpc.make("UncertainDirectCalls", {
+    payload: { userId: UserId, rolloutId: Schema.String },
+    success: Schema.Array(
+      Schema.Struct({
+        toolCallId: Schema.String,
+        tool: Schema.String,
+        args: Schema.Unknown,
+        digest: Schema.NullOr(Schema.String),
+        /** Whether its request to an MCP server got an answer; null: none was sent. */
+        server: Schema.NullOr(Schema.Literals(["answered", "open"]))
+      })
+    ),
     error: Schema.Union([NotFound, StorageError])
   }),
   /** The script call that may already have done this, here or in a run this one resumes, for a direct call. */

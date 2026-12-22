@@ -4,10 +4,28 @@ import { newResultRef, resultRecovery } from "./resultRecovery.ts"
 import { detachedReports } from "./detachedWork.ts"
 import { workshopBlocks } from "./workshopBlocks.ts"
 import { claimCall, DUPLICATE_CALL, nameOfCall, registerCalls, sharedCallId } from "./callIdentity.ts"
+import { type JavaScriptHost, javaScriptTool } from "./javascript/runTool.ts"
+import {
+  actionDigest,
+  countedOffer,
+  liveJavaScript,
+  LiveJavaScriptRefused,
+  refuseRepairedScripts,
+  REPEAT_UNCHECKED,
+  REPEATED_ACTION,
+  ranScript,
+  RESERVED_CALL,
+  scrubbedArgs,
+  uncertainActions,
+  uncertainDirect
+} from "./javascript/liveRun.ts"
+import { type ScratchActor, ScratchActors } from "./javascript/scratchActors.ts"
+import { directRefusal, requestLoading, wireMessages, wireOffer } from "./javascript/wireOffer.ts"
+import { scriptJournal, usesReservedCallId } from "./scriptJournal.ts"
 import { placedSteps } from "./steps.ts"
 import { toolData, toolDataPage, toolDataParts, TOOL_RESULT_CHARS } from "./toolData.ts"
-import { admitsEffect } from "./effects.ts"
-import { callState, isIndependent, makeToolExecutor } from "./toolExecutor.ts"
+import { admitsEffect, mayAct } from "./effects.ts"
+import { callState, failureKind, isIndependent, makeToolExecutor } from "./toolExecutor.ts"
 // The agent reply strategy (spec/AGENTIC.md §3): a pi-agent-core loop over the frozen request.
 // The assembler built the context once; each provider request is that prefix plus the
 // rollout's own transcript (wire.ts), sent through the provider layer so its ledger, retries,
@@ -51,7 +69,7 @@ import {
 import { declaredTools, replyRoomFor, windowFor, type ReplyRoom } from "./replyRoom.ts"
 import { effectiveContextBudget } from "@dreamspan/shared/modelSettings.ts"
 import type { AgentPlan } from "./modes.ts"
-import type { RunJavaScript } from "./javaScript.ts"
+import { javaScriptAvailable, type RunJavaScript, usesJavaScript } from "./javaScript.ts"
 import { countSteps, NO_REPLY, SEND_MESSAGE } from "./steps.ts"
 import {
   FINISH_POST,
@@ -72,7 +90,7 @@ import {
 } from "./workshopInputs.ts"
 import type { Clarification, ApprovalPrompt, RolloutStep, SubagentRow } from "@dreamspan/shared/agent.ts"
 import type { VersionStage } from "@dreamspan/shared/chat.ts"
-import type { PermitInput, PermitResult } from "./approvals.ts"
+import type { Permit } from "./approvals.ts"
 import {
   budgetResult,
   finishPostDefinition,
@@ -105,14 +123,12 @@ import { CommandSession } from "./commandSession.ts"
 import { Mailbox } from "./mailbox.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { declarePresence } from "./tools/sendPresence.ts"
-import { storyMcpResultPage } from "./tools/mcp.ts"
+import { READ_RESULT, storyMcpResultPage } from "./tools/mcp.ts"
 import {
   BAD_ARGS,
   CALL_TOOL,
   countedTools,
-  deferredLoading,
   dispatcherDefinition,
-  dispatcherMessages,
   dispatchRefusal,
   fitsTool,
   missingTool,
@@ -125,7 +141,8 @@ import { taskSnapshot } from "@dreamspan/shared/workshopTasks.ts"
 import { taskListMessage, UPDATE_TASKS } from "./taskNote.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import { contractAttempts, runOutcome } from "./contract.ts"
-import { loadedSet, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
+import { loadedSet, scriptLoadDetails, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
+import { AppConfig } from "../config.ts"
 import { executionRegistry } from "../execution.ts"
 import { compactionScopeForModel, type ActiveProviderCompaction } from "../providers/compaction.ts"
 import { resolveEffectiveWireApi } from "@dreamspan/shared/providerWire.ts"
@@ -151,10 +168,34 @@ export interface AgentRun {
   readonly assembly?: StageAssembly
   readonly plan: AgentPlan
   readonly mode: string
-  /** How it calls its tools from JavaScript, as frozen with it (javaScript.ts); absent: not at all. Not read here yet. */
+  /**
+   * How it calls its tools from JavaScript, as frozen with it (javaScript.ts); absent: not at all.
+   * `offered` and `tools` stay what the run may call; what the provider is sent follows from this
+   * (javascript/liveRun.ts).
+   */
   readonly javaScript?: RunJavaScript
-  /** What only its scripts can call, beside `tools`: in the frozen catalog, never offered. Not read here yet. */
+  /** Tools that only its scripts may call: never offered, nor taken, as a direct call. */
   readonly scriptTools?: ReadonlyArray<RolloutTool<never>>
+  /**
+   * What else its scripts get: quotas, a caller's memory, reports, and saved functions. `prepare`
+   * is where those are bound: without it a run frozen with any is refused, and one with an empty
+   * table gets an empty `fn`. Scratch is the session's own.
+   */
+  readonly scriptHost?: Partial<
+    Pick<
+      JavaScriptHost,
+      | "limits"
+      | "parent"
+      | "onInvocation"
+      | "gate"
+      | "redact"
+      | "scrub"
+      | "imageAllowed"
+      | "prepare"
+      | "onCall"
+      | "onEnd"
+    >
+  >
   readonly tools: ReadonlyArray<RolloutTool<never>>
   readonly reader: Reader["Service"]
   readonly writer: Writer["Service"]
@@ -183,12 +224,16 @@ export interface AgentRun {
     readonly continuation?: string
     readonly historical?: number
     readonly receiptStart?: number
+    /** The call the user gave new arguments (`ResumePlan.edited`). */
+    readonly edited?: string
+    /** The server had stopped under it, rather than the user stopping it or it failing. */
+    readonly restarted?: boolean
   }
   /**
    * Whether a call may run now (approvals.ts): its capability's standing, asking the user first
    * where it says so. Absent: every offered call runs.
    */
-  readonly permit?: (input: PermitInput) => Effect.Effect<PermitResult>
+  readonly permit?: Permit
   /**
    * What the library tools may look at without asking, and the class questions beyond it
    * (librarySight.ts, spec/WORKSHOP-CARDS.md §2). Absent: no gate (outside a workshop).
@@ -363,6 +408,15 @@ const lastUnsent = (messages: ReadonlyArray<AgentMessage>) => {
     if (text !== "") return text.length > 8000 ? text.slice(-8000) : text
   }
   return ""
+}
+
+/** A long script result in a story whose run has no `read_result`. */
+const SHORTENED_SCRIPT = "[Result shortened. Return less from the script to see the rest.]"
+
+/** A result's details with what else is known of it; null where there's nothing. */
+const withDetails = (...parts: ReadonlyArray<Readonly<Record<string, unknown>> | null>) => {
+  const details = Object.assign({}, ...parts) as Readonly<Record<string, unknown>>
+  return Object.keys(details).length ? details : null
 }
 
 /** A tool result's `details` when a stop cut the call off: resume runs the call again. */
@@ -1058,8 +1112,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           : []),
         ...(loadingWire?.declaresDeferred ? frozen.filter((t) => deferred.has(t.name)).map(definition) : [])
       ]
-      const dispatch = loadingWire?.dispatcher === true && deferred.size > 0
-      if (dispatch) {
+      const dispatcher = loadingWire?.dispatcher === true && deferred.size > 0
+      if (dispatcher) {
         const transport = run.offered?.find((t) => t.name === CALL_TOOL)
         piTools = [...piTools, transport ? definition(transport) : dispatcherDefinition]
       }
@@ -1077,6 +1131,128 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       )
         emit({ agentic: true })
       if (several) emit({ several: true })
+
+      // JavaScript (spec/JAVASCRIPT.md §3): what is sent, what may be called directly and what
+      // scripts may call, all decided here for the run. Off leaves the direct offer as it is.
+      let scriptConfig: JavaScriptHost["config"] | undefined
+      if (usesJavaScript(run.javaScript)) {
+        const config = Option.getOrUndefined(yield* Effect.serviceOption(AppConfig))
+        const now = config ? yield* javaScriptAvailable(config) : { available: false }
+        if (!now.available)
+          return yield* Queue.fail(
+            queue,
+            new GenerationFailed({
+              class: "unavailable",
+              message: `${now.unavailable ?? "JavaScript tool calls aren't available on this server"}.`
+            })
+          )
+        scriptConfig = config!.javaScript
+      }
+      const live = yield* Effect.try({
+        try: () =>
+          liveJavaScript({
+            javaScript: run.javaScript,
+            direct: piTools,
+            deferred: deferredDefinitions,
+            dispatch: dispatcher,
+            forkOwn: run.wireTools ? toolOffer : undefined,
+            bindsFunctions: run.scriptHost?.prepare !== undefined
+          }),
+        catch: (error) =>
+          new GenerationFailed({
+            class: "unavailable",
+            message:
+              error instanceof LiveJavaScriptRefused ? error.message : "JavaScript couldn't be set up for this reply."
+          })
+      }).pipe(Effect.result)
+      if (Result.isFailure(live)) return yield* Queue.fail(queue, live.failure)
+      const javaScript = live.success
+      const offer =
+        javaScript?.offer ??
+        wireOffer({ direct: piTools, deferred: deferredDefinitions, dispatch: dispatcher, javaScript: null })
+      const { dispatch } = offer
+      /** Deferred tools a direct call loads. Only's scripts call theirs as they are. */
+      const awaited = new Set(offer.deferred.map((t) => t.name))
+      /** Every definition a step may name. */
+      const definitions = javaScript ? [...frozen, javaScript.tool] : frozen
+      const journal = scriptJournal({
+        reader: run.reader,
+        writer,
+        userId: request.userId,
+        rolloutId,
+        scope: receiptScope ?? null
+      })
+      const callable = new Set(javaScript?.catalog.tools.map((t) => t.name))
+      /** One of each server's tools: they share its secrets. */
+      const guarded = new Map(
+        [...tools, ...(run.scriptTools ?? [])].flatMap((tool) =>
+          tool.secrets && callable.has(tool.id) ? [[tool.mcp?.connection ?? tool.id, tool.secrets] as const] : []
+        )
+      )
+      /** Takes the secrets of the servers its scripts can call out of a text that is recorded. */
+      let scrubServers: ((text: string) => string) | undefined
+      /** Read again for each script: a key or a sign-in can change meanwhile. False when it can't be. */
+      const readSecrets =
+        guarded.size > 0
+          ? Effect.forEach([...guarded.values()], (secrets) => secrets(request.userId)).pipe(
+              Effect.map((scrubs) => {
+                scrubServers = (text) => scrubs.reduce((out, scrub) => scrub(out), text)
+                return true
+              }),
+              Effect.catchCause((cause) =>
+                Effect.as(
+                  Effect.logWarning(`reading the secrets to keep out of scripts failed (${failureKind(cause)})`),
+                  false
+                )
+              )
+            )
+          : Effect.succeed(true)
+      if (javaScript) yield* readSecrets
+      const scrub = (text: string) => {
+        const clean = scrubServers?.(text) ?? text
+        return run.scriptHost?.scrub?.(clean) ?? clean
+      }
+      const redact = (tool: string, args: Readonly<Record<string, unknown>>): unknown => {
+        const clean = scrubServers || run.scriptHost?.scrub ? scrubbedArgs(args, scrub) : args
+        return run.scriptHost?.redact?.(tool, clean as Readonly<Record<string, unknown>>) ?? clean
+      }
+      /** What this run's scripts keep between them. Set before the first script can start. */
+      let scratch: ScratchActor | undefined
+      const scriptTool =
+        javaScript && scriptConfig
+          ? (javaScriptTool({
+              ...(javaScript.prepare ? { prepare: javaScript.prepare } : {}),
+              ...run.scriptHost,
+              config: scriptConfig,
+              catalog: javaScript.catalog,
+              redact,
+              scrub,
+              get scratch() {
+                return javaScript.catalog.scratch ? scratch : undefined
+              },
+              // The journal adds the stage's scope itself.
+              reader: run.reader,
+              writer,
+              scope: receiptScope ?? null,
+              resolve: (name) => runTools.find((t) => t.id === name),
+              gate: (tool) =>
+                Effect.gen(function* () {
+                  const over = runOver()
+                  if (over) return over
+                  // What it may use is gone, so what its scripts kept goes with it.
+                  if (run.subagent?.authorize && !(yield* run.subagent.authorize))
+                    return { revoked: true as const, message: "This work is no longer allowed." }
+                  // Before the script starts: nothing of it could be recorded safely.
+                  if (tool === null && !(yield* readSecrets))
+                    return "The app couldn't read which secrets to keep out of its record. Try again."
+                  return yield* run.scriptHost?.gate?.(tool) ?? Effect.succeed(undefined)
+                })
+            }) as unknown as RolloutTool<never>)
+          : undefined
+      /** Everything this run can execute, directly or inside a script. */
+      const runTools: ReadonlyArray<RolloutTool<never>> = scriptTool
+        ? [...tools, ...(run.scriptTools ?? []), scriptTool]
+        : tools
 
       /** The typed failure behind an `error` turn, for the version's failure class. */
       let failure: GenerationFailed | undefined
@@ -1109,7 +1285,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           ? {
               ...generation.stageNativePrefix,
               stamp: createHash("sha256")
-                .update(JSON.stringify([generation.stageNativePrefix.stamp, frozen, piTools]))
+                .update(JSON.stringify([generation.stageNativePrefix.stamp, frozen, offer.tools]))
                 .digest("hex")
             }
           : undefined
@@ -1120,6 +1296,35 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       const callIds = new Set<string>()
       if (seed && !registerCalls(callIds, seed.slice(receiptStart)))
         return yield* Queue.fail(queue, new GenerationFailed({ class: "contract", message: DUPLICATE_CALL }))
+      /** One action as the journal compares it: with its secrets taken out. */
+      const recordedArgs = (tool: string, args: unknown) =>
+        redact(tool, (args ?? {}) as Readonly<Record<string, unknown>>)
+      // What earlier runs of this one left open: a Resume from an earlier step drops the call and
+      // its mark from the transcript, and an interrupted call never had a result.
+      const leftOpen =
+        javaScript && seed
+          ? yield* run.reader.UncertainDirectCalls({ userId: request.userId, rolloutId }).pipe(
+              Effect.map((calls) =>
+                calls.flatMap(({ toolCallId, tool: name, args, digest, server }) => {
+                  const tool = runTools.find((t) => t.id === name)
+                  // A chat-state change is one write with its receipt: without one it wasn't made.
+                  return !tool || !mayAct(tool) || tool.effect === "chat_state" || (tool.mcp && server !== "open")
+                    ? []
+                    : [{ toolCallId, digest: digest ?? actionDigest(name, recordedArgs(name, args)) }]
+                })
+              ),
+              Effect.catchCause((cause) =>
+                Effect.logWarning(
+                  `reading what run ${rolloutId} may have done before failed (${failureKind(cause)})`
+                ).pipe(Effect.as(null))
+              )
+            )
+          : []
+      /** Direct actions that may have happened, so no script makes them again (`actionDigest`). */
+      const uncertain = uncertainDirect([
+        ...(javaScript && seed ? uncertainActions(seed.slice(receiptStart)) : []),
+        ...(leftOpen ?? [])
+      ])
       const room = effectiveContextBudget({
         contextSetting: model.settings?.samplers?.openai_max_context,
         modelWindow: model.context,
@@ -1157,7 +1362,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       const projection = runProjection(
         (messages) =>
           story && countedRequest !== generation.request ? validatedStageTranscript(messages, undefined) : messages,
-        deferred
+        // Nothing waits in JavaScript only, so its summarized scripts need no stub.
+        awaited
       )
       const streamFn: StreamFn = (piModel, transcript, options) => {
         const events = createAssistantMessageEventStream()
@@ -1216,14 +1422,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           // results when its capped request has no top-level tools.
           // The history before the run goes along so that a call id reused from it is told apart. It
           // holds no loads itself: earlier replies keep their calls without the results' details.
-          const toolLoading =
-            offerTools || dispatch
-              ? deferredLoading({ dispatch, deferred: deferredDefinitions }, activeModel.api, [
-                  ...effectivePrefix.context.messages,
-                  ...suffix
-                ])
-              : undefined
-          const requestSuffix = dispatch ? dispatcherMessages(suffix, deferredDefinitions) : suffix
+          const toolLoading = requestLoading(offer, [...effectivePrefix.context.messages, ...suffix], {
+            api: activeModel.api,
+            offerTools
+          })
+          const requestSuffix = wireMessages(offer, suffix)
           // Text streams into the body as it comes; a tool call in the same turn makes it an
           // intermediate step, and the body starts over (DESIGN §7.2: not the message).
           body.text = false
@@ -1250,7 +1453,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               carried === undefined
                 ? tail
                 : [...tail, { ...emptyAssistant(piModel), content: [{ type: "text", text: carried }] }],
-              offerTools ? piTools : undefined,
+              offerTools ? offer.tools : undefined,
               {
                 explicitTail: activeModel.cacheBreakpoints === "explicit",
                 replayReasoning: background || run.persistentStage !== undefined,
@@ -1439,10 +1642,15 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             }
             if (Exit.isSuccess(exit) && done) {
               if (dispatch) done = resolveDispatch(done, frozen, rawArguments)
+              else if (javaScript) done = refuseRepairedScripts(done, rawArguments)
               // pi-agent starts executing immediately after this event. Reject the
               // whole batch before even its first call can commit an effect.
-              if (duplicateCallIds || !registerCalls(callIds, [done])) {
-                failure = new GenerationFailed({ class: "contract", message: DUPLICATE_CALL })
+              const reserved = usesReservedCallId(done)
+              if (reserved || duplicateCallIds || !registerCalls(callIds, [done])) {
+                failure = new GenerationFailed({
+                  class: "contract",
+                  message: reserved ? RESERVED_CALL : DUPLICATE_CALL
+                })
                 const error: AssistantMessage = {
                   ...done,
                   content: done.content.filter((part) => part.type !== "toolCall"),
@@ -1566,15 +1774,35 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         // Keep the address even after exhausting the payload allowance.
         return page(lo, marker) || recovery
       }
+      const pages = [...toolOffer, ...(javaScript?.catalog.tools ?? [])].some((t) => t.name === READ_RESULT)
+      /** The first page of a long result in a story. Only a run with JavaScript can lack the tool for the rest. */
+      const storyPage = (text: string, callId: string, frame?: string) =>
+        !javaScript || pages
+          ? storyMcpResultPage(text, callId, frame)
+          : toolDataPage(text, { frame, more: () => SHORTENED_SCRIPT }).text || SHORTENED_SCRIPT
+      /** What a script's calls loaded, where its receipt answers for it: read from the journal, as its host does. */
+      const recordedScriptLoads = (callId: string) =>
+        journal.scripts().pipe(
+          Effect.map((scripts) =>
+            scriptLoadDetails(
+              scripts.find((s) => s.outerCallId === callId && s.scope === (receiptScope ?? null))?.calls ?? []
+            )
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(`reading what a script of run ${rolloutId} loaded failed (${failureKind(cause)})`).pipe(
+              Effect.as<ReturnType<typeof scriptLoadDetails>>({})
+            )
+          )
+        )
       // A receipt-only Resume uses the same quota as an executed result.
-      const receiptDetails = async (text: string, callId: string, mcp: boolean) => {
-        if (!workshopData && !mcp) return null
+      const receiptDetails = async (text: string, callId: string, paged: boolean) => {
+        if (!workshopData && !paged) return null
         const body = toolDataParts(text)
         if (!workshopData)
           return text.length <= TOOL_RESULT_CHARS
             ? null
             : {
-                sentText: storyMcpResultPage(
+                sentText: storyPage(
                   body.text,
                   nameOfCall(agent.state.messages, callId, servingModel(activeTarget)),
                   body.frame
@@ -1598,7 +1826,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         const text = result.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("")
         // Fixed refusals with syntax-constrained identifiers contain no retrieved prose.
         const resultRef = newResultRef(rolloutId)
-        if (text === BAD_ARGS || /^Tool [a-zA-Z0-9_-]{1,150} not found$/.test(text)) {
+        if (text === BAD_ARGS || /^Tool [a-zA-Z0-9_-]{1,150} not found(\. Do all work through run_js\.)?$/.test(text)) {
           result.details = { ...(result.details as object | null), resultRef }
           return
         }
@@ -1677,7 +1905,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         ...(request.storyAt === undefined ? {} : { storyAt: request.storyAt }),
         offer: {
           kind: run.kind ?? "",
-          tools: toolOffer,
+          tools: javaScript ? [...toolOffer, javaScript.tool] : toolOffer,
           loaded: loadedSet(agent.state.messages, loadable),
           cardSkills: run.cardSkills ?? []
         },
@@ -1695,7 +1923,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 run: scopedRun,
                 offered: frozen,
                 children,
-                wireTools: piTools,
+                wireTools: offer.tools,
                 show: (row: SubagentRow | null) => {
                   if (row) children.set(toolCallId, row)
                   else children.delete(toolCallId)
@@ -1790,13 +2018,16 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         else waiting.delete(toolCallId)
         showSteps(false)
       }
+      const runOver = () =>
+        terminalRefusal() ??
+        (run.subagent?.stopping?.() ? "This run is stopping, so nothing more was done." : undefined)
       const executor = makeToolExecutor({
         userId: request.userId,
         rolloutId,
         reader: run.reader,
         writer,
-        tools,
-        offered: toolOffer,
+        tools: runTools,
+        offered: javaScript?.catalog.tools ?? toolOffer,
         ...(run.permit ? { permit: run.permit } : {}),
         admits,
         quotesAll: workshopData,
@@ -1808,10 +2039,27 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         chatStateMutex: run.chatStateMutex,
         onWaiting: waitingChanged,
         claim: (id) => claimCall(callIds, id),
-        over: () =>
-          terminalRefusal() ??
-          (run.subagent?.stopping?.() ? "This run is stopping, so nothing more was done." : undefined),
+        over: runOver,
         authorize: run.subagent?.authorize,
+        // A script's calls are compared with its journal as they are issued. This is the rest: a
+        // direct call with the scripts' actions, and a script's with the direct ones.
+        ...(javaScript
+          ? {
+              repeated: ({ tool, args, nested }) =>
+                nested
+                  ? Effect.sync(() =>
+                      uncertain.has(actionDigest(tool.id, recordedArgs(tool.id, args)))
+                        ? REPEATED_ACTION
+                        : leftOpen === null
+                          ? REPEAT_UNCHECKED
+                          : undefined
+                    )
+                  : Effect.suspend(() => journal.uncertain(tool.id, recordedArgs(tool.id, args))).pipe(
+                      Effect.map((found) => (found === null ? undefined : REPEATED_ACTION)),
+                      Effect.catchCause(() => Effect.succeed(REPEAT_UNCHECKED))
+                    )
+            }
+          : {}),
         irreversible: (parent) => {
           refusalAttemptIndex = 0
           if (parent !== undefined) irreversibleInside.add(parent)
@@ -1821,12 +2069,50 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       })
       let resuming = false
       const receipts = new Map<string, { readonly text: string; readonly isError: boolean }>()
-      const sessionTools: Array<SessionTool> = tools.map((tool) => ({
+      /**
+       * Remembers a direct action that may have happened though its result can't say so, and marks
+       * the result with it, so a script is refused the same one, also after a Resume.
+       */
+      const uncertainMark = async (
+        tool: RolloutTool<never>,
+        id: string,
+        args: unknown,
+        ended: {
+          /** Absent: it was cut off, or its tool failed without one. */
+          readonly own?: ToolOutput
+          readonly state?: ReturnType<typeof callState>
+          /** Made before a stop, so it may have run then, whatever became of it now. */
+          readonly again?: boolean
+        }
+      ) => {
+        const { own, state, again } = ended
+        if (!javaScript || !mayAct(tool)) return null
+        const open = state?.refused
+          ? state.refused.uncertain === true
+          : own
+            ? // Any other tool's own error is its answer. A server's may only say that the app stopped waiting.
+              own.isError === true && tool.mcp !== undefined && (await runPromise(executor.mcpUncertain(id)))
+            : // A chat-state change is one write with its receipt: without a result it wasn't made.
+              (state?.dispatched === true || again === true) && tool.effect !== "chat_state"
+        const action = { toolCallId: id, digest: actionDigest(tool.id, recordedArgs(tool.id, args)) }
+        if (!open) {
+          uncertain.settle(action)
+          return null
+        }
+        uncertain.add(action)
+        return { uncertain: action.digest }
+      }
+      // In Only the work tools aren't here at all: only scripts call them.
+      const directTools = (scriptTool ? [...tools, scriptTool] : tools).filter(
+        (tool) => directRefusal(offer, tool.id) === undefined
+      )
+      const sessionTools: Array<SessionTool> = directTools.map((tool) => ({
         independent: isIndependent(tool),
         name: tool.id,
         label: tool.label,
         description: tool.description,
-        parameters: dispatch || deferred.has(tool.id) ? Type.Any() : tool.parameters,
+        // A script's code is checked against the frozen definition exactly, never coerced.
+        parameters: dispatch || awaited.has(tool.id) || tool === scriptTool ? Type.Any() : tool.parameters,
         executionMode: "sequential",
         execute: async (toolCallId, rawParams, signal) => {
           const call =
@@ -1837,7 +2123,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   )
                   .at(-1)
               : undefined
-          const offered = dispatch ? frozen.find((t) => t.name === tool.id) : undefined
+          const script = tool === scriptTool
+          const offered = dispatch || script ? definitions.find((t) => t.name === tool.id) : undefined
           const refusal = dispatch && call?.type === "toolCall" ? dispatchRefusal(call) : undefined
           if (dispatch && (!offered || (refusal && refusal !== BAD_ARGS)))
             return { content: [{ type: "text", text: refusal ?? BAD_ARGS }], details: null, isError: true }
@@ -1852,11 +2139,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           // the load point, so the model has its definition from there on, also when these
           // arguments don't fit. Loading grants nothing, so everything below applies to it exactly
           // as to a tool sent from the start.
-          const autoLoad = () => deferred.has(tool.id) && !loadedSet(agent.state.messages, deferred).has(tool.id)
+          const autoLoad = () => awaited.has(tool.id) && !loadedSet(agent.state.messages, awaited).has(tool.id)
           let params = rawParams
           // Without the dispatcher a deferred tool's arguments are checked here, not by pi-agent,
           // so a call the model made without the definition still reaches its load point.
-          if (!dispatch && deferred.has(tool.id)) {
+          if (!dispatch && awaited.has(tool.id)) {
             try {
               params = validateToolArguments(
                 { name: tool.id, description: tool.description, parameters: tool.parameters as Tool["parameters"] },
@@ -1876,40 +2163,61 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             }
           }
           const dangling = resuming
+          const edited = toolCallId === run.resume?.edited
           const validate = () => {
             if (offered && (refusal === BAD_ARGS || !fitsTool(offered, params))) return BAD_ARGS
             // The provider validator clones and coerces direct calls. The transcript still has the original.
             if (tool.validateArguments)
               return call?.type === "toolCall" ? tool.validateArguments(call.arguments) : BAD_ARGS
           }
+          const state = callState()
           const attempt = executor.attempt({
             tool,
             id: toolCallId,
             args: params,
             dangling,
+            edited,
             ...(dispatch ? { unavailableText: missingTool(tool.id) } : {}),
-            ...(dispatch || tool.validateArguments ? { validate } : {}),
+            ...(dispatch || script || tool.validateArguments ? { validate } : {}),
             ...(workshop && tool.id === "ask_user"
               ? { extra: { clarify: (question: Omit<Clarification, "id">) => clarify(toolCallId, question) } }
               : {}),
-            state: callState()
+            state
           })
           // A stop interrupts the tool; its result says so, and a resume runs the call again.
           const exit = await runPromise(Effect.exit(attempt), { signal }).catch(() => undefined)
           const inside = insideMark(toolCallId)
-          if (signal?.aborted || exit === undefined || Exit.isFailure(exit))
+          if (signal?.aborted || exit === undefined || Exit.isFailure(exit)) {
+            // A Resume drops the result of one a stop cut off and decides about it then. The mark is
+            // for one from an earlier step, which drops the call too.
+            const mark = await uncertainMark(tool, toolCallId, params, {
+              state,
+              again: dangling && !edited && !signal?.aborted
+            })
             return {
               content: [{ type: "text", text: signal?.aborted ? "Stopped." : "The tool failed." }],
-              details: signal?.aborted ? { ...INTERRUPTED, ...inside } : inside,
+              details: signal?.aborted
+                ? { ...INTERRUPTED, ...inside, ...mark }
+                : mark
+                  ? { ...inside, ...mark }
+                  : inside,
               isError: true
             }
+          }
           // Only the read itself overlaps. Publish and charge results in provider order.
           return async () => {
             const own = exit.value
             // A capability turned Off answers as an unknown tool: that call loads nothing.
-            const selfLoads = autoLoad() && own.text !== missingTool(tool.id)
+            const missing = missingTool(tool.id)
+            const open = state.refused?.uncertain === true
+            const selfLoads = autoLoad() && own.text !== missing && !(open && own.text.endsWith(missing))
             const raw = selfLoads && own.isError ? { ...own, text: `${own.text}\n\n${selfLoaded(tool.id)}` } : own
-            const { result, serverData, quote } = await runPromise(executor.settle({ tool, id: toolCallId, own, raw }))
+            const { result, serverData, quote } = await runPromise(
+              executor.settle({ tool, id: toolCallId, own, raw, uncertain: open })
+            )
+            // Whatever became of the script. Only its host can say what its calls loaded.
+            const loads = scriptLoadDetails(script ? (raw.scriptCallLoads ?? []) : [])
+            const mark = await uncertainMark(tool, toolCallId, params, { own, state })
             // Keep the complete original in the transcript. Only its model projection is bounded.
             const fullText = serverData ? result.text : budgetResult(result.text)
             const resultRef = workshopData ? newResultRef(rolloutId) : undefined
@@ -1923,7 +2231,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               quoted && fullText.length > TOOL_RESULT_CHARS
                 ? workshopData
                   ? page(TOOL_RESULT_CHARS) || recovery
-                  : storyMcpResultPage(
+                  : storyPage(
                       source.text,
                       nameOfCall(agent.state.messages, toolCallId, servingModel(activeTarget)),
                       source.frame
@@ -1948,7 +2256,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 sentText !== fullText ||
                 selfLoads ||
                 inside ||
-                result.loaded?.length ||
+                mark ||
+                loads.scriptLoads ||
+                (!script && result.loaded?.length) ||
                 result.presentation ||
                 result.subagent ||
                 result.background
@@ -1957,10 +2267,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                       ...(sentText !== fullText ? { sentText } : {}),
                       ...(selfLoads
                         ? { loaded: [tool.id] }
-                        : result.loaded?.length && !result.isError
+                        : !script && result.loaded?.length && !result.isError
                           ? { loaded: [...result.loaded] }
                           : {}),
+                      ...loads,
                       ...inside,
+                      ...mark,
                       ...(result.presentation ? { presentation: result.presentation } : {}),
                       // The subagent this call started, kept with its result (never sent to a model).
                       ...(result.subagent ? { subagent: result.subagent } : {}),
@@ -2102,27 +2414,29 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               showSteps(false)
             }
           }
-          const tools = declaredTools(
-            countedTools(
-              frozen,
-              deferred,
-              context.messages,
-              dispatch
-                ? (run.offered?.find((t) => t.name === CALL_TOOL) ?? {
-                    ...dispatcherDefinition,
-                    label: "Called a loaded tool",
-                    effect: "read"
-                  })
-                : null
-            ),
-            [
-              sends ? sendTool : undefined,
-              passTool,
-              finishStageTool && !frozen.some((t) => t.name === finishStageTool.name) ? finishStageTool : undefined,
-              finishPostTool,
-              finishSidecarTool
-            ]
-          )
+          const tools = javaScript
+            ? countedOffer(offer, context.messages)
+            : declaredTools(
+                countedTools(
+                  frozen,
+                  deferred,
+                  context.messages,
+                  dispatch
+                    ? (run.offered?.find((t) => t.name === CALL_TOOL) ?? {
+                        ...dispatcherDefinition,
+                        label: "Called a loaded tool",
+                        effect: "read"
+                      })
+                    : null
+                ),
+                [
+                  sends ? sendTool : undefined,
+                  passTool,
+                  finishStageTool && !frozen.some((t) => t.name === finishStageTool.name) ? finishStageTool : undefined,
+                  finishPostTool,
+                  finishSidecarTool
+                ]
+              )
           // A workshop's summaries keep its run within the room for the reply (workshopCompactor.ts),
           // and a persistent story stage's keep its own.
           if (story) {
@@ -2323,6 +2637,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         streamFn,
         toolExecution: "sequential",
         beforeToolCall: async ({ assistantMessage, toolCall }) => {
+          const indirect = directRefusal(offer, toolCall.name)
+          if (indirect) return { block: true, reason: indirect }
           const blocked = workshop && questionBatchRefusal(assistantMessage, toolCall)
           if (blocked) return { block: true, reason: blocked }
           const refusal = dispatchRefusal(toolCall)
@@ -2341,7 +2657,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           const saved = await flush()
           if (!saved) return { block: true, reason: "The tool call could not be saved. Go on without it." }
           // An irreversible non-send tool call advances the fork point and resets the per-point retry budget.
-          if (toolCall.name !== SEND_MESSAGE && isIrreversibleTool(toolCall.name, tools)) refusalAttemptIndex = 0
+          if (toolCall.name !== SEND_MESSAGE && isIrreversibleTool(toolCall.name, runTools)) refusalAttemptIndex = 0
           return undefined
         },
         // One message a turn (DESIGN §7.2): a sent message, or a pass, ends the loop. Under
@@ -2585,7 +2901,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           const transcript = partial ? [...agent.state.messages, partial] : agent.state.messages
           const placed = placedSteps(
             transcript,
-            frozen,
+            definitions,
             final,
             workshop || several ? id : undefined,
             showLastPlain ||
@@ -2593,7 +2909,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               partial !== undefined ||
               (workshop && (mailbox.hasMail || mailbox.waitingFor > 0))
           )
-          const blocks = workshop ? workshopBlocks(transcript, frozen, false, id, placed) : undefined
+          const blocks = workshop ? workshopBlocks(transcript, definitions, false, id, placed) : undefined
           const stageTag = stageRun
             ? {
                 id: stageRun.stage.stageId,
@@ -2661,7 +2977,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         }
       }
       agent.subscribe((event) => {
-        if (event.type === "tool_execution_end") quoteRuntimeFailure(event.result, event.isError)
+        if (event.type === "tool_execution_end") {
+          // The engine answers a tool it doesn't have by itself. Said the same way for every name.
+          const indirect = directRefusal(offer, event.toolName)
+          if (indirect) (event.result as AgentToolResult<unknown>).content = [{ type: "text", text: indirect }]
+          quoteRuntimeFailure(event.result, event.isError)
+        }
         if (event.type === "turn_end" || event.type === "agent_end")
           void flush(event.type === "agent_end").then(() =>
             showSteps(event.type === "agent_end" && (!background || (mailbox.waitingFor === 0 && !mailbox.hasMail)))
@@ -2670,6 +2991,49 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           showSteps(false)
       })
 
+      if (javaScript) {
+        // Acquired before the finalizer below, so the last script has ended before it's released.
+        const actors = Option.getOrUndefined(yield* Effect.serviceOption(ScratchActors))
+        // The workshop's assistant, whose own “Allow always” counts for the library.
+        const position = run.sight?.(baseContext("scratch"), () => undefined).position
+        const card = position
+          ? yield* position.pipe(
+              Effect.map((at) => at.card),
+              Effect.orElseSucceed(() => null)
+            )
+          : null
+        const acquired = actors
+          ? yield* actors
+              .acquire({
+                permit: run.permit?.access ?? {
+                  registries: execution,
+                  userId: request.userId,
+                  chatId: request.chatId,
+                  rolloutId
+                },
+                scope: receiptScope ?? null,
+                tools: runTools.filter((t) => callable.has(t.id)),
+                card,
+                // Only a run whose kept steps have a script can have lost what one kept.
+                ...(seed && ranScript(seed.slice(receiptStart))
+                  ? { after: run.resume?.restarted ? ("restarted" as const) : ("resumed" as const) }
+                  : {}),
+                onReset: journal.scratchReset
+              })
+              .pipe(Effect.option)
+          : Option.none()
+        if (Option.isNone(acquired))
+          return yield* Queue.fail(
+            queue,
+            new GenerationFailed({
+              class: "unavailable",
+              message: actors
+                ? "Another run of this reply still has its scripts open. Try again."
+                : "JavaScript couldn't be set up for this reply."
+            })
+          )
+        scratch = acquired.value
+      }
       yield* Effect.addFinalizer(() =>
         Effect.promise(async () => {
           if (!settled) stopped = true
@@ -2732,6 +3096,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             message.role !== "toolResult" ||
             message.isError ||
             (message.details as { background?: unknown } | null)?.background !== true ||
+            directRefusal(offer, message.toolName) !== undefined ||
             reported.has(message.toolCallId)
           )
             continue
@@ -2752,6 +3117,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         resuming = true
         const turn = agent.state.messages.findLast((m) => m.role === "assistant")
         for (const call of dangling) {
+          // Not this run's to make directly, so nothing about it is looked up either.
+          if (directRefusal(offer, call.name) !== undefined) continue
           // Resolve receipts before scheduling any read peers, even if a replacement
           // now classifies a former write as an independent read.
           const blocked = workshop && turn?.role === "assistant" && questionBatchRefusal(turn, call)
@@ -2778,23 +3145,38 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           if (receipt) receipts.set(call.id, receipt)
           // What it did before the stop isn't in the transcript, and the mark its result had went with
           // that result. So a refusal's redo keeps it, however it is answered now.
-          if (tools.find((t) => t.id === call.name)?.[nestedCaller]) irreversibleInside.add(call.id)
+          if (runTools.find((t) => t.id === call.name)?.[nestedCaller]) irreversibleInside.add(call.id)
         }
         for (const call of dangling) {
           const tool = agentTools.find((t) => t.name === call.name)
           const receipt = receipts.get(call.id) ?? null
-          const mcpReceipt = receipt !== null && !workshopData && frozen.some((t) => t.name === call.name && t.mcp)
+          const script = scriptTool !== undefined && call.name === scriptTool.id
+          // Kept whole and quoted, so it's paged as it was when it was made.
+          const pagedReceipt =
+            receipt !== null && !workshopData && (script || frozen.some((t) => t.name === call.name && t.mcp))
+          const called = receipt && !script ? tools.find((t) => t.id === call.name) : undefined
+          const mark =
+            receipt && called
+              ? yield* Effect.promise(() =>
+                  uncertainMark(called, call.id, call.arguments, { own: { ...receipt, replayed: true } })
+                )
+              : null
           const blocked = workshop && turn?.role === "assistant" && questionBatchRefusal(turn, call)
-          const refusal = blocked || (terminalRefusal() ?? dispatchRefusal(call))
+          const indirect = directRefusal(offer, call.name)
+          const refusal = indirect ?? (blocked || (terminalRefusal() ?? dispatchRefusal(call)))
           const result = receipt
             ? {
                 content: [
                   {
                     type: "text" as const,
-                    text: workshopData || mcpReceipt ? receipt.text : budgetResult(receipt.text)
+                    text: workshopData || pagedReceipt ? receipt.text : budgetResult(receipt.text)
                   }
                 ],
-                details: yield* Effect.promise(() => receiptDetails(receipt.text, call.id, mcpReceipt)),
+                details: withDetails(
+                  yield* Effect.promise(() => receiptDetails(receipt.text, call.id, pagedReceipt)),
+                  script ? yield* recordedScriptLoads(call.id) : {},
+                  mark
+                ),
                 isError: receipt.isError
               }
             : refusal && (!dispatch || refusal !== BAD_ARGS)
@@ -2851,22 +3233,27 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             handoff,
             messages: agent.state.messages.slice(),
             steps: lastOwnSteps,
-            wireTools: piTools
+            wireTools: offer.tools
           })
         } else if (stageRun?.role === "reply") {
           stageRun.onDone?.({
             messages: combineMessages(agent.state.messages.slice()),
             steps: latestSteps,
-            wireTools: piTools
+            wireTools: offer.tools
           })
         } else if (splitPhase?.kind === "prep") {
           const handoff: PrepHandoff = prepHandoff ?? { brief: lastUnsent(agent.state.messages) }
-          splitPhase.onDone({ handoff, messages: agent.state.messages.slice(), steps: latestSteps, wireTools: piTools })
+          splitPhase.onDone({
+            handoff,
+            messages: agent.state.messages.slice(),
+            steps: latestSteps,
+            wireTools: offer.tools
+          })
         } else if (splitPhase?.kind === "write") {
           splitPhase.onDone({
             messages: combineMessages(agent.state.messages.slice()),
             steps: latestSteps,
-            wireTools: piTools
+            wireTools: offer.tools
           })
         }
       }
@@ -2960,10 +3347,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               const { keep, discarded } = findRefusalForkPoint(
                 agent.state.messages,
                 historical,
-                tools,
+                runTools,
                 redo.refusedToolCallId
               )
-              const discardedSteps = projectDiscardedSteps(discarded, frozen)
+              const discardedSteps = projectDiscardedSteps(discarded, definitions)
               const fromModel = activeModelLabel
               refusalAttemptIndex++
               const nextAttempt = refusalPlan[refusalAttemptIndex]!

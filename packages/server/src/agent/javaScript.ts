@@ -263,6 +263,12 @@ const Plan = Schema.Struct({
 const isPlan = Schema.is(Plan)
 const PLAN = Object.keys(Plan.fields) as ReadonlyArray<keyof typeof Plan.fields>
 
+/**
+ * Whether a record has every part of a plan, in the right shape. The session asks it of each run;
+ * `resumedJavaScript` checks more, against what was saved beside it.
+ */
+export const hasWholePlan = (javaScript: RunJavaScript): boolean => isPlan(javaScript)
+
 /** Whether a record has any of a plan: without, it's a stage's that never got to start. */
 const hasPlan = (javaScript: RunJavaScript) => PLAN.some((part) => javaScript[part] !== undefined)
 

@@ -44,7 +44,7 @@ import {
 } from "../db/subagents.ts"
 import type { SubagentModelEntry, SubagentModelsAt } from "../db/subagentSettings.ts"
 import { ExecutionRegistry, executionRegistry } from "../execution.ts"
-import { askUser, makePermit, offeredByGrants } from "./approvals.ts"
+import { askUser, makePermit, offeredByGrants, type PermitInput, type PermitResult } from "./approvals.ts"
 import { makeLibrarySight } from "./librarySight.ts"
 import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
 import { withJavaScriptGuidance, withSystem } from "../assembler/javaScriptPrompt.ts"
@@ -1797,6 +1797,41 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
           timestamp: Date.now()
         })
     }
+    const readStoryMcp = run.storyMcpLive
+      ? run.storyMcpLive.choicesNow.pipe(Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>))
+      : run.storyHelperMcpIds !== undefined
+        ? Effect.succeed(
+            Object.fromEntries([...run.storyHelperMcpIds].map((id) => [id, true])) as Readonly<Record<string, boolean>>
+          )
+        : Effect.gen(function* () {
+            const events = yield* run.reader.StateEventsAt({
+              userId,
+              chatId: chatId as ChatId,
+              slotId: ctx.slotId as SlotId,
+              ...(input.request.forkId ? { forkId: input.request.forkId } : {})
+            })
+            return foldState(events).agentMcp ?? {}
+          }).pipe(Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>))
+    const storyMcpChoices = run.allowsOutside === true ? undefined : yield* readStoryMcp
+    const permit = makePermit({
+      registries: execution,
+      reader: run.reader,
+      writer: run.writer,
+      userId,
+      chatId,
+      rolloutId,
+      ...(storyMcpChoices !== undefined
+        ? {
+            story: {
+              mcpChoices: storyMcpChoices,
+              choicesNow: readStoryMcp,
+              ...(run.storyMcpLive?.workflowBindingsNow
+                ? { workflowBindingsNow: run.storyMcpLive.workflowBindingsNow }
+                : {})
+            }
+          }
+        : {})
+    })
     const childRequest: GenerationRequest = {
       userId,
       chatId: chatId as ChatId,
@@ -1851,20 +1886,24 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       ...(run.onState ? { onState: run.onState } : {}),
       // Never ask the absent parent for approval. Recheck both the launch and the
       // Files grant here. Each file implementation also checks its live authorization.
-      permit: (input) =>
-        !authorize
-          ? permit({ ...input, onWaiting: paused(input.onWaiting) })
-          : Effect.gen(function* () {
-              const invalid = input.validate?.()
-              if (invalid) return { run: false, text: invalid } as const
-              if (
-                (yield* authorize) &&
-                (input.tool === progressTool ||
-                  (detachedFileRead(input.tool) && (yield* detachedGrant(ctx, execution, true))))
-              )
-                return { run: true } as const
-              return { run: false, text: "That tool is not allowed for this detached task." } as const
-            }),
+      permit: Object.assign(
+        (input: PermitInput): Effect.Effect<PermitResult> =>
+          !authorize
+            ? permit({ ...input, onWaiting: paused(input.onWaiting) })
+            : Effect.gen(function* () {
+                const invalid = input.validate?.()
+                if (invalid) return { run: false, text: invalid } as const
+                if (
+                  (yield* authorize) &&
+                  (input.tool === progressTool ||
+                    (detachedFileRead(input.tool) && (yield* detachedGrant(ctx, execution, true))))
+                )
+                  return { run: true } as const
+                return { run: false, text: "That tool is not allowed for this detached task." } as const
+              }),
+        // Its scratch goes by its own rollout and the grants it has, not its parent's.
+        { access: permit.access }
+      ),
       // Its library questions are the reply's (spec/WORKSHOP-CARDS.md §2.4): the reply's answers cover it.
       ...(run.sight ? { sight: (context, onWaiting) => sight(context, paused(onWaiting)) } : {}),
       subagent: {
@@ -1890,41 +1929,6 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     }
     let report = start.resume?.continuation ?? ""
     let startedAt = Date.now()
-    const readStoryMcp = run.storyMcpLive
-      ? run.storyMcpLive.choicesNow.pipe(Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>))
-      : run.storyHelperMcpIds !== undefined
-        ? Effect.succeed(
-            Object.fromEntries([...run.storyHelperMcpIds].map((id) => [id, true])) as Readonly<Record<string, boolean>>
-          )
-        : Effect.gen(function* () {
-            const events = yield* run.reader.StateEventsAt({
-              userId,
-              chatId: chatId as ChatId,
-              slotId: ctx.slotId as SlotId,
-              ...(input.request.forkId ? { forkId: input.request.forkId } : {})
-            })
-            return foldState(events).agentMcp ?? {}
-          }).pipe(Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>))
-    const storyMcpChoices = run.allowsOutside === true ? undefined : yield* readStoryMcp
-    const permit = makePermit({
-      registries: execution,
-      reader: run.reader,
-      writer: run.writer,
-      userId,
-      chatId,
-      rolloutId,
-      ...(storyMcpChoices !== undefined
-        ? {
-            story: {
-              mcpChoices: storyMcpChoices,
-              choicesNow: readStoryMcp,
-              ...(run.storyMcpLive?.workflowBindingsNow
-                ? { workflowBindingsNow: run.storyMcpLive.workflowBindingsNow }
-                : {})
-            }
-          }
-        : {})
-    })
     const sight = makeLibrarySight({
       registries: execution,
       reader: run.reader,

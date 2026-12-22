@@ -12,17 +12,15 @@ import type { Tool } from "@earendil-works/pi-ai"
 import { Effect, Layer, Option } from "effect"
 import { javaScriptCatalog, NATIVE_TOOLS, RUN_JS } from "../src/agent/javascript/catalog.ts"
 import { stageRecord, withRunJs } from "../src/agent/javascript/frozenTools.ts"
-import { javaScriptTool } from "../src/agent/javascript/runTool.ts"
 import { freezeJavaScript, wireOffer } from "../src/agent/javascript/wireOffer.ts"
 import { planStepResume, type StepEdit, StepNotResumable } from "../src/agent/resume.ts"
 import { scriptJournal } from "../src/agent/scriptJournal.ts"
 import { joinStages, stagedStep } from "../src/agent/stageResume.ts"
-import { type FrozenTool, frozenTool } from "../src/agent/tools.ts"
+import type { FrozenTool } from "../src/agent/tools.ts"
 import { type CompletedStageResult, sliceTranscriptStages, stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
 import * as ContextGenerator from "../src/chat/ContextGenerator.ts"
 import { SidecarRunner } from "../src/chat/SidecarRunner.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
-import { ExecutionRegistry, toolForKind } from "../src/execution.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
@@ -218,41 +216,11 @@ const labels = (api: Api, versionId: VersionId) =>
   )
 
 /**
- * A finished workshop reply that ran two scripts, saved as a planner saves it: `run_js` is in its
- * JavaScript record and not among its tools. Sessions here take it from the registry.
+ * A finished workshop reply that ran two scripts: the real planner froze its record, and the real
+ * session ran them, so an edit or a cut here goes through both again.
  */
 const finishedReply = (mode: "mixed" | "only") =>
   Effect.gen(function* () {
-    const registry = yield* ExecutionRegistry
-    const resolve = (name: string) => toolForKind(registry, "workshop", name)
-    yield* registry.rolloutTools.register(
-      javaScriptTool({
-        config: { memoryMb: 256, totalMemoryMb: 4096, activeSeconds: 15 },
-        catalog: javaScriptCatalog({ tools: [frozenTool(resolve("list_library")!)] }),
-        reader: yield* Reader,
-        writer: yield* Writer,
-        scope: null,
-        resolve
-      })
-    )
-    const planner = registry.orchestrationModes.get("workshop")!
-    yield* registry.orchestrationModes.register({
-      ...planner,
-      plan: (input) => {
-        const plan = planner.plan(input)
-        return { ...plan, tools: [...plan.tools, RUN_JS] }
-      }
-    })
-    const writer = (yield* Writer) as { StartRollout: Writer["Service"]["StartRollout"] }
-    const original = writer.StartRollout
-    writer.StartRollout = ((input: Parameters<typeof original>[0]) => {
-      const snapshot = JSON.parse(input.snapshot) as { agent?: { tools?: ReadonlyArray<FrozenTool> } }
-      const tools = snapshot.agent?.tools?.filter((tool) => tool.name !== RUN_JS)
-      if (!tools) return original(input)
-      const agent = { ...snapshot.agent, tools, javaScript: planned(mode, tools) }
-      return original({ ...input, snapshot: JSON.stringify({ ...snapshot, agent }) })
-    }) as typeof original
-
     const LIST = `await tools.list_library({ kind: "card" }); return`
     const flow = yield* workshop(
       scripted({
@@ -268,7 +236,7 @@ const finishedReply = (mode: "mixed" | "only") =>
       chatId: chat.id,
       forkId: chat.currentForkId,
       slotId: chat.activeLeafSlotId,
-      change: { _tag: "JavaScriptMode", mode: "off" }
+      change: { _tag: "JavaScriptMode", mode }
     })
     const versionId = yield* task(api, chat, "list the cards twice")
     yield* eventually(() => finished(events, versionId) !== undefined)
@@ -323,7 +291,11 @@ describe("a saved reply's run_js steps", () => {
               RUN_JS
             )
             assert.property(agent.javaScript, "wire")
-            return { version, turns, scripts: yield* scriptsOf(userId, version.id) }
+            assert.strictEqual(finished(events, version.id)!.status, "complete")
+            const results = (JSON.parse(material.transcript!) as Array<AgentMessage>).flatMap((m) =>
+              m.role === "toolResult" ? [JSON.stringify(m.content)] : []
+            )
+            return { version, turns, results, scripts: yield* scriptsOf(userId, version.id) }
           })
 
         const count = yield* swipes(config.dataDir)
@@ -338,12 +310,17 @@ describe("a saved reply's run_js steps", () => {
         assert.strictEqual(yield* swipes(config.dataDir), count, "a refused edit makes no version")
 
         // The first script stays whole with its call. The edited one is new work under a new id.
-        const edited = yield* carried("two", code("return 3"))
+        const EDITED = `const found = await tools.list_library({ kind: "card" })
+          return "Edited run: " + found.text.includes("Assistant")`
+        const edited = yield* carried("two", code(EDITED))
         assert.strictEqual(edited.turns[0]!.id, "one")
-        assert.notInclude(["one", "two"], edited.turns[1]!.id)
-        assert.deepStrictEqual(edited.turns[1]!.arguments, { code: "return 3" })
-        assert.deepStrictEqual(edited.scripts["one"], listed)
-        assert.notProperty(edited.scripts, "two")
+        const again = edited.turns[1]!.id
+        assert.notInclude(["one", "two"], again)
+        assert.deepStrictEqual(edited.turns[1]!.arguments, { code: EDITED })
+        // It really ran, with its own record; the first one's came along as it was.
+        assert.lengthOf(edited.results, 2)
+        assert.include(edited.results[1]!, "Edited run: true")
+        assert.deepStrictEqual(edited.scripts, { one: listed, [again]: listed })
         assert.deepStrictEqual(
           (yield* labels(api, edited.version.id)).map(([, , label]) => label),
           ["Ran JavaScript", "Ran JavaScript"]
@@ -352,8 +329,8 @@ describe("a saved reply's run_js steps", () => {
         // Carried on after the first: it isn't run again, and the second one's record stays behind.
         const cut = yield* carried("one")
         assert.deepStrictEqual(cut.scripts["one"], listed)
-        const again = yield* carried("two", { kind: "result", text: "Edited result." })
-        assert.deepStrictEqual(again.scripts, { one: listed, two: listed })
+        const told = yield* carried("two", { kind: "result", text: "Edited result." })
+        assert.deepStrictEqual(told.scripts, { one: listed, two: listed })
         assert.deepStrictEqual(yield* scriptsOf(userId, versionId), { one: listed, two: listed })
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     })

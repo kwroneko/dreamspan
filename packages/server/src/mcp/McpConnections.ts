@@ -164,6 +164,11 @@ export interface McpConnectionsShape {
   ) => Effect.Effect<{ readonly connection: McpConnection; readonly check: McpCheck }, McpFailure>
   /** The decrypted secrets and network for one piece of work on a connection. */
   readonly prepare: (userId: UserId, connectionId: McpConnectionId) => Effect.Effect<McpPrepared, McpFailure>
+  /** `McpPrepared.scrub` alone, for text recorded outside a call. Sends nothing, and refreshes no sign-in. */
+  readonly scrubber: (
+    userId: UserId,
+    connectionId: McpConnectionId
+  ) => Effect.Effect<(text: string) => string, McpFailure>
   /**
    * Opens a client, recording `initialize` in the ledger, and closes it when the scope ends.
    * `transport` overrides the connection's (Check's probe of the other one).
@@ -728,6 +733,18 @@ export const layer = Layer.effect(
       })
 
     const prepare: McpConnectionsShape["prepare"] = (userId, connectionId) => prepareWith(userId, connectionId, true)
+
+    const scrubber: McpConnectionsShape["scrubber"] = (userId, connectionId) =>
+      Effect.gen(function* () {
+        const { scrub } = yield* prepareWith(userId, connectionId, false)
+        const { oauthEnc } = yield* reader.ResolveMcpConnection({ userId, connectionId })
+        const signIn = oauthEnc === null ? null : yield* readSignIn(connectionId, userId, oauthEnc)
+        if (signIn === null) return scrub
+        const inventory = requestSecrets()
+        inventory.add(signIn.tokens.access_token)
+        if (signIn.tokens.refresh_token) inventory.add(signIn.tokens.refresh_token)
+        return (text) => inventory.scrub(scrub(text))
+      })
 
     // Local programs (spec/MCP.md §2.2): run in the command sandbox, only where the instance
     // allows them and only while their owner is an admin.
@@ -1578,6 +1595,7 @@ export const layer = Layer.effect(
       setProxy,
       check,
       prepare,
+      scrubber,
       open,
       request,
       call,

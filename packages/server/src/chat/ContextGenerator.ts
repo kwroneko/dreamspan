@@ -506,7 +506,9 @@ export const layer = Layer.effect(
             resume: {
               transcript: resume.transcript,
               historical: (snapshot as ContinuousSnapshot).continuity?.historical ?? 0,
-              ...(resume.continuation === undefined ? {} : { continuation: resume.continuation })
+              ...(resume.continuation === undefined ? {} : { continuation: resume.continuation }),
+              ...(resume.edited === undefined ? {} : { edited: resume.edited }),
+              ...(resume.restarted ? { restarted: true } : {})
             }
           },
           resolveImages: (input) =>
@@ -2442,7 +2444,9 @@ export const layer = Layer.effect(
           /** What an unfinished stage of a resumed turn had done: it carries on from there. */
           const carriedOn = (stageId: string) => {
             const transcript = request.splitSwipe?.unfinished?.[stageId] as ReadonlyArray<AgentMessage> | undefined
-            return transcript?.length ? { resume: { transcript } } : {}
+            return transcript?.length
+              ? { resume: { transcript, ...(request.splitSwipe?.restarted ? { restarted: true } : {}) } }
+              : {}
           }
 
           /**

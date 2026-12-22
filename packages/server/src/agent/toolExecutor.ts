@@ -126,6 +126,8 @@ export interface NestedCalls {
 interface Refusal {
   readonly text: string
   readonly reason?: "declined" | "revoked" | "unsaved" | "ended"
+  /** Not run now, but it may have happened before a stop (`PermitResult`). */
+  readonly uncertain?: true
 }
 
 interface CallState {
@@ -146,6 +148,8 @@ interface Attempt {
   readonly args: unknown
   /** Made before a stop or a restart, without a result. */
   readonly dangling: boolean
+  /** The user gave it new arguments since, so no run made this very call. */
+  readonly edited?: boolean
   /** The model's call this one is made inside. */
   readonly parent?: string
   readonly validate?: () => string | undefined
@@ -184,6 +188,17 @@ export interface ToolExecutorDeps {
   readonly over: () => string | undefined
   /** Whether the run itself may still act (a detached task's). */
   readonly authorize?: Effect.Effect<boolean> | undefined
+  /**
+   * Why an action isn't made again: the same one may already have happened. Asked before a call that
+   * may act is permitted, and never where its receipt answers it. Absent: nothing is compared.
+   */
+  readonly repeated?:
+    | ((call: {
+        readonly tool: RolloutTool<never>
+        readonly args: unknown
+        readonly nested: boolean
+      }) => Effect.Effect<string | undefined>)
+    | undefined
   /** Something a refusal's redo must not repeat is about to happen, or did; `parent`: inside that call. */
   readonly irreversible: (parent?: string) => void
   readonly onState?: (() => void) | undefined
@@ -216,7 +231,19 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
     })
 
   /** Checks and runs one call: its receipt if it has one, else its permission and then its body. */
-  const attempt = ({ tool, id, args, dangling, parent, validate, unavailableText, enter, extra, state }: Attempt) => {
+  const attempt = ({
+    tool,
+    id,
+    args,
+    dangling,
+    edited = false,
+    parent,
+    validate,
+    unavailableText,
+    enter,
+    extra,
+    state
+  }: Attempt) => {
     const context = (): ToolContext => {
       const own = deps.context(id, parent)
       const sight = own.sight
@@ -268,6 +295,7 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
               return grantTarget ? { grantTarget } : {}
             })(),
             dangling,
+            ...(edited ? { edited } : {}),
             ...(unavailableText === undefined ? {} : { unavailableText }),
             ...(validate ? { validate } : {}),
             onWaiting: (prompt) => deps.onWaiting(id, prompt)
@@ -281,9 +309,25 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
       : Effect.suspend(() => {
           const invalid = validate?.()
           if (invalid) return Effect.succeed(refuse({ text: invalid }))
-          if (outsideEffect(tool.effect) && dangling) return Effect.succeed(refuse({ text: UNCERTAIN_EFFECT }))
+          if (outsideEffect(tool.effect) && dangling)
+            return Effect.succeed(refuse({ text: UNCERTAIN_EFFECT, ...(edited ? {} : { uncertain: true as const }) }))
           return perform()
         })
+    const { repeated } = deps
+    const admitted =
+      repeated && mayAct(tool) && !tool[nestedCaller]
+        ? Effect.flatMap(repeated({ tool, args, nested: parent !== undefined }), (text) =>
+            text === undefined
+              ? permitted
+              : Effect.succeed(
+                  // The call itself may have been made before a stop, whatever the other one did.
+                  refuse({
+                    text,
+                    ...(dangling && !edited && outsideEffect(tool.effect) ? { uncertain: true as const } : {})
+                  })
+                )
+          )
+        : permitted
     // A committed call's receipt takes precedence over validation against its own
     // changed state (a note may now exist, or its old passage may already be gone).
     const execute =
@@ -292,10 +336,10 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
             .RolloutToolReceipt({ userId, rolloutId, toolCallId: deps.scoped(id) })
             .pipe(
               Effect.flatMap((receipt) =>
-                receipt !== null ? Effect.succeed<ToolOutput>({ ...receipt, replayed: true }) : permitted
+                receipt !== null ? Effect.succeed<ToolOutput>({ ...receipt, replayed: true }) : admitted
               )
             )
-        : permitted
+        : admitted
     const run = prepare(tool, id, parent).pipe(preparation.withPermits(1), Effect.andThen(execute))
     // A tool that makes calls never holds the lock itself: each of its calls takes it in turn.
     return tool.effect === "chat_state" && deps.chatStateMutex && !tool[nestedCaller]
@@ -313,9 +357,11 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
     readonly parent?: string
     readonly own: ToolOutput
     readonly raw?: ToolOutput
+    /** Refused though it may have happened: no receipt, since that would settle it for a Resume. */
+    readonly uncertain?: boolean
   }) =>
     Effect.gen(function* () {
-      const { tool, id, parent, own, raw = own } = call
+      const { tool, id, parent, own, raw = own, uncertain = false } = call
       if (tool.id === "agent" && !own.isError && own.subagent?.detached) deps.irreversible(parent)
       // Skills are the intentionally approved instruction channel; loading returns app-owned
       // frozen definitions. Every other fresh workshop result crosses the same data boundary.
@@ -333,7 +379,7 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
           ? { ...raw, text: toolData(raw.text, raw.frame), dataOnly: true }
           : raw
       // A story's MCP call keeps its receipt too, so Resume answers from it (spec/MCP.md §8.2).
-      if (tool.effect !== "read" && (deps.allowsOutside || tool.mcp !== undefined))
+      if (!uncertain && tool.effect !== "read" && (deps.allowsOutside || tool.mcp !== undefined))
         yield* writer.RecordRolloutEffects({
           userId,
           rolloutId,
@@ -602,5 +648,5 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
     }
   }
 
-  return { attempt, settle }
+  return { attempt, settle, mcpUncertain }
 }
