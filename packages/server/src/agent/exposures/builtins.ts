@@ -197,6 +197,7 @@ const exposure = (
   explanation: string,
   extra: Partial<OperationExposure> = {}
 ): OperationExposure => ({
+  source: import.meta.url,
   id,
   ...(storyReads[id] ? { storyRead: storyReads[id] } : {}),
   operation: { rpc },

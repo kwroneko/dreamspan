@@ -12,10 +12,11 @@ import {
 } from "@dreamspan/shared/scriptJournal.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { createHash } from "node:crypto"
-import { Effect } from "effect"
+import { Cause, Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { toolData } from "../agent/toolData.ts"
 import { nextReceiptTime, recoveredOperationText } from "./operationReceipts.ts"
+import { StorageError } from "./ops.ts"
 
 type Sql = SqlClient.SqlClient
 
@@ -65,6 +66,15 @@ const sorted = (value: unknown): unknown =>
 /** The same tool with the same arguments, whatever order their keys came in. */
 export const callDigest = (tool: string, args: unknown) => sha256(JSON.stringify([tool, sorted(args ?? {})]))
 
+/** Attaches an image to the message, so a version that drops the call drops the image too. */
+const ATTACH = "attach_image"
+
+/** The image an `attach_image` call names, kept with the call whatever becomes of its arguments. */
+export const attachedImage = (tool: string, args: unknown): ReadonlyArray<string> => {
+  const id = tool === ATTACH ? (args as { readonly media_id?: unknown } | null | undefined)?.media_id : undefined
+  return typeof id === "string" && id.trim() !== "" && id.length <= 200 ? [id.trim()] : []
+}
+
 /** Store a body once per chat, and answer the hash rows name it by. */
 export const putPayload = Effect.fnUntraced(function* (sql: Sql, chatId: string, value: unknown) {
   const json = JSON.stringify(value) ?? "null"
@@ -84,14 +94,72 @@ export const readPayloads = Effect.fnUntraced(function* (sql: Sql, chatId: strin
 const excerpt = (text: string, max: number = SCRIPT_LIMITS.excerptChars) =>
   text.length <= max ? text : text.slice(0, max).replace(/[\ud800-\udbff]$/u, "")
 
+export const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "null")
+
+/** What every call may keep whatever the others kept. Larger bodies share the rest. */
+const CALL_RESERVE =
+  SCRIPT_LIMITS.callArgsBytes +
+  SCRIPT_LIMITS.callOutputBytes +
+  SCRIPT_LIMITS.errorBytes +
+  2 * SCRIPT_LIMITS.callListBytes
+const SHARED_BYTES = SCRIPT_LIMITS.retainedBytes - SCRIPT_LIMITS.calls * CALL_RESERVE
+
+/**
+ * Whether a body is kept whole: always up to `reserved`, else up to `most` while the script's
+ * shared room lasts. A script so never keeps more than `retainedBytes`.
+ */
+export const fits = (bytes: number, reserved: number, most: number, retained: number) =>
+  bytes <= reserved || (bytes <= most && retained + bytes <= SHARED_BYTES)
+
+/** The start of a text, short enough that `value` made of it is stored within `max` bytes. */
+const fitText = <A>(text: string, max: number, value: (text: string) => A): A => {
+  let [low, high] = [0, text.length]
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (jsonBytes(value(excerpt(text, middle))) <= max) low = middle
+    else high = middle - 1
+  }
+  return value(excerpt(text, low))
+}
+
 /** An output as the journal keeps it, within the call's own limit and what the script has left. */
 const boundedOutput = (output: ScriptOutput, retained: number) => {
-  const bytes = Buffer.byteLength(JSON.stringify(output))
-  if (bytes <= SCRIPT_LIMITS.outputBytes && retained + bytes <= SCRIPT_LIMITS.retainedBytes)
-    return { output, bytes, truncated: false }
-  const kept = { text: excerpt(output.text) }
-  return { output: kept, bytes: Buffer.byteLength(JSON.stringify(kept)), truncated: true }
+  const whole = fits(jsonBytes(output), SCRIPT_LIMITS.callOutputBytes, SCRIPT_LIMITS.outputBytes, retained)
+  const kept = whole ? output : fitText(excerpt(output.text), SCRIPT_LIMITS.callOutputBytes, (text) => ({ text }))
+  return { output: kept, bytes: jsonBytes(kept), truncated: !whole }
 }
+
+/** An error as a row keeps it. */
+const boundedError = (error: ScriptError): ScriptError =>
+  jsonBytes(error) <= SCRIPT_LIMITS.errorBytes
+    ? error
+    : fitText(error.message, SCRIPT_LIMITS.errorBytes, (message) => ({ code: excerpt(error.code, 64), message }))
+
+/** As many of the first ids or names as fit, each once. */
+const boundedList = (values: ReadonlyArray<string>, retained: number) => {
+  const all = [...new Set(values)]
+  if (fits(jsonBytes(all), SCRIPT_LIMITS.callListBytes, SCRIPT_LIMITS.listBytes, retained))
+    return { kept: all, truncated: false }
+  const max = fits(SCRIPT_LIMITS.listBytes, 0, SCRIPT_LIMITS.listBytes, retained)
+    ? SCRIPT_LIMITS.listBytes
+    : SCRIPT_LIMITS.callListBytes
+  const kept: Array<string> = []
+  let bytes = 2
+  for (const value of all) {
+    bytes += jsonBytes(value) + 1
+    if (bytes > max) break
+    kept.push(value)
+  }
+  return { kept, truncated: true }
+}
+
+/** The host's numbers. Anything JSON can't hold is left out, so a record can always be read. */
+const boundedCounters = (counters: Readonly<Record<string, number>>) =>
+  Object.fromEntries(
+    Object.entries(counters)
+      .filter(([name, value]) => name.length <= 64 && Number.isFinite(value))
+      .slice(0, SCRIPT_LIMITS.counters)
+  )
 
 interface CallEvidence {
   readonly status: ScriptOutcome
@@ -99,20 +167,69 @@ interface CallEvidence {
   readonly error?: ScriptError
 }
 
+type EvidenceOf = Pick<ScriptCallRow, "call_id" | "receipt_id" | "status" | "recovery">
+
+/** It was sent, and nothing says how it ended. `text`: what is known about it, or what the tool said. */
+const mayHaveHappened = (text?: string): CallEvidence => ({
+  status: "unknown",
+  ...(text ? { output: { text } } : {}),
+  error: { code: "uncertain", message: "It may already have happened. Check before doing it again." }
+})
+
 /**
- * What storage proves about a call nobody settled. A receipt always wins: the change it records
- * was made. After that only a write that would have left one, or a ledger of what was sent, can
- * show that nothing happened; anything else that was dispatched may have.
+ * How a call's request to an MCP server ended, by the ledger: null when none was sent. Only the
+ * server's own answer is conclusive. A call is sent again under the same id only when the server
+ * proved it hadn't processed it, so the last attempt decides.
  */
-export const callEvidence = Effect.fnUntraced(function* (
-  sql: Sql,
-  rolloutId: string,
-  call: Pick<ScriptCallRow, "call_id" | "receipt_id" | "status" | "recovery">
-) {
+const mcpRequest = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, call: EvidenceOf) {
+  const [sent] = yield* sql<{ status: string }>`SELECT status FROM mcp_calls
+    WHERE rollout_id = ${rolloutId} AND tool_call_id IN (${call.call_id}, ${call.receipt_id})
+    ORDER BY attempt DESC, started_at DESC, id DESC LIMIT 1`
+  if (!sent) return null
+  return sent.status === "complete" || sent.status === "error" ? sent.status : "uncertain"
+})
+
+/** The subagent a call started, by its own run. */
+const spawnedBy = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, call: EvidenceOf) {
+  const [child] = yield* sql<{ handle: string; status: string }>`SELECT agent_handle AS handle, status FROM rollouts
+    WHERE spawned_by_rollout_id = ${rolloutId} AND spawned_by_call_id IN (${call.call_id}, ${call.receipt_id})
+    ORDER BY created_at DESC, id DESC LIMIT 1`
+  if (!child) return null
+  const agent = `Subagent “${child.handle}”`
+  if (child.status === "completed")
+    return {
+      status: "completed",
+      output: { text: `${agent} finished, but the script didn't get its report. Don't start it again.` }
+    } satisfies CallEvidence as CallEvidence
+  return mayHaveHappened(
+    child.status === "running" || child.status === "created"
+      ? `${agent} was started and hasn't finished. Check it instead of starting another.`
+      : `${agent} was started and stopped before it finished. What it changed remains. Check it before starting another.`
+  )
+})
+
+/**
+ * Whether a call the host saw fail may have happened all the same: its request left for an MCP
+ * server and no answer came back. The tool's own error says only that the app stopped waiting.
+ */
+export const failedInDoubt = (sql: Sql, rolloutId: string, call: EvidenceOf) =>
+  call.recovery === "mcp"
+    ? Effect.map(mcpRequest(sql, rolloutId, call), (sent) => sent === "uncertain")
+    : Effect.succeed(false)
+
+/**
+ * What storage proves about a call nobody settled. A receipt wins: the change it records was
+ * made. The one exception is an MCP call's error receipt, saved for a timeout or a dropped
+ * connection too, where the ledger decides. After that only a write that would have left a
+ * receipt, or a ledger of what was sent, can show that nothing happened, and a subagent's own run
+ * shows that it started; anything else that was dispatched may have happened.
+ */
+export const callEvidence = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, call: EvidenceOf) {
   const [receipt] = yield* sql<{ result_json: string; is_error: number }>`SELECT result_json, is_error
     FROM rollout_receipts WHERE rollout_id = ${rolloutId} AND tool_call_id = ${call.receipt_id}`
   if (receipt) {
     const text = recoveredOperationText(JSON.parse(receipt.result_json))
+    if (receipt.is_error === 1 && (yield* failedInDoubt(sql, rolloutId, call))) return mayHaveHappened(text)
     return (receipt.is_error === 1
       ? { status: "failed", output: { text }, error: { code: "tool_error", message: excerpt(text, 500) } }
       : { status: "completed", output: { text } }) satisfies CallEvidence as CallEvidence
@@ -122,25 +239,21 @@ export const callEvidence = Effect.fnUntraced(function* (
   if (call.recovery === "read") return stopped("no_result", "It was still reading. Nothing changed.")
   if (call.recovery === "receipted") return stopped("not_applied", "It didn't finish. Nothing changed.")
   if (call.recovery === "mcp") {
-    const [sent] = yield* sql<{ status: string }>`SELECT status FROM mcp_calls
-      WHERE rollout_id = ${rolloutId} AND tool_call_id IN (${call.call_id}, ${call.receipt_id})
-      ORDER BY started_at DESC, id DESC LIMIT 1`
-    if (!sent) return stopped("not_sent", "It wasn't sent.")
-    if (sent.status === "complete")
+    const sent = yield* mcpRequest(sql, rolloutId, call)
+    if (sent === null) return stopped("not_sent", "It wasn't sent.")
+    if (sent === "complete")
       return {
         status: "completed",
         output: { text: "The server answered, but the answer wasn't saved." }
       } satisfies CallEvidence as CallEvidence
-    if (sent.status === "error")
+    if (sent === "error")
       return {
         status: "failed",
         error: { code: "server_error", message: "The server answered with an error." }
       } satisfies CallEvidence as CallEvidence
+    return mayHaveHappened()
   }
-  return {
-    status: "unknown",
-    error: { code: "uncertain", message: "It may already have happened. Check before doing it again." }
-  } satisfies CallEvidence as CallEvidence
+  return (yield* spawnedBy(sql, rolloutId, call)) ?? mayHaveHappened()
 })
 
 /** Record one open call's outcome. The caller holds the transaction and checked that it is open. */
@@ -155,18 +268,30 @@ export const writeOutcome = Effect.fnUntraced(function* (
   },
   now: number
 ) {
-  let hash: string | null = null
-  let truncated = outcome.truncated === true
-  if (outcome.output) {
-    const [run] = yield* sql<{ retained_bytes: number }>`SELECT retained_bytes FROM script_runs WHERE id = ${script.id}`
-    const kept = boundedOutput(outcome.output, run!.retained_bytes)
-    hash = yield* putPayload(sql, script.chat_id, kept.output)
-    truncated ||= kept.truncated
-    yield* sql`UPDATE script_runs SET retained_bytes = retained_bytes + ${kept.bytes} WHERE id = ${script.id}`
-  }
-  yield* sql`UPDATE script_calls SET status = ${outcome.status}, output_hash = ${hash}, truncated = ${truncated ? 1 : 0},
-      error_json = ${outcome.error ? JSON.stringify(outcome.error) : null},
-      media_json = ${JSON.stringify(outcome.media ?? [])}, loads_json = ${JSON.stringify(outcome.loads ?? [])},
+  const [run] = yield* sql<{ retained_bytes: number }>`SELECT retained_bytes FROM script_runs WHERE id = ${script.id}`
+  const [row] = yield* sql<{ media_json: string }>`SELECT media_json FROM script_calls
+    WHERE script_id = ${script.id} AND ordinal = ${call.ordinal}`
+  const before = run!.retained_bytes
+  // The image an `attach_image` call named when it was issued stays its own unless nothing was attached.
+  const named =
+    outcome.status === "completed" || outcome.status === "unknown"
+      ? (JSON.parse(row!.media_json) as ReadonlyArray<string>)
+      : []
+  let retained = before - jsonBytes(JSON.parse(row!.media_json))
+  const error = outcome.error ? boundedError(outcome.error) : null
+  if (error) retained += jsonBytes(error)
+  const media = boundedList([...named, ...(outcome.media ?? [])], retained)
+  retained += jsonBytes(media.kept)
+  const loads = boundedList(outcome.loads ?? [], retained)
+  retained += jsonBytes(loads.kept)
+  const output = outcome.output ? boundedOutput(outcome.output, retained) : null
+  if (output) retained += output.bytes
+  const truncated = outcome.truncated === true || media.truncated || loads.truncated || output?.truncated === true
+  yield* sql`UPDATE script_runs SET retained_bytes = ${retained} WHERE id = ${script.id}`
+  yield* sql`UPDATE script_calls SET status = ${outcome.status},
+      output_hash = ${output ? yield* putPayload(sql, script.chat_id, output.output) : null},
+      truncated = ${truncated ? 1 : 0}, error_json = ${error ? JSON.stringify(error) : null},
+      media_json = ${JSON.stringify(media.kept)}, loads_json = ${JSON.stringify(loads.kept)},
       dispatched_at = coalesce(dispatched_at, ${outcome.status === "completed" || outcome.status === "unknown" ? now : null}),
       ended_at = ${now}
     WHERE script_id = ${script.id} AND ordinal = ${call.ordinal}`
@@ -187,6 +312,17 @@ const reconcileCalls = Effect.fnUntraced(function* (sql: Sql, script: ScriptRow,
 const LISTED = 40
 const ROLL = "roll_dice"
 
+/** A call's text on one line. A cut roll keeps its last line, which says whether it was hidden. */
+const lineText = (call: ScriptCallRow, text: string, max: number) => {
+  const lines = text.split(/\s*\n\s*/).map((line) => line.trim())
+  const whole = lines.join(" · ").trim()
+  if (whole.length <= max) return whole
+  const last = lines.at(-1)!
+  return call.tool === ROLL && lines.length > 2
+    ? `${excerpt(lines.slice(0, -1).join(" · "), Math.max(40, max - last.length))}… · ${last}`
+    : `${excerpt(whole, max)}…`
+}
+
 /** What the model is told instead of the script's own result: what it did, and what isn't known. */
 const interruptionText = Effect.fnUntraced(function* (sql: Sql, script: ScriptRow, stopped: boolean) {
   const calls = yield* sql<ScriptCallRow>`SELECT * FROM script_calls WHERE script_id = ${script.id} ORDER BY ordinal`
@@ -197,18 +333,18 @@ const interruptionText = Effect.fnUntraced(function* (sql: Sql, script: ScriptRo
     script.chat_id,
     calls.flatMap((call) => (call.output_hash === null ? [] : [call.output_hash]))
   )
-  const line = (call: ScriptCallRow) => {
+  const line = (max: number) => (call: ScriptCallRow) => {
     const output = call.output_hash === null ? undefined : (outputs.get(call.output_hash) as ScriptOutput | undefined)
     const error = call.error_json === null ? undefined : (JSON.parse(call.error_json) as ScriptError)
-    const text = (output?.text ?? error?.message ?? "").replace(/\s*\n\s*/g, " · ").trim()
-    return `- ${call.tool} (${call.call_id})${text ? `: ${excerpt(text, 300)}` : ""}`
+    const text = lineText(call, output?.text ?? error?.message ?? "", max)
+    return `- ${call.tool} (${call.call_id})${text ? `: ${text}` : ""}`
   }
-  const group = (title: string, rows: ReadonlyArray<ScriptCallRow>) =>
+  const group = (max: number, title: string, rows: ReadonlyArray<ScriptCallRow>) =>
     rows.length === 0
       ? []
       : [
           `${title}:`,
-          ...rows.slice(0, LISTED).map(line),
+          ...rows.slice(0, LISTED).map(line(max)),
           ...(rows.length > LISTED ? [`- and ${rows.length - LISTED} more`] : [])
         ]
   const done = calls.filter((call) => call.status === "completed")
@@ -216,30 +352,52 @@ const interruptionText = Effect.fnUntraced(function* (sql: Sql, script: ScriptRo
   const count = (status: ScriptOutcome) => calls.filter((call) => call.status === status).length
   const cancelled = count("cancelled")
   const unknown = calls.filter((call) => call.status === "unknown")
-  const body = [
-    ...group("May have happened", unknown),
-    ...group(
-      "Done, and still in effect",
-      done.filter((call) => call.recovery !== "read")
-    ),
-    ...group(
-      "Rolls",
-      done.filter((call) => call.tool === ROLL)
-    ),
-    ...group(
-      "Failed or refused",
-      calls.filter((call) => call.status === "failed" || call.status === "refused")
-    ),
-    ...(reads.length ? [`Lookups finished: ${reads.length}`] : []),
-    ...(cancelled ? [`Not done: ${cancelled}`] : [])
-  ].join("\n")
+  const body = (max: number) =>
+    [
+      ...group(max, "May have happened", unknown),
+      ...group(
+        max,
+        "Done, and still in effect",
+        done.filter((call) => call.recovery !== "read")
+      ),
+      ...group(
+        max,
+        "Rolls",
+        done.filter((call) => call.tool === ROLL)
+      ),
+      ...group(
+        max,
+        "Failed or refused",
+        calls.filter((call) => call.status === "failed" || call.status === "refused")
+      ),
+      ...(reads.length ? [`Lookups finished: ${reads.length}`] : []),
+      ...(cancelled ? [`Not done: ${cancelled}`] : [])
+    ].join("\n")
   const next = unknown.length
     ? "Don't repeat what is done. Check what may have happened before doing it again."
     : "Don't repeat what is done."
-  return `${notice} ${next}\n${toolData(body)}`
+  const text = (max: number) => `${notice} ${next}\n${toolData(body(max))}`
+  const full = text(300)
+  return Buffer.byteLength(full) <= SCRIPT_LIMITS.resultBytes ? full : text(60)
 })
 
-/** Write the outer call's result and its receipt together, so a Resume replays exactly this text. */
+/** The outer call's receipt, if one was written: what the model was told, or will be. */
+export const outerReceipt = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, receiptId: string) {
+  const [receipt] = yield* sql<{ result_json: string; is_error: number }>`SELECT result_json, is_error
+    FROM rollout_receipts WHERE rollout_id = ${rolloutId} AND tool_call_id = ${receiptId}`
+  return receipt
+    ? ({
+        text: recoveredOperationText(JSON.parse(receipt.result_json)),
+        isError: receipt.is_error === 1
+      } satisfies ScriptResult)
+    : null
+})
+
+/**
+ * Write the outer call's result and its receipt together, so a Resume replays exactly this text.
+ * A receipt already there stays the call's one answer: the script takes its text, and `error`
+ * keeps the fact that the two didn't agree. Answers the result that stands.
+ */
 export const closeScript = Effect.fnUntraced(function* (
   sql: Sql,
   script: ScriptRow,
@@ -252,11 +410,25 @@ export const closeScript = Effect.fnUntraced(function* (
   },
   now: number
 ) {
-  yield* sql`UPDATE script_runs SET status = ${end.status}, ended_at = ${now},
-      result_hash = ${yield* putPayload(sql, script.chat_id, end.result.text)}, is_error = ${end.result.isError ? 1 : 0},
-      error_json = ${end.error ? JSON.stringify(end.error) : null}, media_json = ${JSON.stringify(end.media ?? [])},
-      counters_json = ${JSON.stringify(end.counters ?? {})}
+  const recorded = yield* outerReceipt(sql, script.rollout_id, script.receipt_id)
+  const agrees = recorded === null || (recorded.text === end.result.text && recorded.isError === end.result.isError)
+  const result = recorded ?? end.result
+  const status =
+    agrees || end.status === "stopped" || end.status === "interrupted"
+      ? end.status
+      : result.isError
+        ? "failed"
+        : "completed"
+  const error = agrees
+    ? end.error
+    : { code: "already_recorded", message: "This call already had a recorded result. That result was kept." }
+  const media = boundedList(end.media ?? [], 0).kept
+  yield* sql`UPDATE script_runs SET status = ${status}, ended_at = ${now},
+      result_hash = ${yield* putPayload(sql, script.chat_id, result.text)}, is_error = ${result.isError ? 1 : 0},
+      error_json = ${error ? JSON.stringify(boundedError(error)) : null}, media_json = ${JSON.stringify(media)},
+      counters_json = ${JSON.stringify(boundedCounters(end.counters ?? {}))}
     WHERE id = ${script.id}`
+  if (recorded !== null) return result
   yield* sql`INSERT INTO rollout_receipts ${sql.insert({
     rollout_id: script.rollout_id,
     tool_call_id: script.receipt_id,
@@ -264,6 +436,7 @@ export const closeScript = Effect.fnUntraced(function* (
     is_error: end.result.isError ? 1 : 0,
     created_at: yield* nextReceiptTime(sql, script.rollout_id)
   })}`
+  return result
 })
 
 /** End a script without its own result: settle its calls and tell the model what they did. */
@@ -271,13 +444,42 @@ export const interruptScript = Effect.fnUntraced(function* (sql: Sql, script: Sc
   const now = Date.now()
   yield* reconcileCalls(sql, script, now)
   const result = { text: yield* interruptionText(sql, script, stopped), isError: true }
-  yield* closeScript(sql, script, { status: stopped ? "stopped" : "interrupted", result }, now)
-  return result
+  return yield* closeScript(sql, script, { status: stopped ? "stopped" : "interrupted", result }, now)
 })
 
 export const scriptColumns = (sql: Sql) => sql`SELECT s.id, r.chat_id, s.rollout_id, r.status AS rollout_status,
     s.outer_call_id, s.scope, s.receipt_id, s.source_hash, s.status, s.starts, s.started_at, s.retained_bytes
   FROM script_runs s JOIN rollouts r ON r.id = s.rollout_id`
+
+interface OpenScript extends ScriptRow {
+  readonly calls: number
+  readonly answered: number
+}
+
+/** The scripts ended runs left open, in one run or in all of them. */
+const openScripts = (sql: Sql, rolloutId?: string) =>
+  sql<OpenScript>`SELECT t.*,
+      (SELECT count(*) FROM script_calls c WHERE c.script_id = t.id) AS calls,
+      EXISTS (SELECT 1 FROM rollout_receipts x WHERE x.rollout_id = t.rollout_id AND x.tool_call_id = t.receipt_id) AS answered
+    FROM (${scriptColumns(sql)} WHERE s.status = 'running' AND r.status NOT IN ('created', 'running')
+      ${rolloutId === undefined ? sql`` : sql`AND s.rollout_id = ${rolloutId}`}) t ORDER BY t.id`
+
+/** Close one, unless it may start once more. Answers whether it was closed. */
+const reconcileScript = Effect.fnUntraced(function* (sql: Sql, script: OpenScript) {
+  if (script.answered === 0 && canRestart(script, script.calls)) return false
+  yield* interruptScript(sql, script, script.rollout_status === "stopped").pipe(
+    Effect.catchDefect((defect) =>
+      Effect.fail(
+        new StorageError({
+          reason: "corrupt",
+          operation: "ReconcileScript",
+          message: `The records of script ${script.id} can't be read: ${defect instanceof Error ? defect.message : String(defect)}`
+        })
+      )
+    )
+  )
+  return true
+})
 
 /**
  * Settle what an ended run left open. A script that lost its helper before any call stays open and
@@ -285,16 +487,32 @@ export const scriptColumns = (sql: Sql) => sql`SELECT s.id, r.chat_id, s.rollout
  * nothing is sent. A run still going is left alone.
  */
 export const reconcileScripts = Effect.fnUntraced(function* (sql: Sql, rolloutId: string) {
-  const open = yield* sql<ScriptRow & { calls: number }>`SELECT t.*,
-      (SELECT count(*) FROM script_calls c WHERE c.script_id = t.id) AS calls
-    FROM (${scriptColumns(sql)} WHERE s.rollout_id = ${rolloutId} AND s.status = 'running'
-      AND r.status NOT IN ('created', 'running')) t ORDER BY t.id`
+  const open = yield* openScripts(sql, rolloutId)
   const restartable: Array<{ readonly outerCallId: string; readonly receiptId: string }> = []
   for (const script of open)
-    if (canRestart(script, script.calls))
+    if (!(yield* reconcileScript(sql, script)))
       restartable.push({ outerCallId: script.outer_call_id, receiptId: script.receipt_id })
-    else yield* interruptScript(sql, script, script.rollout_status === "stopped")
   return { closed: open.length - restartable.length, restartable }
+})
+
+/**
+ * The same for every ended run, at startup. Each script is settled on its own: one whose records
+ * can't be read is left exactly as it was and named in the answer, and the others and their runs
+ * go on. It stays open, so its run refuses to resume with the real error, it never starts again,
+ * and its unsettled calls still count as ones that may have happened.
+ */
+export const reconcileEveryRun = Effect.fnUntraced(function* (sql: Sql) {
+  const unsettled: Array<string> = []
+  for (const script of yield* openScripts(sql))
+    yield* sql.withTransaction(reconcileScript(sql, script)).pipe(
+      Effect.catchCause((cause) => {
+        unsettled.push(script.id)
+        return Effect.logError(
+          `script ${script.id} of run ${script.rollout_id} couldn't be settled: ${Cause.pretty(cause)}`
+        )
+      })
+    )
+  return unsettled
 })
 
 /** The frozen source may start again only when nothing it asked for can have happened. */
@@ -359,7 +577,10 @@ const scriptCallsOf = (sql: Sql, scriptIds: ReadonlyArray<string>) =>
 
 /**
  * What a version that drops outer calls drops with them: the calls each of their scripts made, the
- * subagent runs those calls started, and the images they attached to the message.
+ * subagent runs those calls started, and the images they attached to the message. A child's call id
+ * is unique and stays the same in every copy of its script, while the subagent it started, and that
+ * subagent's changes, stay under the run that first made the call. So subagents are found by the
+ * call anywhere in the chat, also after a Resume or an edit made this run.
  */
 export const droppedScriptWork = Effect.fnUntraced(function* (
   sql: Sql,
@@ -369,18 +590,22 @@ export const droppedScriptWork = Effect.fnUntraced(function* (
   const subagents: Array<string> = []
   const media: Array<string> = []
   for (const drop of drops) {
-    const rows = yield* sql<{ call_id: string; receipt_id: string; media: unknown }>`SELECT c.call_id, c.receipt_id,
-        CASE WHEN c.tool = 'attach_image' AND c.status = 'completed' THEN json_extract(p.json, '$.media_id') END AS media
-      FROM script_runs s JOIN rollouts r ON r.id = s.rollout_id JOIN script_calls c ON c.script_id = s.id
-      LEFT JOIN script_payloads p ON p.chat_id = r.chat_id AND p.hash = c.args_hash
+    const rows = yield* sql<{
+      call_id: string
+      receipt_id: string
+      media: string | null
+    }>`SELECT c.call_id, c.receipt_id,
+        CASE WHEN c.tool = ${ATTACH} AND c.status IN ('completed', 'unknown') THEN c.media_json END AS media
+      FROM script_runs s JOIN script_calls c ON c.script_id = s.id
       WHERE s.rollout_id = ${drop.rolloutId}
         ${drop.receiptIds === undefined ? sql`` : sql`AND s.receipt_id IN (SELECT value FROM json_each(${JSON.stringify(drop.receiptIds)}))`}`
     if (rows.length === 0) continue
     for (const row of rows) {
       receipts.push({ rolloutId: drop.rolloutId, receiptId: row.receipt_id })
-      if (typeof row.media === "string") media.push(row.media.trim())
+      if (row.media !== null) media.push(...(JSON.parse(row.media) as ReadonlyArray<string>))
     }
-    const started = yield* sql<{ id: string }>`SELECT id FROM rollouts WHERE spawned_by_rollout_id = ${drop.rolloutId}
+    const started = yield* sql<{ id: string }>`SELECT id FROM rollouts
+      WHERE chat_id = (SELECT chat_id FROM rollouts WHERE id = ${drop.rolloutId}) AND spawned_by_rollout_id IS NOT NULL
       AND spawned_by_call_id IN (SELECT value FROM json_each(${JSON.stringify(rows.map((row) => row.call_id))}))`
     subagents.push(...started.map((run) => run.id))
   }
