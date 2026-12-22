@@ -1,27 +1,34 @@
 // One script's process: QuickJS compiled to WebAssembly, holding one fresh context, and the
 // pipe to the server. runtime.ts starts it with no permissions and ends it when the script is
-// done, so nothing here is reused or cleaned up. It holds nothing worth protecting: names,
+// done, so little here is reused or cleaned up. It holds nothing worth protecting: names,
 // limits and what the tools returned.
+//
+// The script runs in one realm (QuickJS calls it a context) and each use of a saved function in a
+// fresh one. They share the interpreter's memory, clock and stack, but no object: this side takes
+// text from one and gives it to another, and knows whose every request is by the realm it came from.
 import { writeSync } from "node:fs"
 import variant from "@jitl/quickjs-wasmfile-release-sync"
 import {
   newQuickJSWASMModuleFromVariant,
   newVariant,
+  type QuickJSContext,
   type QuickJSHandle,
   type QuickJSSyncVariant
 } from "quickjs-emscripten-core"
 import { DATA_SHAPE, makeEncoder } from "./data.ts"
-import { guestPrelude, type GuestConfig, type GuestHost } from "./guest.ts"
+import { type Guest, guestPrelude, type GuestConfig, type GuestHost } from "./guest.ts"
 import { SCRATCH_KEY_LENGTH, ScratchDraft } from "./scratchData.ts"
 import {
   encodeFrame,
   FrameReader,
   type FromHelper,
+  type FunctionSource,
   GUEST_STACK_BYTES,
   INTERPRETER_BYTES,
   type Start,
   type ToHelper
 } from "./protocol.ts"
+import { type Checker, makeChecker, makeSchemas } from "./schemaGuest.ts"
 
 /** Node's own global, which its types leave to the browser's. */
 declare const WebAssembly: {
@@ -29,6 +36,8 @@ declare const WebAssembly: {
 }
 
 const PAGE = 65_536
+/** The interpreter's memory grows by a twentieth at least: with less than that left, it's full. */
+const LEAST_GROWTH = 1.05
 /** So a loop of empty lines ends too. */
 const MAX_LOGS = 1000
 const SCRIPT = "script.js"
@@ -50,15 +59,46 @@ const send = (header: FromHelper, payload?: string | Buffer) => {
 
 /** Free guest memory that must remain for this side's small allocations each time it acts in the guest. */
 const HOST_ROOM = 64 * 1024
+/** For a new realm with the prelude in it, which takes a quarter of this. */
+const REALM_ROOM = 512 * 1024
 const COLLECT_BYTES = 8 * 2 ** 20
 
-const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, entries: Map<string, Buffer>) => {
+/** One realm: the script's, or one use of a saved function's. */
+interface Realm {
+  readonly context: QuickJSContext
+  readonly guest: Record<keyof Guest, QuickJSHandle>
+}
+
+/** Whose code is acting: the script (id 0), or one use of a function, by the id of its `begin`. */
+interface Actor {
+  readonly id: number
+  /** The function's name. Undefined for the script. */
+  readonly name: string | undefined
+  readonly caller: Actor | undefined
+  realm: Realm | undefined
+  /** Its code may still act. */
+  open: boolean
+  /** Its calls that aren't settled. */
+  waiting: number
+  /** What became of a use, from when its code is done until its own calls are settled too. */
+  outcome: Outcome | undefined
+}
+interface Failure {
+  readonly code: string
+  readonly message: string
+  readonly callId?: string | undefined
+}
+/** `value`: JSON text, or undefined when nothing was returned. */
+type Outcome = { readonly value: QuickJSHandle | undefined } | Failure
+
+const start = async (
+  { code, bootstrap, names, limits, scratchBytes, functions, check }: Start,
+  entries: Map<string, Buffer>
+) => {
   // This maximum is the heap limit. QuickJS's own can't be: compiled to WebAssembly it counts a
   // few bytes for each allocation, whatever its size, and so refuses only single large ones.
-  const memory = new WebAssembly.Memory({
-    initial: 256,
-    maximum: Math.floor((limits.memoryBytes + INTERPRETER_BYTES) / PAGE)
-  })
+  const maximum = Math.floor((limits.memoryBytes + INTERPRETER_BYTES) / PAGE)
+  const memory = new WebAssembly.Memory({ initial: 256, maximum })
   const own = newVariant(variant, { wasmMemory: memory })
   let wasm!: { readonly _malloc: (size: number) => number; readonly _free: (at: never) => void }
   const kept: QuickJSSyncVariant = {
@@ -80,7 +120,8 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
   const runtime = quickjs.newRuntime()
   runtime.setMemoryLimit(limits.memoryBytes)
   runtime.setMaxStackSize(GUEST_STACK_BYTES)
-  const context = runtime.newContext()
+  /** For compiling bodies and checking data. No script or function ever runs here. */
+  const trusted = runtime.newContext()
 
   let copied = 0
   for (const value of entries.values()) copied += value.length
@@ -107,8 +148,6 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
   }
 
   let done = false
-  let issued = 0
-  let settled = 0
   let activeMs = 0
   let enteredAt = 0
   let expired = false
@@ -145,6 +184,8 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
   /** For text's copy as UTF-8, and as the guest's own string: a byte a character within Latin-1. */
   const roomForText = (value: string) =>
     room(Buffer.byteLength(value) + 1, value.length * (/[^\0-\xff]/.test(value) ? 2 : 1) + 64)
+  /** Text for any realm. Undefined, with the script over, when there's no room for it. */
+  const newText = (value: string) => (roomForText(value) ? trusted.newString(value) : outOfMemory())
   const scriptLines = code.split("\n").length
   const finishError = (name: string, message: string, stack: string) => {
     if (expired) return finish("error", `The script ran longer than its limit of ${limits.activeMs / 1000} s`)
@@ -162,22 +203,28 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
     finish("error", `${name}: ${message}${place}`)
   }
 
-  /** Runs guest code on the script's clock. False once the script is over. */
-  const enter = (run: () => { error?: QuickJSHandle | undefined }): boolean => {
+  /** Runs guest code on the script's clock. False once the script is over, as an error makes it by default. */
+  const enter = (run: () => { error?: QuickJSHandle | undefined }, failed = finishError): boolean => {
     if (!room()) {
       outOfMemory()
       return false
     }
     enteredAt = performance.now()
+    let thrown: { name?: unknown; message?: unknown; stack?: unknown } | null | undefined
     try {
       const { error } = run()
       if (error) {
-        const thrown = context.dump(error) as { name?: unknown; message?: unknown; stack?: unknown } | null
-        finishError(String(thrown?.name ?? "Error"), String(thrown?.message ?? thrown), String(thrown?.stack ?? ""))
+        thrown = trusted.dump(error) as typeof thrown
+        error.dispose()
       }
     } catch (error) {
       // V8's own stack ran out inside the interpreter, or the interpreter trapped. Its state is
-      // no longer sound, so the script can't go on.
+      // no longer sound, so the script can't go on. With all its memory taken, that's why: some
+      // of its built-ins trap when an allocation fails, instead of throwing.
+      // A definition that does this does it every time: the stacks are as large for every use.
+      if (check && error instanceof RangeError)
+        finish("value", JSON.stringify("SyntaxError: The body is nested too deeply"))
+      if (!(error instanceof RangeError) && memory.buffer.byteLength * LEAST_GROWTH > maximum * PAGE) outOfMemory()
       finish(
         "error",
         error instanceof RangeError
@@ -186,11 +233,211 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
       )
     }
     activeMs += performance.now() - enteredAt
+    // Compiling, and some built-ins, never ask whether to stop.
+    expired ||= activeMs > limits.activeMs
     if (expired) finishError("", "", "")
+    else if (thrown !== undefined)
+      failed(String(thrown?.name ?? "Error"), String(thrown?.message ?? thrown), String(thrown?.stack ?? ""))
     return !done
   }
 
-  const text = (handle: QuickJSHandle) => context.getString(handle)
+  /** The value of fixed or already checked source, or undefined when it failed. */
+  const evaluate = (realm: QuickJSContext, source: string, file: string) => {
+    let value: QuickJSHandle | undefined
+    if (!roomForText(source)) return void outOfMemory()
+    enter(() => {
+      const result = realm.evalCode(source, file, { type: "global", strict: true })
+      if (!result.error) value = result.value
+      return result
+    })
+    return value
+  }
+  const call = (realm: QuickJSContext, target: QuickJSHandle, ...args: Array<QuickJSHandle>) =>
+    enter(() => realm.callFunction(target, realm.undefined, ...args))
+
+  /**
+   * Why a function's body isn't one whole strict async body, or "". Compiles without running. Text
+   * that closes the function early can go on as something else, but not as both of these: after the
+   * closing bracket the first takes a new statement, and the second only a comma or a bracket.
+   */
+  const bodyProblem = (body: string, file: string): string => {
+    const lines = body.split("\n").length
+    const compile = (source: string): string => {
+      let problem = ""
+      if (!roomForText(source)) return (outOfMemory(), "")
+      enter(
+        () => {
+          const compiled = trusted.evalCode(source, file, { type: "global", strict: true, compileOnly: true })
+          if (!compiled.error) compiled.value.dispose()
+          return compiled
+        },
+        (name, message, stack) => {
+          if (message.startsWith("out of memory") || message === "null") return outOfMemory()
+          // The interpreter's stack is the same for every use, so this one never works.
+          if (message === "stack overflow") return void (problem = "SyntaxError: The body is nested too deeply")
+          if (name !== "SyntaxError") return finishError(name, message, "")
+          const at = /:(\d{1,9}):(\d{1,9})/.exec(stack)
+          const line = at ? Math.min(lines, Math.max(1, Number(at[1]) - 1)) : 0
+          problem = `${name}: ${message}${at ? ` (line ${line}, column ${at[2]})` : ""}`
+        }
+      )
+      return problem
+    }
+    const problem = compile(`async function body(args) {\n${body}\n}`)
+    if (done || problem) return problem
+    return compile(`({async body(args) {\n${body}\n}})`) && "SyntaxError: The body has an unmatched closing bracket"
+  }
+
+  let checker: Record<keyof Checker, QuickJSHandle> | undefined
+  /** What the checker answers: the problem, or "". `label` names what couldn't be checked. */
+  const ask = (
+    method: keyof Checker,
+    args: ReadonlyArray<QuickJSHandle>,
+    failed: (name: string, message: string) => string
+  ): string => {
+    if (!checker) {
+      const made = evaluate(trusted, `(${makeChecker.toString()})((${makeSchemas.toString()})())`, "prelude.js")
+      if (!made || done) return ""
+      checker = { define: trusted.getProp(made, "define"), check: trusted.getProp(made, "check") }
+    }
+    let problem = ""
+    enter(
+      () => {
+        const answer = trusted.callFunction(checker![method], trusted.undefined, ...args)
+        if (!answer.error) {
+          if (trusted.typeof(answer.value) === "string") problem = trusted.getString(answer.value) || "It has a problem"
+          answer.value.dispose()
+        }
+        return answer
+      },
+      (name, message) => {
+        if (message.startsWith("out of memory") || message === "null") return outOfMemory()
+        problem = failed(name, message)
+      }
+    )
+    return problem
+  }
+  /** Why this definition can't be used, or "". It's kept in the checker under its name. */
+  const definitionProblem = (name: string, { body, ...schemas }: FunctionSource, file: string): string => {
+    const problem = bodyProblem(body, file)
+    if (done || problem) return problem
+    const given = [newText(name), newText(JSON.stringify(schemas))]
+    if (done) return ""
+    const found = ask("define", given as Array<QuickJSHandle>, (kind, message) => {
+      finishError(kind, message, "")
+      return ""
+    })
+    for (const handle of given) handle!.dispose()
+    return found
+  }
+
+  if (check) {
+    const problem = definitionProblem("body", check, "fn.body")
+    finish("value", JSON.stringify(problem || null))
+    return { settle: () => undefined, source: () => undefined }
+  }
+
+  const newActor = (id: number, name?: string, caller?: Actor): Actor => ({
+    id,
+    name,
+    caller,
+    realm: undefined,
+    open: false,
+    waiting: 0,
+    outcome: undefined
+  })
+  const whatOf = ({ name }: Actor) => (name === undefined ? "the script" : `fn.${name}`)
+  const script = newActor(0)
+  /** Calls and uses that code still waits for, whoever made them. */
+  let waiting = 0
+  /** Requests made, and those answered. */
+  let issued = 0
+  let settled = 0
+  /** What each answer goes to. */
+  const requests = new Map<number, (ok: boolean, payload: string) => void>()
+  /** What's to do once no guest code is on the stack. */
+  const tasks: Array<() => void> = []
+  /** Realms of uses that are over. */
+  const over: Array<Realm> = []
+  /** Each function's body, as UTF-8: every use compiles it in a realm of its own. */
+  const definitions = new Map<string, { readonly body: Buffer; readonly problem: string }>()
+  /** Images of this script's results, and whether each was shown. */
+  const images = new Map<string, boolean>()
+  let shown = 0
+  /** A tool's own result is being handed over. */
+  let settling = false
+  /** The bootstrap's globals. */
+  let globals: ReadonlyArray<string> = []
+
+  /** The nearest of this code and all it runs for that is over: then none of it may start anything. */
+  const closedOf = (actor: Actor): Actor | undefined => {
+    let closed: Actor | undefined
+    for (let next: Actor | undefined = actor; next; next = next.caller) if (!next.open) closed ??= next
+    return closed
+  }
+  /** Before every request: what the script did by now is known however it goes on. */
+  const request = (answered: (ok: boolean, payload: string) => void): number => {
+    sendActivity(false)
+    requests.set(++issued, answered)
+    return issued
+  }
+  const CALLS = functions ? "calls" : "tool calls"
+  const withCancelled = (message: string) =>
+    waiting > 0 ? `${message}. ${waiting} unfinished ${CALLS} were cancelled` : message
+  /** Gives code the answer to one of its calls. */
+  const answer = (actor: Actor, id: number, ok: boolean, text: QuickJSHandle | undefined) => {
+    waiting--
+    actor.waiting--
+    const { context, guest } = actor.realm!
+    call(context, guest.settle, context.newNumber(id), ok ? context.true : context.false, text ?? context.undefined)
+    // What it left running is over now, so it is.
+    if (!actor.open) tasks.push(() => conclude(actor))
+  }
+  const answerFailure = (actor: Actor, id: number, failure: Failure & { readonly function?: string }) => {
+    const text = newText(JSON.stringify(failure))
+    if (!text) return
+    answer(actor, id, false, text)
+    text.dispose()
+  }
+
+  /** Reports a use's end once its own calls are settled. The caller goes on when that's recorded. */
+  const conclude = (use: Actor) => {
+    const { outcome, caller } = use
+    if (done || !outcome || use.waiting > 0) return
+    use.outcome = undefined
+    const failure = "code" in outcome ? outcome : undefined
+    const id = request(() => {
+      if (failure) answerFailure(caller!, use.id, { ...failure, function: use.name! })
+      else {
+        const { value } = outcome as Exclude<Outcome, Failure>
+        answer(caller!, use.id, true, value)
+        value?.dispose()
+      }
+      if (use.realm) over.push(use.realm)
+    })
+    const error = failure && JSON.stringify({ code: failure.code, message: failure.message })
+    send({ type: "end", id, frame: use.id, ok: !failure }, error)
+  }
+  const endUse = (use: Actor, outcome: Outcome) => {
+    use.open = false
+    use.outcome = outcome
+    conclude(use)
+  }
+  const checked = (name: string, kind: "args" | "result", data: QuickJSHandle | undefined): string => {
+    const given = [newText(name), newText(kind)]
+    if (done) return ""
+    const problem = ask(
+      "check",
+      [...(given as Array<QuickJSHandle>), data ?? trusted.undefined],
+      (_kind, message) => `${kind} can't be checked: ${message === "stack overflow" ? "nested too deeply" : message}`
+    )
+    for (const handle of given) handle!.dispose()
+    return problem
+  }
+
+  const text = (handle: QuickJSHandle) => trusted.getString(handle)
+  const given = (handle: QuickJSHandle | undefined) =>
+    handle && trusted.typeof(handle) === "string" ? text(handle) : undefined
   let logged = 0
   let logs = 0
   /** JSON is never empty, unless there was no room to read it. */
@@ -204,18 +451,56 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
     const json = jsonOf(handle)
     return json === "" ? undefined : (JSON.parse(json) as string)
   }
-  const newText = (value: string) => (roomForText(value) ? context.newString(value) : outOfMemory())
-  const host: { [Name in keyof GuestHost]: (...args: Array<QuickJSHandle>) => QuickJSHandle | void } = {
-    call: (id, name, args) => {
+
+  type Answer = QuickJSHandle | { error: QuickJSHandle } | void
+  /** `realm`: the one these are given to, whose code is this actor's. */
+  const hostFor = (
+    actor: Actor,
+    realm: QuickJSContext
+  ): { [Name in keyof GuestHost]: (...args: Array<QuickJSHandle>) => Answer } => ({
+    closed: () => {
+      const closed = closedOf(actor)
+      return closed && realm.newString(whatOf(closed))
+    },
+    close: () => {
+      actor.open = false
+      return realm.newNumber(actor.waiting)
+    },
+    call: (name, args) => {
       const payload = text(args!)
       const tool = text(name!)
       // Neither is ever empty, unless there was no room to read it.
       if (payload === "" || tool === "") return outOfMemory()
+      // Said before it's made: a call refused here never was, and the server counts those made.
       if (Buffer.byteLength(payload) > limits.argumentBytes)
-        throw new TypeError(`arguments is larger than ${limits.argumentBytes} bytes of JSON`)
-      issued++
-      sendActivity(false)
-      send({ type: "call", id: context.getNumber(id!), name: tool }, payload)
+        return realm.newString(`arguments is larger than ${limits.argumentBytes} bytes of JSON`)
+      waiting++
+      actor.waiting++
+      const id = request((ok, result) => {
+        const value = newText(result)
+        if (!value) return
+        settling = ok
+        answer(actor, id, ok, value)
+        settling = false
+        value.dispose()
+      })
+      send({ type: "call", id, name: tool, frame: actor.id }, payload)
+      return realm.newNumber(id)
+    },
+    use: (name, args) => {
+      const chosen = text(name!)
+      if (chosen === "") return outOfMemory()
+      waiting++
+      actor.waiting++
+      // Kept as the guest's own string, so it counts as the script's memory.
+      const data = args!.dup()
+      const id = request((ok, payload) => {
+        if (ok) begin(newActor(id, chosen, actor), data)
+        else answerFailure(actor, id, JSON.parse(payload) as Failure)
+        data.dispose()
+      })
+      send({ type: "begin", id, name: chosen, caller: actor.id })
+      return realm.newNumber(id)
     },
     log: (line) => {
       if (logs >= MAX_LOGS || logged >= limits.logBytes) return
@@ -227,9 +512,20 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
       logged += payload.length
       send({ type: "log" }, payload.toString())
     },
+    // Only a tool's own result has images: a function can return anything in that shape.
+    imageSeen: (handle) => {
+      const seen = text(handle!)
+      if (settling && !images.has(seen)) images.set(seen, false)
+    },
     image: (handle) => {
       const chosen = text(handle!)
-      if (chosen === "") return outOfMemory()
+      const before = images.get(chosen)
+      if (before === undefined)
+        return realm.newString("showImage needs the handle of an image a tool returned in this script")
+      if (before) return
+      if (shown >= limits.images) return realm.newString(`A script can show at most ${limits.images} images`)
+      shown++
+      images.set(chosen, true)
       send({ type: "image" }, chosen)
     },
     scratchGet: (handle) => {
@@ -251,59 +547,154 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
     },
     scratchDelete: (handle) => {
       const key = keyOf(handle)
-      return key !== undefined && scratch.delete(key) ? context.true : context.false
+      return key !== undefined && scratch.delete(key) ? realm.true : realm.false
     },
     scratchKeys: () => newText(JSON.stringify(scratch.keys())),
+    bootstrap: () => {
+      if (!roomForText(bootstrap)) return outOfMemory()
+      const result = realm.evalCode(bootstrap, "bootstrap.js", { type: "global", strict: true })
+      if (result.error) return { error: result.error }
+      result.value.dispose()
+    },
+    badValue: (problem) => {
+      endUse(actor, { code: "invalid_result", message: `${whatOf(actor)}: ${text(problem!)}` })
+    },
     value: (value) => {
-      if (context.typeof(value!) === "undefined") return finish("empty")
+      const empty = realm.typeof(value!) === "undefined"
+      if (actor.caller) {
+        const kept = empty ? undefined : value!.dup()
+        tasks.push(() => {
+          const problem = checked(actor.name!, "result", kept)
+          if (done) return
+          if (problem) kept?.dispose()
+          endUse(actor, problem ? { code: "invalid_result", message: `${whatOf(actor)}: ${problem}` } : { value: kept })
+        })
+        return
+      }
+      if (empty) return finish("empty")
       const payload = text(value!)
       if (payload === "") return outOfMemory()
       if (Buffer.byteLength(payload) > limits.returnBytes)
         return finish("error", `TypeError: The returned value is larger than ${limits.returnBytes} bytes of JSON`)
       finish("value", payload)
     },
-    error: (name, message, stack) => finishError(text(name!), text(message!), text(stack!))
-  }
+    unfinished: () => {
+      if (!actor.caller)
+        return finishError("Error", withCancelled(`The script ended before all its ${CALLS} did; await every call`), "")
+      endUse(actor, {
+        code: "unfinished_calls",
+        message: `${whatOf(actor)}: it ended before all its calls did; await every call`
+      })
+    },
+    error: (name, message, stack, code, callId) => {
+      const [kind, cause, trace] = [text(name!), text(message!), text(stack!)]
+      if (!actor.caller) return finishError(kind, withCancelled(cause), trace)
+      // As in finishError: no room to read it, or for it to have been made.
+      if (kind === "" && cause === "" && trace === "") return outOfMemory()
+      const what = whatOf(actor)
+      const nothing = cause === `${what} threw null` ? ", usually because the script ran out of memory" : ""
+      const at = /fn\.\w{1,64}:(\d{1,9})(?::(\d{1,9}))?/.exec(trace)
+      // The body starts on the second line of what was compiled.
+      const place = at ? ` line ${Math.max(1, Number(at[1]) - 1)}${at[2] ? `, column ${at[2]}` : ""}` : ""
+      endUse(actor, {
+        code: given(code) ?? "function_failed",
+        // The cause first, then each function it passed through.
+        message: `${kind === "FunctionError" ? "" : `${kind}: `}${cause}${nothing} (${what}${place})`,
+        callId: given(callId)
+      })
+    }
+  })
 
-  const hostObject = context.newObject()
-  for (const [name, implementation] of Object.entries(host))
-    context.setProp(
-      hostObject,
-      name,
-      context.newFunction(name, (...args) => {
+  /** Undefined, with the script over, when there's no room for it or its time is up. */
+  const newRealm = (actor: Actor): Realm | undefined => {
+    if (!room(REALM_ROOM)) return void outOfMemory()
+    const context = runtime.newContext()
+    const hostObject = context.newObject()
+    const held = [hostObject]
+    for (const [name, implementation] of Object.entries(hostFor(actor, context))) {
+      const wrapper = context.newFunction(name, (...args) => {
         if (done) return
         if (room()) return implementation(...args)
         outOfMemory()
       })
+      context.setProp(hostObject, name, wrapper)
+      held.push(wrapper)
+    }
+    const config: GuestConfig = {
+      names,
+      argumentLimits: { length: limits.argumentBytes, ...DATA_SHAPE },
+      returnLimits: { length: actor.caller ? limits.functionBytes : limits.returnBytes, ...DATA_SHAPE },
+      logLimits: { length: limits.logBytes, ...DATA_SHAPE },
+      globals: actor.caller ? globals : [],
+      ...(actor.name !== undefined && { fn: actor.name }),
+      ...(functions && { functions: { names: functions, limits: { length: limits.functionBytes, ...DATA_SHAPE } } }),
+      // Never a function's: it works on its arguments.
+      ...(!actor.caller &&
+        scratchBytes !== undefined && {
+          scratch: { value: { length: scratchBytes, ...DATA_SHAPE }, keyLength: SCRATCH_KEY_LENGTH }
+        })
+    }
+    const prelude = evaluate(
+      context,
+      `((host, config) => (${guestPrelude.toString()})(host, config, ${makeEncoder.toString()}))`,
+      "prelude.js"
     )
-  const config: GuestConfig = {
-    names,
-    images: limits.images,
-    argumentLimits: { length: limits.argumentBytes, ...DATA_SHAPE },
-    returnLimits: { length: limits.returnBytes, ...DATA_SHAPE },
-    logLimits: { length: limits.logBytes, ...DATA_SHAPE },
-    ...(scratchBytes !== undefined && {
-      scratch: { value: { length: scratchBytes, ...DATA_SHAPE }, keyLength: SCRATCH_KEY_LENGTH }
-    })
-  }
-
-  /** The value of fixed or already checked source, or undefined when it failed. */
-  const evaluate = (source: string, file: string) => {
-    let value: QuickJSHandle | undefined
-    if (!roomForText(source)) return void outOfMemory()
+    const configText = newText(JSON.stringify(config))
+    if (!prelude || !configText || done) return
+    let made: QuickJSHandle | undefined
     enter(() => {
-      const result = context.evalCode(source, file, { type: "global", strict: true })
-      if (!result.error) value = result.value
+      const result = context.callFunction(prelude, context.undefined, hostObject, configText)
+      if (!result.error) made = result.value
       return result
     })
-    return value
+    if (!made) return
+    const member = (name: keyof Guest) => context.getProp(made!, name)
+    const guest = {
+      globals: member("globals"),
+      lock: member("lock"),
+      run: member("run"),
+      settle: member("settle")
+    }
+    for (const handle of [...held, prelude, configText, made]) handle.dispose()
+    return { context, guest }
   }
-  const call = (target: QuickJSHandle, ...args: Array<QuickJSHandle>) =>
-    enter(() => context.callFunction(target, context.undefined, ...args))
+  const discard = ({ context, guest }: Realm) => {
+    for (const handle of Object.values(guest)) handle.dispose()
+    context.dispose()
+  }
+
+  /** Runs one use that the server granted. */
+  const begin = (use: Actor, args: QuickJSHandle) => {
+    const name = use.name!
+    const what = whatOf(use)
+    const refuse = (code: string, message: string) => endUse(use, { code, message: `${what}: ${message}` })
+    const closed = closedOf(use.caller!)
+    if (closed) return refuse("caller_ended", `${whatOf(closed)} ended before this could begin`)
+    const { body, problem } = definitions.get(name)!
+    if (problem) return refuse("invalid_function", problem)
+    const wrong = checked(name, "args", args)
+    if (done) return
+    if (wrong) return refuse("invalid_arguments", wrong)
+    use.realm = newRealm(use)
+    if (!use.realm) return
+    const { context, guest } = use.realm
+    if (!call(context, guest.lock)) return
+    const compiled = evaluate(context, `(async function (args) {\n${body.toString()}\n})`, what)
+    if (!compiled || done) return
+    use.open = true
+    call(context, guest.run, compiled, context.undefined, args)
+    compiled.dispose()
+  }
 
   /** Runs what can run, then says it's waiting, or ends a script nothing can wake. */
   const drain = () => {
-    while (!done && runtime.hasPendingJob()) enter(() => runtime.executePendingJobs(1))
+    while (!done) {
+      if (runtime.hasPendingJob()) enter(() => runtime.executePendingJobs(1))
+      else if (tasks.length > 0) tasks.shift()!()
+      // Only now can nothing of theirs still be about to run.
+      else if (over.length > 0) discard(over.shift()!)
+      else break
+    }
     if (done) return
     if (!room()) return outOfMemory()
     if (issued === settled) return finish("error", "The script is waiting for a promise that nothing will settle")
@@ -311,57 +702,64 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
     send({ type: "idle", results: settled })
   }
 
-  const prelude = evaluate(`(${guestPrelude.toString()})`, "prelude.js")!
-  const encoder = evaluate(`(${makeEncoder.toString()})`, "prelude.js")!
-  const guest = context.unwrapResult(
-    context.callFunction(prelude, context.undefined, hostObject, context.newString(JSON.stringify(config)), encoder)
-  )
-  const [lock, run, settle] = ["lock", "run", "settle"].map((name) => context.getProp(guest, name)) as [
-    QuickJSHandle,
-    QuickJSHandle,
-    QuickJSHandle
-  ]
-  if (bootstrap !== "") evaluate(bootstrap, "bootstrap.js")
-  if (!done) call(lock)
-  if (!done) {
-    const source = `${BEFORE}${code}\n}`
-    const body = evaluate(`(${source})`, SCRIPT)
-    if (body && !done) {
-      if (roomForText(source)) call(run, body, context.newString(source))
-      else outOfMemory()
+  const runScript = () => {
+    script.realm = newRealm(script)
+    if (!script.realm) return
+    const { context, guest } = script.realm
+    const namesNow = (): ReadonlyArray<string> => {
+      let list = ""
+      enter(() => {
+        const answer = context.callFunction(guest.globals, context.undefined)
+        if (!answer.error) list = text(answer.value)
+        return answer
+      })
+      return list === "" ? [] : (JSON.parse(list) as ReadonlyArray<string>)
     }
+    if (bootstrap !== "") {
+      const before = new Set(functions && namesNow())
+      evaluate(context, bootstrap, "bootstrap.js")
+      if (functions && !done) globals = namesNow().filter((name) => !before.has(name))
+    }
+    if (done || !call(context, guest.lock)) return
+    const source = `${BEFORE}${code}\n}`
+    const body = evaluate(context, `(${source})`, SCRIPT)
+    const sourceText = body && !done ? newText(source) : undefined
+    if (!body || !sourceText) return
+    script.open = true
+    call(context, guest.run, body, sourceText)
     drain()
+  }
+  runScript()
+
+  /** Compiled and checked from here, where no other code has a part in it, before its first use. */
+  const source = (name: string, payload: string) => {
+    if (done) return
+    const definition = JSON.parse(payload) as FunctionSource
+    const problem = definitionProblem(name, definition, `fn.${name}`)
+    definitions.set(name, { body: Buffer.from(definition.body), problem })
   }
 
-  return (id: number, ok: boolean, payload: string) => {
+  const settle = (id: number, ok: boolean, payload: string) => {
     if (done) return
     settled++
-    if (!roomForText(payload)) return outOfMemory()
-    let value: QuickJSHandle | undefined
-    enter(() => {
-      value = context.newString(payload)
-      return context.callFunction(
-        settle,
-        context.undefined,
-        context.newNumber(id),
-        ok ? context.true : context.false,
-        value
-      )
-    })
-    value?.dispose()
+    const answered = requests.get(id)!
+    requests.delete(id)
+    answered(ok, payload)
     drain()
   }
+  return { settle, source }
 }
 
 const reader = new FrameReader(Number.MAX_SAFE_INTEGER)
 const entries = new Map<string, Buffer>()
-let settle: Promise<Awaited<ReturnType<typeof start>>> | undefined
+let running: Promise<Awaited<ReturnType<typeof start>>> | undefined
 process.stdin.on("data", (chunk: Buffer) => {
   for (const { header, payload } of reader.push(chunk)) {
     const message = header as ToHelper
-    if (message.type === "start") settle = start(JSON.parse(payload) as Start, entries)
+    if (message.type === "start") running = start(JSON.parse(payload) as Start, entries)
     else if (message.type === "scratch") entries.set(message.key, Buffer.from(payload))
-    else void settle!.then((run) => run(message.id, message.ok, payload))
+    else if (message.type === "source") void running!.then((script) => script.source(message.name, payload))
+    else void running!.then((script) => script.settle(message.id, message.ok, payload))
   }
 })
 process.stdin.on("end", () => process.exit(0))

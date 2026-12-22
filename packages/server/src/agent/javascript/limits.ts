@@ -48,6 +48,12 @@ export interface JavaScriptLimits {
   readonly returnBytes: number
   readonly logBytes: number
   readonly images: number
+  /** Uses of saved functions, refused ones included: as many as a script's record holds. */
+  readonly functionCalls: number
+  /** Functions calling functions. */
+  readonly functionDepth: number
+  /** One use's arguments, or its result: they stay in the guest, in UTF-16 units of JSON. */
+  readonly functionBytes: number
 }
 
 /** The memory this server has: its container's limit where that's lower than the machine's. */
@@ -114,6 +120,9 @@ export const resolveLimits = (
     returnBytes: 64 * 1024,
     logBytes: 8 * 1024,
     images: 16,
+    functionCalls: 512,
+    functionDepth: 8,
+    functionBytes: 4 * MiB,
     ...overrides,
     activeMs
   }
