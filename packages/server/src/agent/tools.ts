@@ -231,6 +231,9 @@ export interface ToolImageInfo {
   readonly height?: number
 }
 
+/** Arguments that read on from a page, given over those of the call that returned it. */
+export type NextArguments = Readonly<Record<string, string | number>>
+
 /** What a tool returns to the model: text, or a failure the model can correct. */
 export interface ToolOutput {
   /**
@@ -247,10 +250,10 @@ export interface ToolOutput {
   readonly imageInfo?: ReadonlyArray<ToolImageInfo>
   /**
    * For scripts, `text` as it was before its producer paged and quoted it, where the app couldn't
-   * take the quote off again: a page followed by its More line, a story excerpt. `next`: the
+   * take the quote off again: a page followed by its More line, several steps, a story excerpt. `next`: the
    * arguments that read on, over the same call's. Never sent to a model or stored.
    */
-  readonly plain?: { readonly text: string; readonly next?: { readonly offset: number } }
+  readonly plain?: { readonly text: string; readonly next?: NextArguments }
   /** App-owned assertion from a result builder, never inferred from returned text. */
   readonly dataOnly?: true
   /** Re-page the original result so shortening preserves its continuation. */

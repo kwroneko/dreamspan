@@ -13,7 +13,14 @@ import { storyReadStamp } from "../continuity.ts"
 import { recoveryTarget, resultCursor, resultRefOf } from "../resultRecovery.ts"
 import { placedSteps } from "../steps.ts"
 import { attachedStory } from "../storyReadScope.ts"
-import { parallelRead, type FrozenTool, type RolloutTool, type ToolContext } from "../tools.ts"
+import {
+  type FrozenTool,
+  type NextArguments,
+  parallelRead,
+  type RolloutTool,
+  type ToolContext,
+  type ToolOutput
+} from "../tools.ts"
 import { historyTools, safely } from "./history.ts"
 
 const tokensOf = (text: string) => Math.ceil(text.length / 4)
@@ -70,6 +77,86 @@ const storyReadsStand = (
     return typeof now === "string" && run.storyStamp === now
   })
 
+type RunStep = ReturnType<typeof toolSteps>[number]
+
+/** A step's original text: its call, arguments and result, one after the other. */
+const stepContent = (s: RunStep, legacy = false) => {
+  const result = s.result ?? "(no result)"
+  const body = legacy ? result : toolDataBody(result)
+  const args = `${JSON.stringify({ call: s.id, tool: s.tool })}\n`
+  const before = `${args}${JSON.stringify(s.args)}\n`
+  return { content: before + body, argsAt: args.length, resultAt: before.length }
+}
+
+/** The part of one step a page shows, as offsets into its content. */
+interface ShownStep extends ReturnType<typeof stepContent> {
+  readonly step: RunStep
+  readonly start: number
+  readonly end: number
+}
+
+/** What a script gets of `read_run` (spec/JAVASCRIPT.md §4): the shown steps apart, unquoted. */
+interface RunData {
+  readonly message: number
+  readonly steps: ReadonlyArray<{
+    readonly step: number
+    readonly call: string
+    readonly tool: string
+    readonly failed?: true
+    /** Where this page's part starts and ends in the step's text, and that text's length. */
+    readonly offset: number
+    readonly end: number
+    readonly characters: number
+    /** The parts of the arguments (JSON text) and of the result on this page. */
+    readonly arguments?: string
+    readonly result?: string
+  }>
+  /** Chosen steps after the last one here. */
+  readonly leftOut: number
+}
+
+/**
+ * The page a direct call shows, for scripts. The steps chosen are one text with a blank line
+ * between them, and `plain.text` is the next piece of it, so the pages joined give it back.
+ */
+const forScripts = (
+  message: number,
+  shown: ReadonlyArray<ShownStep>,
+  leftOut: number,
+  next: NextArguments | undefined
+): Pick<ToolOutput, "plain" | "data" | "truncated"> => {
+  const last = shown.at(-1)
+  const text = shown.map(({ content, start, end }) => content.slice(start, end)).join("\n\n")
+  const data: RunData = {
+    message,
+    steps: shown.map(({ step, content, argsAt, resultAt, start, end }) => ({
+      step: step.n,
+      call: step.id,
+      tool: step.tool,
+      ...(step.status === "error" ? { failed: true as const } : {}),
+      offset: start,
+      end,
+      characters: content.length,
+      ...(start < resultAt - 1 && end > argsAt
+        ? { arguments: content.slice(Math.max(start, argsAt), Math.min(end, resultAt - 1)) }
+        : {}),
+      ...(end > resultAt || end === content.length ? { result: content.slice(Math.max(start, resultAt), end) } : {})
+    })),
+    leftOut
+  }
+  return {
+    plain: {
+      text: leftOut > 0 && last?.end === last?.content.length ? `${text}\n\n` : text,
+      ...(next ? { next } : {})
+    },
+    data,
+    ...(next ? { truncated: true as const } : {})
+  }
+}
+
+const RUN_DATA =
+  "{message, steps:[{step, call, tool, failed?, offset, end, characters, arguments?:string, result?:string}], leftOut:number}"
+
 const readRun: RolloutTool<{
   readonly message: number
   readonly call?: string
@@ -95,6 +182,7 @@ const readRun: RolloutTool<{
     from_step: Type.Optional(Type.Integer({ minimum: 1, description: "Start at this step number." })),
     max_tokens: Type.Optional(Type.Integer({ minimum: 200, maximum: 8000, description: "At most this much (2000)." }))
   }),
+  returns: `${RUN_DATA}; arguments (JSON text) and result hold this page's part`,
   summarize: ({ message }) => `Message ${message}`,
   execute: (context, { message, call, query, from_step = 1, max_tokens = 2000 }) =>
     safely(
@@ -159,7 +247,10 @@ const readRun: RolloutTool<{
           if (!run) return { text: "That result isn't available on this path.", isError: true }
         }
         if (run === null || run.steps.length === 0)
-          return { text: `Message ${message} was written without tool calls.` }
+          return {
+            text: `Message ${message} was written without tool calls.`,
+            data: { message, steps: [], leftOut: 0 } satisfies RunData
+          }
         // All positioned results count, including casts, setup results and plugin readers.
         // Without a declaration, withhold rather than replaying an unpositioned story fact.
         const readsStory = (id: string) => {
@@ -195,22 +286,32 @@ const readRun: RolloutTool<{
           const left = chosen.length - shown.length
           const next = chosen[shown.length]?.n
           return {
-            text: `${shown.join("\n")}${left > 0 ? `\n[${left} more steps: read_run with from_step=${next}.]` : ""}`
+            text: `${shown.join("\n")}${left > 0 ? `\n[${left} more steps: read_run with from_step=${next}.]` : ""}`,
+            ...forScripts(
+              message,
+              chosen.slice(0, shown.length).map((step) => {
+                const original = stepContent(step)
+                return { ...original, step, start: 0, end: original.content.length }
+              }),
+              left,
+              next === undefined ? undefined : { from_step: next }
+            )
           }
         }
         // `call` is already a string in the frozen definition. Continuation cursors use it
-        // without changing any tool declaration in an existing chat's provider prefix.
+        // without changing any tool declaration in an existing chat's provider prefix. The others
+        // read on in one step. A v4 cursor, which only scripts are given, then carries on with the
+        // steps chosen after it (v4-call: those of the same call id), so that following `next`
+        // alone reads everything the first call asked for.
         const cursor = steps.some((s) => s.id === call)
           ? undefined
-          : call?.match(/^page:(v[12]):(\d+):(\d+):([a-f0-9]{24})$/)
+          : call?.match(/^page:(v[12]|v4(?:-call)?):(\d+):(\d+):([a-f0-9]{24})$/)
+        const onward = cursor?.[1]?.startsWith("v4") === true
         const offset = target?.offset ?? Number(cursor?.[3] ?? 0)
         // Provider call ids and plugin tool names are source text too, not app metadata. A stored
         // quoted result is paged from its original, so the page quotes it once, by its offsets.
-        const payload = (s: (typeof steps)[number], legacy: boolean) => {
-          const result = s.result ?? "(no result)"
-          return `${JSON.stringify({ call: s.id, tool: s.tool })}\n${JSON.stringify(s.args)}\n${legacy ? result : toolDataBody(result)}`
-        }
-        const fingerprint = (s: (typeof steps)[number], content: string, stable = false) =>
+        const payload = (s: RunStep, legacy: boolean) => stepContent(s, legacy).content
+        const fingerprint = (s: RunStep, content: string, stable = false) =>
           createHash("sha256")
             .update(
               JSON.stringify(
@@ -235,11 +336,15 @@ const readRun: RolloutTool<{
         const legacy =
           cursor?.[1] === "v1" && !!cursorStep && fingerprint(cursorStep, payload(cursorStep, true)) === cursor[4]
         const pageVersion = legacy ? "v1" : "v2"
+        const sameCall = cursor?.[1] === "v4-call" ? cursorStep?.id : onward ? undefined : call
         const chosen = steps.filter(
           (s) =>
             (target
               ? s.ref === target.ref
-              : s.n >= from_step && (cursor ? s.n === Number(cursor[2]) : call === undefined || s.id === call)) &&
+              : s.n >= from_step &&
+                (cursor && !onward
+                  ? s.n === Number(cursor[2])
+                  : s.n >= Number(cursor?.[2] ?? 0) && (sameCall === undefined || s.id === sameCall))) &&
             words.every((w) => payload(s, legacy).toLowerCase().includes(w))
         )
         if (chosen.length === 0)
@@ -260,50 +365,80 @@ const readRun: RolloutTool<{
         // Identities, counts, offsets and recovery directions are app-owned framing. A
         // response can hold several complete steps, then a page within one large step.
         const limit = Math.min(TOOL_RESULT_CHARS, max_tokens * 4)
-        const prepared = new Map<number, { content: string; stamp: string }>()
-        const renderPage = (budget: number) => {
+        const prepared = new Map<number, ReturnType<typeof stepContent> & { stamp: string }>()
+        const onwardStamps = new Map<number, string>()
+        const onwardCursor = (step: RunStep, content: string, at: number) => {
+          const stamp = onwardStamps.get(step.n) ?? fingerprint(step, content)
+          onwardStamps.set(step.n, stamp)
+          return `page:${sameCall === undefined ? "v4" : "v4-call"}:${step.n}:${at}:${stamp}`
+        }
+        const render = (budget: number) => {
           const shown: Array<string> = []
+          const parts: Array<ShownStep> = []
+          let rest: { readonly step: RunStep; readonly at: number } | undefined
           let used = 0
           for (const [i, step] of chosen.entries()) {
             let original = prepared.get(step.n)
             if (original === undefined) {
-              const content = payload(step, legacy)
-              original = { content, stamp: fingerprint(step, content, !!step.ref && !legacy) }
+              const made = stepContent(step, legacy)
+              original = { ...made, stamp: fingerprint(step, made.content, !!step.ref && !legacy) }
               prepared.set(step.n, original)
             }
             const { content, stamp } = original
-            const frame = `<step n="${step.n}"${step.status === "error" ? ' failed="true"' : ""} offset="${offset}" total_characters="${content.length}" />`
+            const start = i === 0 ? offset : 0
+            const frame = `<step n="${step.n}"${step.status === "error" ? ' failed="true"' : ""} offset="${start}" total_characters="${content.length}" />`
             // A result reference addresses exactly one step. Continue the original
             // selection by number instead, without echoing provider IDs or query text.
             const next = chosen[i + 1]
+            const readOnward = (at: number) =>
+              `[Result continues: read_run with message ${message} and call "${onwardCursor(step, content, at)}"; keep query and from_step unchanged.]`
             const moreSteps = (s: typeof step) =>
               `[More steps: read_run with message ${message} and from_step=${s.n}${call ? "; keep call unchanged" : ""}${words.length ? "; keep query unchanged" : ""}.]`
-            const following = next ? `\n${moreSteps(next)}` : ""
+            const following = next && !onward ? `\n${moreSteps(next)}` : ""
             const page = toolDataPage(content, {
-              offset,
+              offset: start,
               limit: Math.min(limit, budget) - used - following.length,
               frame,
               notice: i === 0,
               minimumProgress: i === 0,
               more: (end) =>
-                step.ref && !legacy
-                  ? `[Result continues: read_run with message 0 and call "${resultCursor(step.ref, end, stamp)}".]`
-                  : `[Result continues: read_run with message ${message} and call "page:${pageVersion}:${step.n}:${end}:${stamp}"; keep query and from_step unchanged.]`
+                onward
+                  ? readOnward(end)
+                  : step.ref && !legacy
+                    ? `[Result continues: read_run with message 0 and call "${resultCursor(step.ref, end, stamp)}".]`
+                    : `[Result continues: read_run with message ${message} and call "page:${pageVersion}:${step.n}:${end}:${stamp}"; keep query and from_step unchanged.]`
             })
-            if (!page.text || page.end === offset) {
-              shown.push(moreSteps(step))
+            if (!page.text || page.end === start) {
+              shown.push(onward ? readOnward(0) : moreSteps(step))
+              rest = { step, at: 0 }
               break
             }
             shown.push(page.text)
+            parts.push({ ...original, step, start, end: page.end })
             used += page.text.length + 1
             if (page.end < content.length) {
               if (following) shown.push(following.trimStart())
+              rest = { step, at: page.end }
               break
             }
           }
-          return shown.join("\n")
+          return { text: shown.join("\n"), parts, rest }
         }
-        return { text: renderPage(limit), dataOnly: true as const, renderPage }
+        const { text, parts, rest } = render(limit)
+        /** The arguments that read on: a call that named one step or page stays within that step. */
+        const readOn = ({ step, at }: NonNullable<typeof rest>): NextArguments => {
+          const { content, stamp } = prepared.get(step.n)!
+          if (!target && (!cursor || onward)) return { message, call: onwardCursor(step, content, at) }
+          return step.ref && !legacy
+            ? { message: 0, call: resultCursor(step.ref, at, stamp) }
+            : { message, call: `page:${pageVersion}:${step.n}:${at}:${stamp}` }
+        }
+        return {
+          text,
+          ...forScripts(message, parts, chosen.length - parts.length, rest && readOn(rest)),
+          dataOnly: true as const,
+          renderPage: (budget: number) => render(budget).text
+        }
       })
     )
 }
@@ -343,6 +478,15 @@ const WORKSHOP_WORDING: Readonly<Record<string, { readonly description: string; 
   }
 }
 
+/**
+ * A `read_run` page inside another tool's result: the arguments that read on are `read_run`'s, not
+ * the other tool's own, so for scripts they stand in the data.
+ */
+const nestedRun = (steps: ToolOutput) => {
+  const { next, text = steps.text } = steps.plain ?? {}
+  return { text, data: { ...(steps.data as RunData), ...(next ? { readOn: { tool: "read_run", args: next } } : {}) } }
+}
+
 /** `workshop:<id>` variants (`kindTools`): same execution, workshop wording. */
 export const workshopHistoryVariants = historyTools.flatMap((tool) => {
   const wording = WORKSHOP_WORDING[tool.id]
@@ -357,7 +501,8 @@ export const workshopHistoryVariants = historyTools.flatMap((tool) => {
             ...(tool.id === "expand_summary"
               ? {
                   [parallelRead]: false, // run: expansion reads the live transcript.
-                  execute: (context: ToolContext, args: never) =>
+                  returns: `${tool.returns}, with reads?:[<read_run's data>] for its messages' steps; for a run: summary, read_run's data. readOn there is the read_run call for the rest`,
+                  execute: (context: ToolContext, args: never): Effect.Effect<ToolOutput> =>
                     Effect.gen(function* () {
                       const asked = args as { messages: string; max_tokens?: number }
                       if (asked.messages.startsWith("run:")) {
@@ -369,7 +514,7 @@ export const workshopHistoryVariants = historyTools.flatMap((tool) => {
                           context.offer?.tools ?? [],
                           false
                         ).filter(({ step }) => step.kind === "tool").length
-                        return yield* readRun.execute(
+                        const steps = yield* readRun.execute(
                           { ...context, transcript: () => transcript.slice(0, summary.through) },
                           {
                             message: 0,
@@ -377,14 +522,21 @@ export const workshopHistoryVariants = historyTools.flatMap((tool) => {
                             ...(asked.max_tokens === undefined ? {} : { max_tokens: asked.max_tokens })
                           }
                         )
+                        if (steps.isError || steps.data === undefined) return steps
+                        const { text, data } = nestedRun(steps)
+                        return { ...steps, plain: { text }, data }
                       }
                       const result = yield* tool.execute(context, args)
                       const numbers = asked.messages.match(/^\s*(\d+)\s*[–-]\s*(\d+)\s*$/)
                       if (!numbers || result.isError || result.text.includes("<summary")) return result
                       const parts: Array<string> = [result.text]
+                      const plain: Array<string> = [result.text]
+                      const reads: Array<ReturnType<typeof nestedRun>["data"]> = []
+                      let truncated = false
                       let used = tokensOf(result.text)
                       const cap = asked.max_tokens ?? 2000
-                      for (let n = Number(numbers[1]); n <= Number(numbers[2]) && used < cap; n++) {
+                      let n = Number(numbers[1])
+                      for (; n <= Number(numbers[2]) && used < cap; n++) {
                         const steps = yield* readRun.execute(context, {
                           message: n,
                           max_tokens: Math.max(200, cap - used)
@@ -392,9 +544,19 @@ export const workshopHistoryVariants = historyTools.flatMap((tool) => {
                         if (!steps.isError && steps.text.includes("<step")) {
                           parts.push(steps.text)
                           used += tokensOf(steps.text)
+                          const read = nestedRun(steps)
+                          plain.push(read.text.trimEnd())
+                          reads.push(read.data)
+                          truncated ||= steps.truncated === true
                         }
                       }
-                      return { text: parts.join("\n\n") }
+                      return {
+                        text: parts.join("\n\n"),
+                        plain: { text: plain.join("\n\n") },
+                        data: { ...(result.data as object | undefined), ...(reads.length ? { reads } : {}) },
+                        // Steps of the messages from `n` on weren't looked at.
+                        ...(truncated || n <= Number(numbers[2]) ? { truncated: true as const } : {})
+                      }
                     })
                 }
               : {}),

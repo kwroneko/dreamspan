@@ -365,14 +365,21 @@ const sanitizeMcpArgValue = (value: unknown, scrub: (text: string) => string, de
     const scrubbed = scrub(value)
     return scrubbed.length > MCP_ARG_STRING_MAX ? `${scrubbed.slice(0, MCP_ARG_STRING_MAX - 1)}…` : scrubbed
   }
-  if (typeof value === "number" || typeof value === "boolean" || value === null) return value
+  if (typeof value === "number") {
+    const scrubbed = scrub(String(value))
+    return scrubbed === String(value) ? value : scrubbed
+  }
+  if (typeof value === "boolean" || value === null) return value
   if (Array.isArray(value)) return value.slice(0, 40).map((item) => sanitizeMcpArgValue(item, scrub, depth + 1))
   if (typeof value === "object") {
-    const out: Record<string, unknown> = {}
+    // A server can name an argument anything, and a key may hold a secret as a value may. Of two
+    // that read the same afterwards the first stays.
+    const out = new Map<string, unknown>()
     for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 40)) {
-      if (v !== undefined) out[k] = sanitizeMcpArgValue(v, scrub, depth + 1)
+      const key = scrub(k)
+      if (v !== undefined && !out.has(key)) out.set(key, sanitizeMcpArgValue(v, scrub, depth + 1))
     }
-    return out
+    return Object.fromEntries(out)
   }
   return undefined
 }

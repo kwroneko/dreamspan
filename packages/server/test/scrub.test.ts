@@ -184,4 +184,32 @@ describe("a request's secret inventory", () => {
     assert.isFalse(incidentalSecret("Organization-Settings"))
     assert.isFalse(incidentalSecret("CONTENT_FILTER"))
   })
+
+  it("scrubs a credential escaped as in JSON, however the writer escapes", () => {
+    const secrets = ['quo"te-key', "back\\slash-key\\", "a/b+c==/d", "<tag>&'key", "line\nkey\u0001", "schlüssel-ñ"]
+    const scrub = makeScrub(secrets)
+    const ascii = (json: string) =>
+      json.replace(/[\u007f-\uffff]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    const html = (json: string) =>
+      json.replace(/[<>&']/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`)
+    for (const secret of secrets) {
+      assert.strictEqual(scrub(`x ${secret} y`), "x [redacted] y")
+      const json = JSON.stringify({ [secret]: `x ${secret}` })
+      for (const written of [json, ascii(json), html(json), json.replaceAll("/", "\\/")]) {
+        // Still the same JSON, with nothing of the credential's escapes left.
+        assert.strictEqual(scrub(written), '{"[redacted]":"x [redacted]"}', written)
+      }
+    }
+  })
+
+  it("leaves ordinary escaped text alone, and treats a credential's characters literally", () => {
+    const inventory = requestSecrets()
+    inventory.add('p.a*s"s\\w/d')
+    const text = JSON.stringify({ path: "C:\\w/d", quote: 'p.a*s "s" pxaas\\w/d', url: "https://acme.example/w/d" })
+    assert.strictEqual(inventory.scrub(text), text)
+    assert.strictEqual(inventory.scrub(JSON.stringify('is p.a*s"s\\w/d ok')), '"is [redacted] ok"')
+    // The longer of two still goes whole, and a plain credential matches only as it is.
+    assert.strictEqual(makeScrub(['ab"cd', 'ab"cd-ef'])('ab\\"cd-ef ab\\"cd'), "[redacted] [redacted]")
+    assert.strictEqual(makeScrub(["plain-key"])("plain\\u002dkey plain-key"), "plain\\u002dkey [redacted]")
+  })
 })

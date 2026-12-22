@@ -593,14 +593,49 @@ const PUBLIC_HEADERS = new Set([
   "openai-beta"
 ])
 
-/** A scrubber for the given credentials: every occurrence of each (4+ characters) becomes "[redacted]". */
+const SHORT_ESCAPES: Readonly<Record<string, string>> = {
+  "\b": "b",
+  "\f": "f",
+  "\n": "n",
+  "\r": "r",
+  "\t": "t",
+  '"': '"',
+  "\\": "\\",
+  "/": "/"
+}
+/**
+ * What a JSON writer may escape: quotes, backslashes and control characters always; by common
+ * defaults also `/`, the characters HTML minds, and everything outside ASCII.
+ */
+const JSON_ESCAPED = /["\\/<>&'\u0000-\u001f\u007f-\uffff]/
+
+/**
+ * Matches a credential as it is or inside a JSON string, where some of its characters may be
+ * escaped. One without such characters matches only as it is. The escape comes first: a backslash
+ * at the credential's end would otherwise leave half of its own escape behind.
+ */
+const credentialPattern = (value: string) =>
+  Array.from({ length: value.length }, (_, i) => {
+    const char = value[i]!
+    const literal = char.replace(/[.*+?^${}()|[\]\\]/, "\\$&")
+    if (!JSON_ESCAPED.test(char)) return literal
+    const hex = [...char.charCodeAt(0).toString(16).padStart(4, "0")]
+      .map((digit) => (digit > "9" ? `[${digit}${digit.toUpperCase()}]` : digit))
+      .join("")
+    const short = SHORT_ESCAPES[char]
+    const escapes = [`\\\\u${hex}`, ...(short === undefined ? [] : [`\\\\${short === "\\" ? "\\\\" : short}`])]
+    return `(?:${[...escapes, literal].join("|")})`
+  }).join("")
+
+/**
+ * A scrubber for the given credentials: every occurrence of each (4+ characters), as it is or
+ * escaped once as in a JSON string, becomes "[redacted]".
+ */
 export const makeScrub = (secrets: ReadonlyArray<string | null | undefined>) => {
   const values = [...new Set(secrets.filter((v): v is string => typeof v === "string" && credentialLike(v)))].sort(
     (a, b) => b.length - a.length
   )
-  const pattern = values.length
-    ? new RegExp(values.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g")
-    : null
+  const pattern = values.length ? new RegExp(values.map(credentialPattern).join("|"), "g") : null
   return (text: string) => (pattern ? text.replace(pattern, "[redacted]") : text)
 }
 

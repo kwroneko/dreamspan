@@ -11,7 +11,7 @@ import { Effect } from "effect"
 import { projectToolOutput, selectResultImages, type HostImage } from "../src/agent/javascript/results.ts"
 import { boundedJson, isCheckedJson, scrubbedJsonText } from "../src/agent/structuredData.ts"
 import { toolData, toolDataParts } from "../src/agent/toolData.ts"
-import type { RolloutTool, ToolContext, ToolOutput } from "../src/agent/tools.ts"
+import type { NextArguments, RolloutTool, ToolContext, ToolOutput } from "../src/agent/tools.ts"
 import { setChatBackground } from "../src/agent/tools/backgrounds.ts"
 import { rollDice } from "../src/agent/tools/dice.ts"
 import { expandSummary, readMessages, searchChat, searchSummaries } from "../src/agent/tools/historyPart.ts"
@@ -270,7 +270,7 @@ describe("a tool's output as a script gets it", () => {
     } as unknown as ToolContext
     let read = ""
     let pages = 0
-    for (let next: { offset: number } | undefined = { offset: 0 }; next; pages++) {
+    for (let next: NextArguments | undefined = { offset: 0 }; next; pages++) {
       const output: ToolOutput = await run(readResultTool.execute(context, { call: "b1", ...next }))
       const result = resultOf(output)
       assert.deepStrictEqual(resultOf(executed(output), { framed: false }), result)
@@ -886,6 +886,38 @@ describe("an MCP server's structured content", () => {
     // Without secrets these lines are what JSON.stringify writes.
     const block = { type: "mystery", a: ['q"\\', 1, null], b: { c: true } }
     assert.strictEqual((await answered({ content: [block] }, secrets)).text, JSON.stringify(block))
+  })
+
+  it("loses a secret its own text block holds escaped, and leaves the rest as the server wrote it", async () => {
+    const secret = 'to"ken\\9/x'
+    const rows = { note: `Bearer ${secret}`, path: 'C:\\docs "a/b"', n: [1, null] }
+    const json = JSON.stringify(rows)
+    const wanted = JSON.stringify({ ...rows, note: "Bearer [redacted]" })
+    for (const written of [json, json.replaceAll("/x", "\\/x"), json.replaceAll('to\\"', "to\\u0022")]) {
+      const output = await answered({ content: [{ type: "text", text: written }] }, [secret])
+      assert.strictEqual(output.text, wanted)
+      // Text stays text: nothing is read out of it.
+      assert.deepStrictEqual(resultOf(output), { callId: "child-1", text: wanted })
+    }
+    assert.strictEqual((await answered({ content: [{ type: "text", text: json }] }, ["other-secret"])).text, json)
+    // In an embedded resource and in a structured string that itself holds JSON.
+    const nested = await answered(
+      { content: [{ type: "resource", resource: { uri: "test:a", text: json } }], structuredContent: { json } },
+      [secret]
+    )
+    assert.include(nested.text, wanted)
+    assert.deepStrictEqual(nested.data, { json: wanted })
+  })
+
+  it("never leaves part of an escaped secret where long text is cut", async () => {
+    const secret = 'strad"dling\\secret'
+    const escaped = JSON.stringify(secret).slice(1, -1)
+    for (const before of [2, 6, 7, escaped.length - 1]) {
+      const text = `${"x".repeat(4 * 1024 * 1024 - before)}${escaped}${"y".repeat(100)}`
+      const cut = await answered({ content: [{ type: "text", text }] }, [secret])
+      assert.isTrue(cut.truncated)
+      assert.notMatch(cut.text, /xs|strad|dling/)
+    }
   })
 
   it("never leaves part of a secret where long text is cut", async () => {
