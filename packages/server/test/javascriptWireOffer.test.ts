@@ -6,12 +6,14 @@ import { CatalogRefused, javaScriptCatalog, NATIVE_TOOLS, RUN_JS } from "../src/
 import { javaScriptOnlyGuidance } from "../src/agent/javascript/offer.ts"
 import {
   directRefusal,
+  forkOffer,
   type FrozenJavaScript,
   freezeJavaScript,
   loadedTools,
   offeredTools,
   requestLoading,
   type ScriptLoads,
+  scriptLoads,
   wireOffer
 } from "../src/agent/javascript/wireOffer.ts"
 import { LOAD_SKILL, loadPoints } from "../src/agent/toolLoading.ts"
@@ -23,6 +25,7 @@ import {
   sendMessageDefinition
 } from "../src/agent/tools.ts"
 import { FINISH_STAGE } from "../src/agent/workflowEngine.ts"
+import { captureRequestTools } from "../src/providers/requestTools.ts"
 import { LOADED_DEFINITIONS } from "../src/providers/toolLoading.ts"
 import {
   anthropic,
@@ -184,12 +187,106 @@ describe.each(wires)("$label", (wire) => {
 
   it("carries what a script loaded to the direct tools, at that script's result", async () => {
     const history = [...opening, ...turn(wire, 1, RUN_JS, { code: 'await tools.load_skill({name:"cards"})' })]
-    const scripts: ScriptLoads = new Map([[callId(wire, 1), ["read_card", "read_card", "not_offered"]]])
+    const scripts: ScriptLoads = [
+      { toolCallId: callId(wire, 1), occurrence: 0, names: ["read_card", "read_card", "not_offered"] }
+    ]
     const mixed = await request(wire, plan(wire, "mixed"), history, { scripts })
     assert.isNotEmpty(everyLoad(mixed))
     assert.deepStrictEqual(pairs(mixed), [RUN_JS])
     if (wire.loading === "dispatcher") assert.include(JSON.stringify(items(mixed)), "Definition of read_card.")
     assert.deepStrictEqual(everyLoad(await request(wire, plan(wire, "only"), history, { scripts })), [])
+  })
+
+  it("sends a fork its parent's whole wire, load points included, and then its own turns", async () => {
+    const loads = new Map([[callId(wire, 3), ["edit_card"]]])
+    const history = [...directRun(wire), ...turn(wire, 3, RUN_JS, { code: "return 1" })]
+    for (const mode of ["off", "mixed", "only"] as const) {
+      const parent = plan(wire, mode)
+      const offer = forkOffer({ parent: parent.offer, javaScript: parent.javaScript, own: [dice] })
+      const fork = { ...parent, offer }
+      const child = [...history, user("Your task: check the card."), ...turn(wire, 1, RUN_JS, { code: "return 2" })]
+      const sent = await request(wire, parent, history, { scripts: scriptLoads([{ messages: history, loads }]) })
+      const scripts = scriptLoads([
+        { messages: history, loads },
+        { messages: child.slice(history.length), loads: new Map() }
+      ])
+      for (const messages of [child.slice(0, history.length + 1), child]) {
+        const body = await request(wire, fork, messages, { scripts })
+        // The definitions are the parent's to the byte, cache marker and deferral included.
+        assert.strictEqual(
+          JSON.stringify(body.tools ?? (body.config as Json).tools),
+          JSON.stringify(sent.tools ?? (sent.config as Json).tools)
+        )
+        const [before, after] = [items(sent), items(body)].map((list) => JSON.stringify(unmarked(list)))
+        assert.isTrue(after!.startsWith(before!.slice(0, -1)), mode)
+      }
+      assert.strictEqual(everyLoad(sent).length > 0, mode !== "only")
+    }
+  })
+
+  it("keeps each load at its own turn when a later run reuses call ids", async () => {
+    const mixed = plan(wire, "mixed")
+    // An earlier run loaded read_card directly; two later ones use the same ids for scripts.
+    const first = directRun(wire)
+    const second = [user("Now the title."), ...turn(wire, 1, RUN_JS, { code: "return 1" })]
+    const third = [
+      user("Now the tags."),
+      ...turn(wire, 2, RUN_JS, { code: "return 2" }),
+      ...turn(wire, 1, LOAD_SKILL, { name: "cards" }, { loaded: ["read_card", "edit_card"] })
+    ]
+    const direct = [...first, ...third]
+    const all = [...first, ...second, ...third]
+    const parts = (loads: ReadonlyMap<string, ReadonlyArray<string>>) =>
+      scriptLoads([{ messages: first }, { messages: second, loads }, { messages: third, loads: new Map() }])
+    const loaded = parts(new Map([[callId(wire, 1), ["edit_card"]]]))
+    const none = parts(new Map())
+    const before = await request(wire, mixed, first)
+    for (const [messages, scripts, end] of [
+      [direct, [], first.length + 5],
+      [all, loaded, first.length + 3],
+      // A record that loaded nothing doesn't hide the direct loads around it.
+      [all, none, all.length]
+    ] as const) {
+      const steps = [first.length + 1, end, messages.length]
+      let previous = before
+      for (const step of steps) {
+        const body = await request(wire, mixed, messages.slice(0, step), { scripts })
+        const [old, now] = [items(previous), items(body)].map((list) => JSON.stringify(unmarked(list)))
+        assert.isTrue(now!.startsWith(old!.slice(0, -1)), `rewritten at ${step}`)
+        pairs(body)
+        previous = body
+      }
+      // Each tool arrives once, at the turn that loaded it.
+      const text = items(previous).map((item) => JSON.stringify(item))
+      for (const name of ["read_card", "edit_card"]) {
+        const mark = wire === anthropic ? `"tool_name":"${name}"` : `Definition of ${name}.`
+        assert.strictEqual(text.join("").split(mark).length - 1, 1, name)
+      }
+      const reads = text.findIndex((t) =>
+        t.includes(wire === anthropic ? '"tool_name":"read_card"' : "Definition of read_card.")
+      )
+      assert.isBelow(reads, items(before).length)
+      if (wire !== wires[3]) {
+        // The inspector finds them there too.
+        const loading = requestLoading(mixed.offer, messages, { api: wire.api, offerTools: true, scripts })
+        const { definitions } = captureRequestTools(previous, "request", loading, (value) => value).declarations
+        const shown = Object.values(definitions).map((d) => JSON.parse(d) as { name: string; loadedBy?: string })
+        assert.strictEqual(shown.find((d) => d.name === "read_card")?.loadedBy, LOAD_SKILL)
+        assert.strictEqual(
+          shown.find((d) => d.name === "edit_card")?.loadedBy,
+          scripts === loaded ? RUN_JS : LOAD_SKILL
+        )
+      }
+    }
+    if (wire === responses) {
+      const searches = items(await request(wire, mixed, all, { scripts: loaded })).filter(
+        (item) => item.type === "tool_search_call"
+      )
+      assert.deepStrictEqual(
+        searches.map((item) => item.call_id),
+        ["rp_tool_load_call_1", "rp_tool_load_call_1_2"]
+      )
+    }
   })
 
   it("sends no definitions with a request that offers no tools", async () => {
@@ -246,10 +343,76 @@ describe("controls", () => {
     assert.deepStrictEqual(names(wireOffer({ ...base, javaScript }).tools), [RUN_JS, "end_scene", "ask_user"])
   })
 
-  it("offers one run_js when the direct offer already has the frozen one", () => {
-    const { javaScript } = plan(chat, "mixed")
-    const base = assembled(chat, [...work, javaScript!.tool], [finish])
-    assert.strictEqual(names(wireOffer({ ...base, javaScript }).tools).filter((n) => n === RUN_JS).length, 1)
+  it("selects the frozen controls in their frozen order, whatever the app calls native by then", () => {
+    const base = assembled(chat, work, [finish, sendMessageDefinition])
+    const frozen = plan(chat, "only", undefined, undefined, [finish, sendMessageDefinition]).javaScript!
+    assert.deepStrictEqual(frozen.controls, ["ask_user", FINISH_STAGE, "send_message"])
+    // An app that has since made list_library native, and ask_user and send_message not.
+    const older = { ...frozen, controls: ["list_library", FINISH_STAGE] }
+    for (const [javaScript, controls] of [
+      [frozen, frozen.controls],
+      [older, older.controls]
+    ] as const) {
+      const reordered = { ...base, direct: base.direct.toReversed(), javaScript }
+      for (const input of [{ ...base, javaScript }, reordered]) {
+        const offer = wireOffer(input)
+        assert.deepStrictEqual(names(offer.tools), [RUN_JS, ...controls])
+        assert.deepStrictEqual([...offer.native!], [RUN_JS, ...controls])
+      }
+    }
+  })
+
+  it("agrees between a snapshot and its request when loading deferred ask_user", () => {
+    const waiting = { ...ask, deferred: true as const }
+    const tools = [waiting, ...work.filter((t) => t.name !== ask.name)]
+    for (const wire of wires) {
+      const { offer, javaScript } = plan(wire, "only", undefined, tools)
+      // A snapshot keeps the run's plan order; the request has declarations after the endings.
+      const all = [...tools, finish]
+      for (const [direct, deferred] of [
+        [all, []],
+        [all.filter((t) => !t.deferred), all.filter((t) => t.deferred)]
+      ] as const) {
+        const kept = offeredTools(direct, deferred, javaScript, javaScript!.tool)
+        assert.deepStrictEqual(kept.slice(1).map(definition), offer.tools.slice(1))
+        assert.isTrue(kept.every((t) => !("deferred" in t)))
+        // Read back from the snapshot, they select themselves.
+        assert.deepStrictEqual(offeredTools(kept, [], javaScript, javaScript!.tool), kept)
+      }
+    }
+    assert.isTrue(waiting.deferred)
+  })
+
+  it("refuses a control that scripts are offered too, in both modes", () => {
+    const tools = [...work, tool("end_scene")]
+    const base = assembled(chat, tools, [finish])
+    for (const mode of ["mixed", "only"] as const) {
+      const freeze = (catalog: ReturnType<typeof javaScriptCatalog>, controls = ["end_scene"]) =>
+        freezeJavaScript({ mode, catalog, ...base, controls })
+      assert.throws(() => freeze(javaScriptCatalog({ tools })), CatalogRefused, /"end_scene" can't be both/)
+      // Also when this offer doesn't have it.
+      assert.throws(() => freeze(javaScriptCatalog({ tools }), ["end_scene", "roll_dice"]), CatalogRefused)
+      assert.include(freeze(javaScriptCatalog({ tools, controls: ["end_scene"] }))!.controls, "end_scene")
+    }
+  })
+
+  it("refuses a work tool called run_js, and takes the frozen one back", () => {
+    const other = tool(RUN_JS)
+    for (const wire of wires)
+      for (const mode of ["mixed", "only"] as const)
+        for (const deferred of [{}, { deferred: true as const }]) {
+          const base = assembled(wire, [...work, { ...other, ...deferred }], [finish])
+          const catalog = javaScriptCatalog({ tools: work })
+          assert.throws(() => freezeJavaScript({ mode, catalog, ...base }), CatalogRefused, /"run_js"/)
+          const { javaScript, offer } = plan(wire, mode)
+          assert.throws(() => wireOffer({ ...base, javaScript }), CatalogRefused, /"run_js"/)
+          const resumed = JSON.parse(JSON.stringify(javaScript)) as FrozenJavaScript
+          const again = wireOffer({ ...assembled(wire, work, [finish]), direct: offer.tools, javaScript: resumed })
+          assert.deepStrictEqual(names(again.tools), names(offer.tools))
+        }
+    // Off leaves the name to today's rules.
+    const base = assembled(chat, [...work, other], [finish])
+    assert.isNull(freezeJavaScript({ mode: "off", catalog: javaScriptCatalog({ tools: work }), ...base }))
   })
 })
 
@@ -269,18 +432,33 @@ it("refuses fabricated direct calls in Only alone, alike for hidden, unknown and
     assert.isUndefined(directRefusal(plan(chat, mode).offer, "never_existed"))
 })
 
-it("sends a fork its parent's exact definitions, and judges its calls by its own controls", () => {
-  for (const mode of ["off", "mixed", "only"] as const) {
-    const parent = plan(anthropic, mode)
-    const own = assembled(anthropic, [dice], [])
-    const fork = wireOffer({ ...own, javaScript: parent.javaScript, inherited: parent.offer.tools })
-    assert.strictEqual(fork.tools, parent.offer.tools)
-    if (mode !== "only") assert.isNull(fork.native)
-    else {
+it("judges a fork's calls by its own tools, never by its parent's offer", () => {
+  const waiting = [{ ...ask, deferred: true as const }, ...work.filter((t) => t.name !== ask.name)]
+  for (const wire of wires)
+    for (const mode of ["off", "mixed", "only"] as const) {
+      const parent = plan(wire, mode, undefined, waiting)
+      const { tools, deferred, dispatch } = parent.offer
+      // What a Resume has: the parent's wire and frozen mode as JSON.
+      const stored = JSON.parse(JSON.stringify({ parent: { tools, deferred, dispatch }, ...parent })) as Pick<
+        Parameters<typeof forkOffer>[0],
+        "parent" | "javaScript"
+      >
+      const live = { parent: parent.offer, javaScript: parent.javaScript }
+      for (const { native, ...wireOf } of [live, stored].map((from) => forkOffer({ ...from, own: [dice] }))) {
+        assert.strictEqual(JSON.stringify(wireOf), JSON.stringify({ tools, deferred, dispatch }))
+        assert.deepStrictEqual(native, mode === "only" ? new Set([RUN_JS]) : null)
+      }
+      if (mode !== "only") continue
+      const fork = forkOffer({ ...live, own: [dice] })
+      assert.include(names(fork.tools), "ask_user")
       assert.isUndefined(directRefusal(fork, RUN_JS))
       for (const name of [FINISH_STAGE, "ask_user", "roll_dice"]) assert.isDefined(directRefusal(fork, name))
+      const asks = forkOffer({ ...live, own: [dice, ask] })
+      assert.isUndefined(directRefusal(asks, "ask_user"))
+      // A fork of the fork goes by its own tools again.
+      const nested = forkOffer({ parent: asks, javaScript: parent.javaScript, own: [dice] })
+      assert.isDefined(directRefusal(nested, "ask_user"))
     }
-  }
 })
 
 it("keeps real loads for scripts and Resume in every mode, each at its first point", () => {
@@ -293,10 +471,12 @@ it("keeps real loads for scripts and Resume in every mode, each at its first poi
   // A script's own result can't claim a load; only the host's record does.
   assert.deepStrictEqual([...loadedTools(history.slice(0, 3), deferred)], [])
   assert.deepStrictEqual([...loadedTools(history, deferred)], ["read_card", "edit_card"])
-  const scripts: ScriptLoads = new Map([
+  const loads = new Map([
     [callId(anthropic, 1), ["read_card"]],
     ["dropped_with_an_edited_step", ["edit_card"]]
   ])
+  const scripts = scriptLoads([{ messages: history, loads }])
+  assert.deepStrictEqual(scripts, [{ toolCallId: callId(anthropic, 1), occurrence: 0, names: ["read_card"] }])
   assert.deepStrictEqual([...loadedTools(history.slice(0, 3), deferred, scripts)], ["read_card"])
   const { offer } = plan(anthropic, "mixed")
   assert.deepStrictEqual(requestLoading(offer, history, { api: anthropic.api, offerTools: true, scripts })?.loads, [
@@ -310,6 +490,33 @@ it("keeps real loads for scripts and Resume in every mode, each at its first poi
     })),
     loadPoints(history, deferred)
   )
+})
+
+it("pairs a script's load with its own call only", () => {
+  const deferred = new Set(names(deferredTools))
+  const id = callId(responses, 1)
+  const [call, result] = turn(responses, 1, RUN_JS, { code: "return 1" })
+  const scripts = (occurrence: number): ScriptLoads => [{ toolCallId: id, occurrence, names: ["read_card"] }]
+  // No call, or another tool's call, before the result.
+  assert.deepStrictEqual([...loadedTools([result!], deferred, scripts(0))], [])
+  const [other] = turn(responses, 1, "list_library", { card: "" })
+  assert.deepStrictEqual([...loadedTools([other!, result!], deferred, scripts(0))], [])
+  const twice = [call!, result!, call!, result!]
+  const { offer } = plan(responses, "mixed")
+  const points = (messages: ReadonlyArray<Message>, occurrence: number) =>
+    requestLoading(offer, messages, { api: responses.api, offerTools: true, scripts: scripts(occurrence) })?.loads
+  const point = { toolCallId: id, names: ["read_card"], loader: RUN_JS }
+  assert.deepStrictEqual(points(twice, 0), [{ ...point, callsAfter: 1 }])
+  assert.deepStrictEqual(points(twice, 1), [{ ...point, callsAfter: 0 }])
+  assert.deepStrictEqual(points(twice, 2), [])
+  // Responses sends only the first half of an id, so these two are one id on the wire.
+  const half = (message: Message): Message =>
+    message.role === "assistant"
+      ? { ...message, content: message.content.map((p) => (p.type === "toolCall" ? { ...p, id: "call_1|fc_9" } : p)) }
+      : { ...(message as Message & { role: "toolResult" }), toolCallId: "call_1|fc_9" }
+  assert.deepStrictEqual(points([...twice.slice(0, 2), ...twice.slice(0, 2).map(half)], 0), [
+    { ...point, callsAfter: 1 }
+  ])
 })
 
 it("freezes the same bytes for a preview and its run", () => {

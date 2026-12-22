@@ -11,8 +11,9 @@ import {
 } from "@earendil-works/pi-ai"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { isDeepStrictEqual } from "node:util"
+import { loadsAt, type ToolLoad } from "../providers/toolLoading.ts"
 import type { FrozenTool } from "./tools.ts"
-import { LOADERS, loadPoints, loadedSet } from "./toolLoading.ts"
+import { LOADERS, loadPoints, loadedSet, sentCalls } from "./toolLoading.ts"
 
 export const CALL_TOOL = "call_tool"
 export const dispatcherDefinition: Tool = {
@@ -140,14 +141,15 @@ export const resolveDispatch = (
 export const dispatcherMessages = (
   messages: ReadonlyArray<Message>,
   deferred: ReadonlyArray<Tool>,
-  points?: ReturnType<typeof loadPoints>
+  points?: ReadonlyArray<ToolLoad>
 ): ReadonlyArray<Message> => {
   const names = new Set(deferred.map((t) => t.name))
-  const loads = new Map((points ?? loadPoints(messages, names)).map((p) => [p.toolCallId, p.names]))
+  const loads = loadsAt(points ?? loadPoints(messages, names), messages.flatMap(sentCalls).length)
   // Results on name-bearing wires (Google) must follow the rewritten call, including refusals.
   const dispatched = new Map<string, boolean>()
   return messages.map((m): Message => {
     if (m.role === "assistant") {
+      for (const call of sentCalls(m)) loads.call(call.id)
       for (const p of m.content)
         if (p.type === "toolCall")
           dispatched.set(p.id, p.name === CALL_TOOL || names.has(p.name) || dispatchRefusal(p) !== undefined)
@@ -161,7 +163,7 @@ export const dispatcherMessages = (
       }
     }
     if (m.role !== "toolResult") return m
-    const loaded = loads.get(m.toolCallId)
+    const loaded = loads.result(m.toolCallId)?.names
     if (loaded)
       return {
         ...m,

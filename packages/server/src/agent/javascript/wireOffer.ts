@@ -7,7 +7,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Message, Tool } from "@earendil-works/pi-ai"
 import type { ToolLoadingRequest } from "../../providers/toolLoading.ts"
 import { CALL_TOOL, dispatcherMessages, missingTool } from "../dispatcher.ts"
-import { loadPoints } from "../toolLoading.ts"
+import { loadedBy, pairedLoads } from "../toolLoading.ts"
 import type { FrozenTool } from "../tools.ts"
 import { CatalogRefused, type JavaScriptCatalog, NATIVE_TOOLS, RUN_JS } from "./catalog.ts"
 import { javaScriptOnlyGuidance, runJavaScriptDefinition } from "./offer.ts"
@@ -20,7 +20,7 @@ export interface FrozenJavaScript {
   readonly mode: Exclude<JavaScriptMode, "off">
   /** The `run_js` definition as sent. */
   readonly tool: FrozenTool
-  /** The native controls, in the offer's order. */
+  /** The native controls, in the offer's order. Decided once: later requests and Resume go by this list alone. */
   readonly controls: ReadonlyArray<string>
   /** Only's instructions, for the frozen prefix; null in Mixed, whose definition says enough. */
   readonly guidance: string | null
@@ -28,20 +28,30 @@ export interface FrozenJavaScript {
 
 type Named = Pick<Tool, "name">
 
-/** The tools called natively in every mode, each once, in the offer's order. A deferred one counts too. */
-const nativeControls = <T extends Named>(tools: ReadonlyArray<T>, more: ReadonlyArray<string>): Array<T> => {
-  const seen = new Set([RUN_JS, CALL_TOOL])
-  return tools.filter(({ name }) => {
-    if (seen.has(name) || !(NATIVE_TOOLS.has(name) || more.includes(name))) return false
-    seen.add(name)
-    return true
-  })
+/** The names called natively in every mode, each once, in the offer's order. A deferred one counts too. */
+const nativeControls = (tools: ReadonlyArray<Named>, more: ReadonlyArray<string>): Array<string> => [
+  ...new Set(
+    tools.flatMap(({ name }) =>
+      name !== RUN_JS && name !== CALL_TOOL && (NATIVE_TOOLS.has(name) || more.includes(name)) ? [name] : []
+    )
+  )
+]
+
+/** A control goes with every request, so it never waits for a load. */
+const immediate = <T extends Named>(tool: T): T => {
+  if (!("deferred" in tool)) return tool
+  const { deferred: _deferred, ...rest } = tool
+  return rest as unknown as T
 }
+
+const quoted = (name: string) => JSON.stringify(name.slice(0, 80))
+const reserved = () => new CatalogRefused(`A tool can't be called ${quoted(RUN_JS)}: scripts are submitted with it.`)
 
 /**
  * Freezes a fresh run's JavaScript, or null when it's off. `direct` and `deferred` are the offer
  * `offeredTools` is given; `controls` the names given to the catalog beyond the built-in ones.
- * Only refuses a work tool that the catalog doesn't have, since nothing could call it any more.
+ * Throws `CatalogRefused` for a work tool called `run_js`, a control that the catalog also offers
+ * to scripts and, in Only, a work tool that the catalog doesn't have: nothing could call it any more.
  */
 export const freezeJavaScript = (input: {
   readonly mode: JavaScriptMode
@@ -53,11 +63,15 @@ export const freezeJavaScript = (input: {
   const { mode, catalog } = input
   if (mode === "off") return null
   const tools = [...input.direct, ...(input.deferred ?? [])]
-  const controls = nativeControls(tools, input.controls ?? []).map((tool) => tool.name)
+  if (tools.some((tool) => tool.name === RUN_JS)) throw reserved()
+  const controls = nativeControls(tools, input.controls ?? [])
+  const native = new Set([...controls, ...(input.controls ?? [])])
+  const both = catalog.tools.find((tool) => native.has(tool.name))
+  if (both) throw new CatalogRefused(`${quoted(both.name)} can't be both a native control and a tool for scripts.`)
   if (mode === "only") {
     const reachable = new Set([RUN_JS, CALL_TOOL, ...controls, ...catalog.tools.map((tool) => tool.name)])
     const lost = tools.find((tool) => !reachable.has(tool.name))
-    if (lost) throw new CatalogRefused(`${JSON.stringify(lost.name.slice(0, 80))} can't be called from JavaScript.`)
+    if (lost) throw new CatalogRefused(`${quoted(lost.name)} can't be called from JavaScript.`)
   }
   return {
     mode,
@@ -70,20 +84,24 @@ export const freezeJavaScript = (input: {
 /**
  * The definitions to send, from the direct offer: the same array when JavaScript is off, that
  * offer and then `run_js` in Mixed, so what's before it keeps its bytes, and `run_js` with the
- * native controls in Only. `runJs` is the frozen definition in the offer's own form, so a request
- * (`Tool`) and a snapshot or preview (`FrozenTool`) select alike.
+ * frozen controls, in their frozen order, in Only. `runJs` is the frozen definition in the offer's
+ * own form, so a request (`Tool`) and a snapshot or preview (`FrozenTool`) select alike. An offer
+ * read back from a snapshot may hold the frozen `run_js` already; any other tool of that name is refused.
  */
-export const offeredTools = <T extends Named>(
+export const offeredTools = <T extends Pick<Tool, "name" | "description"> & { readonly parameters: unknown }>(
   direct: ReadonlyArray<T>,
   deferred: ReadonlyArray<T>,
   javaScript: FrozenJavaScript | null,
   runJs: T | undefined
-): ReadonlyArray<T> =>
-  !javaScript || !runJs
-    ? direct
-    : javaScript.mode === "only"
-      ? [runJs, ...nativeControls([...direct, ...deferred], javaScript.controls)]
-      : [...direct.filter((tool) => tool.name !== RUN_JS), runJs]
+): ReadonlyArray<T> => {
+  if (!javaScript || !runJs) return direct
+  const all = [...direct, ...deferred]
+  const text = ({ name, description, parameters }: T) => JSON.stringify([name, description, parameters])
+  if (all.some((tool) => tool.name === RUN_JS && text(tool) !== text(runJs))) throw reserved()
+  return javaScript.mode === "only"
+    ? [runJs, ...javaScript.controls.flatMap((name) => all.find((tool) => tool.name === name) ?? []).map(immediate)]
+    : [...direct.filter((tool) => tool.name !== RUN_JS), runJs]
+}
 
 /** One run's offer on the wire: the same for each of its requests. */
 export interface WireOffer {
@@ -104,11 +122,6 @@ export const wireOffer = (input: {
   readonly deferred: ReadonlyArray<Tool>
   readonly dispatch: boolean
   readonly javaScript: FrozenJavaScript | null
-  /**
-   * A fork's parent's `tools`, sent exactly as they are for its cached prefix. `javaScript` is then
-   * the parent's too, while `direct` stays the fork's own, which decides what it may call.
-   */
-  readonly inherited?: ReadonlyArray<Tool> | undefined
 }): WireOffer => {
   const { direct, deferred, javaScript } = input
   const runJs = javaScript
@@ -121,10 +134,35 @@ export const wireOffer = (input: {
   const tools = offeredTools(direct, deferred, javaScript, runJs)
   const only = javaScript?.mode === "only"
   return {
-    tools: input.inherited ?? tools,
+    tools,
     deferred: only ? [] : deferred,
     dispatch: !only && input.dispatch,
     native: only ? new Set(tools.map((tool) => tool.name)) : null
+  }
+}
+
+/**
+ * A fork's offer: its parent's whole wire, exactly, so that the shared turns keep their bytes, load
+ * points included, and the provider reads them from cache. `javaScript` is the parent's too. `own`
+ * is what the fork itself may use, never the parent's offer: it alone decides which of the declared
+ * controls the fork may call. Give `requestLoading` and `wireMessages` the parent's script loads
+ * with the fork's own.
+ */
+export const forkOffer = (input: {
+  readonly parent: Pick<WireOffer, "tools" | "deferred" | "dispatch">
+  readonly javaScript: FrozenJavaScript | null
+  readonly own: ReadonlyArray<Named>
+}): WireOffer => {
+  const { tools, deferred, dispatch } = input.parent
+  const own = namesOf(input.own)
+  return {
+    tools,
+    deferred,
+    dispatch,
+    native:
+      input.javaScript?.mode === "only"
+        ? new Set([RUN_JS, ...input.javaScript.controls.filter((name) => own.has(name))])
+        : null
   }
 }
 
@@ -139,31 +177,52 @@ export const directRefusal = (offer: Pick<WireOffer, "native">, name: string): s
     : `${missingTool(name.slice(0, 64))}. Do all work through ${RUN_JS}.`
 
 /**
- * The deferred tools each `run_js` call loaded, by its outer call id, from the host's record of
- * the loading calls inside it. Never from what a script returned.
+ * What scripts loaded, from the host's record of the loading calls inside them, never from what a
+ * script returned. `occurrence` says which call with that id it was, counting from 0 through the
+ * messages it's used with, since turns carried from an earlier run can have the same ids.
  */
-export type ScriptLoads = ReadonlyMap<string, ReadonlyArray<string>>
+export type ScriptLoads = ReadonlyArray<{
+  readonly toolCallId: string
+  readonly occurrence: number
+  readonly names: ReadonlyArray<string>
+}>
+
+/**
+ * Places each run's record in one transcript. `parts` are all of its messages in order, split by
+ * the run they come from; `loads` is that run's record by outer call id, which is unique within a
+ * run. A record whose call isn't in its part any more is left out.
+ */
+export const scriptLoads = (
+  parts: ReadonlyArray<{
+    readonly messages: ReadonlyArray<AgentMessage | Message>
+    readonly loads?: ReadonlyMap<string, ReadonlyArray<string>>
+  }>
+): ScriptLoads => {
+  const occurrences = new Map<string, number>()
+  return parts.flatMap(({ messages, loads }) =>
+    messages
+      .flatMap((message) => (message.role === "assistant" ? message.content : []))
+      .flatMap((part) => {
+        if (part.type !== "toolCall") return []
+        const occurrence = occurrences.get(part.id) ?? 0
+        occurrences.set(part.id, occurrence + 1)
+        const names = part.name === RUN_JS ? loads?.get(part.id) : undefined
+        return names ? [{ toolCallId: part.id, occurrence, names }] : []
+      })
+  )
+}
 
 /** Load points of direct calls and scripts, in transcript order, each tool at its first one. */
 const allLoadPoints = (
   messages: ReadonlyArray<AgentMessage | Message>,
   deferred: ReadonlySet<string>,
-  scripts: ScriptLoads | undefined
-): ReturnType<typeof loadPoints> => {
-  const own = loadPoints(messages, deferred)
-  if (!scripts?.size) return own
-  const direct = new Map(own.map((point) => [point.toolCallId, point.names]))
-  const seen = new Set<string>()
-  return messages.flatMap((message) => {
-    if (message.role !== "toolResult") return []
-    const { toolCallId } = message
-    const names = [...new Set((message.toolName === RUN_JS ? scripts : direct).get(toolCallId))].filter(
-      (name) => deferred.has(name) && !seen.has(name)
-    )
-    for (const name of names) seen.add(name)
-    return names.length ? [{ toolCallId, names }] : []
-  })
-}
+  scripts: ScriptLoads = []
+) =>
+  pairedLoads(messages, deferred, (result, occurrence) =>
+    result.toolName === RUN_JS
+      ? (scripts.find((s) => s.toolCallId === result.toolCallId && s.occurrence === occurrence)?.names ?? [])
+      : loadedBy(result)
+  )
 
 /**
  * The deferred tools loaded so far, for the loaders and Resume, in every mode: Only keeps real
@@ -175,7 +234,7 @@ export const loadedTools = (
   scripts?: ScriptLoads
 ): ReadonlySet<string> => new Set(allLoadPoints(messages, deferred, scripts).flatMap((point) => point.names))
 
-const namesOf = (tools: ReadonlyArray<Tool>) => new Set(tools.map((tool) => tool.name))
+const namesOf = (tools: ReadonlyArray<Named>) => new Set(tools.map((tool) => tool.name))
 
 /**
  * What the provider transforms are told about deferred tools in one request. Undefined when none
@@ -187,14 +246,10 @@ export const requestLoading = (
   request: { readonly api: string; readonly offerTools: boolean; readonly scripts?: ScriptLoads }
 ): ToolLoadingRequest | undefined => {
   if (offer.deferred.length === 0 || !(request.offerTools || offer.dispatch)) return undefined
-  const loads = allLoadPoints(messages, namesOf(offer.deferred), request.scripts)
-  const loaders = new Map(
-    loads.length ? messages.flatMap((m) => (m.role === "toolResult" ? [[m.toolCallId, m.toolName] as const] : [])) : []
-  )
   return {
     api: offer.dispatch ? "dispatcher" : request.api,
     deferred: offer.deferred,
-    loads: loads.map((point) => ({ ...point, loader: loaders.get(point.toolCallId) ?? "a loading call" }))
+    loads: allLoadPoints(messages, namesOf(offer.deferred), request.scripts)
   }
 }
 

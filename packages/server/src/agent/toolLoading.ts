@@ -7,8 +7,9 @@
 // This module is pure: matching, the split, the loaded set and the index text.
 import { SUBAGENT_CONTROLS } from "@dreamspan/shared/subagents.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
-import type { Message } from "@earendil-works/pi-ai"
+import type { Message, ToolResultMessage } from "@earendil-works/pi-ai"
 import { CARD_SKILL_LIMITS, cardSkillList, readCardSkill } from "@dreamspan/shared/cardSkills.ts"
+import { anthropicId, responsesId, type ToolLoad } from "../providers/toolLoading.ts"
 import type { FrozenTool, RolloutTool } from "./tools.ts"
 
 export const TOOL_SEARCH = "tool_search"
@@ -299,27 +300,72 @@ export const loadedBy = (message: AgentMessage | Message): ReadonlyArray<string>
 export const selfLoaded = (name: string) =>
   `${name} is loaded now: its definition is available. Call it again with arguments that fit it.`
 
-/** Each load point in the transcript: the loading call and the deferred tools it loaded. */
+/** The tool calls a message sends. pi-ai leaves a failed or stopped turn out of the request. */
+export const sentCalls = (message: AgentMessage | Message): ReadonlyArray<{ id: string; name: string }> =>
+  message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted"
+    ? message.content.filter((part) => part.type === "toolCall")
+    : []
+
+/**
+ * Each load point in the transcript: a loading call, the deferred tools it was the first to load,
+ * and the loader's name. A result counts for the last call with its id, once, and only under that
+ * call's name. Ids can repeat between runs, so a point whose id another call has too, on any wire,
+ * also says which call it is (`callsAfter`). `loadedOf` reads what a result loaded; `occurrence`
+ * counts the earlier calls with its id in `messages`.
+ */
+export const pairedLoads = (
+  messages: ReadonlyArray<AgentMessage | Message>,
+  deferred: ReadonlySet<string>,
+  loadedOf: (result: ToolResultMessage, occurrence: number) => ReadonlyArray<string> = loadedBy
+): Array<ToolLoad & { readonly loader: string }> => {
+  const seen = new Set<string>()
+  const points: Array<{ id: string; names: ReadonlyArray<string>; loader: string; sent: number }> = []
+  const calls = new Map<string, { name: string; occurrence: number; sent: number }>()
+  const occurrences = new Map<string, number>()
+  const sentIds: Array<string> = []
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      const start = sentIds.length
+      for (const part of message.content) {
+        if (part.type !== "toolCall") continue
+        const occurrence = occurrences.get(part.id) ?? 0
+        occurrences.set(part.id, occurrence + 1)
+        calls.set(part.id, { name: part.name, occurrence, sent: -1 })
+      }
+      sentCalls(message).forEach((call, i) => {
+        sentIds.push(call.id)
+        calls.get(call.id)!.sent = start + i
+      })
+    }
+    if (message.role !== "toolResult") continue
+    const call = calls.get(message.toolCallId)
+    if (call?.name !== message.toolName) continue
+    calls.delete(message.toolCallId)
+    const names = [...new Set(loadedOf(message, call.occurrence))].filter((n) => deferred.has(n) && !seen.has(n))
+    if (names.length === 0) continue
+    for (const n of names) seen.add(n)
+    points.push({ id: message.toolCallId, names, loader: message.toolName, sent: call.sent })
+  }
+  if (points.length === 0) return []
+  const repeated = [anthropicId, responsesId].map((wireId) => {
+    const once = new Set<string>()
+    const twice = new Set<string>()
+    for (const id of sentIds.map(wireId)) (once.has(id) ? twice : once).add(id)
+    return (id: string) => twice.has(wireId(id))
+  })
+  return points.map(({ id, names, loader, sent }) => ({
+    toolCallId: id,
+    names,
+    ...(repeated.some((repeats) => repeats(id)) ? { callsAfter: sentIds.length - 1 - sent } : {}),
+    loader
+  }))
+}
+
+/** The load points of the transcript's own loading calls. */
 export const loadPoints = (
   messages: ReadonlyArray<AgentMessage | Message>,
   deferred: ReadonlySet<string>
-): Array<{ readonly toolCallId: string; readonly names: ReadonlyArray<string> }> => {
-  const seen = new Set<string>()
-  const points: Array<{ readonly toolCallId: string; readonly names: ReadonlyArray<string> }> = []
-  const calls = new Map<string, string>()
-  for (const message of messages) {
-    if (message.role === "assistant") {
-      for (const part of message.content) if (part.type === "toolCall") calls.set(part.id, part.name)
-    }
-    if (message.role !== "toolResult" || calls.get(message.toolCallId) !== message.toolName) continue
-    calls.delete(message.toolCallId)
-    const names = loadedBy(message).filter((n) => deferred.has(n) && !seen.has(n))
-    if (names.length === 0) continue
-    for (const n of names) seen.add(n)
-    points.push({ toolCallId: message.toolCallId, names })
-  }
-  return points
-}
+): Array<Omit<ToolLoad, "loader">> => pairedLoads(messages, deferred).map(({ loader: _loader, ...point }) => point)
 
 /**
  * The loaded set is derived from the transcript, never stored beside it: the deferred tools some
