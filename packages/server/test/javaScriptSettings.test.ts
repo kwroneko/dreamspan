@@ -2,6 +2,8 @@
 // the feature and new ones resolve to, forks and swipes, a workshop's own mode, and imports.
 import { assert, describe, it } from "@effect/vitest"
 import { type ChatId, type ForkId, NewVersion, type SlotId } from "@dreamspan/shared/chat.ts"
+import type { UserId } from "@dreamspan/shared/domain.ts"
+import { foldState } from "@dreamspan/shared/state.ts"
 import { newWorkflowDoc, type WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
 import {
   type JavaScriptChatChoice,
@@ -9,7 +11,13 @@ import {
   resolveWorkshopJavaScript,
   stageHasTools
 } from "@dreamspan/shared/javaScriptMode.ts"
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
+import { SqlClient } from "effect/sql"
+import { AssemblySources } from "../src/assembler/pipeline.ts"
+import { writerConnection } from "../src/db/connection.ts"
+import { draftSources } from "../src/db/draftSources.ts"
+import { JavaScriptTools } from "../src/db/javaScriptDefault.ts"
+import { Migrations } from "../src/db/migrations.ts"
 import { Writer } from "../src/db/Database.ts"
 import { exportFile } from "../src/importer/exporters.ts"
 import { layer as ImportersLayer, parseFile } from "../src/importer/importers.ts"
@@ -161,6 +169,52 @@ describe("JavaScript tool-call settings", () => {
     }).pipe(Effect.provide(server(tempDir("javascript-forks"), true)), Effect.scoped)
   )
 
+  it.live("marks a chat started from a card, a pending one and what its first send is built from", () =>
+    Effect.gen(function* () {
+      const api = yield* client()
+      const card = yield* api.CreateCard({ label: "Mira", name: "Mira" })
+      const { chat } = yield* api.StartChat({
+        cards: [card.entityId],
+        persona: null,
+        greeting: null,
+        first: { _tag: "Send", content: "Synthetic beginning", speakerEntityId: null }
+      })
+      assert.isTrue((yield* castOf(chat.id)).javaScriptFollowsAccount)
+      for (const draftFor of [`card:${card.entityId}`, "workshop::"] as const) {
+        const pending = yield* api.OpenDraftChat({ draftFor })
+        assert.strictEqual(pending.status, "pending")
+        assert.isTrue((yield* castOf(pending.id)).javaScriptFollowsAccount, draftFor)
+      }
+    }).pipe(Effect.provide(server(tempDir("javascript-starts"), true)), Effect.scoped)
+  )
+
+  it.effect("previews an unmade chat with the mark it would get", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* Effect.scoped(Layer.build(Migrations))
+      yield* sql`INSERT INTO users(id,handle,display_name,role,created_at) VALUES ('a','a','A','user',0)`
+      const state = (on: boolean) =>
+        Effect.gen(function* () {
+          const draft = yield* draftSources(sql, {
+            userId: "a" as UserId,
+            cards: [],
+            persona: null,
+            greeters: [],
+            first: { _tag: "Generate", direction: "", speakerEntityId: null },
+            replier: null,
+            remote: [],
+            now: 0
+          }).pipe(Effect.provideService(JavaScriptTools, on))
+          const events = yield* Effect.flatMap(AssemblySources, (sources) => sources.events(null)).pipe(
+            Effect.provide(draft.layer)
+          )
+          return foldState(events.map(({ event }) => event))
+        })
+      assert.isTrue((yield* state(true)).javaScriptFollowsAccount)
+      assert.notProperty(yield* state(false), "javaScriptFollowsAccount")
+    }).pipe(Effect.provide(writerConnection(":memory:")))
+  )
+
   it.live("gives a workshop branch its own mode, and refuses one in a story", () =>
     Effect.gen(function* () {
       const api = yield* client()
@@ -220,6 +274,8 @@ describe("JavaScript tool-call settings", () => {
         file.report.issues.map((i) => i.code),
         ["workflow.javascript_suggested"]
       )
+      // The settings may be hidden, so the report never sends the user to one.
+      assert.notMatch(file.report.issues[0]!.message, /editor|accept|Tool calls/)
       assert.include(resolveStageJavaScript({ available: true, stage, hasTools: true, chat: {}, account: "mixed" }), {
         mode: "off",
         source: "chat"

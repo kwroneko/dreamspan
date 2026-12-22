@@ -413,7 +413,6 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
     "generation.preset",
     "generation.judge",
     "generation.judge_endings",
-    "generation.javascript",
     "generation.lcm"
   ]),
   settingsPolicy("SetCardFavourite", ["cards.favourites"], "library.write", "Changed card favourites"),

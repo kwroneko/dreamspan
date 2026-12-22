@@ -391,7 +391,7 @@ const suggestJavaScript = (parsed: { [key: string]: unknown }, r: ReportBuilder)
     r.add(
       "info",
       "workflow.javascript_suggested",
-      `The file sets Tool calls for ${shownList(kept.slice(0, 20))}. These stages use your own default until you accept the file's setting in the workflow editor.`
+      `The file sets how agents call their tools in ${shownList(kept.slice(0, 20))}. That is kept only as a suggestion, and these stages don't use it.`
     )
   if (dropped.length > 0)
     r.add(

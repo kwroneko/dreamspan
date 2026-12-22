@@ -178,7 +178,7 @@ export function WorkflowStages(props: Props) {
 }
 
 type StageProps = WorkflowView & { stage: WorkflowStage }
-function StageFields({ doc, stage, store, session }: StageProps) {
+function StageFields({ doc, stage, store, session, refId }: StageProps) {
   const { id, kind, after, toolSlots, builtinTools } = stage
   const reply = kind === "reply"
   const path = pathOf(id)
@@ -186,6 +186,7 @@ function StageFields({ doc, stage, store, session }: StageProps) {
     store?.setValue([...path, key], value)
   const others = doc.stages.filter((s) => s.id !== id)
   const multi = doc.slots.models.filter((s) => s.cardinality === "multi")
+  // What the stage is written to use, for which fields show; `StageJavaScript` reads what it would really have.
   const hasTools = builtinTools.length + toolSlots.length > 0
   const option = ({ id, label }: { id: string; label: string }) => ({ value: id, label })
   const below = descendants(doc.stages, id)
@@ -339,7 +340,8 @@ function StageFields({ doc, stage, store, session }: StageProps) {
       )}
       <StageJavaScript
         stage={stage}
-        hasTools={hasTools}
+        doc={doc}
+        workflowKey={store?.snapshot?.ref.entityId ?? refId}
         disabled={!store}
         session={session}
         change={(mode, accepted) => {
