@@ -1,6 +1,8 @@
 # Inline JavaScript and programmatic tool calls
 
-**Status — Design draft, 2026-12-22. Unimplemented.** Core agent runtime feature. Build this before maps, encounter tools or changes to workflow scheduling. [Architecture](../ARCHITECTURE.md) describes the current implementation.
+**Status — In progress, 2026-12-22.** [Architecture](../ARCHITECTURE.md) describes the implemented parts. Build this before maps, encounter tools or changes to workflow scheduling.
+
+- The callable catalog, paged help, math and geometry libraries, and prompt builders in §4 are implemented. They are not yet connected to a live agent run. The complete request cost check in JS3 is pending.
 
 **[D]** records owner decisions. **[P]** is a proposed implementation, including example names, limits and defaults. **[O]** identifies choices that remain open. Section status applies to its contents unless marked otherwise.
 
