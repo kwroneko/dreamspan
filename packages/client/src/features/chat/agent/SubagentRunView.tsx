@@ -4,6 +4,7 @@
 // and the model's answer, and its requests' usage and cost. Read only: a subagent's steps have no
 // Edit or Resume from here (a later milestone resumes inside it).
 import type { ChatId, VersionId } from "@dreamspan/shared/chat.ts"
+import { usesScripts } from "@dreamspan/shared/javaScriptOffer.ts"
 import type { InspectorUsage } from "@dreamspan/shared/inspectorApi.ts"
 import { Link } from "@tanstack/react-router"
 import { type ComponentType, useMemo } from "react"
@@ -15,6 +16,7 @@ import { Tooltip } from "../../../ui/Tooltip.tsx"
 import { useTitle } from "../../shell.tsx"
 import { effortLabel } from "../../connections/ReasoningEffort.tsx"
 import { Steps } from "./RunSteps.tsx"
+import { attemptsOf, JavaScriptModeRow, JavaScriptOfferCard } from "./JavaScriptOffer.tsx"
 import { legacyRequestTools, RequestTools, toolsForRequest } from "./RequestTools.tsx"
 import { subagentFacts } from "./SubagentPanel.tsx"
 
@@ -77,6 +79,7 @@ export function SubagentRunView({
                 </dd>
                 <dt className="text-muted">Reasoning effort</dt>
                 <dd data-subagent-effort="">{run.row.effort ? effortLabel(run.row.effort) : "The model's default"}</dd>
+                {run.javaScript && <JavaScriptModeRow offer={run.javaScript} />}
                 {run.error && run.row.status !== "limit" && (
                   <>
                     <dt className="text-muted">Error</dt>
@@ -89,7 +92,19 @@ export function SubagentRunView({
               <CardHeader title="Usage" about="Its requests, which the reply's cost includes." />
               <Usage requests={run.requests} />
             </Card>
-            <RequestTools tools={toolsForRequest(run.toolDeclarations) ?? legacyRequestTools(run.tools)} />
+            {run.javaScript && (
+              <JavaScriptOfferCard
+                offer={run.javaScript}
+                declarations={run.toolDeclarations}
+                attempts={attemptsOf(run.requests)}
+              />
+            )}
+            <RequestTools
+              tools={
+                toolsForRequest(run.toolDeclarations) ??
+                (usesScripts(run.javaScript) ? [] : legacyRequestTools(run.tools))
+              }
+            />
             <section aria-label="Its context" className="flex flex-col gap-2">
               <h2 className="text-base font-semibold">Its context</h2>
               <Card>
@@ -111,6 +126,7 @@ export function SubagentRunView({
                 editing={null}
                 tools={run.tools}
                 declarations={run.toolDeclarations}
+                scripts={usesScripts(run.javaScript)}
                 first="Every request after the first is its context above, then everything listed before it here."
               />
             )}

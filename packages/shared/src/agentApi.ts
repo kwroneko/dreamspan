@@ -74,6 +74,8 @@ export const SubagentRun = Schema.Struct({
   instructions: Schema.String,
   tools: RunTranscript.fields.tools,
   toolDeclarations: RunContext.fields.toolDeclarations,
+  /** Its own way of calling tools, never its parent's. */
+  javaScript: RunContext.fields.javaScript,
   entries: RunTranscript.fields.entries,
   requests: Schema.Array(InspectorUsage),
   /** The run's error, when it failed. */

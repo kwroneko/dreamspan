@@ -12,6 +12,7 @@ import { RefId } from "./library.ts"
 import { ScriptRef } from "./regexScripts.ts"
 import { ThinkingSends } from "./thinkingSends.ts"
 import { OfferedTool } from "./agent.ts"
+import { JavaScriptOffer } from "./javaScriptOffer.ts"
 import { WorkflowStageKind } from "./builtins/slots.ts"
 
 /** Historical activation decisions; keyword text is scrubbed with the sent request. */
@@ -686,6 +687,8 @@ export class RunContext extends Schema.Class<RunContext>("RunContext")({
   phase: Schema.optionalKey(SplitPhase),
   /** All executed phases of a split-model run, in chronological order. */
   phases: Schema.optionalKey(Schema.Array(SplitPhaseSummary)),
+  /** How the run, or the stage shown, could call its tools from scripts, as frozen with it; absent: nothing recorded. */
+  javaScript: Schema.optionalKey(JavaScriptOffer),
   /** Active workflow stage identity when inspecting a multi-stage workflow run. */
   stageId: Schema.optionalKey(Schema.String),
   stageName: Schema.optionalKey(Schema.String),

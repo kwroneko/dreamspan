@@ -23,6 +23,7 @@ import type {
   TurnPart
 } from "@dreamspan/shared/agent.ts"
 import type { ForkId, VersionId } from "@dreamspan/shared/chat.ts"
+import { usesScripts } from "@dreamspan/shared/javaScriptOffer.ts"
 import type { InspectorUsage, RequestTools as Declarations, RunContext } from "@dreamspan/shared/inspectorApi.ts"
 import { totalInputTokens } from "@dreamspan/shared/usage.ts"
 import { displayToolData } from "@dreamspan/shared/toolData.ts"
@@ -521,6 +522,7 @@ export function Steps({
   editing,
   tools,
   declarations,
+  scripts = false,
   first = "Each request lists its tools and the messages added since the previous request."
 }: {
   requests: ReadonlyArray<InspectorUsage>
@@ -530,6 +532,8 @@ export function Steps({
   editing: StepEditing | null
   tools: ReadonlyArray<OfferedTool>
   declarations?: Declarations | undefined
+  /** It called tools from scripts: `tools` isn't what an uncaptured request was sent. */
+  scripts?: boolean
   first?: string
 }) {
   const turns = turnsOf(entries)
@@ -598,7 +602,7 @@ export function Steps({
           const attempt = requestId === undefined ? usage?.[i] : usageById.get(requestId)
           const capturedId = requestId ?? usage?.[i]?.id
           const captured = capturedId === undefined ? undefined : toolsForRequest(declarations, capturedId)
-          const sentTools = captured ?? (turn.answer?.toolsOffered ? legacyRequestTools(tools, loads) : [])
+          const sentTools = captured ?? (turn.answer?.toolsOffered && !scripts ? legacyRequestTools(tools, loads) : [])
           const { from, to } = precedingAttempts[i]!
           const cardTitle =
             turn.answer === null
@@ -793,6 +797,7 @@ function Transcript({
           editing={editing}
           tools={tools}
           declarations={run.toolDeclarations}
+          scripts={usesScripts(run.javaScript)}
         />
       )}
     </McpFactsContext.Provider>
