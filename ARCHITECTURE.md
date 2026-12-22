@@ -5250,3 +5250,21 @@ The same story request is 1,241–1,310 tokens when off and 509–537 in Only wi
 - **Measured** (2026-12-22, same busy host, 256 MiB heap). An empty store adds nothing noticeable. The process may use 448 MiB. Rewriting 1,000 keys of 16 MiB in all, five times beside a 160 MiB heap, peaked at 301 MiB (452 before the helper kept bytes). The highest peak seen was 398 MiB, in a script that then ran out of memory rewriting one 16 MiB value. Checking 16 MiB takes the server about 50 to 65 ms. A value of 900,000 different keys takes about 40 ms, where parsing it took 0.6 to 1.1 s.
 
 Tests: `javascriptScratch.test.ts`, including the spec's two-script comparison: one search instead of two for the same answer.
+
+### JavaScript acceptance story and its Off baseline (`spec/JAVASCRIPT.md` §§2, 8, 10, 2026-12-22)
+
+`acceptanceStory` (`packages/server/test/support/acceptanceStory.ts`) plays the spec's game master example on a real server: a GM stage with `roll_dice` and the tools of a local MCP server, called through the real client, then a plain Writer. A test gives the `records`, any stage fields (such as `javaScript`) and a `GmStrategy`, which returns the GM's next calls from what its last request showed. `play` adds a turn. `acceptanceWires.ts` speaks Chat Completions, Responses, Anthropic and Gemini. **Only Off is tested so far**, since no run offers `run_js` yet. The dice are the real ones: against 1d20+4, AC 5 always hits and AC 25 always misses.
+
+- **What a direct GM sees of an MCP answer.** When the server sends a text block, `structuredContent` never reaches the model. With only the server's label as text, a direct GM can't act on the data, so the Off comparisons use `payloadAsText`, where the server also sends the JSON as text.
+- **Measured with JavaScript off, 2026-12-22.** Tokens are counted locally over the JSON sent, and vary by a few from run to run with ids and dice. "All requests" is the whole turn, the Writer's included. Definitions are for one GM request, and results count once. The scripted provider has no cache, so cache reads aren't known.
+
+| Case and wire (tokenizer) | GM + Writer requests | All requests | Definitions | Arguments | Results |
+|---|---|---|---|---|---|
+| Single lookup, OpenAI-compatible (`o200k_base`) | 2 + 1 | 1,783 | 427 | 16 | 135 |
+| One of 200 records, OpenAI-compatible (`o200k_base`) | 4 + 1 | 33,263 | 427 | 49 | 12,434 |
+| §2 hit, OpenAI-compatible (`o200k_base`) | 5 + 1 | 5,694 | 427 | 55 | 420 |
+| §2 hit, Responses (`o200k_base`) | 5 + 1 | 5,612 | 412 | 55 | 420 |
+| §2 hit, Anthropic (`o200k_base`) | 5 + 1 | 6,162 | 472 | 55 | 420 |
+| §2 hit, Gemini (`gemma2`) | 5 + 1 | 6,163 | 405 | 55 | 477 |
+
+- **Tests**: `packages/server/test/javascriptAcceptance.test.ts` covers a hit on two turns, a miss, no guard and the label alone. In every case but the last it checks the order of requests, calls and server lookups, that nothing asked for approval, and that the Writer got exactly the roll summaries and the brief. With `--reporter=verbose` it prints the table and wall times.
