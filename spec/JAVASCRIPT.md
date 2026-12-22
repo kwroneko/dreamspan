@@ -10,8 +10,11 @@
 - Offer a JavaScript-only mode for work. Keep controls such as `send_message` and `finish_stage` native for streaming and reliability.
 - Set this per workflow stage and per Workshop, with an inherited default. A DM can use JavaScript while a Writer still produces prose in one request.
 - Make the capability usable on its own. Later mapmaking should be able to use it without a second execution mechanism.
+- Default new Workshops and tool-using workflow stages in new chats to Direct + JavaScript (Mixed), provided its extra prompt cost stays small. Existing chats keep their behavior.
+- RP agents can create, edit and use campaign functions without separate permissions or per-operation prompts. Share functions across agents in the campaign by default. Keep the list manageable as it grows.
+- Include computational libraries beyond standard JavaScript. An agent must be able to find the available operations and learn how to call them without guessing names or trying actions.
 
-**[P]** Also support ordinary calls alongside JavaScript, and reusable functions written by the agent, user or Workshop. Keep stage activation, persistent subagent design, map rendering, campaign state APIs and edits to model history separate. This does not require the proposed [story filesystem](AGENTIC-RP.md#7-future-exploration--causal-bubblewrap-sandbox-filesystem-p).
+**[P]** Support reusable functions written by the agent, user or Workshop. Keep stage activation, persistent subagent design, map rendering, campaign state APIs and edits to model history separate. This does not require the proposed [story filesystem](AGENTIC-RP.md#7-future-exploration--causal-bubblewrap-sandbox-filesystem-p).
 
 ## 2. First end-to-end example [P]
 
@@ -28,13 +31,17 @@ const damage = (await tools.roll_dice({ expression: stat.damage, reason: "Guard 
 return { hit: true, damage: damage.total }
 ```
 
-With a hit, the user sees one expandable JavaScript step containing two MCP calls and two rolls. The DM receives one tool result, e.g. `{"hit":true,"damage":5}`, then calls the regular `finish_stage`. The Writer receives the brief and the configured automatic roll summaries. Neither compendium response travels to the Writer. An approval pauses inside the script and continues the same invocation. A miss never calls the damage tool.
+With a hit, the user sees one expandable JavaScript step containing two MCP calls and two rolls. The DM receives one tool result, e.g. `{"hit":true,"damage":5}`, then calls the regular `finish_stage`. The Writer receives the brief and the configured automatic roll summaries. Neither compendium response travels to the Writer. The configured RP tools run without approval prompts. A miss never calls the damage tool.
 
-Budget for the successful path with no other work is two GM requests and one Writer request. Compare against a direct-tool run where the model needs each preceding result. Independent direct calls can already be batched. The wins here are dependent calls, filtering large results and reusing code.
+With the compact signatures in §4 already visible, the budget for the successful path with no other work is two GM requests and one Writer request. Compare against a direct-tool run where the model needs each preceding result. Independent direct calls can already be batched. The wins here are dependent calls, filtering large results and reusing code.
 
 ## 3. Settings and effective offer [P]
 
-Add one shared `JavaScriptMode = "off" | "mixed" | "only"`. Absence means inherit. An explicit Off overrides an enabled default. The account default starts Off. No migration rewrites existing prompts, capabilities, tool lists or saved runs.
+Add one shared `JavaScriptMode = "off" | "mixed" | "only"`. Absence means inherit. An explicit Off overrides an enabled default. The release default for new agentic chats is Mixed subject to the prompt budget below. An explicit account choice wins over the release default. Do not edit old workflow revisions, prompts, tool lists or saved runs.
+
+Give pre-feature chats a compatibility value of Off at rollout, including existing Workshops. Forking or swiping preserves that choice. A new chat using the same workflow can inherit Mixed. Resolve explicit stage or Workshop choices first, then the chat's compatibility value if present, then the account default. Provide “Follow account default” to clear the compatibility value for that chat. Show its source. New inherited chats follow later account changes. Test an existing and a new chat sharing one workflow.
+
+**Prompt budget.** In Mixed reuse the direct tool definitions and discovery already paid for. Add just the runtime definition and compact usage guidance, with a proposed target of at most 256 extra input tokens for the complete request relative to Off. Measure paired requests at JS3. If a provider misses the target, trim the offer before defaulting that path to Mixed. Keep explicit choices available. This is a release check, never a per-turn switch that would invalidate the cache.
 
 | UI | Value and persistence |
 |---|---|
@@ -45,7 +52,7 @@ Add one shared `JavaScriptMode = "off" | "mixed" | "only"`. Absence means inheri
 
 Use the same resolver for preview, execution, background stages and reruns. Apply the default to agentic runs only. Never convert plain chat, an inherited zero-tool prose Writer, summaries or decision calls into tool runs. An explicit stage opt-in can enable computation alone. A JS-only computation stage with an empty work catalog still receives the runtime and its usual native ending. Show that this changes a plain Reply to a tool run, including any prefill consequences. Existing output contracts still apply. A child inherits the effective mode with its own restricted offer. A fork that shares the parent's wire prefix still checks the child's actual tools.
 
-A portable workflow may request a mode, but importing content cannot grant execution. Show the requested mode on first use of an untrusted workflow, require a local user choice before enabling it, and keep that choice outside exports. Separate the ability to save functions from running inline code. An administrator can disable the runtime. If the chosen mode cannot run, show the reason in setup and fail before inference with a choice to change modes. Resume never silently changes interfaces.
+Treat imported workflows as data. Use the local default until the user explicitly adopts an imported mode in workflow settings. Importing never runs code, installs functions or changes grants. Agentic RP with JavaScript includes local function authoring automatically. No first-use prompt during play. If the administrator disabled the runtime or a build lacks it, inherited new runs retain direct calls with the reason visible in setup. An explicit JS mode reports an actionable setup error before inference. Resume never silently changes interfaces.
 
 | Mode | Work tools sent to the provider | Available inside JS |
 |---|---|---|
@@ -59,21 +66,54 @@ Freeze two things separately at run start. The **callable catalog** holds real d
 
 ## 4. Model-facing interface [P]
 
-One reserved tool `run_js({code: string})`. Evaluate as the body of a strict async function. Top-level `await`, loops, destructuring, functions, `Promise.all` and explicit `return` work. No implicit last-expression result. A fresh environment per invocation, even within one model response. No hidden persistent globals. Stored functions are explicit (§9).
+One reserved tool `run_js({code: string})`. Evaluate as the body of a strict async function. Top-level `await`, loops, destructuring, functions, `Promise.all` and explicit `return` work. No implicit last-expression result. A fresh environment per invocation, even within one model response. No hidden persistent globals. See §8 for temporary data across calls and §9 for named reusable functions.
 
-In Only, follow this short guidance with the actual controls and index.
+In Mixed add the following `run_js` definition to the existing tool list. Keep the new authoring tools discoverable through the catalog without sending their full schemas up front. Omit references to unavailable namespaces, including `fn` before JS4.
 
-> Use run_js for work. Write an async function body. Call `await tools.name({...})` or `await tools["exact-name"]({...})`. Results have text, optional data and images. Errors throw. Return just what you need. Use catalog.search("words") and catalog.describe("name") for signatures. End the turn with the separate control shown below.
+> Run an async JS body. Use await tools.name(args) for enabled tools, await fn.name(args) for saved functions and lib for math and geometry. Tools return {text,data?,images?,callId}. Return what you need. For exact signatures and examples use return catalog.help("query"). List groups with catalog.groups(). Fresh locals each call.
+
+In Only, add the native ending instructions and compact index below. Use the same catalog in both modes.
 
 - `tools` is a frozen, null-prototype namespace. Keys are exact exposed names. Use bracket access for punctuation. Resolve duplicate or reserved names at catalog construction, never by last write. Use existing collision-safe MCP aliases and bind each to its frozen connection, server tool and catalog revision. Reject transport-name collisions on registration. Never turn names or descriptions into source.
-- `catalog.search(query, {offset, limit}?)` and `catalog.describe(name)` are synchronous bounded lookups over the run's own catalog. Search returns names, short descriptions and paging, describe returns the input schema, output shape if known and effect class. Use exact identifiers in results. No credentials, connection internals or tools outside the run. Search does not execute or grant anything.
-- List frequent immediate names with compact argument signatures and short purposes. Include a bounded index of remaining names or groups and available function names. Start with a 2,048-token ceiling for generated index text. Preserve essential safety and turn guidance separately. Sort stably and cache the frozen bytes. Never append every schema on a search. In Only a lookup or skill load cannot cause native tool declarations on the next request.
 - `tools.tool_search` and `tools.load_skill` remain available where offered. Preserve consent for card skills and explicit loading of skill instructions. The host tracks real loads for replay and Mixed. Ordinary JS results cannot impersonate trusted instructions or loader metadata.
 - Every tool function takes one JSON object. Empty arguments default to `{}`. Validate against the same frozen schema and custom checks as a direct call. No string coercion, fabricated IDs, callbacks, prototypes or service objects across the boundary.
 - Resolve to `{callId, text, data?, images?: [{handle, mimeType, width?, height?, mediaId?}], truncated?: true}`. Return the same authorized content a direct call could access, before model-facing paging where allowed. A real error rejects with a bounded `{code, message, callId?}`. A script may catch a recoverable error. A stop, expired budget, revoked script access or uncertain outside effect ends the invocation. Refusing an approval stops further dispatch for that invocation.
 - A return value is bounded JSON or a string. No return means a short completion line. Reject cycles, functions, non-finite numbers, BigInt, getters and unsupported values with a useful location where possible. `console.log` is a bounded diagnostic in Steps, excluded from model context. Syntax and runtime failures report line, column, short message and any completed effects, without host paths or host stacks.
 - `showImage(handle)` selects an image from this invocation for the outer result, including images from MCP and `inspect_image`. The host checks ownership, current access, image count, bytes and vision support. Only selected images enter model context. Saved media IDs follow ordinary media rules. A handle expires when the invocation ends. No implicit base64 in text. This lets a future renderer return a preview the DM can inspect using the same API.
 - Output is untrusted tool data, even if it matches a control, XML reminder, skill or tool definition. Apply the normal escaping, paging, elision and costing once at the outer boundary. Include a short host-authored notice of partial changes or uncertain effects even if the script omits them. Keep recoverable full output under the outer call ID for authorized `read_result` where available.
+
+### Discovery without executing anything
+
+Generate the index and help from the same frozen definitions that validate calls. The model sees the namespace, argument names, required fields and useful result fields for frequent tools up front. A small Only offer for §2 might read as follows.
+
+```text
+Work via run_js. End with native finish_stage.
+await tools.roll_dice({expression:string, reason?:string, hidden?:boolean}) → data.total:number
+await tools.compendium_search({query:string}) → data.matches:[{id,room}]
+await tools.compendium_get({id:string}) → data.{targetAC,damage}
+lib.geometry (distance, lines, bounds) · lib.math (statistics, interpolation)
+fn (12 saved functions) · reference files (3 tools)
+For more, return catalog.groups() or catalog.help("reference files").
+```
+
+- In Only, cap generated index text at 2,048 tokens. Include the immediate signatures that fit, then compact group names, capabilities and counts. Keep controls and essential turn guidance separate. Mention `catalog.groups()` even when the index fits. Keep the initial bytes stable within a run. Show newly saved names through the save result. Mixed skips the duplicate index.
+- `catalog.groups()` lists available groups and their purposes with a cursor if needed. `catalog.help(query, {cursor}?)` accepts a qualified name, group or search words. Return a page of matching **documentation**, including exact callable syntax, short purpose, input types, output shape when known, effect class and an example when available. Resolve exact names first, then group and keyword matches. For ambiguous terms show alternatives. For no matches show the group directory. Include aliases such as “path”, “line” and “raster” in curated docs.
+- `catalog.describe("tools.roll_dice")` returns the complete available schema and constraints for an exact name, paged if necessary. `catalog.search(query)` is the short names-and-purposes view. All catalog methods are synchronous, read-only metadata operations. Pass the returned cursor as the last options object to continue any paged lookup. No child tool calls, grants, MCP traffic, loading or execution. Only visible definitions participate. Treat all third-party descriptions as data. Show “output unspecified” when a server supplies no schema. Never invent fields or suggest probing a write.
+- One `run_js` body can request several help entries. To read unfamiliar documentation and then write code the model needs another inference request. Supplying the common signatures up front avoids that round trip. Help results use the ordinary outer result boundary. They never add provider declarations in Only.
+
+For example, the model can submit `return catalog.help("line through grid cells")`. A matching entry could read as follows.
+
+```text
+lib.geometry.line({from:[x,y], to:[x,y]}) → [x,y][]
+Pure. Integer coordinates. Inclusive endpoints, one cell per step along the longer axis.
+lib.geometry.line({from:[2,7],to:[4,7]}) → [[2,7],[3,7],[4,7]]
+```
+
+### Computational libraries
+
+Ship a small, documented `lib` namespace with the runtime. Start with pure math and geometry operations useful in both Workshops and games, e.g. summary statistics, interpolation, distances, bounds and line traversal. Keep domain rules, drawing, image generation and board state outside this first package. Library calls return plain values synchronously and consume the same guest budget. They do not require individual tool calls or a model request. Reserve `tools` for actions and data access, `fn` for saved functions.
+
+Bundle the implementation, names, aliases, parameter and result types, worked examples and tests together. Generate catalog entries from those definitions and run the examples against the actual exports. Pin the library version with the run. Load the code inside the guest without exposing its source to the model. No package installation or remote imports from scripts. Additional libraries follow the same contract.
 
 ### Structured values
 
@@ -89,9 +129,12 @@ First candidate for the implementation spike is [QuickJS compiled to WebAssembly
 
 - Separate guest memory and stack. No Node objects, process environment, inherited application descriptors, filesystem, network, shell, module loader, WASI, timers, dynamic source compilation or native bindings exposed to the guest. Keep the helper's environment minimal. Enforce these restrictions at the runtime boundary, independent of what names appear in source. Disable guest string compilation after installing the host-approved entry point and frozen stored bodies. Test indirect constructors and module resolution as well as direct calls. Test actual isolation and teardown on each supported distribution. Disable JS on an unsupported runtime. No fallback to host evaluation.
 - The guest can only request calls and exchange bounded data. Host-provided wrappers are fixed code. Copy values over a validated data protocol with depth, node and byte limits before allocation or deserialization on the host. A compromised guest cannot choose identities, approve calls, open paths or mint media handles. No execution of returned text, imported documents, cards or MCP results as source.
-- Only a fully assembled, schema-checked model tool call can start execution. Never evaluate streaming deltas, previews, imported history, display text, tool outputs or partial repairs. An explicit editor test runs against fake tools by default.
-- Start with 64 KiB source, 32 MiB guest heap, 512 KiB guest stack, 2 s cumulative active execution, 30 s elapsed excluding host-tool and user waits, 64 child calls, 4 concurrent eligible reads, 4 MiB total bridge result bytes excluding opaque media, 64 KiB serialized return and 8 KiB diagnostics. Enforce an independent host watchdog, helper memory ceiling, account concurrency and bounded queue. Tune against the fixtures before enabling. Existing smaller tool, media, model, stage, run and account limits win.
+- Within a rollout only a fully assembled, schema-checked model tool call can start execution. Never evaluate streaming deltas, previews, imported history, display text, tool outputs or partial repairs. An explicit editor test runs only against fixture tools.
+- Proposed starting limits for a self-hosted installation are **256 MiB guest heap**, 2 MiB guest stack and 15 s cumulative active execution per invocation. Use a 60 s elapsed watchdog excluding host-tool and user waits. Make memory, active time and concurrency configurable by the operator. Allow memory to grow on demand. Cap concurrent helpers against an explicit server memory budget, including measured process and WASM overhead. Queue excess work with cancellation. Enforce an independent host watchdog and helper memory ceiling even for a single user.
+- Size model output separately from computation. Start with 256 KiB source, 256 child calls, 8 concurrent eligible reads, 32 MiB total bridge result bytes excluding opaque media, 64 KiB serialized return and 8 KiB diagnostics. Retain the existing smaller limits of individual tools, provider output, paging, model context and account quotas. A script should be able to work on a large data set and return only a few lines.
 - Charge the outer call as one script. Charge **each** child in all applicable execution, approval, effect, bytes, provider, external cost and subagent budgets. Functions share the invocation budget. Existing tool timeouts still run during host waits. Stop propagates immediately to the helper, pending permissions and children. Abandoned promises cannot start work after exit. Reject an invocation ending with floating calls, cancel outstanding work and report anything that may already have happened.
+
+**Sizing evidence, 2026-12-22.** A synthetic probe with `quickjs-emscripten` 0.32.0 used a fresh context per case and set the guest memory limit before evaluation. Building 512 × 512 plain tile objects with `x, y, terrain, cost, blocked` used about 26 MiB as reported by the runtime. Allocating a `Uint8ClampedArray(4096 ** 2 * 4)`, filling it and copying it with `slice()` failed on the initial allocation under 32 MiB and completed at 256 MiB with about 128 MiB of guest data. This illustrates scratch space for two RGBA images. Production limits need measurements of the whole helper, concurrent runs and bridge serialization. The probe did not test a renderer or a production sandbox.
 
 The [Claude Code interface](https://code.claude.com/docs/en/code-mode) and [programmatic tool calling](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling) illustrate the execution pattern. Dreamspan owns its runtime and applies its own policy at every call.
 
@@ -101,11 +144,11 @@ Factor the actual call path out of [session.ts](../packages/server/src/agent/ses
 
 1. Resolve the real tool from the run's frozen catalog intersected with this actor's executable tools. Apply the same stage, subagent, viewer, history, note audience, story position, side-chat and image model restrictions. Check current availability and permissions before every dispatch and after waiting for consent. A frozen definition is no grant. No newly bound tool joins a running script.
 2. Enforce argument validation, effect admission, capability checks, snapshots, live workflow MCP bindings, server allowlists and approval descriptions as for a direct call. Unknown, hidden and revoked tools have the same unavailable result. The host can narrow access mid-script. Tool names from script data confer no authority.
-3. For Ask first, pause on the real action with its computed arguments and normal approval target. Show the parent script and current function as expandable context. Approval does not cover subsequent unrelated actions. Retain normal Workshop standing choices. Workshop commands still use their command sandbox. An RP script has no Workshop capabilities.
+3. In a Workshop with Ask first, pause on the real action with its computed arguments and normal approval target. Show the parent script and current function as expandable context. Approval does not cover subsequent unrelated actions. Retain normal Workshop standing choices. Workshop commands still use their command sandbox. An RP script has no Workshop capabilities.
 4. Record intent before dispatch and attach normal effects, undo information and the sanitized result to the child (§7). Return only public tool output to JS. Preserve progress, warnings, image provenance and load points outside the guest. Do not send a model message per child.
 5. The outer call is a scheduling barrier. It never holds the chat-state mutex, preparation semaphore, database transaction or parallel-read permit while waiting for a child. Serialize calls in issue order except consecutive independently marked reads, which may overlap under the existing [parallel read rules](../packages/server/src/agent/parallelReads.ts). A write, permission question or non-independent action waits for earlier calls and blocks later ones. Keep deterministic issue order in Steps. Failures do not roll back earlier actions. Report completed, refused, failed and unknown outcomes separately.
 
-The user sees the exact server and arguments of an MCP action after the script has computed them. Treat derived data like any other potentially sensitive tool argument. Preserve existing outbound restrictions and redaction. An enabled network, MCP, plugin or command tool remains a possible route for sending data outside the chat. Isolation of the interpreter cannot prevent that use of granted tools. Explain this in Model access and test a private read followed by a denied outside call.
+**RP runs without routine permission prompts.** Apply the same automatic allow/off checks as a direct story call, including [live MCP restrictions](../packages/server/src/agent/approvals.ts). A disallowed call fails immediately. Inspect the server and redacted arguments in Steps. Saving or editing a local function neither executes it nor grants tools. A function could later request that an enabled MCP server send data or modify an external record. Restoring a swipe cannot undo such an action. Enforce the caller's tool scope on every invocation, even after edits. Preserve the existing recovery path for an interrupted external action with an uncertain outcome. Never add a JavaScript-specific permission dialog to RP.
 
 The executor must also run the existing agent-loop bookkeeping for inner calls, including irreversible-effect retry guards, quota updates, refusal accounting, tool result recovery, child ownership, mailbox delivery and Changes. A nested action cannot disappear because the outer script returned an empty string. Preserve ordinary long-running job handles only when the underlying tool normally supports them.
 
@@ -139,7 +182,23 @@ This policy avoids serializing a live VM or replaying arbitrary control flow. A 
 - [Workflow handoffs](../packages/server/src/agent/workflowEngine.ts) currently collect calls from transcript messages. Include authorized child roll and state records in the automatic summary exactly once in issue order. Keep hidden-roll labels and recipient checks. `include_call_ids` can select an outer result or an authorized child by its recorded ID. No implicit forwarding of other results, function source, code or logs. For function saves and other large mutations, generate a concise host summary from the operation and revision ID. Give the agent a way to obtain child IDs via `result.callId`. Avoid duplicate roll summaries on explicit selection and transcript reconstruction.
 - [Steps](../packages/client/src/features/chat/agent/Steps.tsx) show a collapsible parent with a short result, counts and duration. Expand for source, function revisions, ordered native child cards, approvals, images and partial failures. Apply existing spoiler filtering to source, results and child records as a group. Keep raw wire requests separate in Inspector. Exclude journal payloads from normal browsing, LCM, token budgets and persistent-agent replay unless they actually entered model context. Refresh running views across devices.
 
-## 8. Example of bounded computation [P]
+## 8. Temporary work across calls [P]
+
+Distinguish three lifetimes.
+
+| What the agent writes | Lifetime | Use |
+|---|---|---|
+| `const rows = …` or `function score(row) { … }` | One `run_js` body | Ordinary local variable or helper, including closures |
+| `scratch.set("rows", rows)` | Optional experiment within one live stage run or Workshop rollout | Hold intermediate data while the model considers a result |
+| `await fn.check({target: 14})` | Saved revision on this branch, callable across turns | Reuse an authored function without re-emitting its body |
+
+Ship fresh environments first. A persistent interpreter would also keep function declarations and their captured variables alive. This overlaps saved functions and introduces dependence on the exact order earlier scripts ran. Keep the durable interface explicit.
+
+**Experiment only.** Compare fresh calls against a small JSON scratch store. Announce `scratch.set/get/keys/delete` with one example in the runtime description when available. Store copies, never live objects, handles, functions, capabilities or closures. Keep keys local to one actor and execution. Publish changes only after successful script completion. Report missing keys explicitly. Start with 16 MiB total, charged to the runtime budget. Clear on run end, Stop, Resume, step edit, permission reduction or process loss. Signal a reset to the model. Never share values with sibling stages, child agents or swipes. Do not rely on scratch to preserve a roll or committed change.
+
+In one example a compendium search returns 200 records. The DM keeps the rows, returns three candidate titles for consideration and selects one in the next script using its stored details. This can save a repeated search or fetch and avoid copying 200 records through the prompt. If the selection is algorithmic, one script already suffices. Measure repeated reads, tokens, stale or missing keys and unaided completion over multiple model runs. Add scratch only if models use it reliably and save meaningful work. It does not block JS1–JS4.
+
+### Example of bounded computation
 
 For a future mapmaker, one script can generate coordinates, check them and keep only exceptions. This example needs neither a board nor external tools.
 
@@ -154,11 +213,11 @@ Expect `{"clear":true,"blockers":[]}`. When a real drawing tool exists the same 
 
 ## 9. Stored functions [P]
 
-A stored function is a named async body with a short description, one JSON input schema and optionally a result schema. Its only additional local is `args`. It can call the same `tools` and other installed functions through `fn`. It has no closure over its author's variables, approvals, credentials, data or capabilities. Store code separately from campaign data. All durable changes go through existing tools. There is no startup hook, implicit trigger or ambient filesystem.
+A stored function is a named async body with a short description, one JSON input schema and optionally a result schema. Its only additional local is `args`. It can call the same `tools` and other installed functions through `fn`. It has no closure over its author's variables, approvals, credentials, data or capabilities. Store code separately from campaign data. All durable changes go through authorized tools. There is no startup hook, implicit trigger or ambient filesystem.
 
 ### Write once and reuse
 
-In a chat with function authoring allowed, the agent can save this function in one invocation. The save operation parses and validates the body without running it. The host chooses the owner and scope. No code generated by a tool result is implicitly saved or run.
+An RP agent can save this function in one invocation without asking the user. The save operation parses and validates the body without running it. The host chooses the owner and scope. No code generated by a tool result is implicitly saved or run.
 
 ```js
 return await tools.save_function({
@@ -181,15 +240,15 @@ The next invocation can call the function directly.
 return await fn.check({ target: 14 })
 ```
 
-One short call reaches the saved revision. A synthetic roll of 17 yields `{"margin":3}`. Only the original save request carries the body. The next invocation need not reload it into the prompt. Inside a function, every tool still goes through §6. The function itself introduces no inference request.
+One short call reaches the saved revision. A synthetic roll of 17 yields `{"margin":3}`. Only the original save request needs to submit the body. The next invocation need not reload it into the prompt. Inside a function, every tool still goes through §6. The function itself introduces no inference request.
 
 ### Scope, history and UI
 
-1. **Local functions.** Add `save_function`, `read_function`, `list_functions` and `remove_function` as ordinary policy-controlled tools. Offer mutation separately from use, scoped by default to this agent on this branch. Respect existing agent identity and visibility. Explicit sharing or attachment makes a revision available to another agent. Child runs do not inherit private libraries by accident. Support a distinct Workshop scope. Keep mutation Off by default and show the source diff when approval is required.
+1. **Local functions.** Include `save_function`, `read_function`, `list_functions` and `remove_function` for JS-enabled story agents with ordinary story write access. No additional authoring toggle or approval. Share the campaign namespace on the current story branch across stages and speakers. A read-only helper stays read-only. Source and descriptions are shared, so keep private story data in scoped state and pass values as arguments. The author’s access never transfers to the caller. Never store private data from another actor in the shared catalog. A function write or edit cannot trigger another agent or execute itself. A Workshop has its own local scope. Local names cannot silently shadow pinned attachments or built-ins.
 2. **Revisions.** Use immutable source revisions plus branch events pointing to revisions. A create requires `expectedRevision: null`, an update or removal must match the current revision. Return the new ID. Freeze the function table per invocation. Update it for the next invocation of that run from its own successful writes only. Other agents' updates and changes to library attachments apply on a fresh run. Preserve per-invocation bindings for Resume and step edits. A revoked binding cannot be executed. Keep old revisions referenced by history. Adapt the [state graph](../packages/shared/src/state.ts), reference validation and purge handling.
 3. **Library.** Users can inspect, edit with revision history, duplicate, test with fixtures, publish a local copy to their library, and attach a named, pinned revision to a Workshop or workflow stage. Workshop authoring can draft or update a library function under the ordinary library write policy. A story agent cannot publish globally through local save. Updating a shared original never mutates a pinned story. No enabled-by-import code or permission grants. Surface dependencies and unresolved names before activation. Keep installation of [server plugins](PLUGINS.md) independent.
 4. **Calling.** Use a separate namespace for functions. Reject duplicate aliases, cycles at invocation and depth over eight. Validate arguments and any declared result. Bound metadata and source. Catalog search and describe include function signatures, revision and required tools when declared. Source is a separate authorized read. Expose changed signatures in a subsequent result or append-only reminder, never by rewriting the stable tool prefix mid-run. In Mixed, functions are invoked through JS as well.
-5. **Editor.** Put Functions beside the corresponding Tool calls setting. Show local and attached definitions, active revision, scope and authoring access. Offer a test input, fixture tool results and actual call trace. Tests never invoke live tools. Missing mock results fail visibly. Opening a definition, previewing a prompt or browsing history never executes code.
+5. **Editor.** Put Functions beside the corresponding Tool calls setting. Show local and attached definitions, current revision and origin. Group by purpose with search and an option to archive unused entries. Hide archived functions from the active namespace and index, keep revision history and allow restoration. Keep the model-facing list compact through group counts and searchable signatures. A group can contain functions by different authors. Offer a test input, fixture tool results and actual call trace. Tests never invoke live tools. Missing mock results fail visibly. Opening a definition, previewing a prompt or browsing history never executes code.
 
 ## 10. Delivery order and acceptance [P]
 
@@ -200,28 +259,31 @@ Build complete paths through UI, provider request, execution, persistence and re
 - Start in [shared generation defaults](../packages/shared/src/generation.ts), [workflow schema](../packages/shared/src/docs/workflow.ts), Workshop settings and branch state. Cover validation, default inheritance, document round-trip, duplicate, export and reset. Add the controls to the [stage editor](../packages/client/src/features/editor/WorkflowStages.tsx) and [Workshop access UI](../packages/client/src/features/workshop/CapabilityChip.tsx). Plumb preview and frozen run settings through [ContextGenerator](../packages/server/src/chat/ContextGenerator.ts), [SidecarRunner](../packages/server/src/chat/SidecarRunner.ts), Workshop and subagent planners.
 - Build the helper, bridge, limits and journal, plus one public read adapter. Exercise §8, a history lookup on synthetic data, an error and a successful correction inside a real agent loop. Implement one common executor and regression-test direct calls before routing JS to it. Verify helper/WASM discovery in development and packaged installs including the [worker build](../packages/server/scripts/build-workers.ts) and Docker.
 - Prove fresh contexts, cross-account isolation, viewer filtering, bounded allocation and output, cancellation during a loop, unresolved promises, crash recovery, concurrency limits and no residual tasks. Verify no host access or additional permissions when Workshop commands are disabled.
+- Repeat the sizing cases in §5 across supported builds. Measure memory at idle, under concurrent load and after release. Verify operator overrides, watchdog recovery and that oversized output cannot fill the model window.
 
 ### JS2. Compose real tools and MCP in Mixed
 
 - Implement typed results, image selection and actual nested reads, mutations, dice, MCP, skill loads, Workshop commands and subagent calls. Preserve policy and snapshots for each. Extend Steps, Inspector, approvals, Changes, Undo, stage handoffs and receipt recovery together.
 - Run §2 with a synthetic MCP server returning both a deliberately unhelpful text label and a structured payload. Check hit, miss and missing guard. Assert exact call order and provider request count, no raw intermediate material in the next request, and the correct automatic roll summaries. Exercise image inspection with and without `showImage`. Verify text-only models can use the same tools with metadata.
-- Revoke a server between lookup and fetch. Deny an edit after a successful roll. Interrupt before and after each receipt and after the parent result is written. End the helper during an approval. Check no repeated writes or rolls, partial effects visible, no leaked child rows, no false assertion of external rollback. Test a GM Rewrite, full swipe, parallel stages sharing provider call IDs, stage deletion, Workshop Undo and resume from another tab.
+- Revoke a server between lookup and fetch. Deny a Workshop edit after a successful read. Verify a disabled RP tool fails without a dialog after a successful roll. Interrupt before and after each receipt and after the parent result is written. End the helper during an approval. Check no repeated writes or rolls, partial effects visible, no leaked child rows, no false assertion of external rollback. Test a GM Rewrite, full swipe, parallel stages sharing provider call IDs, stage deletion, Workshop Undo and resume from another tab.
 
 ### JS3. JavaScript only and release of the core
 
+- Ship the initial `lib` modules and verify help and examples against their implementations. Test a known signature with zero lookups and an unfamiliar query with one documentation round trip. Assert zero attempted work calls for discovery, accurate paging and no hidden names. Measure Mixed's complete prompt overhead against Off. Verify old and new chats on the same account, reset, forks, explicit Off and a missing runtime.
 - Implement both offers and compact discovery in [tool loading](../packages/server/src/agent/toolLoading.ts), [provider serialization](../packages/server/src/providers/toolLoading.ts), [session](../packages/server/src/agent/session.ts) and prompt guidance. Update previews, cache identity, assembler version and frozen-wire recovery together. Old snapshots without JS metadata follow their original path.
 - Capture synthetic OpenAI-compatible, Responses, Anthropic and Gemini requests. In Only assert the exact set `run_js` plus applicable native controls on first request, after lookup, after errors and on Resume. Check hidden direct calls fail. Check token accounting, preserved reasoning, cache prefix and exact tool/result pairing across turns. Switch settings while paused, verify frozen behavior and live revocation. Verify Off against the existing dispatcher, MCP and tool-loading suites with targeted cases.
 - Complete a full Workshop task and GM → Writer turn in each mode. Verify native posting, user questions, streaming, pass, cap enforcement and correction after bad code. Open a second tab during execution, stop there and reconnect. Verify a plain Writer stays one request with no JS instructions. Document availability, permissions, what is sent to models and troubleshooting in the user guide. Make core JS available before starting dependent features.
 
 ### JS4. Reuse across turns and stories
 
-- Implement §9 and test the save and call example, concurrent revision conflicts, nested calls, budget sharing, dynamic tool revocation, fork, swipe, removal, restoring a version, and a Workshop-authored library attached to two stories. Verify a stored function works in both enabled modes with no source in the following prompt.
+- Save and update a function in a GM stage with no user prompt. Invoke it from another stage on a subsequent turn, confirm the new revision and verify a tool restricted to the GM stays unavailable. Test search and archive with hundreds of functions and a bounded index.
+- Implement §9 and test the save and call example, concurrent revision conflicts, nested calls, budget sharing, dynamic tool revocation, fork, swipe, removal, restoring a version, and a Workshop-authored library attached to two stories. Verify both enabled modes can call a stored function without reinjecting its source. Existing history can still contain the original save request.
 - Measure a repeatable synthetic workload in Off, Mixed and Only with the same model settings. Record initial definition tokens, generated code tokens, model requests, child calls, returned tokens, cache reads and wall time. Compare a single lookup, §2 and repeated stored calls. Report any overhead. Optional live model trials use synthetic data and separate provider budgets. Do not infer model willingness to use JS from scripted provider tests.
 
 For each completed unit, transfer implemented behavior and remaining limits to [Architecture](../ARCHITECTURE.md) and update this status. Keep the fixtures usable for future board tools.
 
 ## 11. Remaining decisions [O]
 
-- Should the account ship with Mixed selected for newly created agentic chats after measurement? Off is the compatibility default until decided.
-- Should function authoring be enabled with a single setting for a whole campaign or separately per agent? The proposal starts private with explicit sharing.
+- Which library operations earn a place in the first release? Start with the small math and geometry set in §4 and validate the signatures against actual workloads.
+- Does the optional scratch experiment in §8 justify state across calls? Measure it independently of stored functions.
 - Which embedded runtime and limits pass startup, memory, cancellation and distribution tests? Select in JS1, pin the chosen dependency to an eligible exact version and document the measurements. The external tool and function contract is independent of that choice.
