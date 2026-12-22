@@ -529,7 +529,8 @@ describe("structured data of built-in tools", () => {
         filesDir: join(dir, "files"),
         homesDir: join(dir, "homes"),
         dataDir: dir,
-        locateFolder: (_user, stored) => Effect.succeed(stored.path)
+        locateFolder: (_user, stored) => Effect.succeed(stored.path),
+        locateFolderStrictly: (_user, stored) => Effect.succeed(stored.path)
       })
       const context = {
         userId: "user-1",

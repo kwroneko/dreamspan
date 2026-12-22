@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto"
 import type { Stats } from "node:fs"
 import type { FolderIdentity } from "../db/imageSource.ts"
+import { HostFolderRefusal } from "./hostFolders.ts"
 import { FilePathRefused, readRegularFile } from "./safePath.ts"
 import { birthOf } from "./sharedFolders.ts"
 
@@ -26,6 +27,18 @@ const GONE = new Set(["ENOENT", "ENOTDIR", "ELOOP"])
 /** Nothing is at the path any more, or something the app doesn't open. Any other failure proves nothing. */
 export const isGone = (error: unknown) =>
   error instanceof FilePathRefused || GONE.has((error as NodeJS.ErrnoException | undefined)?.code ?? "")
+
+/** For a `catch`: null where the path is gone (`isGone`). Any other failure stays one. */
+export const nullIfGone = (error: unknown): null => {
+  if (isGone(error)) return null
+  throw error
+}
+
+/** The same for `HostFolders.check`, whose refusal names in `cause` what it couldn't open. */
+export const nullIfRefused = (error: unknown): null =>
+  error instanceof HostFolderRefusal && error.cause === undefined
+    ? null
+    : nullIfGone(error instanceof HostFolderRefusal ? error.cause : error)
 
 /** Whether the no-follow walk still finds exactly these bytes there. Fails where the file can't be read. */
 export const holdsPicture = async (root: string, segments: ReadonlyArray<string>, sha256: string): Promise<boolean> => {

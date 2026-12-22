@@ -26,7 +26,7 @@ import { parsePublicOrigins } from "../net/exposure.ts"
 import { commandSandboxes } from "../sandbox/registry.ts"
 import { setPublicAddresses } from "../sandbox/network.ts"
 import { accountEnv, prepareAccount } from "./environment.ts"
-import { folderAt, locateFolder } from "./workingFolder.ts"
+import { folderAt, locateFolder, locateFolderStrictly } from "./workingFolder.ts"
 import { BIN_FOLDER, makeFilesBin, type FilesBin } from "./bin.ts"
 import { makeFilesQuota, parseByteSize, type FilesQuota } from "./quota.ts"
 import { prepareAppSource } from "./appSource.ts"
@@ -151,6 +151,15 @@ export class WorkshopFiles extends Context.Service<
             locateFolder(accountEnv(dirs, userId).filesRoot, stored, moves).catch(() => null)
           )
         })
+      /** The same, failing where it can't be read whether the folder is still there. */
+      const locateStrictly = (userId: string, stored: { readonly path: string; readonly inode: number | null }) =>
+        Effect.gen(function* () {
+          const { moves } = yield* reader.WorkshopFolderMemory({ userId: userId as UserId, cardId: null })
+          return yield* Effect.tryPromise({
+            try: () => locateFolderStrictly(accountEnv(dirs, userId).filesRoot, stored, moves),
+            catch: (error) => error
+          })
+        })
       const changed = (userId: string, paths: ReadonlyArray<string>, all = false) => {
         const folders = new Set<string>()
         for (const path of paths) for (const folder of foldersShowing(path)) folders.add(folder)
@@ -200,7 +209,12 @@ export class WorkshopFiles extends Context.Service<
           notices.publish(userId as UserId, { _tag: "CommandFinished", id, status })
       })
       for (const tool of files.tools) yield* execution.rolloutTools.register(tool)
-      const storyFiles = makeStoryFileTools({ ...dirs, dataDir: config.dataDir, locateFolder: locate })
+      const storyFiles = makeStoryFileTools({
+        ...dirs,
+        dataDir: config.dataDir,
+        locateFolder: locate,
+        locateFolderStrictly: locateStrictly
+      })
       for (const tool of storyFiles.tools) yield* execution.rolloutTools.register(tool)
       yield* execution.portraitSources.register(files.portraits)
       yield* execution.subagentWorkspaces.register(files.workspaces)

@@ -5,6 +5,7 @@
 // the caller starts at the top of Files.
 import { FILES_TOP } from "@dreamspan/shared/files.ts"
 import { resolveFilesPath } from "./environment.ts"
+import { isGone } from "./imageSource.ts"
 import { FilePathRefused, listFolder, statPath } from "./safePath.ts"
 
 /** How long a search by inode may take, and how many folders it reads at most. */
@@ -43,11 +44,44 @@ const pathAfterMoves = (path: string, moves: ReadonlyArray<FolderMove>): string 
  *    name, or was renamed inside the same (non-top) parent folder: inode numbers are reused,
  *    and a folder with another name elsewhere may be an unrelated one.
  */
-export const locateFolder = async (
+export const locateFolder = (
   root: string,
-  stored: { readonly path: string; readonly inode: number | null },
+  stored: StoredFolder,
+  moves: ReadonlyArray<FolderMove> = []
+): Promise<string | null> => findFolder(root, stored, moves, () => undefined)
+
+/**
+ * `locateFolder` for a caller that must know the folder is gone: it fails where the folder wasn't
+ * found and something on the way couldn't be read, so that it may still be there.
+ */
+export const locateFolderStrictly = async (
+  root: string,
+  stored: StoredFolder,
   moves: ReadonlyArray<FolderMove> = []
 ): Promise<string | null> => {
+  const unread: Array<unknown> = []
+  const found = await findFolder(root, stored, moves, (error) => {
+    if (!isGone(error)) unread.push(error)
+  })
+  if (found === null && unread.length > 0) throw unread[0]
+  return found
+}
+
+interface StoredFolder {
+  readonly path: string
+  readonly inode: number | null
+}
+
+const findFolder = async (
+  root: string,
+  stored: StoredFolder,
+  moves: ReadonlyArray<FolderMove>,
+  missed: (error: unknown) => void
+): Promise<string | null> => {
+  const skip = (error: unknown) => {
+    missed(error)
+    return null
+  }
   let segments: ReadonlyArray<string>
   try {
     segments = resolveFilesPath(stored.path, FILES_TOP).segments
@@ -55,7 +89,7 @@ export const locateFolder = async (
     return null
   }
   if (segments.length === 0) return FILES_TOP
-  const info = await statPath(root, segments).catch(() => null)
+  const info = await statPath(root, segments).catch(skip)
   if (info?.isDirectory()) return `${FILES_TOP}/${segments.join("/")}`
   if (stored.inode === null) return null
   const path = `${FILES_TOP}/${segments.join("/")}`
@@ -67,7 +101,7 @@ export const locateFolder = async (
     tried.add(moved)
     try {
       const at = resolveFilesPath(moved, FILES_TOP).segments
-      const there = await statPath(root, at).catch(() => null)
+      const there = await statPath(root, at).catch(skip)
       if (there?.isDirectory() && there.ino === stored.inode) return `${FILES_TOP}/${at.join("/")}`
     } catch {
       // A recorded move to a path that can't be read now: try the next chain of moves.
@@ -82,7 +116,7 @@ export const locateFolder = async (
   while (queue.length && Date.now() < deadline && read < FIND_MAX_FOLDERS) {
     const below = queue.shift()!
     read++
-    const listed = await listFolder(root, below, 5_000).catch(() => null)
+    const listed = await listFolder(root, below, 5_000, missed).catch(skip)
     if (!listed) continue
     for (const entry of listed.entries) {
       if (entry.kind !== "folder") continue

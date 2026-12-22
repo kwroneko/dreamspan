@@ -5,15 +5,38 @@
 // folder kept its name or its (non-top) parent, so a reused inode number never lands commands in
 // an unrelated folder.
 import { assert, describe, it } from "vitest"
-import { mkdirSync, renameSync, rmSync, statSync } from "node:fs"
+import { chmodSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path"
-import { locateFolder } from "../src/files/workingFolder.ts"
+import { locateFolder, locateFolderStrictly } from "../src/files/workingFolder.ts"
 import { tempDir } from "./support/tempDir.ts"
 
 const tree = () => {
   const root = tempDir("locate")
   return { root, ino: (relative: string) => statSync(join(root, relative)).ino }
 }
+
+describe("locateFolderStrictly", () => {
+  it("says that a folder is gone only when everything on the way could be read", async () => {
+    const { root, ino } = tree()
+    mkdirSync(join(root, "thesis/drafts"), { recursive: true })
+    mkdirSync(join(root, "locked"))
+    const stored = { path: "/files/thesis/drafts", inode: ino("thesis/drafts") }
+    chmodSync(join(root, "locked"), 0)
+    try {
+      // Found: what else can't be read says nothing against it.
+      assert.strictEqual(await locateFolderStrictly(root, stored), "/files/thesis/drafts")
+      renameSync(join(root, "thesis/drafts"), join(root, "drafts"))
+      assert.strictEqual(await locateFolderStrictly(root, stored), "/files/drafts")
+      rmSync(join(root, "drafts"), { recursive: true })
+      assert.isNull(await locateFolder(root, stored))
+      const failed: unknown = await locateFolderStrictly(root, stored).catch((error: unknown) => error)
+      assert.strictEqual((failed as NodeJS.ErrnoException).code, "EACCES")
+    } finally {
+      chmodSync(join(root, "locked"), 0o755)
+    }
+    assert.isNull(await locateFolderStrictly(root, stored))
+  })
+})
 
 describe("locateFolder", () => {
   it("trusts the stored path while it's a folder, even one made again with a new inode", async () => {
