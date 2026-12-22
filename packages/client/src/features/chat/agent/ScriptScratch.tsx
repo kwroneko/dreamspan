@@ -28,7 +28,8 @@ const RESETS: Record<ScratchReset["reason"], string> = {
   resumed: "the reply was resumed",
   edited: "an earlier step was edited",
   permissions: "what the agent may use was reduced",
-  restarted: "the server restarted"
+  restarted: "the server restarted",
+  forked: "a subagent starts with its own"
 }
 const DISCARDS: Record<NonNullable<ScratchReport["discarded"]>, string> = {
   failed: "the script didn’t finish properly",
@@ -41,15 +42,17 @@ const DISCARDS: Record<NonNullable<ScratchReport["discarded"]>, string> = {
 
 /** "Cleared because the agent finished. 3 keys were lost." */
 export const clearedText = ({ reason, keys }: Pick<ScratchReset, "reason" | "keys">, when = "Cleared") =>
-  `${when} because ${RESETS[reason]}.${
-    keys === null
-      ? " Everything kept before was lost."
-      : keys === 0
-        ? ""
-        : keys === 1
-          ? " 1 key was lost."
-          : ` ${keys} keys were lost.`
-  }`
+  reason === "forked"
+    ? "The subagent started without what the assistant kept."
+    : `${when} because ${RESETS[reason]}.${
+        keys === null
+          ? " Everything kept before was lost."
+          : keys === 0
+            ? ""
+            : keys === 1
+              ? " 1 key was lost."
+              : ` ${keys} keys were lost.`
+      }`
 
 /** What became of a script's changes. Null when it made none. `cleared`: a reset came with its end. */
 export const outcomeOf = (

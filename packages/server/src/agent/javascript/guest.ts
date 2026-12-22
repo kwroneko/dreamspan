@@ -11,6 +11,11 @@ export interface GuestConfig {
   /** Set in a saved function's realm: its name. */
   readonly fn?: string
   readonly names: ReadonlyArray<string>
+  /**
+   * For a test with fixtures alone (`JavaScriptOptions.anyTool`): every other name of `tools` is
+   * callable too. One longer than this crosses as its start, a character longer than any listed.
+   */
+  readonly anyTool?: number
   readonly argumentLimits: DataLimits
   readonly returnLimits: DataLimits
   readonly logLimits: DataLimits
@@ -31,7 +36,7 @@ export interface GuestHost {
   readonly closed: () => string | undefined
   /** From here on nothing this realm does counts any more. Returns how many of its calls aren't settled. */
   readonly close: () => number
-  /** Each answers with the request's id. */
+  /** Each answers with the request's id. A tool's name crosses as JSON text: it can be any string. */
   readonly call: (name: string, args: string) => number | string
   readonly use: (name: string, args: string) => number | string
   readonly log: (text: string) => void
@@ -146,7 +151,7 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
       what: `tools[${stringify(name)}]`,
       label: "arguments",
       limits: config.argumentLimits,
-      send: host.call
+      send: (tool, args) => host.call(stringify(tool), args)
     })
   const makeUse = (name: string) =>
     caller(name, {
@@ -161,8 +166,15 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
   /**
    * A fixed set of names whose values are made when they're first asked for: every use of a
    * function has its own, and most touch one or two of what may be hundreds.
+   *
+   * With `others`, every other string has a value too, found by any lookup of it but never listed.
+   * Except those the language looks up by itself, as when the object is awaited or made into text.
    */
-  const lazy = (names: ReadonlyArray<string>, make: (name: string) => unknown): object => {
+  const lazy = (
+    names: ReadonlyArray<string>,
+    make: (name: string) => unknown,
+    others?: (name: string) => unknown
+  ): object => {
     const known = create(null) as Record<string, true>
     for (let i = 0; i < names.length; i++) known[names[i]!] = true
     const made = create(null) as Record<string, unknown>
@@ -170,15 +182,23 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
       if (typeof key === "string" && known[key] && !getOwnPropertyDescriptor(made, key))
         define(made, key, make(key), true)
     }
+    const unlisted = create(null) as Record<string, unknown>
+    const implicit = create(null) as Record<string, true>
+    for (const name of ["then", "toJSON", "toString", "valueOf"]) implicit[name] = true
+    const other = (key: string | symbol): unknown =>
+      others && typeof key === "string" && !known[key] && !implicit[key] ? (unlisted[key] ??= others(key)) : undefined
     const never = () => false
     const handler = create(null) as ProxyHandler<object>
     handler.get = (_target, key) => {
       find(key)
-      return made[key as string]
+      return made[key as string] ?? other(key)
     }
-    handler.has = (_target, key) => typeof key === "string" && known[key] === true
+    handler.has = (_target, key) => typeof key === "string" && (known[key] === true || other(key) !== undefined)
     handler.getOwnPropertyDescriptor = (_target, key) => {
       find(key)
+      const value = other(key)
+      // Configurable, as a proxy must say of what its target doesn't have.
+      if (value !== undefined) return descriptor({ value, enumerable: true, writable: false, configurable: true })
       const found = getOwnPropertyDescriptor(made, key)
       return found && descriptor(found)
     }
@@ -228,7 +248,15 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
     if (problem !== undefined) throw new ErrorOf(problem)
   }
 
-  if (self === undefined) {
+  const { anyTool } = config
+  if (anyTool !== undefined)
+    define(
+      global,
+      "tools",
+      lazy(config.names, makeTool, (name) => makeTool(cut(name, anyTool + 1))),
+      true
+    )
+  else if (self === undefined) {
     const tools = create(null) as Record<string, unknown>
     for (let i = 0; i < config.names.length; i++) define(tools, config.names[i]!, makeTool(config.names[i]!), true)
     define(global, "tools", freeze(tools), true)

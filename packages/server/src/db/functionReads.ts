@@ -18,7 +18,7 @@ import {
 } from "./functions.ts"
 import { labelVisibleSql } from "./forkState.ts"
 import { listedSql } from "./listedChats.ts"
-import { receiptedChange } from "./functionReceipts.ts"
+import { receiptHolder, recoveredChange } from "./functionReceipts.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { query } from "./tx.ts"
 
@@ -94,7 +94,10 @@ export const makeFunctionReadHandlers = Effect.gen(function* () {
       }).pipe(query("ListBranchFunctionHistory")),
 
     RecoverFunctionChange: (key) =>
-      Effect.map(receiptedChange(sql, key), (found) => found?.changed ?? null).pipe(query("RecoverFunctionChange")),
+      Effect.gen(function* () {
+        const rolloutId = yield* receiptHolder(sql, key.rolloutId, key.toolCallId)
+        return yield* recoveredChange(sql, { ...key, rolloutId })
+      }).pipe(query("RecoverFunctionChange")),
 
     ReadFunctionTable: ({ userId, agent, ...at }) =>
       Effect.map(branchAt(userId, at), (branch) => callableBy(branch, agent)).pipe(query("ReadFunctionTable")),
@@ -144,6 +147,15 @@ export const makeFunctionReadHandlers = Effect.gen(function* () {
         const shown = revisionId === undefined ? head : yield* revisionOf(functionId, revisionId)
         return { function: toLibraryFunction(row, head), source: sourceView(shown, shown.id === head.id) }
       }).pipe(query("GetLibraryFunction")),
+
+    ReadLibraryFunctionTable: ({ userId }) =>
+      Effect.gen(function* () {
+        const rows = yield* sql<Pick<LibraryRow, "name" | "head_revision_id">>`SELECT name, head_revision_id
+          FROM js_functions WHERE owner_user_id = ${userId} AND chat_id IS NULL AND deleted_at IS NULL
+            AND archived_at IS NULL ORDER BY name`
+        const heads = yield* revisions(rows.map((row) => row.head_revision_id))
+        return rows.map((row) => toFrozen(heads.get(row.head_revision_id)!, row.name, "attached"))
+      }).pipe(query("ReadLibraryFunctionTable")),
 
     CountFunctionAttachments: ({ userId, functionId }) =>
       Effect.gen(function* () {

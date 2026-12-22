@@ -6,6 +6,8 @@ import { Type } from "@earendil-works/pi-ai"
 import { FILES_TOP } from "@dreamspan/shared/files.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
+import { createHash } from "node:crypto"
+import type { ImageSource } from "../../db/imageSource.ts"
 import { accountEnv } from "../../files/environment.ts"
 import {
   extractPdf,
@@ -15,12 +17,12 @@ import {
   parsePageSpec,
   searchPdf
 } from "../../files/pdfReader.ts"
-import { FilePathRefused, listFolder, readRegularFile, segmentsOf } from "../../files/safePath.ts"
-import { parallelRead, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
+import { folderIdentity, holdsPicture, isFolder, isGone, PICTURE_MAX_BYTES } from "../../files/imageSource.ts"
+import { FilePathRefused, listFolder, readRegularFile, segmentsOf, statPath } from "../../files/safePath.ts"
+import { imageSourceCheck, type ImageSourceContext, parallelRead, type RolloutTool, type ToolOutput } from "../tools.ts"
 import { safely } from "./history.ts"
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_PDF_BYTES = 64 * 1024 * 1024
 const MAX_LIST_ENTRIES = 200
 const MAX_SEARCH_FILES = 150
@@ -124,7 +126,7 @@ export const makeStoryFileTools = (deps: {
 }): StoryFilesHost => {
   const pdfCacheDir = join(deps.dataDir, "pdf-cache")
 
-  const resolveStoryFolder = (context: ToolContext) =>
+  const resolveStoryFolder = (context: ImageSourceContext) =>
     Effect.gen(function* () {
       const events = yield* context.reader.StateEventsAt({
         userId: context.userId,
@@ -147,6 +149,31 @@ export const makeStoryFileTools = (deps: {
         displayPath: located,
         baseSegments: baseSegmentsOf(located)
       }
+    })
+
+  /**
+   * Whether a picture `ref_read_file` gave is still one of the story's (`imageSourceCheck`): the
+   * folder attached here now is the one it came from, wherever it was moved, and still has the file
+   * with the bytes that were read.
+   */
+  const pictureStands = (context: ImageSourceContext, source: ImageSource): Effect.Effect<boolean, unknown> =>
+    Effect.gen(function* () {
+      if (source.kind !== "reference" || source.accountId !== context.userId) return false
+      const folder = yield* resolveStoryFolder(context)
+      if (!folder.ok) return false
+      return yield* Effect.tryPromise({
+        try: async () => {
+          const info = await statPath(folder.filesRoot, folder.baseSegments).catch((error: unknown) => {
+            if (isGone(error)) return null
+            throw error
+          })
+          return (
+            isFolder(source.folder, info) &&
+            (await holdsPicture(folder.filesRoot, [...folder.baseSegments, ...source.file], source.sha256))
+          )
+        },
+        catch: (error) => error
+      })
     })
 
   const offerWhenAttached =
@@ -239,6 +266,7 @@ export const makeStoryFileTools = (deps: {
     explanation: "Read text, PDFs, or images from the attached read-only reference folder",
     effect: "read",
     [parallelRead]: true,
+    [imageSourceCheck]: pictureStands,
     offerFor: offerWhenAttached(() => refReadFile as RolloutTool<never>),
     description:
       "Read a file from the reference folder: text/Markdown lines (`offset`/`limit`), PDF (`outline=true` or `pages='1-5'`), or image (vision).",
@@ -267,7 +295,7 @@ export const makeStoryFileTools = (deps: {
 
               // Image file (maps, handouts, artwork)
               if (ext in IMAGE_MIME) {
-                const { bytes, info, truncated } = await readRegularFile(folder.filesRoot, segs, MAX_IMAGE_BYTES)
+                const { bytes, info, truncated } = await readRegularFile(folder.filesRoot, segs, PICTURE_MAX_BYTES)
                 if (truncated)
                   return {
                     text: `${rel} is an image (${formatSize(info.size)}), larger than the 5 MB tool limit.`,
@@ -275,9 +303,19 @@ export const makeStoryFileTools = (deps: {
                   }
                 const data = { path: refPath(rel), kind: "image", mimeType: IMAGE_MIME[ext]!, bytes: info.size }
                 if (context.vision) {
+                  // Without its folder, nothing says later that it may still be shown.
+                  const top = await statPath(folder.filesRoot, folder.baseSegments)
+                  const source: ImageSource | null = top && {
+                    kind: "reference",
+                    accountId: context.userId,
+                    folder: folderIdentity(top),
+                    file: segs.slice(folder.baseSegments.length),
+                    sha256: createHash("sha256").update(bytes).digest("hex")
+                  }
                   return {
                     text: `Image: ${rel} (${IMAGE_MIME[ext]}, ${formatSize(info.size)})`,
                     images: [{ data: bytes.toString("base64"), mimeType: IMAGE_MIME[ext]! }],
+                    ...(source ? { imageInfo: [{ source }] } : {}),
                     data,
                     dataOnly: true
                   }

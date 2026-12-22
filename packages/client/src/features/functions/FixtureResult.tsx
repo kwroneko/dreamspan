@@ -4,10 +4,11 @@ import type { FunctionTestResult, TestCall, TestExcerpt } from "@dreamspan/share
 import { memo, useMemo, useState } from "react"
 import { Button } from "../../ui/Button.tsx"
 import { Alert, Badge, Disclosure } from "../../ui/Surface.tsx"
-import { callDepths, laidOut } from "./fixtures.ts"
+import { callDepths, calledAs, laidOut } from "./fixtures.ts"
 
 const FAILED: Record<Extract<FunctionTestResult["outcome"], { _tag: "Failed" }>["kind"], string> = {
   syntax: "The code can’t be read",
+  schema: "The function’s schema can’t be used",
   input: "The input doesn’t match",
   result: "The result doesn’t match",
   limit: "The test went over a limit",
@@ -74,7 +75,7 @@ function Outcome({ result, supplied, addResult }: Pick<ResultProps, "result" | "
       return (
         <Alert
           tone="danger"
-          title={`No result for call ${outcome.call} of tools.${outcome.tool}`}
+          title={`No result for call ${outcome.call} of ${calledAs("tools", outcome.tool)}`}
           actions={
             addResult && (
               <Button hint={`Adds an empty result for ${outcome.tool} above.`} onClick={addResult}>
@@ -115,7 +116,7 @@ function Call({ call, number, depth }: { call: TestCall; number: number; depth: 
           <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
             <span className="tabular-nums">{number}.</span>
             <span className="min-w-0 font-mono text-text [overflow-wrap:anywhere]">
-              {call._tag === "Tool" ? "tools" : "fn"}.{call.name}
+              {calledAs(call._tag === "Tool" ? "tools" : "fn", call.name)}
             </span>
             <Badge tone={tone}>{label}</Badge>
           </span>

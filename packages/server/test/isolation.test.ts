@@ -6600,6 +6600,8 @@ const storage: Record<
       }),
       "NotFound"
     ),
+  UncertainDirectCalls: (reader, actor, owner) =>
+    refused(reader.UncertainDirectCalls({ userId: actor.user.id, rolloutId: owner.chat.rolloutId }), "NotFound"),
   VersionEffects: (reader, actor, owner) =>
     refused(reader.VersionEffects({ userId: actor.user.id, versionId: owner.chat.versionId }), "NotFound"),
   SetWorkshopGrant: (_reader, actor, owner, writer) =>

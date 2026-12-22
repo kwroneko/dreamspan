@@ -123,7 +123,10 @@ export const projectToolOutput = (input: {
       ...(height === undefined ? {} : { height }),
       ...(mediaId === undefined ? {} : { mediaId })
     }
-    const handle = input.registerImage({ data: image.data, mimeType: image.mimeType, ...info }, index)
+    // The host's alone: `info` is what the script gets.
+    const source = output.imageInfo?.[index]?.source
+    const kept = { data: image.data, mimeType: image.mimeType, ...info, ...(source === undefined ? {} : { source }) }
+    const handle = input.registerImage(kept, index)
     return handle === undefined ? [] : [{ handle, mimeType: image.mimeType, ...info }]
   })
   const truncated =
@@ -181,7 +184,7 @@ export const selectResultImages = (input: {
     ok: true,
     output: {
       images: chosen.map(({ data, mimeType }) => ({ data, mimeType })),
-      imageInfo: chosen.map(({ data: _data, mimeType: _mimeType, ...info }) => info)
+      imageInfo: chosen.map(({ data: _data, mimeType: _mimeType, source: _source, ...info }) => info)
     }
   }
 }

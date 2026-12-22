@@ -4,6 +4,7 @@ import { Type } from "@earendil-works/pi-ai"
 import { SUBAGENT_CONTROLS } from "@dreamspan/shared/subagents.ts"
 import type { SubagentRow } from "@dreamspan/shared/agent.ts"
 import { Effect } from "effect"
+import type { JavaScriptInvocation } from "./javascript/runtime.ts"
 import type { RolloutTool, ToolContext, ToolOutput } from "./tools.ts"
 
 type Control = (typeof SUBAGENT_CONTROLS)[number]
@@ -36,12 +37,15 @@ type Detached = (
 ) =>
   | {
       readonly row: SubagentRow
-      readonly finish: (cancel: boolean) => Effect.Effect<void>
+      readonly finish: (cancel: boolean, script: JavaScriptInvocation | undefined) => Effect.Effect<void>
     }
   | undefined
+/** Waits for the subagent `callId` started: its scripts then go before others, where a script waits. */
+type Joined = (ctx: ToolContext, callId: string, join: Effect.Effect<void>) => Effect.Effect<void>
 const control = (
   cancel: Cancel,
   detached: Detached,
+  joined: Joined,
   id: Control,
   ctx: ToolContext,
   agent?: string
@@ -76,7 +80,7 @@ const control = (
         return { text: JSON.stringify(summary(row)) }
       if (!row.detached) return fail("Only the launching reply can manage this background subagent.")
       const live = detached(ctx.userId, row.rolloutId)
-      if (live) yield* live.finish(id === "cancel_agent")
+      if (live) yield* live.finish(id === "cancel_agent", host.invocation?.())
       // Re-read after FinishRollout, even if it won the race with our first read.
       const after = yield* retainedRows(ctx, handle)
       const done = after?.length === 1 ? after[0] : undefined
@@ -89,7 +93,7 @@ const control = (
       if (id === "cancel_agent" && !(yield* cancel(ctx, callId, row)))
         return fail("The subagent could not be stopped. Check its status.")
       // A carried child waits for the dangling pass before it can run. Never wait back.
-      if (!host.replaying) yield* host.join(callId)
+      if (!host.replaying) yield* joined(ctx, callId, host.join(callId))
     }
     return { text: JSON.stringify(summary(host.children.get(callId) ?? row)) }
   })
@@ -107,7 +111,11 @@ const descriptions = {
   ]
 }
 
-export const makeControlTools = (cancel: Cancel, detached: Detached): ReadonlyArray<RolloutTool<{ agent?: string }>> =>
+export const makeControlTools = (
+  cancel: Cancel,
+  detached: Detached,
+  joined: Joined
+): ReadonlyArray<RolloutTool<{ agent?: string }>> =>
   SUBAGENT_CONTROLS.map((id) => ({
     id,
     source: import.meta.url,
@@ -123,5 +131,5 @@ export const makeControlTools = (cancel: Cancel, detached: Detached): ReadonlyAr
       id === "list_agents"
         ? Type.Object({})
         : Type.Object({ agent: Type.String({ description: "Exact handle from list_agents." }) }),
-    execute: (ctx, args) => control(cancel, detached, id, ctx, args.agent)
+    execute: (ctx, args) => control(cancel, detached, joined, id, ctx, args.agent)
   }))

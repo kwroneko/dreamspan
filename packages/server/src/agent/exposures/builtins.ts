@@ -520,7 +520,7 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
   }),
   exposure("get_cast", "GetCast", "chats.read", "read", "Read a chat's cast and settings", {
     description:
-      "Reads a chat's cast and settings. A chat always has a prompt preset: preset is the one its replies use now, with its library id and whether the chat chose it (from) or follows a default other chats share, and stagePresets are those of workflow stages using another. model is the model in use, told the same way. Uses your saved items only. Ambiguous names must be replaced with an id.",
+      "Reads a chat's cast and settings. A chat has a prompt preset unless its workflow is gone: preset is the one its replies use now, with its library id and whether the chat chose it (from) or follows a default other chats share, and stagePresets are those of workflow stages using another. model is the model in use, told the same way. A preset you may not open yet comes without its name. Uses your saved items only. Ambiguous names must be replaced with an id.",
     parameters: Schema.Struct({ chat: name }),
     adapt: (args, ctx) =>
       Effect.gen(function* () {
@@ -545,7 +545,7 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
         })
         const { preset: _preset, presetLocked: _locked, model: _model, ...rest } = cast as Cast
         // First, so a long cast cut short never loses it.
-        return { ...(yield* setupFacts(ctx.reader, ctx.userId, setup)), ...rest }
+        return { ...(yield* setupFacts(ctx, setup)), ...rest }
       })
   }),
   exposure("list_revisions", "ListRevisions", null, "read", "List a library entry's revisions", {

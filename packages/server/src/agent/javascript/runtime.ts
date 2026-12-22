@@ -6,10 +6,17 @@ import type { ChildProcess } from "node:child_process"
 import { admit, type Holding, type Refusal, retain, type Retained } from "./admission.ts"
 import { checkQueue } from "./checkQueue.ts"
 import { DATA_SHAPE, type DataLimits, makeEncoder, withinShape } from "./data.ts"
-import { CALLER_ENDED, type CallingCode, type JavaScriptFunctions, serveFunctions, tableProblem } from "./functions.ts"
+import {
+  CALLER_ENDED,
+  type CallingCode,
+  type JavaScriptFunctions,
+  type JavaScriptTrace,
+  serveFunctions,
+  tableProblem
+} from "./functions.ts"
 import { errorCode, findProtection, type JavaScriptProtection, launchHelper, report } from "./launch.ts"
 import { HELPER_OVERHEAD_BYTES, type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./limits.ts"
-import { encodeFrame, FrameReader, fromHelper, type FunctionSource, type Start } from "./protocol.ts"
+import { encodeFrame, FrameReader, fromHelper, type FunctionSource, type Start, startOf } from "./protocol.ts"
 import type { ScratchReport, ScratchStore } from "./scratch.ts"
 import { SCRATCH_ACTIVITY_BYTES } from "./scratchData.ts"
 
@@ -24,6 +31,13 @@ export interface JavaScriptOptions {
   readonly signal: AbortSignal
   /** The exact names under `tools`. */
   readonly names: ReadonlyArray<string>
+  /**
+   * Only for a test whose `call` can answer from fixtures alone (functions/functionTest.ts). Every
+   * other name under `tools` is callable too, so a call of a tool the test says nothing of comes to
+   * `trace` and `call`, however the code found it, instead of being an error it can catch. The most
+   * characters of a listed name: a longer one comes cut to one more than this.
+   */
+  readonly anyTool?: number
   /**
    * Performs one call. Its result must be plain JSON data; image handles in `images[].handle`
    * become usable by `showImage`. Reject with a JavaScriptCallError to tell the script why: any
@@ -49,6 +63,8 @@ export interface JavaScriptOptions {
   ) => Promise<unknown>
   /** Gives the script `fn`. Absent: there is none. */
   readonly functions?: JavaScriptFunctions | undefined
+  /** Told of every call as it's made, for a test to show. Changes nothing else. */
+  readonly trace?: JavaScriptTrace | undefined
   /**
    * The `invocation` of the call this script runs for, however far down, when that call waits for
    * it. Without it a script inside another can wait for memory only its own end would free, until
@@ -104,6 +120,22 @@ const REFUSALS: Record<Refusal, string> = {
   too_large: "JavaScript isn't available on this server: its memory limit has no room for one script",
   nested:
     "This script can't run while the script that started this work waits for it: the server's memory for scripts has no room for both. Do this step without a script"
+}
+
+/**
+ * What ended a script by the runtime's own words: `limit` is time, memory, calls or size. Undefined
+ * for a failure of the script's code, whose words are its own: it could write any of these.
+ */
+export const runtimeFailure = (error: string): "stopped" | "busy" | "unavailable" | "crashed" | "limit" | undefined => {
+  if (error === STOPPED || error === CLEARED) return "stopped"
+  if (error === REFUSALS.busy || error === REFUSALS.nested) return "busy"
+  if (error === UNAVAILABLE || error === REFUSALS.too_large) return "unavailable"
+  if (error === CRASHED) return "crashed"
+  return /^The script(?: (?:ran longer than its limit|ran out of memory|used too much memory|used saved functions more than|made more than)|'s tool calls and results are larger than| threw null, usually because it ran out of memory)/.test(
+    error
+  )
+    ? "limit"
+    : undefined
 }
 
 const TICK_MS = 100
@@ -314,8 +346,10 @@ const attempt = async (options: JavaScriptOptions): Promise<JavaScriptResult> =>
       code,
       bootstrap,
       names,
+      anyTool: options.anyTool,
       limits,
       functions,
+      trace: options.trace?.length,
       ...(scratch && { scratchBytes: scratch.maxBytes })
     }
     const result = await launch(start, options, admission.holding, stale)
@@ -341,7 +375,10 @@ const protectionNow = async (
 }
 
 /** What one process's conversation needs of a script's options. */
-type Conversation = Pick<JavaScriptOptions, "config" | "names" | "call" | "signal" | "functions" | "scratch">
+type Conversation = Pick<
+  JavaScriptOptions,
+  "config" | "names" | "anyTool" | "call" | "signal" | "functions" | "scratch" | "trace"
+>
 
 /** `stale`: whether the script's scratch was cleared since it was asked for. */
 const launch = async (
@@ -452,6 +489,8 @@ const converse = (
     const result: JavaScriptResult = { logs: [], images: [] }
     const scratch = stale ? undefined : options.scratch?.begin()
     const names = new Set(options.names)
+    const isTool = (name: string) =>
+      names.has(name) || (options.anyTool !== undefined && name.length <= options.anyTool + 1)
     const handles = new Set<string>()
     const calls = new AbortController()
     const queue: Array<{
@@ -556,7 +595,8 @@ const converse = (
       grant: (id) => reply(id, true, String(id)),
       refuse: replyError,
       fail: (error, otherwise) =>
-        fail(error instanceof JavaScriptCallError && error.fatal ? error.message.slice(0, 2000) : otherwise)
+        fail(error instanceof JavaScriptCallError && error.fatal ? error.message.slice(0, 2000) : otherwise),
+      trace: options.trace
     })
     const endedText = (name: string, by: CallingCode) => {
       const ended = over ? "the script" : by.ended()
@@ -603,7 +643,9 @@ const converse = (
       queue.splice(0, queue.length, ...queue.filter((call) => !refused.includes(call)))
       for (const { id, name, by } of refused) {
         by.settled()
-        replyError(id, new JavaScriptCallError("caller_ended", endedText(name, by)!))
+        const cause = endedText(name, by)!
+        options.trace?.ended(id, { ok: false, message: cause, failure: { why: "refused", cause, passed: false } })
+        replyError(id, new JavaScriptCallError("caller_ended", cause))
       }
     }
     /** In the order the script made them, a few at a time. */
@@ -621,19 +663,28 @@ const converse = (
           since = performance.now()
           return
         case "call": {
-          if (message.id !== ++issued || !names.has(message.name) || !withinShape(payload, DATA_SHAPE))
-            return distrust()
+          if (message.id !== ++issued || !isTool(message.name) || !withinShape(payload, DATA_SHAPE)) return distrust()
+          const by = functions.called(message.frame ?? 0)
+          if (!by) return distrust()
+          if (options.trace) {
+            const args = startOf(payload, options.trace.length)
+            options.trace.made({
+              kind: "tool",
+              id: message.id,
+              caller: message.frame || null,
+              name: message.name,
+              args
+            })
+          }
           if (++made > limits.calls) return fail(`The script made more than ${limits.calls} tool calls`)
           if (!bridge(Buffer.byteLength(payload))) return
           const args = JSON.parse(payload) as unknown
           if (typeof args !== "object" || args === null || Array.isArray(args)) return distrust()
-          const by = functions.called(message.frame ?? 0)
-          if (!by) return distrust()
           queue.push({ id: message.id, name: message.name, args: args as Record<string, unknown>, by })
           return dispatch()
         }
         case "begin":
-          if (message.id !== ++issued || !functions.begin(message.id, message.name, message.caller)) distrust()
+          if (message.id !== ++issued || !functions.begin(message.id, message.name, message.caller, payload)) distrust()
           return
         case "end":
           if (message.id !== ++issued || !functions.end(message.id, message.frame, message.ok, payload)) distrust()

@@ -26,8 +26,10 @@
 //
 // Around a stored function: `functionStart` before its code runs, `functionEnd` after, and its frame
 // as `frame` of every call its code makes and `parent` of every function it calls. When `functionStart`
-// is refused the function doesn't run: throw the refusal to the code that called it. Its error is
-// written by its code, so take secrets out of it as out of logs.
+// is refused or can't be saved, the function doesn't run and the script ends: its code can't catch that,
+// so nothing goes on unrecorded. Don't try it again, since the first may have been saved. What a script may
+// handle (a function that is gone, a cycle, a ninth level) is decided before `functionStart`. A function's
+// error is written by its code, so take secrets out of it as out of logs.
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type {
   ScratchReport,
