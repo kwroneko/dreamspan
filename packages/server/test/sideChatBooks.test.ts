@@ -5,10 +5,9 @@ import { assert, describe, it } from "@effect/vitest"
 import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
 import { Effect } from "effect"
-import { Writer } from "../src/db/Database.ts"
 import { StorageError } from "../src/db/ops.ts"
 import { serverLayer, testConfig } from "./support/config.ts"
-import { besideStory, sightBeside, type Step } from "./support/sideChat.ts"
+import { besideStory, linkBooks as link, sightBeside, type Step } from "./support/sideChat.ts"
 
 type Fixture = Effect.Success<typeof besideStory>
 
@@ -17,21 +16,6 @@ const addEntry = (lorebook: string, content: string): Step => [
   "edit_lorebook",
   { lorebook, changes: [{ add: { uid: 0, content } }] }
 ]
-/** The user links these books to a preset, in place of any before. */
-const link = (f: Fixture, refId: RefId, books: ReadonlyArray<{ readonly id: string; readonly enabled: boolean }>) =>
-  Effect.gen(function* () {
-    const writer = yield* Writer
-    const { ref, doc } = yield* f.api.OpenEditor({ refId })
-    const { ref: saved } = yield* writer.EditRef({
-      userId: f.userId,
-      refId,
-      doc: { ...doc, lorebooks: books },
-      expectedRowVersion: ref.rowVersion,
-      message: null,
-      commitDraft: null
-    })
-    return saved
-  })
 const booksOf = (f: Fixture, refId: RefId) =>
   Effect.map(f.api.OpenEditor({ refId }), ({ doc }) =>
     ((doc.lorebooks ?? []) as ReadonlyArray<{ id: string }>).map((book) => book.id)

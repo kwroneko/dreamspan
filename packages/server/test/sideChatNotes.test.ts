@@ -209,6 +209,19 @@ describe("a chat's own notes beside it", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
+  it.live("says why a delete can't be undone once the user deleted the note for good", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const note = yield* makeNote(f, "Weather", "It rains on the harbour.")
+      const workshop = yield* f.beside()
+      assert.deepStrictEqual(failed(yield* f.reply(workshop, [remove(f, note.id)])), [false])
+      const item = (yield* f.api.ListBin({ limit: 50, before: null })).find((one) => one.title === "Weather")!
+      yield* f.api.PurgeBinItem({ itemId: item.id })
+      const refused = yield* Effect.flip(undo(f, workshop.id))
+      assert.include((refused as { message: string }).message, "no longer in the bin")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
   it.live("refuses with Set up chats off, another chat, a card's or shared note's text, and a workshop's reach", () =>
     Effect.gen(function* () {
       const f = yield* besideStory

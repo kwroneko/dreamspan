@@ -1,6 +1,6 @@
 import { toolResultFrame } from "./toolData.ts"
 import type { RolloutEffectRecord } from "@dreamspan/shared/workshopApi.ts"
-import { WriteOps } from "../db/ops.ts"
+import { type LibraryOpened, WriteOps } from "../db/ops.ts"
 import { operationExclusions, commandExclusions } from "./exposures/exclusions.ts"
 // Registered, capability-bound adapters for the same operations the UI uses.
 import { AppApi, CurrentUser } from "@dreamspan/shared/api.ts"
@@ -23,6 +23,8 @@ export interface OperationCallData {
   readonly capability: string
   readonly approvalDigest?: string
   readonly expected: unknown
+  /** The library items it chooses or opens, for the writer to check again. */
+  readonly opened?: LibraryOpened
   failure?: string
 }
 export const OperationCall = Context.Reference<OperationCallData | undefined>("rp/OperationCall", {
@@ -81,6 +83,15 @@ export interface OperationExposure {
   ) => Effect.Effect<ToolOutput, unknown>
 }
 const cacheKey = (ctx: ToolContext) => `operation:prepared:${ctx.toolCallId}`
+const openedKey = (ctx: ToolContext) => `operation:opened:${ctx.toolCallId}`
+/** Set by an adapter whose change puts library items in view: its card names them, the writer checks them. */
+export interface OpenedItems {
+  /** For the card; null: nothing beyond what its title names. */
+  readonly shown: string | null
+  readonly items: LibraryOpened
+}
+export const setOpened = (ctx: ToolContext, opened: OpenedItems) => ctx.cache.set(openedKey(ctx), opened)
+const openedBy = (ctx: ToolContext) => ctx.cache.get(openedKey(ctx)) as OpenedItems | undefined
 const failure = (error: unknown): ToolOutput => {
   const e = error as { _tag?: string; message?: string; reason?: string; problems?: readonly string[] }
   return {
@@ -158,6 +169,7 @@ export const makeOperationTools = (capabilities: CapabilityRegistries, runtime: 
           catch: () => new Error("Invalid tool arguments. Use only the listed fields and stay within their limits.")
         })
         ctx.cache.delete(`operation:proof:${ctx.toolCallId}`)
+        ctx.cache.delete(openedKey(ctx))
         const decoded = yield* Schema.decodeUnknownEffect(schema as Schema.Codec<unknown, unknown>)(args, {
           onExcessProperty: "error"
         })
@@ -228,7 +240,11 @@ export const makeOperationTools = (capabilities: CapabilityRegistries, runtime: 
             rows.unshift({ label: "provider", value: `${connection.name} · ${model.key}` })
           }
           const described = entry.describe ? yield* entry.describe(payload as Record<string, unknown>, ctx) : null
-          return described ? { ...described, ...position } : { title: entry.explanation, rows, ...position }
+          const shown = openedBy(ctx)?.shown
+          const opens = shown ? [{ label: "Also opens", value: shown }] : []
+          return described
+            ? { ...described, rows: [...described.rows, ...opens], ...position }
+            : { title: entry.explanation, rows: [...rows, ...opens], ...position }
         }).pipe(Effect.mapError((error) => new ToolInputRefused(failure(error).text))),
       execute: (ctx, args) =>
         Effect.gen(function* () {
@@ -249,6 +265,7 @@ export const makeOperationTools = (capabilities: CapabilityRegistries, runtime: 
           if (ctx.approvalDigest && JSON.stringify(prepared) !== JSON.stringify(next))
             return { text: "The saved target changed while waiting. Read it again and ask again.", isError: true }
           if (!runtime.invoke) return { text: "Operations are unavailable in this server.", isError: true }
+          const opened = openedBy(ctx)?.items
           const returned = yield* runtime.invoke(entry.operation, payload, ctx, {
             userId: ctx.userId,
             rolloutId: ctx.rolloutId,
@@ -256,6 +273,7 @@ export const makeOperationTools = (capabilities: CapabilityRegistries, runtime: 
             // A read the library classes gate has no capability: it writes nothing a capability covers.
             capability: entry.capability ?? "",
             expected: prepared ?? next,
+            ...(opened ? { opened } : {}),
             ...(ctx.approvalDigest ? { approvalDigest: ctx.approvalDigest } : {})
           })
           const result = entry.enrich ? yield* entry.enrich(returned, ctx) : returned
@@ -323,6 +341,7 @@ export const operationWriter = (writer: Writer["Service"]): Writer["Service"] =>
                   toolCallId: call.toolCallId,
                   capability: call.capability,
                   expected: call.expected,
+                  ...(call.opened ? { opened: call.opened } : {}),
                   ...(call.approvalDigest ? { approvalDigest: call.approvalDigest } : {}),
                   operation: name,
                   payload

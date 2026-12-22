@@ -26,6 +26,8 @@ import { LIBRARY_CLASSES, documentClassIds } from "../capabilities.ts"
 import { pickerName, setupFacts } from "../setupInUse.ts"
 import {
   adaptSetupChange,
+  bindDefaultsChange,
+  bindSetupChange,
   describeSetupChange,
   setupAt,
   setupChangeSchemas,
@@ -289,6 +291,73 @@ const castWithSetup = (cast: Cast, ctx: ToolContext, at: SetupPosition) =>
     // First, so a long cast cut short never loses it.
     return { ...(yield* setupFacts(ctx, setup)), ...rest }
   })
+/** The app's own change for what the assistant names, with its library items resolved and allowed. */
+const adaptCastChange = (args: Record<string, unknown>, ctx: ToolContext, position: SetupPosition) =>
+  Effect.gen(function* () {
+    const change = { ...(args.change as Record<string, unknown>) }
+    const setup = yield* adaptSetupChange(ctx, position, change, (kind, value) => library(ctx, kind, value))
+    if (setup !== null)
+      return {
+        ...position,
+        change: yield* Schema.decodeUnknownEffect(CastChange)(setup, { onExcessProperty: "error" })
+      }
+    if (change._tag === "Note") {
+      // The switch is this branch's, at the position shown: other branches keep theirs.
+      const note = yield* noteOfChat(ctx, position, change.note)
+      if (typeof note.doc.move_group === "string")
+        return yield* fail("This note is part of a moved group. Switch the group in the chat's Notes.")
+      if (note.active === change.active)
+        return yield* fail(`That note is already ${change.active ? "on" : "off"} at this position.`)
+      ctx.cache.set(`note:title:${ctx.toolCallId}`, noteTitle(note))
+      return {
+        ...position,
+        change: yield* Schema.decodeUnknownEffect(CastChange)(
+          { _tag: "Note", entityId: note.ref.entityId, active: change.active },
+          { onExcessProperty: "error" }
+        )
+      }
+    }
+    for (const key of ["entityId", "replaces"])
+      if (change[key]) change[key] = (yield* library(ctx, "card", change[key])).entityId
+    if (change.ref) change.ref = (yield* library(ctx, change._tag === "Preset" ? "preset" : "lorebook", change.ref)).id
+    if (change._tag === "Model") {
+      const connections = (yield* ctx.reader.ListConnections({ userId: ctx.userId })).filter((c) => !c.disabled)
+      const matches = connections.filter(
+        (c) =>
+          c.id === change.connection || c.name.toLocaleLowerCase() === String(change.connection).toLocaleLowerCase()
+      )
+      if (matches.length !== 1)
+        return yield* fail(
+          matches.length === 0
+            ? "No connection matches that. Use list_chat_options for the models there are."
+            : `Choose one connection by id: ${JSON.stringify(matches.map((c) => ({ id: c.id, name: c.name })))}`
+        )
+      change.connection = matches[0]!.id
+      const models = yield* ctx.reader.ListModels({
+        userId: ctx.userId,
+        connectionId: matches[0]!.id,
+        includeHidden: false
+      })
+      const matchesModel = models.filter(
+        (m) =>
+          m.id === change.model ||
+          [m.key, m.overrides.name, m.upstream.name, pickerName(m, matches[0]!)].some(
+            (value) => value?.toLocaleLowerCase() === String(change.model).toLocaleLowerCase()
+          )
+      )
+      if (matchesModel.length !== 1)
+        return yield* fail(
+          matchesModel.length === 0
+            ? "No model there matches that. Use list_chat_options for the models there are."
+            : `Choose one model by id: ${JSON.stringify(matchesModel.map((m) => ({ id: m.id, name: m.key })))}`
+        )
+      change.model = matchesModel[0]!.id
+    }
+    return {
+      ...position,
+      change: yield* Schema.decodeUnknownEffect(CastChange)(change, { onExcessProperty: "error" })
+    }
+  })
 export const exposedCastChanges = changeSchemas.map((s) => s.fields._tag.ast.literal)
 
 export const builtinOperationExposures: readonly OperationExposure[] = [
@@ -321,70 +390,9 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
       Effect.gen(function* () {
         const position = yield* chatPayload(ctx, args)
         ctx.cache.set(`cast:at:${ctx.toolCallId}`, position)
-        const change = { ...(args.change as Record<string, unknown>) }
-        const setup = yield* adaptSetupChange(ctx, position, change, (kind, value) => library(ctx, kind, value))
-        if (setup !== null)
-          return {
-            ...position,
-            change: yield* Schema.decodeUnknownEffect(CastChange)(setup, { onExcessProperty: "error" })
-          }
-        if (change._tag === "Note") {
-          // The switch is this branch's, at the position shown: other branches keep theirs.
-          const note = yield* noteOfChat(ctx, position, change.note)
-          if (typeof note.doc.move_group === "string")
-            return yield* fail("This note is part of a moved group. Switch the group in the chat's Notes.")
-          if (note.active === change.active)
-            return yield* fail(`That note is already ${change.active ? "on" : "off"} at this position.`)
-          ctx.cache.set(`note:title:${ctx.toolCallId}`, noteTitle(note))
-          return {
-            ...position,
-            change: yield* Schema.decodeUnknownEffect(CastChange)(
-              { _tag: "Note", entityId: note.ref.entityId, active: change.active },
-              { onExcessProperty: "error" }
-            )
-          }
-        }
-        for (const key of ["entityId", "replaces"])
-          if (change[key]) change[key] = (yield* library(ctx, "card", change[key])).entityId
-        if (change.ref)
-          change.ref = (yield* library(ctx, change._tag === "Preset" ? "preset" : "lorebook", change.ref)).id
-        if (change._tag === "Model") {
-          const connections = (yield* ctx.reader.ListConnections({ userId: ctx.userId })).filter((c) => !c.disabled)
-          const matches = connections.filter(
-            (c) =>
-              c.id === change.connection || c.name.toLocaleLowerCase() === String(change.connection).toLocaleLowerCase()
-          )
-          if (matches.length !== 1)
-            return yield* fail(
-              matches.length === 0
-                ? "No connection matches that. Use list_chat_options for the models there are."
-                : `Choose one connection by id: ${JSON.stringify(matches.map((c) => ({ id: c.id, name: c.name })))}`
-            )
-          change.connection = matches[0]!.id
-          const models = yield* ctx.reader.ListModels({
-            userId: ctx.userId,
-            connectionId: matches[0]!.id,
-            includeHidden: false
-          })
-          const matchesModel = models.filter(
-            (m) =>
-              m.id === change.model ||
-              [m.key, m.overrides.name, m.upstream.name, pickerName(m, matches[0]!)].some(
-                (value) => value?.toLocaleLowerCase() === String(change.model).toLocaleLowerCase()
-              )
-          )
-          if (matchesModel.length !== 1)
-            return yield* fail(
-              matchesModel.length === 0
-                ? "No model there matches that. Use list_chat_options for the models there are."
-                : `Choose one model by id: ${JSON.stringify(matchesModel.map((m) => ({ id: m.id, name: m.key })))}`
-            )
-          change.model = matchesModel[0]!.id
-        }
-        return {
-          ...position,
-          change: yield* Schema.decodeUnknownEffect(CastChange)(change, { onExcessProperty: "error" })
-        }
+        const prepared = yield* adaptCastChange(args, ctx, position)
+        yield* bindSetupChange(ctx, position, prepared.change)
+        return prepared
       })
   }),
   exposure(
@@ -541,6 +549,7 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
       parameters: Schema.Struct({
         change: Schema.Struct(Struct.omit(GenerationDefaultsChange.fields, ["javaScript"]))
       }),
+      adapt: (args, ctx) => bindDefaultsChange(ctx, args.change as GenerationDefaultsChange).pipe(Effect.as(args)),
       render: (result) => {
         const { javaScript: _user, ...defaults } = result as GenerationDefaults
         return JSON.stringify(defaults)

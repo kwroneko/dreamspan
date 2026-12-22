@@ -35,7 +35,7 @@ import { SqlClient } from "effect/sql"
 import { makeRegistry } from "@dreamspan/shared/registry.ts"
 import { DraftKey } from "@dreamspan/shared/drafts.ts"
 import { toBinItem, type Bin } from "./bin.ts"
-import { type LibraryWriteSight, NotFound, WriteOps } from "./ops.ts"
+import { type LibraryOpened, type LibraryWriteSight, NotFound, WriteOps } from "./ops.ts"
 import { adoptedKind } from "./cardOrigins.ts"
 import { makeLibraryQueries } from "./library.ts"
 import { transaction } from "./tx.ts"
@@ -95,6 +95,7 @@ type Key = {
   readonly approvalDigest?: string
   readonly refId?: RefId
   readonly librarySight?: LibraryWriteSight
+  readonly opened?: LibraryOpened
   readonly backgroundFile?: true
   readonly backgroundMedia?: true
   readonly cardFileImport?: { readonly maxAddedBytes: number }
@@ -597,7 +598,13 @@ const operationUndo: Undoer = {
       }
     }).pipe(
       Effect.mapError((error) =>
-        refuse(error instanceof Error ? error.message : "This change cannot be undone safely.")
+        refuse(
+          (error as { readonly _tag?: string })._tag === "NotFound"
+            ? effect.kind === "library.delete"
+              ? "This is no longer in the bin, so it can't be restored."
+              : "What this changed is gone, so it can't be undone."
+            : (error instanceof Error && error.message) || "This change cannot be undone safely."
+        )
       )
     )
 }
@@ -800,6 +807,24 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
               "allow"
           )
             return yield* refuseOperation("The workshop no longer has access to this library item.")
+        }
+        if (key.opened && key.opened.refIds.length > 0) {
+          const access = yield* libraryAccess(sql, {
+            ...key.opened,
+            userId: key.userId,
+            chatId: rollout.chat_id,
+            rolloutId: key.rolloutId
+          })
+          for (const refId of key.opened.refIds) {
+            const ref = yield* lib.ownedRef(key.userId, refId)
+            if (
+              !access.inView.includes(ref.entity_id) &&
+              libraryClassMode({ workshopCapabilities, capabilityDefaults }, access, classOfKind(ref.kind)) !== "allow"
+            )
+              return yield* refuseOperation(
+                "The workshop no longer has access to a library item this change uses or opens."
+              )
+          }
         }
         const [used] = yield* sql<{ n: number }>`SELECT count(*) AS n FROM rollout_receipts
           WHERE rollout_id = ${key.rolloutId} AND is_error = 0

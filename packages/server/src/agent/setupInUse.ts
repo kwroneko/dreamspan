@@ -5,7 +5,7 @@
 import { DEFAULT_PRESET_REF, getBuiltinPreset } from "@dreamspan/shared/builtins/presets.ts"
 import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
-import { BUILTIN_PRESET_LABEL } from "@dreamspan/shared/generation.ts"
+import { BUILTIN_PRESET_LABEL, type GenerationDefaults } from "@dreamspan/shared/generation.ts"
 import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { type Connection, type Model, resolveModel } from "@dreamspan/shared/providers.ts"
 import type { ChatState } from "@dreamspan/shared/state.ts"
@@ -74,6 +74,9 @@ interface StageInUse {
   readonly locked: boolean
 }
 
+/** The account's defaults as they would be after a change to them. */
+export type DefaultsInstead = Partial<Pick<GenerationDefaults, "model" | "preset">>
+
 /**
  * `workflow`: whether the chat's replies run its workflow, as a story's do. A workshop's, and a
  * story's in agent mode without a workflow, take the chat's preset or else the account's, and pass
@@ -84,10 +87,11 @@ export const setupInUse = (
   reader: Reader["Service"],
   userId: UserId,
   state: ChatState,
-  { workflow }: { readonly workflow: boolean }
+  { workflow, defaults }: { readonly workflow: boolean; readonly defaults?: DefaultsInstead | undefined }
 ) =>
   Effect.gen(function* () {
-    const { workflowBinding, ...without } = storyWorkflowInput(state)
+    const { workflowBinding, ...chosenHere } = storyWorkflowInput(state)
+    const without = { ...chosenHere, ...(defaults ? { defaults } : {}) }
     const bound = workflow && workflowBinding ? { workflowBinding } : {}
     const read = yield* reader
       .ReadStoryWorkflow({ userId, ...without, ...bound })
@@ -116,7 +120,9 @@ export const setupInUse = (
     if (!workflow || (!found.explicit && state.agentEnabled === true)) {
       if (resolved.from !== "chat") {
         const account =
-          state.presetBindings[""] === undefined ? (yield* reader.GetGenerationDefaults({ userId })).preset : null
+          state.presetBindings[""] === undefined
+            ? { ...(yield* reader.GetGenerationDefaults({ userId })), ...defaults }.preset
+            : null
         preset = account === null ? { ref: DEFAULT_PRESET_REF, from: "app" } : { ref: account, from: "account" }
       }
     } else if (resolved.from === "account" && connection?.presetOverrideRefId === resolved.ref)
