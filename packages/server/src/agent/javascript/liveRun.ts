@@ -15,13 +15,7 @@ import type { RunJavaScript } from "../javaScript.ts"
 import { loadedSet, type Skill } from "../toolLoading.ts"
 import type { FrozenTool } from "../tools.ts"
 import { type CatalogInput, CatalogRefused, type JavaScriptCatalog, javaScriptCatalog, RUN_JS } from "./catalog.ts"
-import {
-  forkOffer,
-  freezeJavaScript,
-  type FrozenJavaScript,
-  type WireOffer,
-  wireOffer
-} from "./wireOffer.ts"
+import { forkOffer, freezeJavaScript, type FrozenJavaScript, type WireOffer, wireOffer } from "./wireOffer.ts"
 
 /** What a planner adds to the run's record where its offer is final. All of it, or none. */
 export interface FrozenRunFields {
@@ -127,8 +121,7 @@ export const liveJavaScript = (input: {
     const saved = savedFields(record)
     // Only a server with the feature still off has records a planner didn't finish. They're made
     // from the run's own frozen offer in the same mode, so it never goes on with direct calls.
-    if (!saved && JAVASCRIPT_RELEASED)
-      throw refused("How this reply runs JavaScript wasn't saved, so it can't go on.")
+    if (!saved && JAVASCRIPT_RELEASED) throw refused("How this reply runs JavaScript wasn't saved, so it can't go on.")
     if (!input.prepares && (saved?.functions?.length || saved?.catalog.scratch === true))
       throw refused("This reply uses saved functions or kept values, which can't run here yet.")
     const catalog = javaScriptCatalog(
@@ -150,7 +143,8 @@ export const liveJavaScript = (input: {
       mode,
       catalog,
       direct: fork ? input.callable.filter((tool) => tool.name !== RUN_JS) : input.direct,
-      deferred: input.deferred,
+      // Its parent's may wait there without being its own.
+      deferred: fork ? [] : input.deferred,
       ...(saved?.catalog.controls ? { controls: saved.catalog.controls } : {})
     })!
     const wire: FrozenJavaScript =

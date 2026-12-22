@@ -1152,7 +1152,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 Effect.gen(function* () {
                   const over = runOver()
                   if (over) return over
-                  if (run.subagent?.authorize && !(yield* run.subagent.authorize)) return "This work is no longer allowed."
+                  if (run.subagent?.authorize && !(yield* run.subagent.authorize))
+                    return "This work is no longer allowed."
                   return yield* run.scriptHost?.gate?.(tool) ?? Effect.succeed(undefined)
                 })
             }) as unknown as RolloutTool<never>)
@@ -1525,7 +1526,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               // whole batch before even its first call can commit an effect.
               const reserved = usesReservedCallId(done)
               if (reserved || duplicateCallIds || !registerCalls(callIds, [done])) {
-                failure = new GenerationFailed({ class: "contract", message: reserved ? RESERVED_CALL : DUPLICATE_CALL })
+                failure = new GenerationFailed({
+                  class: "contract",
+                  message: reserved ? RESERVED_CALL : DUPLICATE_CALL
+                })
                 const error: AssistantMessage = {
                   ...done,
                   content: done.content.filter((part) => part.type !== "toolCall"),
@@ -1674,9 +1678,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         if (!workshopData && !paged) return null
         const body = toolDataParts(text)
         if (!workshopData)
-          return text.length <= TOOL_RESULT_CHARS
-            ? null
-            : { sentText: storyPage(body.text, callId, body.frame) }
+          return text.length <= TOOL_RESULT_CHARS ? null : { sentText: storyPage(body.text, callId, body.frame) }
         const resultRef = newResultRef(rolloutId)
         const recovery = resultRecovery(resultRef)
         const page = (limit: number) => toolDataPage(body.text, { limit, frame: body.frame, more: () => recovery }).text
@@ -1695,10 +1697,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         const text = result.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("")
         // Fixed refusals with syntax-constrained identifiers contain no retrieved prose.
         const resultRef = newResultRef(rolloutId)
-        if (
-          text === BAD_ARGS ||
-          /^Tool [a-zA-Z0-9_-]{1,150} not found(\. Do all work through run_js\.)?$/.test(text)
-        ) {
+        if (text === BAD_ARGS || /^Tool [a-zA-Z0-9_-]{1,150} not found(\. Do all work through run_js\.)?$/.test(text)) {
           result.details = { ...(result.details as object | null), resultRef }
           return
         }
@@ -1891,7 +1890,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         showSteps(false)
       }
       const runOver = () =>
-        terminalRefusal() ?? (run.subagent?.stopping?.() ? "This run is stopping, so nothing more was done." : undefined)
+        terminalRefusal() ??
+        (run.subagent?.stopping?.() ? "This run is stopping, so nothing more was done." : undefined)
       /** One action as the journal compares it: with its secrets taken out. */
       const recordedArgs = (tool: string, args: unknown) =>
         run.scriptHost?.redact ? run.scriptHost.redact(tool, (args ?? {}) as Readonly<Record<string, unknown>>) : args
@@ -3044,7 +3044,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           })
         } else if (splitPhase?.kind === "prep") {
           const handoff: PrepHandoff = prepHandoff ?? { brief: lastUnsent(agent.state.messages) }
-          splitPhase.onDone({ handoff, messages: agent.state.messages.slice(), steps: latestSteps, wireTools: offer.tools })
+          splitPhase.onDone({
+            handoff,
+            messages: agent.state.messages.slice(),
+            steps: latestSteps,
+            wireTools: offer.tools
+          })
         } else if (splitPhase?.kind === "write") {
           splitPhase.onDone({
             messages: combineMessages(agent.state.messages.slice()),
