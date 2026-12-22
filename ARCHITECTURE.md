@@ -5684,7 +5684,7 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
 
 ### JavaScript acceptance story and its Off baseline (`spec/JAVASCRIPT.md` §§2, 8, 10, 2026-12-22)
 
-`acceptanceStory` (`packages/server/test/support/acceptanceStory.ts`) plays the spec's game master example on a real server: a GM stage with `roll_dice` and the tools of a local MCP server, called through the real client, then a plain Writer. A test gives the `records`, any stage fields (such as `javaScript`) and a `GmStrategy`, which returns the GM's next calls, at once or as a promise, from what its last request showed. `play` adds a turn. `runStory` gives the test its server, with any setting overridden, such as `javaScriptTools`. `acceptanceWires.ts` speaks Chat Completions, Responses, Anthropic and Gemini. **Only Off is tested so far.** The dice are the real ones: against 1d20+4, AC 5 always hits and AC 25 always misses.
+`acceptanceStory` (`packages/server/test/support/acceptanceStory.ts`) plays the spec's game master example on a real server: a GM stage with `roll_dice` and the tools of a local MCP server, called through the real client, then a plain Writer. A test gives the `records`, any stage fields (such as `javaScript`) and a `GmStrategy`, which returns the GM's next calls, at once or as a promise, from what its last request showed. `play` adds a turn. `runStory` gives the test its server, with any setting overridden, such as `javaScriptTools`. `acceptanceWires.ts` speaks Chat Completions, Responses, Anthropic and Gemini. Off is the baseline here; "The same work in Off, Mixed and Only" below compares the modes. The dice are the real ones: against 1d20+4, AC 5 always hits and AC 25 always misses.
 
 - **Results are read by id.** `pairedResults` matches every tool result in a request to the call before it by the wire's own id. A missing, duplicate or unknown id fails the test, as does pi-ai's stand-in for a result the app never gave, or a tool name that differs from the call's on Gemini. Results of earlier turns are checked against the calls the model made, then left out of the strategy's view and the result tokens. `failed` tells an error result on Anthropic and Gemini. The other two wires have no mark for one.
 - **A broken script fails at once.** An error from the strategy or the scripted provider, thrown or rejected, answers the request with a 400, which the app doesn't retry. It ends the wait with that error rather than a time limit, and the story can't go on after it.
@@ -5703,6 +5703,59 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
 | §2 hit, Gemini (`gemma2`) | 5 + 1 | 6,163 | 405 | 55 | 477 |
 
 - **Tests**: `packages/server/test/javascriptAcceptance.test.ts` covers a hit on two turns, a miss, no guard, the label alone, a connection deleted between lookup and fetch, and the same offer with `javaScriptTools` on. Except for the label and the deleted connection, every case checks the order of requests, calls and server lookups, that nothing asked for approval, and that the Writer got exactly the roll summaries and the brief. With `--reporter=verbose` it prints the table and wall times. `javascriptAcceptanceStory.test.ts` tests the support itself: parallel results with an error on each wire, requests broken in each way above, scripts that throw or reject, a stopped turn and leaks to the Writer.
+
+### The same work in Off, Mixed and Only (`spec/JAVASCRIPT.md` §10, JS4, 2026-12-22)
+
+`packages/server/test/javascriptWorkloadCost.test.ts` plays the same work in `acceptanceStory` by direct calls, by a script written out each turn, and by a function saved in the first turn and called in every turn. It runs the live session, script runtime, journal and MCP client, with a scripted local model. The three pieces of work are a single compendium search, the §2 attack (two dependent lookups, two rolls) and §9's `check` (one roll and a subtraction). The last two run for four turns.
+
+**What is asserted:** the same lookups reach the compendium each turn, every script and call completes, the number of model requests and child calls, the tools each request offers, the same model settings in the first request of every turn (all but messages, tools and the chat's cache key), and a Writer that gets the brief, no tools and nothing of a script. Tokens and times are only printed.
+
+**Measured 2026-12-22** on the OpenAI-compatible wire, tokens counted locally with `o200k_base` as in the Off baseline above. They vary by a few from run to run with ids and dice.
+
+| Before any call | Off | Mixed | Only |
+|---|---|---|---|
+| Tool definitions in each GM request | 427 | 583 | 281 |
+| First GM request, whole (single lookup) | 672 | 850–852 | 851 |
+
+Only's definitions are the smallest, but its guidance lists the signatures instead, so its first request is as large as Mixed's.
+
+One turn. "Requests" are GM + Writer, "written" is all call arguments with the code, "returned" counts each result once, "sent" is every request of the turn, whole:
+
+| Work | Mode and way | Requests | Child calls | Code | Written | Returned | Sent |
+|---|---|---|---|---|---|---|---|
+| Single lookup | Off, direct | 2 + 1 | 0 | 0 | 16 | 135 | 1,777 |
+| | Mixed, direct | 2 + 1 | 0 | 0 | 16 | 135 | 2,135 |
+| | Mixed, script | 2 + 1 | 1 | 32 | 48 | 84 | 2,120 |
+| | Only, script | 2 + 1 | 1 | 32 | 48 | 84 | 2,116 |
+| §2 hit | Off, direct | 5 + 1 | 0 | 0 | 55 | 420 | 5,688 |
+| | Mixed, script | 2 + 1 | 4 | 146 | 167 | 195 | 2,434 |
+| | Only, script | 2 + 1 | 4 | 146 | 167 | 195 | 2,430 |
+
+Four turns, summed. A child call is a tool call made by a script, `save_function` included. The use of a saved function isn't one:
+
+| Work | Mode and way | Requests | Child calls | Code | Written | Returned | Sent | Wall ms |
+|---|---|---|---|---|---|---|---|---|
+| §2 hit | Off, direct | 20 + 4 | 0 | 0 | 220 | 1,680 | 23,688 | 1,259 |
+| | Mixed, script each turn | 8 + 4 | 16 | 584 | 668 | 795 | 10,219 | 2,357 |
+| | Mixed, saved | 9 + 4 | 17 | 300 | 385 | 1,113 | 11,856 | 3,175 |
+| | Only, script each turn | 8 + 4 | 16 | 584 | 668 | 797 | 10,205 | 4,523 |
+| | Only, saved | 9 + 4 | 17 | 300 | 385 | 1,126 | 11,958 | 4,269 |
+| §9 `check` | Off, direct | 8 + 4 | 0 | 0 | 68 | 68 | 7,244 | 966 |
+| | Mixed, script each turn | 8 + 4 | 4 | 112 | 176 | 288 | 8,928 | 2,390 |
+| | Mixed, saved | 9 + 4 | 5 | 126 | 196 | 618 | 10,875 | 2,715 |
+| | Only, script each turn | 8 + 4 | 4 | 112 | 176 | 296 | 8,968 | 2,247 |
+| | Only, saved | 9 + 4 | 5 | 126 | 196 | 608 | 10,856 | 3,689 |
+
+- **Dependent calls are where scripts save.** §2 goes from five GM requests to two, and sends 57% fewer tokens in a turn. The model writes about three times as much for it.
+- **One call is overhead.** A lookup or a single roll takes as many requests either way. Scripts sent about 340 tokens more in the turn of a single lookup, nearly all of it the offer in two GM requests: Mixed costs the same when its model calls directly. For a result as short as a roll, the script's result is also longer than the direct one, because the host lists the calls it made with their ids.
+- **Saving a function costs a request and its definition once.** The turn that saves sent about 2,100 tokens more than the same script written out for §2, and about 1,940 more for `check`.
+  - In written tokens §2 is ahead after one later turn (35 instead of 167 each), `check` is even after four (24 instead of 44).
+  - In sent tokens a call saves about 130–160 a turn for §2, so it would be ahead after some 14–17 later turns. For `check` it saves next to nothing. A GM's earlier calls aren't in its next turn's requests, so a script written out is sent again only within its own turn.
+- **Wall time is the app's own work.** The scripted model answers at once, so the time a real model needs for each request is missing, which is what fewer requests save. Later turns of `check` took 207–253 ms in Off and 480–798 ms with a script. These are single runs on a host that ran other tests, and the spread within a mode is as large as that between Mixed and Only.
+- **Cache reads are unknown.** The scripted provider has no cache and reports none. "Sent" counts every request in full, so with a cache the difference in cost between five requests and two is smaller than that in tokens.
+- **What this can't say.** The scripted model already knows the shape of the compendium's data. The server declares no output schema, so a real model may need a request more to look at it first. Whether a model chooses scripts or saves functions, and writes them correctly, isn't measured. Nor are the other wires or large results.
+
+The tests are tagged `slow`, so `npm run test:slow` runs them. `--reporter=verbose` prints the tables, with each turn's own numbers. Measure again after a change to the offer, the guidance or the text around a script's result.
 
 ### Scratch and logs of `run_js` (`spec/JAVASCRIPT.md` §§4, 7, 8, 2026-12-22)
 
