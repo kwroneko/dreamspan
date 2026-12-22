@@ -9,6 +9,8 @@ export interface Holding {
   readonly parent: Holding | undefined
   /** 0 once its process has ended. */
   bytes: number
+  /** A `waitLink`'s: what waits for its run now. */
+  readonly waiting?: ReadonlySet<Holding>
 }
 
 /**
@@ -41,9 +43,15 @@ let retained = 0
 const waiters: Array<Waiter> = []
 
 const ancestors = ({ parent }: Pick<Holding, "parent">): Array<Holding> => {
-  const all: Array<Holding> = []
-  for (let next = parent; next; next = next.parent) if (next.bytes > 0) all.push(next)
-  return all
+  const seen = new Set<Holding>()
+  const next = parent ? [parent] : []
+  for (let at = next.pop(); at; at = next.pop()) {
+    if (seen.has(at)) continue
+    seen.add(at)
+    if (at.parent) next.push(at.parent)
+    if (at.waiting) next.push(...at.waiting)
+  }
+  return [...seen].filter((holding) => holding.bytes > 0)
 }
 const sum = (holdings: Iterable<Holding>) => {
   let bytes = 0
@@ -105,6 +113,33 @@ export const admit = (request: Request): Promise<Granted | Refusal> =>
     waiters.push(waiter)
     review()
   })
+
+/**
+ * Stands for a run that scripts, or runs queued behind it, may start and stop waiting for while it
+ * goes on (a background subagent). `holding`, the `parent` of the run's own scripts, has no memory
+ * itself. A script already in line counts as nested from when its run is first waited for.
+ */
+export interface WaitLink {
+  readonly holding: Holding
+  /** `holding` waits for this run, until what's returned is called. */
+  readonly waitedBy: (holding: Holding) => () => void
+}
+
+export const waitLink = (): WaitLink => {
+  // Each wait has an entry of its own: two calls of one script can wait for the same run.
+  const waiting = new Set<Holding>()
+  return {
+    holding: { parent: undefined, bytes: 0, waiting },
+    waitedBy: (holding) => {
+      const wait: Holding = { parent: holding, bytes: 0 }
+      waiting.add(wait)
+      review()
+      return () => {
+        if (waiting.delete(wait)) review()
+      }
+    }
+  }
+}
 
 /** Memory kept on the server between scripts. */
 export interface Retained {

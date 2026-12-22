@@ -225,6 +225,26 @@ interface SubagentHost {
    * mailbox for its first request (§8).
    */
   readonly dangled?: Effect.Effect<void>
+  /**
+   * The memory of the script this call is made in, while the call runs: a run the call waits for
+   * goes before other scripts (javascript/admission.ts). Undefined for the model's own calls.
+   */
+  readonly invocation?: () => import("./javascript/runtime.ts").JavaScriptInvocation | undefined
+  /**
+   * What the scripts this run kept did, from their journal: their calls aren't in its transcript.
+   * In order, each with the model's call its script was.
+   */
+  readonly scriptCalls?: Effect.Effect<ReadonlyArray<KeptScriptCall>>
+}
+
+/** A script's call as its journal has it. `text`: what it answered, where it completed. */
+export interface KeptScriptCall {
+  readonly outerCallId: string
+  readonly callId: string
+  readonly tool: string
+  readonly status: string
+  readonly args: unknown
+  readonly text: string | null
 }
 
 /** What the app knows of a result's image besides its bytes. */

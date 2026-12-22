@@ -58,6 +58,9 @@ import { detachedFileRead, FILE_TOOLS, type ApproveCopy, type SubagentWorkspaces
 import { forkStart } from "./messages.ts"
 import { danglingCalls, planResume } from "./resume.ts"
 import { runAgent, type AgentRun } from "./session.ts"
+import { type WaitLink, waitLink } from "./javascript/admission.ts"
+import { isJavaScriptTool } from "./javascript/runTool.ts"
+import type { JavaScriptInvocation } from "./javascript/runtime.ts"
 import { childJavaScript, freezeJavaScript, priorChildJavaScript, type RunJavaScript } from "./javaScript.ts"
 import { countSteps } from "./steps.ts"
 import { escapeToolData, toolData, TOOL_RESULT_CHARS } from "./toolData.ts"
@@ -65,6 +68,7 @@ import { PROGRESS } from "../db/subagents.ts"
 import {
   frozenTool,
   type FrozenTool,
+  type KeptScriptCall,
   type OfferContext,
   type RolloutTool,
   type ToolContext,
@@ -313,6 +317,8 @@ const running = new Map<
     readonly detachedRow?: () => SubagentRow
     readonly mailbox: Mailbox
     readonly done: Deferred.Deferred<void>
+    /** What waits for it, for its scripts' memory. */
+    readonly scripts: WaitLink
   }
 >()
 
@@ -445,6 +451,33 @@ interface ForkWire {
 }
 
 type Host = NonNullable<ToolContext["subagentHost"]>
+
+/**
+ * What waits for each subagent of a reply (javascript/admission.ts), by the call that started it: a
+ * run carried on under the same call keeps it, and a wait may begin before that run does.
+ */
+const scriptLinks = new WeakMap<Host["children"], Map<string, WaitLink>>()
+const scriptLink = (host: Host, callId: string): WaitLink => {
+  const links = scriptLinks.get(host.children) ?? new Map<string, WaitLink>()
+  scriptLinks.set(host.children, links)
+  const link = links.get(callId) ?? waitLink()
+  links.set(callId, link)
+  return link
+}
+
+/** `effect` waits for a subagent, for `script` where a script's call makes it. */
+const waitingFor = <A, E, R>(
+  link: WaitLink,
+  script: JavaScriptInvocation | undefined,
+  effect: Effect.Effect<A, E, R>
+): Effect.Effect<A, E, R> =>
+  script === undefined
+    ? effect
+    : Effect.acquireUseRelease(
+        Effect.sync(() => link.waitedBy(script)),
+        () => effect,
+        (over) => Effect.sync(over)
+      )
 
 /** The child's tools now: those it may have (`names`) among the parent's, less what's Off (§6.1). */
 const childTools = (
@@ -1393,7 +1426,8 @@ const prepareCarry = (
       const unread = undelivered(
         (ctx.transcript?.() ?? []).slice(host.run.resume?.historical ?? 0),
         prior.handle,
-        saved()
+        saved(),
+        yield* host.scriptCalls ?? Effect.succeed([])
       )
       const notes = [
         body === "" ? "It wrote no report." : "",
@@ -1478,7 +1512,8 @@ const prepareCarry = (
     const unread = undelivered(
       (ctx.transcript?.() ?? []).slice(host.run.resume?.historical ?? 0),
       prior.handle,
-      plan.transcript
+      plan.transcript,
+      yield* host.scriptCalls ?? Effect.succeed([])
     )
     const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at, entry)
     if (!prepared.ok)
@@ -1676,6 +1711,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     // A fork's deferred tools are carried as its parent's were, on its (the parent's) model.
     const forkLoading = start.fork ? loadingWireFor(execution, generation.model ?? null) : undefined
     host.show(row)
+    const scripts = scriptLink(host, ctx.toolCallId)
     // What its parent sends it while it runs (§4), and a continuation's first message.
     const mailbox = new Mailbox()
     if (start.fork && (start.row.resumed || start.row.continued))
@@ -1767,6 +1803,8 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
               if (
                 (yield* authorize) &&
                 (input.tool === progressTool ||
+                  // Its own scripts: every call they make is asked about here in turn.
+                  isJavaScriptTool(input.tool) ||
                   (detachedFileRead(input.tool) && (yield* detachedGrant(ctx, execution, true))))
               )
                 return { run: true } as const
@@ -1793,6 +1831,8 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
           : {})
       },
       mailbox,
+      // Its scripts go before others while a script waits for it.
+      scriptHost: { parent: scripts.holding },
       ...(start.resume ? { resume: { ...start.resume, historical: start.resume.historical ?? 0 } } : {})
     }
     let report = start.resume?.continuation ?? ""
@@ -1982,12 +2022,23 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       childRun
     )
     // A place among the reply's and the account's running subagents first (§6.3), queued while none is free.
+    /** While it's queued it waits for those before it, so whatever waits for it waits for them. */
+    const behind: Array<() => void> = []
+    const placed = () => {
+      for (const over of behind.splice(0)) over()
+    }
     const queued = () => {
+      placed()
+      for (const [id, other] of running) {
+        if (id === rolloutId) break
+        if (other.userId === userId) behind.push(other.scripts.waitedBy(scripts.holding))
+      }
       if (row.status === "queued") return
       row = { ...row, status: "queued" }
       host.show(row)
     }
     const child = Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.sync(placed))
       // Carried on with its resumed reply: a dangling message to it is in its mailbox first (§8).
       if (start.ready) yield* start.ready
       if (authorize) {
@@ -2023,6 +2074,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
         yield* enter(ctx.rolloutId, runConcurrent, queued)
         yield* enter(userId, accountConcurrent, queued)
       }
+      placed()
       if (row.status === "queued") {
         row = { ...row, status: "running" }
         host.show(row)
@@ -2073,6 +2125,13 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     )
     let cancelled = false
     let stopped = false
+    // The call waits for it to its end, so a script that made the call does.
+    const script = start.background || start.row.detached ? undefined : host.invocation?.()
+    if (script)
+      yield* Effect.acquireRelease(
+        Effect.sync(() => scripts.waitedBy(script)),
+        (over) => Effect.sync(over)
+      )
     const forked = yield* Effect.forkChild(child)
     live.fiber = forked
     const done = Deferred.makeUnsafe<void>()
@@ -2085,7 +2144,8 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
         forked.interruptUnsafe()
       },
       mailbox,
-      done
+      done,
+      scripts
     })
     start.onRunning?.()
     // Stopping the reply stops it too, and waits for it to close (§8).
@@ -2370,6 +2430,8 @@ const resumeBackground = (ctx: ToolContext, tool: RolloutTool<never>, args: unkn
       .FindSubagent({ userId, rolloutId: ctx.rolloutId, toolCallId: ctx.toolCallId })
       .pipe(Effect.orElseSucceed(() => null))
     if (prior === null || prior.row.detached) return
+    // A script's call is found by its journal, which doesn't tell how its subagent ran.
+    if (ctx.parentCallId !== undefined && !prior.row.background) return
     const receipt = yield* reader
       .RolloutToolReceipt({ userId, rolloutId: ctx.rolloutId, toolCallId: ctx.toolCallId })
       .pipe(Effect.orElseSucceed(() => null))
@@ -2467,12 +2529,16 @@ export const controlTools = makeControlTools(
     if (!child?.detachedRow || child.userId !== userId) return undefined
     return {
       row: child.detachedRow(),
-      finish: (cancel) =>
+      finish: (cancel, script) =>
         Effect.gen(function* () {
           if (cancel) child.stop(true)
-          yield* Deferred.await(child.done)
+          yield* waitingFor(child.scripts, script, Deferred.await(child.done))
         })
     }
+  },
+  (ctx, callId, join) => {
+    const host = ctx.subagentHost
+    return host ? waitingFor(scriptLink(host, callId), host.invocation?.(), join) : join
   }
 )
 
@@ -2528,24 +2594,37 @@ const unreadNote = (messages: ReadonlyArray<string>) =>
 
 /**
  * The parent's messages that were delivered to this subagent (its `message_agent` calls answered
- * "Delivered to …") but that its run never read: the reply stopped first (§4, §8).
+ * "Delivered to …") but that its run never read: the reply stopped first (§4, §8). `scripted`:
+ * what the reply's scripts did, whose messages count as sent in the turn that ran the script.
  */
 const undelivered = (
   parent: ReadonlyArray<AgentMessage>,
   handle: string,
-  child: ReadonlyArray<AgentMessage>
+  child: ReadonlyArray<AgentMessage>,
+  scripted: ReadonlyArray<KeptScriptCall>
 ): ReadonlyArray<ParentMessage> => {
   const sent: Array<ParentMessage> = []
+  const answer = `Delivered to ${handle}.`
   let turn: Extract<AgentMessage, { role: "assistant" }> | undefined
   for (const m of parent) {
-    if (m.role === "assistant") turn = m
+    if (m.role === "assistant") {
+      turn = m
+      for (const part of m.content)
+        if (part.type === "toolCall")
+          for (const { outerCallId, callId, tool, status, args, text } of scripted) {
+            const said = (args as { message?: unknown } | null | undefined)?.message
+            if (outerCallId !== part.id || tool !== "message_agent" || status !== "completed") continue
+            if (text?.includes(answer) && typeof said === "string")
+              sent.push({ text: said.trim(), call: { id: callId, turn: m.timestamp } })
+          }
+    }
     if (
       turn === undefined ||
       m.role !== "toolResult" ||
       m.toolName !== "message_agent" ||
       m.isError ||
       // As the tool said it, inside the run's data envelope where it has one.
-      !m.content.some((p) => p.type === "text" && p.text.includes(`Delivered to ${handle}.`))
+      !m.content.some((p) => p.type === "text" && p.text.includes(answer))
     )
       continue
     const part = turn.content.find((p) => p.type === "toolCall" && p.id === m.toolCallId)
