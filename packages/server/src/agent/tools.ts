@@ -9,6 +9,7 @@ import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.t
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect, type Scope } from "effect"
 import type { Reader, Writer } from "../db/Database.ts"
+import type { SecretScrubber } from "../redacted.ts"
 import type { LibrarySight } from "./librarySight.ts"
 
 /**
@@ -57,6 +58,11 @@ export interface ToolContext {
   readonly versionId: VersionId
   readonly rolloutId: string
   readonly toolCallId: string
+  /**
+   * In a workflow stage: this call's id with the stage before it, as the run's receipts, its MCP
+   * ledger and its questions keep it, since stages share a run and can reuse a provider's ids.
+   */
+  readonly scopedCallId?: string
   /** A nested call's: the call in the transcript it is made inside. Absent: `toolCallId` is the transcript's own. */
   readonly parentCallId?: string
   /**
@@ -410,8 +416,9 @@ export interface RolloutTool<A = never> {
   /**
    * Takes what the tool keeps secret (its server's key, headers and sign-in) out of a text that is
    * recorded outside its own calls, as they are now. A script's arguments and logs go through it.
+   * It fails when they can't be read: then what to take out isn't known, and nothing is recorded.
    */
-  readonly secrets?: (userId: UserId) => Effect.Effect<(text: string) => string, unknown>
+  readonly secrets?: (userId: UserId) => Effect.Effect<SecretScrubber, unknown>
   /** False: never one of a story's reply tools (This chat's Tools list leaves it out), only a planner's. */
   readonly replyTool?: false
   /**

@@ -7,7 +7,6 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { type AssistantMessage, type Tool, Type } from "@earendil-works/pi-ai"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
 import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
-import type { VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { Effect, Exit, Stream } from "effect"
@@ -23,13 +22,13 @@ import {
   countedOffer,
   liveFunctions,
   liveJavaScript,
+  makeUncertainDirect,
   refuseRepairedScripts,
   REPEATED_ACTION,
   uncertainActions
 } from "../src/agent/javascript/liveRun.ts"
 import { TOOL_DATA_NOTICE, toolDataParts } from "../src/agent/toolData.ts"
 import { type FrozenTool, frozenTool, type RolloutTool, type ToolContext } from "../src/agent/tools.ts"
-import { ExecutionRegistry } from "../src/execution.ts"
 import { client, serverLayer } from "./support/config.ts"
 import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
 import { eventually, generateReply } from "./support/generation.ts"
@@ -46,8 +45,10 @@ import {
   edit,
   editCode,
   changeRuns,
+  offerTool,
   scriptsMay,
-  TOTAL
+  TOTAL,
+  transcriptOf
 } from "./support/javascriptSession.ts"
 import { OPEN_LIBRARY } from "./support/libraryGrants.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
@@ -70,34 +71,6 @@ import {
   workshop
 } from "./support/subagentFlow.ts"
 
-/** Offers a synthetic tool in workshops. */
-const offerTool = (tool: RolloutTool) =>
-  Effect.gen(function* () {
-    const registry = yield* ExecutionRegistry
-    yield* registry.rolloutTools.register(tool)
-    const planner = registry.orchestrationModes.get("workshop")!
-    yield* registry.orchestrationModes.register({
-      ...planner,
-      plan: (input) => {
-        const plan = planner.plan(input)
-        return { ...plan, tools: [...plan.tools, tool.id] }
-      }
-    })
-  })
-const transcriptOf = (dataDir: string, versionId: VersionId) =>
-  Effect.map(
-    fixtureSql(
-      dataDir,
-      [
-        {
-          sql: "SELECT p.transcript_json FROM rollout_payloads p JOIN versions v ON v.rollout_id = p.rollout_id WHERE v.id = ?",
-          params: [versionId]
-        }
-      ],
-      { readOnly: true }
-    ),
-    ([rows]) => JSON.parse(String(rows![0]!["transcript_json"])) as Array<AgentMessage>
-  )
 const promptOn = (
   events: ReadonlyArray<ChatEvent>,
   versionId: string,
@@ -418,6 +391,31 @@ describe("a workshop with JavaScript", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
   })
 
+  it.live("knows an interrupted action by the arguments its tool took, not as the model wrote them", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      const made = yield* parcels
+      const look = { call: { name: "list_library", args: { kind: "card" }, id: "look" } }
+      const written = { call: { name: "send_parcel", args: { to: 7 }, id: "direct" } }
+      const scripted = run(`return (await tools.send_parcel({ to: "7" })).text`, "same")
+      let again = false
+      const { api, chat, events, mock } = yield* workshop(
+        turns(look, () => Promise.resolve(again ? scripted : written))
+      )
+      yield* chosen(api, "mixed")
+      const versionId = yield* task(api, chat, "run it")
+      yield* eventually(() => made.length === 1)
+      yield* api.StopGeneration({ versionId })
+      yield* outcome(events, versionId)
+      yield* cutAfterCall(settings.dataDir, versionId, "direct")
+      again = true
+      const carried = yield* resumeFromStep(api, chat, versionId, 0)
+      assert.strictEqual((yield* outcome(events, carried)).status, "complete")
+      assert.include(toolDataParts(toolResults(parents(mock.requests()).at(-1)!.messages)[1]!).text, REPEATED_ACTION)
+      assert.deepStrictEqual(made, [{ to: "7" }])
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+
   it.live("holds for an MCP server's tool too", () => {
     const settings = config()
     return Effect.gen(function* () {
@@ -724,6 +722,34 @@ describe("a story with JavaScript", () => {
         if (pager) assert.include(toolDataParts(rest!).text, "a&b")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config())))
     )
+})
+
+describe("the direct actions of a run's stages", () => {
+  const digest = (tool: string, args: unknown) => actionDigest(tool, args)
+  const call = (toolCallId: string, args: unknown = { n: 1 }) => ({ toolCallId, tool: "send", args })
+
+  it("settles one stage's call without clearing another's same action", () => {
+    const uncertain = makeUncertainDirect()
+    uncertain.add(call("a:call_0"), digest("send", { n: 1 }))
+    uncertain.settle(call("b:call_0"))
+    assert.isTrue(uncertain.has("send", { n: 1 }, digest))
+    assert.isFalse(uncertain.has("send", { n: 2 }, digest))
+    uncertain.settle(call("a:call_0"))
+    assert.isFalse(uncertain.has("send", { n: 1 }, digest))
+  })
+
+  it("keeps what a running stage settled when a later stage reads storage", () => {
+    const uncertain = makeUncertainDirect()
+    const saved = [{ ...call("a:call_0"), digest: null }]
+    uncertain.restore(saved)
+    assert.isTrue(uncertain.has("send", { n: 1 }, digest))
+    uncertain.settle(call("a:call_0"))
+    uncertain.restore(saved)
+    assert.isFalse(uncertain.has("send", { n: 1 }, digest))
+    // The same id with other arguments is another call: ids start again after a cut.
+    uncertain.restore([{ ...call("a:call_0", { n: 2 }), digest: null }])
+    assert.isTrue(uncertain.has("send", { n: 2 }, digest))
+  })
 })
 
 const parameters = { type: "object", properties: {} }

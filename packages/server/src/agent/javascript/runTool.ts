@@ -119,12 +119,13 @@ export interface JavaScriptHost {
   /**
    * Whether scripts may go on now, beyond what the executor checks of each tool. Asked before the
    * script starts and before each use of a saved function (`tool` null), before each call is issued,
-   * and again right before its tool runs.
+   * and again right before its tool runs. `starting`: the first of these, before anything of the
+   * script runs, so what holds for a whole script is read then and not at each use.
    * A text ends the script with it and leaves scratch alone: a budget or quota is used up.
    * `ScriptAccessRevoked` ends it as `revoked` and clears `scratch`: JavaScript was turned off, or
    * whatever else the run may no longer do.
    */
-  readonly gate?: (tool: string | null) => Effect.Effect<string | ScriptAccessRevoked | undefined>
+  readonly gate?: (tool: string | null, starting: boolean) => Effect.Effect<string | ScriptAccessRevoked | undefined>
   /** Takes secrets out of a call's arguments, for the record alone. */
   readonly redact?: (tool: string, args: Readonly<Record<string, unknown>>) => unknown
   /**
@@ -371,8 +372,8 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
             new JavaScriptCallError(error.code, error.message, { fatal: true, ...(callId ? { callId } : {}) })
           )
         })
-      const gate = (tool: string | null) =>
-        (host.gate?.(tool) ?? Effect.succeed(undefined)).pipe(
+      const gate = (tool: string | null, starting = false) =>
+        (host.gate?.(tool, starting) ?? Effect.succeed(undefined)).pipe(
           Effect.catchCause(() => Effect.succeed("The app couldn't check whether this is still allowed.")),
           Effect.map((answer): ScriptError | undefined => {
             if (answer === undefined) return undefined
@@ -585,7 +586,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       const ready = yield* Effect.exit(
         restore(
           Effect.gen(function* () {
-            const refused = yield* gate(null)
+            const refused = yield* gate(null, true)
             if (refused !== undefined) return { refused }
             return {
               prepared: yield* host.prepare?.({ scriptId, callId: outer, restarted: began.state === "restarted" }) ??

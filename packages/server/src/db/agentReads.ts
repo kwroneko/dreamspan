@@ -1382,14 +1382,25 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
               WHERE c.owner_user_id = ${userId} AND c.method = 'tools/call'
               ORDER BY c.started_at, c.id`
           : []
+        // The ledger names a stage's call with its stage, the steps by the provider's id alone.
+        // Another stage's rows aren't about the steps shown. Older rows have no stage.
+        const shown = new Set(
+          segments.flatMap((s) => (messages === rawMessages || messages.includes(s.messages[0]!) ? [s.stageId] : []))
+        )
+        const shownCalls = mcpCalls.flatMap((c) => {
+          const id = c.tool_call_id ?? ""
+          const stage = segments.find((s) => id.startsWith(`${s.stageId}:`))?.stageId
+          if (stage === undefined) return [{ ...c, id }]
+          return shown.has(stage) ? [{ ...c, id: id.slice(stage.length + 1) }] : []
+        })
         return {
           ...(outStageId !== undefined ? { stageId: outStageId } : {}),
           ...(outStageName !== undefined ? { stageName: outStageName } : {}),
           ...(outStageKind !== undefined ? { stageKind: outStageKind } : {}),
-          ...(mcpCalls.length
+          ...(shownCalls.length
             ? {
-                mcpCalls: mcpCalls.map((c) => ({
-                  toolCallId: c.tool_call_id ?? "",
+                mcpCalls: shownCalls.map((c) => ({
+                  toolCallId: c.id,
                   attempt: c.attempt,
                   status: c.status,
                   startedAt: c.started_at,

@@ -14,7 +14,7 @@ import { Deferred, Effect } from "effect"
 import type { Reader, Writer } from "../db/Database.ts"
 import { mcpToolAllowed } from "@dreamspan/shared/mcp.ts"
 import { type CapabilityRegistries, MCP_CAPABILITY, resolveMode } from "./capabilities.ts"
-import { mcpHostOf, mcpStoryOn, mcpWorkshopMode } from "./tools/mcp.ts"
+import { ledgerCall, mcpHostOf, mcpStoryOn, mcpWorkshopMode } from "./tools/mcp.ts"
 import type { McpToolRef, RolloutTool, ToolContext } from "./tools.ts"
 
 /** Classes whose calls never leave the reply: no capability, no asking (a swipe undoes them). */
@@ -253,7 +253,10 @@ const permitWith =
               : resolved
       const capability = tool.capability ?? `effect:${tool.effect}`
       const capabilityLabel = registries.workshopCapabilities.get(tool.capability ?? "")?.label ?? tool.label
-      const toolCallId = context.toolCallId
+      // Stages asking at once can have the same provider id. A script's calls have ids of their own,
+      // which its journal finds their questions by.
+      const toolCallId =
+        context.parentCallId === undefined ? (context.scopedCallId ?? context.toolCallId) : context.toolCallId
       // The content's digest is part of what an answer names: an answer can't move to other content.
       const digest = argsDigest({ tool: tool.id, capability, args, ...(grantTarget ? { target: grantTarget } : {}) })
       const again = dangling && !IN_REPLY.has(tool.effect)
@@ -261,7 +264,7 @@ const permitWith =
       /** What the ledger knows of a server's call made before a stop. */
       const sent =
         again && mcpCall
-          ? yield* reader.McpCallsFor({ userId: userId as never, rolloutId, toolCallId: context.toolCallId })
+          ? yield* reader.McpCallsFor({ userId: userId as never, rolloutId, ...ledgerCall(context) })
           : []
       const prior =
         again && !mcpCall
