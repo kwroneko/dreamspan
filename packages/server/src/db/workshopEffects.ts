@@ -35,7 +35,7 @@ import { SqlClient } from "effect/sql"
 import { makeRegistry } from "@dreamspan/shared/registry.ts"
 import { DraftKey } from "@dreamspan/shared/drafts.ts"
 import { toBinItem, type Bin } from "./bin.ts"
-import { type LibraryWriteSight, NotFound, WriteOps } from "./ops.ts"
+import { type LibraryOpened, type LibraryWriteSight, NotFound, WriteOps } from "./ops.ts"
 import { adoptedKind } from "./cardOrigins.ts"
 import { makeLibraryQueries } from "./library.ts"
 import { transaction } from "./tx.ts"
@@ -95,6 +95,7 @@ type Key = {
   readonly approvalDigest?: string
   readonly refId?: RefId
   readonly librarySight?: LibraryWriteSight
+  readonly opened?: LibraryOpened
   readonly backgroundFile?: true
   readonly backgroundMedia?: true
   readonly cardFileImport?: { readonly maxAddedBytes: number }
@@ -572,17 +573,39 @@ const operationUndo: Undoer = {
       }>`SELECT undo_json, undo_result_json
         FROM rollout_effects WHERE target_kind = ${effect.targetKind} AND target_id = ${effect.targetId}
           AND undone_at IS NOT NULL AND undo_json IS NOT NULL AND undo_result_json IS NOT NULL`
-      const edges = restored
-        .map((row) => ({ recipe: JSON.parse(row.undo_json), result: JSON.parse(row.undo_result_json) }))
-        .filter((edge) => edge.recipe.operation === recipe.operation && Object.hasOwn(edge.result, "restoredSnapshot"))
+      const undone = restored.map((row) => ({
+        recipe: JSON.parse(row.undo_json),
+        result: JSON.parse(row.undo_result_json)
+      }))
+      const edges = undone.filter(
+        (edge) => edge.recipe.operation === recipe.operation && Object.hasOwn(edge.result, "restoredSnapshot")
+      )
       let expected = recipe.next
-      for (;;) {
+      // One that checks its own settings can be undone out of order, so what an Undo left may hold
+      // a newer write: it reads the restores itself (`stands`).
+      while (!policy.stands) {
         const at = edges.findIndex((edge) => isDeepStrictEqual(edge.recipe.prior, expected))
         if (at < 0) break
         expected = edges.splice(at, 1)[0]!.result.restoredSnapshot
       }
       const current = yield* policy.before(ctx.sql, ctx.userId, recipe.input as never)
-      if (!operationSnapshotMatches(policy, current, expected)) return yield* refuse()
+      if (!operationSnapshotMatches(policy, current, expected)) {
+        // A chat's or a setting's change has no history to open.
+        const settings = policy.kind === "chat.change" || policy.kind === "setting.set"
+        if (!policy.stands)
+          return yield* refuse(
+            policy.refusal?.(current as never, expected as never) ??
+              (settings ? "This was changed again since, so it can't be undone." : undefined)
+          )
+        yield* policy.stands(
+          ctx.sql,
+          ctx.userId,
+          recipe.input as never,
+          recipe.next as never,
+          undone.filter((edge) => String(edge.recipe.operation).startsWith("AddStateEvent"))
+        )
+        expected = current
+      }
       const result = yield* policy.undo(
         ctx.sql,
         ctx.ops as OperationHandlers,
@@ -597,7 +620,13 @@ const operationUndo: Undoer = {
       }
     }).pipe(
       Effect.mapError((error) =>
-        refuse(error instanceof Error ? error.message : "This change cannot be undone safely.")
+        refuse(
+          (error as { readonly _tag?: string })._tag === "NotFound"
+            ? effect.kind === "library.delete"
+              ? "This is no longer in the bin, so it can't be restored."
+              : "What this changed is gone, so it can't be undone."
+            : (error instanceof Error && error.message) || "This change cannot be undone safely."
+        )
       )
     )
 }
@@ -800,6 +829,24 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
               "allow"
           )
             return yield* refuseOperation("The workshop no longer has access to this library item.")
+        }
+        if (key.opened && key.opened.refIds.length > 0) {
+          const access = yield* libraryAccess(sql, {
+            ...key.opened,
+            userId: key.userId,
+            chatId: rollout.chat_id,
+            rolloutId: key.rolloutId
+          })
+          for (const refId of key.opened.refIds) {
+            const ref = yield* lib.ownedRef(key.userId, refId)
+            if (
+              !access.inView.includes(ref.entity_id) &&
+              libraryClassMode({ workshopCapabilities, capabilityDefaults }, access, classOfKind(ref.kind)) !== "allow"
+            )
+              return yield* refuseOperation(
+                "The workshop no longer has access to a library item this change uses or opens."
+              )
+          }
         }
         const [used] = yield* sql<{ n: number }>`SELECT count(*) AS n FROM rollout_receipts
           WHERE rollout_id = ${key.rolloutId} AND is_error = 0
@@ -1294,7 +1341,9 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
                   }).pipe(worded)
                 else result = yield* handler!(payload)
                 const after = yield* policy!.before(sql, input.userId, value as never)
-                const label = policy!.title?.(value as never, after as never) ?? policy!.label
+                // Named as the change was made: what it names may be renamed later.
+                const named = (expected?.proof as { title?: string } | undefined)?.title
+                const label = named ?? policy!.title?.(value as never, after as never) ?? policy!.label
                 // The position its row names, if the change is one branch's.
                 const position = policy!.applies === "everywhere" ? undefined : storyPosition
                 const from =

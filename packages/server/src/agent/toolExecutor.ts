@@ -374,7 +374,12 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
               )
             )
         : admitted
-    const run = prepare(tool, id, parent).pipe(preparation.withPermits(1), Effect.andThen(execute))
+    // Refused and failed calls too: the step says what the call was about, never an id.
+    const titled = Effect.map(execute, (output): ToolOutput => {
+      const title = output.presentation ? undefined : tool.stepTitle?.(context())
+      return title === undefined ? output : { ...output, presentation: { title } }
+    })
+    const run = prepare(tool, id, parent).pipe(preparation.withPermits(1), Effect.andThen(titled))
     // A tool that makes calls never holds the lock itself: each of its calls takes it in turn.
     return tool.effect === "chat_state" && deps.chatStateMutex && !tool[nestedCaller]
       ? deps.chatStateMutex.withPermits(1)(run)

@@ -9,13 +9,13 @@ import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
 import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
-import type { RefId } from "@dreamspan/shared/library.ts"
+import type { LibraryRef, RefId } from "@dreamspan/shared/library.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import { Deferred, Effect, Exit } from "effect"
 import type { LibrarySightPosition } from "../db/ops.ts"
 import { askUser, type PermitDeps } from "./approvals.ts"
-import { libraryClassMode, type LibraryClass } from "./capabilities.ts"
-import { libraryPresetsOf, setupInUse } from "./setupInUse.ts"
+import { classOfKind, libraryClassMode, type LibraryClass } from "./capabilities.ts"
+import { libraryPresetsOf, type SetupInUse, setupInUse } from "./setupInUse.ts"
 import type { ToolContext } from "./tools.ts"
 
 export interface LibrarySight {
@@ -61,7 +61,7 @@ const declinedText = (noun: string, note: string | null) =>
   `The user declined letting you look through their ${noun}. Ask them to attach the ones they want you to work on.${note ? ` Their note: ${note}` : ""}`
 
 /** The story's state where the reply reads it. */
-const storyState = (context: ToolContext, at: NonNullable<ToolContext["storyAt"]>) =>
+export const storyState = (context: ToolContext, at: NonNullable<ToolContext["storyAt"]>) =>
   context.reader
     .StateEventsAt({
       userId: context.userId,
@@ -124,17 +124,53 @@ const storySetup = (context: ToolContext) =>
     if (!context.storyAt) return []
     const { reader, userId } = context
     const setup = yield* setupInUse(reader, userId, yield* storyState(context, context.storyAt), { workflow: true })
-    const presets = libraryPresetsOf(setup)
-    const books = yield* reader
-      .LorebooksOfPresets({ userId, presets })
-      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
-    const { workflow } = setup
-    return [
-      ...presets.map((preset) => preset.ref),
-      ...books,
-      ...(workflow && !isBuiltinRef(workflow.ref) ? [workflow.ref] : [])
-    ]
+    const books = yield* booksOfSetup(context, setup).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+    return [...ownItemsOf(setup), ...books]
   }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+const booksOfSetup = ({ reader, userId }: ToolContext, setup: SetupInUse) =>
+  reader.LorebooksOfPresets({ userId, presets: libraryPresetsOf(setup) })
+const ownItemsOf = (setup: SetupInUse): ReadonlyArray<string> => [
+  ...libraryPresetsOf(setup).map((preset) => preset.ref),
+  ...(setup.workflow && !isBuiltinRef(setup.workflow.ref) ? [setup.workflow.ref] : [])
+]
+
+/**
+ * What the story's setup, as a change would leave it, puts in view that isn't yet: each class of it
+ * is asked for as if the assistant opened it, so a change never opens what the user keeps from it.
+ * Fails with what to tell the model; also when it can't be worked out.
+ */
+export const openedBySetup = (context: ToolContext, setup: SetupInUse, whose: "this chat's setup" | "your defaults") =>
+  Effect.gen(function* () {
+    const { sight, reader, userId } = context
+    if (!sight || !context.storyAt) return []
+    const opened = yield* Effect.gen(function* () {
+      const found: Array<LibraryRef> = []
+      for (const refId of new Set([...ownItemsOf(setup), ...(yield* booksOfSetup(context, setup))])) {
+        const ref = yield* reader
+          .GetLibraryRef({ userId, refId: refId as RefId })
+          .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+        // A linked book the user deleted opens nothing.
+        if (ref !== null && !(yield* sight.inView(ref.entityId))) found.push(ref)
+      }
+      return found
+    }).pipe(Effect.mapError(() => new Error(CANT_WORK_OUT)))
+    for (const capability of new Set(opened.map((ref) => classOfKind(ref.kind)))) {
+      const names = namedItems(opened.filter((ref) => classOfKind(ref.kind) === capability))
+      const allowed = yield* sight.gate(capability, `It wants to change ${whose}, which lets it open ${names}.`)
+      if (!allowed.ok)
+        return yield* Effect.fail(new Error(`This change would open library items outside your view. ${allowed.text}`))
+    }
+    return opened
+  })
+/** Said wherever a change is refused because its reach is unknown. */
+export const CANT_WORK_OUT = "The app couldn't work out what this change would open, so it wasn't made. Try again."
+const NAMED = 5
+/** “the preset “A” and the lorebook “B””; a long list ends in how many more. */
+export const namedItems = (refs: ReadonlyArray<LibraryRef>) => {
+  const names = refs.slice(0, NAMED).map((ref) => `the ${ref.kind.replaceAll("_", " ")} “${ref.label}”`)
+  if (refs.length > NAMED) names.push(`${refs.length - NAMED} more`)
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+}
 
 /**
  * Whether the assistant may link these lorebooks to a preset, for the ones the preset doesn't link

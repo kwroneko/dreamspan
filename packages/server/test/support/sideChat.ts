@@ -10,7 +10,7 @@ import { Effect, Stream } from "effect"
 import { makeLibrarySight } from "../../src/agent/librarySight.ts"
 import { projectToolOutput } from "../../src/agent/javascript/results.ts"
 import { toolDataBody } from "../../src/agent/toolData.ts"
-import { toolWriter } from "../../src/agent/tools.ts"
+import { type ToolContext, toolWriter } from "../../src/agent/tools.ts"
 import { Reader, Writer } from "../../src/db/Database.ts"
 import { ExecutionRegistry } from "../../src/execution.ts"
 import { client, posted } from "./config.ts"
@@ -133,8 +133,15 @@ export const besideStory = Effect.gen(function* () {
         change: value
       })
     })
-  /** One workshop reply making these calls. Every question gets `answer`, and is kept in `asked`. */
-  const reply = (workshop: Chat, calls: ReadonlyArray<Step>, answer: "allow" | "deny" = "deny") =>
+  /**
+   * One workshop reply making these calls. Every question gets `answer` (worked out while it is open,
+   * where it is a function), and is kept in `asked`.
+   */
+  const reply = (
+    workshop: Chat,
+    calls: ReadonlyArray<Step>,
+    answer: "allow" | "deny" | ((prompt: ApprovalPrompt) => Effect.Effect<"allow" | "deny", unknown>) = "deny"
+  ) =>
     Effect.gen(function* () {
       steps = calls
       const events: Array<ChatEvent> = []
@@ -154,7 +161,7 @@ export const besideStory = Effect.gen(function* () {
                       rolloutId: prompt.rolloutId,
                       toolCallId: prompt.toolCallId,
                       digest: prompt.digest,
-                      answer
+                      answer: typeof answer === "string" ? answer : yield* Effect.orDie(answer(prompt))
                     })
                   }
           })
@@ -246,6 +253,14 @@ export const sightBeside = (
   f: Effect.Success<typeof besideStory>,
   workshop: Effect.Success<ReturnType<Effect.Success<typeof besideStory>["beside"]>>,
   over: Partial<Reader["Service"]> = {}
+) => Effect.map(contextBeside(f, workshop, over), ({ sight }) => sight)
+
+/** What a tool of a reply beside the story is given; `rolloutId` names its run, if it is to write. */
+export const contextBeside = (
+  f: Effect.Success<typeof besideStory>,
+  workshop: Effect.Success<ReturnType<Effect.Success<typeof besideStory>["beside"]>>,
+  over: Partial<Reader["Service"]> = {},
+  rolloutId = "sight"
 ) =>
   Effect.gen(function* () {
     const story = yield* f.api.GetChat({ chatId: f.story.chat.id })
@@ -253,23 +268,41 @@ export const sightBeside = (
     const writer = yield* Writer
     const registries = yield* ExecutionRegistry
     const { userId } = f
-    const make = makeLibrarySight({ reader, writer, registries, userId, chatId: workshop.id, rolloutId: "sight" })
-    return make(
-      {
-        userId,
-        chatId: workshop.id,
-        forkId: workshop.currentForkId,
-        leafSlotId: workshop.activeLeafSlotId,
-        slotId: "unused" as SlotId,
-        versionId: "unused" as VersionId,
-        rolloutId: "sight",
-        toolCallId: "call",
-        storyAt: { chatId: story.id, forkId: story.currentForkId!, leafSlotId: story.activeLeafSlotId },
-        reader,
-        writer: toolWriter(writer),
-        viewers: null,
-        cache: new Map()
-      },
-      () => {}
-    )
+    const make = makeLibrarySight({ reader, writer, registries, userId, chatId: workshop.id, rolloutId })
+    const context: ToolContext = {
+      userId,
+      chatId: workshop.id,
+      forkId: workshop.currentForkId,
+      leafSlotId: workshop.activeLeafSlotId,
+      slotId: "unused" as SlotId,
+      versionId: "unused" as VersionId,
+      rolloutId,
+      toolCallId: "call",
+      storyAt: { chatId: story.id, forkId: story.currentForkId!, leafSlotId: story.activeLeafSlotId },
+      reader,
+      writer: toolWriter(writer),
+      viewers: null,
+      cache: new Map()
+    }
+    return { ...context, sight: make(context, () => {}) }
+  })
+
+/** The user links these books to a preset, in place of any before. */
+export const linkBooks = (
+  f: Effect.Success<typeof besideStory>,
+  refId: RefId,
+  books: ReadonlyArray<{ readonly id: string; readonly enabled: boolean }>
+) =>
+  Effect.gen(function* () {
+    const writer = yield* Writer
+    const { ref, doc } = yield* f.api.OpenEditor({ refId })
+    const { ref: saved } = yield* writer.EditRef({
+      userId: f.userId,
+      refId,
+      doc: { ...doc, lorebooks: books },
+      expectedRowVersion: ref.rowVersion,
+      message: null,
+      commitDraft: null
+    })
+    return saved
   })

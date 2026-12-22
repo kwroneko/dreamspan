@@ -9,9 +9,10 @@ import { makeRegistry } from "@dreamspan/shared/registry.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { User } from "@dreamspan/shared/domain.ts"
 import type { ChatId, SlotId, ForkId } from "@dreamspan/shared/chat.ts"
-import { foldState } from "@dreamspan/shared/state.ts"
+import { type ChatState, foldState } from "@dreamspan/shared/state.ts"
 import { settingsRegistry, readSetting, USER_ONLY_SETTINGS, writeSetting } from "./settings.ts"
-import { stateEventsThrough } from "./stateRead.ts"
+import { displayEndOf } from "./displayPath.ts"
+import { stateEventsThrough, stateWritesThrough } from "./stateRead.ts"
 import { NotFound, RefOperationRefused, type WriteOps } from "./ops.ts"
 import type { Rpc } from "effect/rpc"
 import type { OpsOf } from "./opsOf.ts"
@@ -50,6 +51,19 @@ interface Policy<I, B> {
   readonly before: (sql: SqlClient.SqlClient, userId: UserId, input: I) => Effect.Effect<B, unknown>
   /** Compare saved target state; a policy may exclude metadata that ordinary use updates. */
   readonly matches?: (current: B, expected: B) => boolean
+  /**
+   * Whether Undo may still put the earlier state back though the target isn't as the change left it:
+   * a chat's whole setup changes with anything done there. Fails with the reason. Absent: it may not.
+   */
+  readonly stands?: (
+    sql: SqlClient.SqlClient,
+    userId: UserId,
+    input: I,
+    after: B,
+    undone: ReadonlyArray<UndoneChange>
+  ) => Effect.Effect<void, unknown>
+  /** Why Undo is refused, for the user, where the policy can tell. */
+  readonly refusal?: (current: B, after: B) => string | undefined
   readonly undo: (
     sql: SqlClient.SqlClient,
     ops: OperationHandlers,
@@ -58,6 +72,11 @@ interface Policy<I, B> {
     before: B,
     after: B
   ) => Effect.Effect<unknown, unknown>
+}
+/** A change to the same target that was undone: its recipe, and what its Undo left. */
+export interface UndoneChange {
+  readonly recipe: Readonly<Record<string, unknown>>
+  readonly result: Readonly<Record<string, unknown>>
 }
 // Each policy stays typed. Only the heterogeneous registry erases its input and snapshot types.
 export type OperationPolicy = Policy<never, never>
@@ -215,6 +234,113 @@ const stateSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: StateInp
       )
     }
   })
+type StateSnapshot = Effect.Success<ReturnType<typeof stateSnapshot>>
+const castKeys = new Set([
+  "participant.join",
+  "participant.leave",
+  "played_by_me.set",
+  "presence.set",
+  "away.set",
+  "card.swap"
+])
+/**
+ * The one setting an event writes and how a state has it: Undo goes by that alone. The cast is one
+ * setting, since Undo puts all of it back.
+ */
+const settingOf = (
+  { key, value }: { readonly key: string; readonly value: unknown },
+  scope: string | null = null
+): { readonly id: string; readonly of: (state: ChatState) => unknown } => {
+  const at = scope ?? ""
+  const { ref, entity, note, scopeKey } = (value ?? {}) as Readonly<Record<string, string>>
+  if (castKeys.has(key))
+    return {
+      id: "cast",
+      of: (s) => [s.participants, s.playedByMe, [...s.absent].sort(), [...s.away].sort()]
+    }
+  switch (key) {
+    case "model.binding":
+    case "model.unbind":
+      return { id: `model:${at}`, of: (s) => s.modelBindings[at] }
+    case "preset.binding":
+    case "preset.unbind":
+      return { id: `preset:${at}`, of: (s) => s.presetBindings[at] }
+    case "workflow.binding":
+    case "workflow.unbind":
+      return { id: "workflow", of: (s) => s.workflowBinding }
+    case "slot.preset.binding":
+    case "slot.preset.unbind":
+      return { id: `slot.preset:${scopeKey}`, of: (s) => s.slotPresetBindings?.[scopeKey!] }
+    case "lorebook.attach":
+    case "lorebook.detach":
+    case "lorebook.remove":
+      return { id: `lorebook:${ref}`, of: (s) => s.listedLorebooks.find((book) => book.ref === ref)?.on }
+    case "lorebook.embedded":
+      return { id: `lorebook.embedded:${entity}`, of: (s) => s.embeddedLorebooks[entity!] }
+    case "note.activate":
+    case "note.deactivate":
+      return { id: `note:${note}`, of: (s) => s.activeNotes.includes(note!) }
+    case "agent.enabled":
+      return { id: key, of: (s) => s.agentEnabled }
+    case "agent.tools":
+      return { id: key, of: (s) => s.agentTools }
+    case "cards.rotation":
+      return { id: key, of: (s) => s.cardsRotation }
+    case "reply.order":
+      return { id: key, of: (s) => s.replyOrder }
+    default:
+      return { id: `other:${key}`, of: () => undefined }
+  }
+}
+/** The branch a change was made on, for one that named none: the chat's current one then. */
+const forkOf = (input: StateInput, at: StateSnapshot) => input.forkId ?? (at.chat.current_fork_id as ForkId | null)
+/**
+ * A change to a chat's setup can be undone while the settings it wrote are still as it left them and
+ * the story hasn't gone on. A newer write of one counts even if its value is the same, unless it was
+ * another change's here and has been undone since.
+ */
+const stateStands = (
+  sql: SqlClient.SqlClient,
+  userId: UserId,
+  input: StateInput,
+  after: StateSnapshot,
+  undone: ReadonlyArray<UndoneChange>
+) =>
+  Effect.gen(function* () {
+    const fork = yield* historyFork(sql, userId, input.chatId, String(forkOf(input, after)))
+    const end = (yield* displayEndOf(sql, input.chatId, fork)) as SlotId | null
+    const rows = (yield* stateWritesThrough(sql, input.chatId, end, fork.id)).map((row) => ({
+      scope: row.scope,
+      seq: row.fork_seq ?? 0,
+      data: { key: row.key, value: JSON.parse(row.value_json) as unknown }
+    }))
+    const now = foldState(rows as never)
+    const taken = undone.flatMap(({ recipe, result }) => {
+      const theirs = recipe.input as StateInput
+      const from = recipe.prior as StateSnapshot
+      const left = result.restoredSnapshot as StateSnapshot | undefined
+      if (!left || theirs.chatId !== input.chatId || forkOf(theirs, from) !== fork.id) return []
+      const ids = new Set(stateChanges(theirs).map((change) => settingOf(change, theirs.scope).id))
+      return [{ ids, from: from.chat.state_seq, through: left.chat.state_seq }]
+    })
+    for (const change of stateChanges(input)) {
+      const setting = settingOf(change, input.scope)
+      const newer = rows.some(
+        ({ scope, seq, data }) =>
+          seq > after.chat.state_seq &&
+          settingOf(data, scope).id === setting.id &&
+          !taken.some((one) => one.ids.has(setting.id) && seq > one.from && seq <= one.through)
+      )
+      if (newer || JSON.stringify(setting.of(now)) !== JSON.stringify(setting.of(after.state)))
+        return yield* refuseOperation("This was changed again since, so the newer choice stays.")
+    }
+    if (input.slotId !== end && input.slotId !== fork.tip_slot_id)
+      return yield* refuseOperation(
+        input.slotId === null || (yield* onForkPath(sql, input.chatId, fork, input.slotId))
+          ? "The story has gone on since. Change it back in the chat instead."
+          : "The message it was made at is gone. Change it back in the chat instead."
+      )
+  })
 const allowedStateKeys = new Set([
   "participant.join",
   "participant.leave",
@@ -252,7 +378,7 @@ const stateTitles: Readonly<Record<string, string>> = {
 const stateChanges = (input: StateInput) =>
   (Array.isArray(input.data) ? input.data : [input.data]) as ReadonlyArray<typeof StoredStateEventData.Type>
 const statePolicy = (id: string): OperationPolicy =>
-  policy<StateInput, Effect.Success<ReturnType<typeof stateSnapshot>>>({
+  policy<StateInput, StateSnapshot>({
     id,
     label: "Changed a chat's cast or settings",
     title: (input) => {
@@ -270,6 +396,7 @@ const statePolicy = (id: string): OperationPolicy =>
           return yield* refuseOperation("This chat change is not exposed to tools.")
         return yield* stateSnapshot(sql, userId, input)
       }),
+    stands: stateStands,
     undo: (sql, ops, userId, input, before, after) =>
       Effect.gen(function* () {
         const old = before.state
@@ -289,8 +416,10 @@ const statePolicy = (id: string): OperationPolicy =>
           for (const id of old.participants) push("participant.join", { entity: id })
           for (const id of old.away) if (old.participants.includes(id)) push("away.set", { entity: id, away: true })
         }
-        push("played_by_me.set", { entities: old.playedByMe })
-        for (const id of old.participants) push("presence.set", { entity: id, present: !old.absent.includes(id) })
+        if (changes.some((c) => castKeys.has(c.key))) {
+          push("played_by_me.set", { entities: old.playedByMe })
+          for (const id of old.participants) push("presence.set", { entity: id, present: !old.absent.includes(id) })
+        }
         for (const c of changes) {
           if (c.key === "model.binding" || c.key === "model.unbind")
             push(old.modelBindings[""] ? "model.binding" : "model.unbind", old.modelBindings[""] ?? {})
@@ -322,7 +451,7 @@ const statePolicy = (id: string): OperationPolicy =>
         yield* ops.AddStateEvents!({
           userId,
           chatId: input.chatId,
-          forkId: input.forkId,
+          forkId: forkOf(input, before),
           slotId: input.slotId,
           displayEnd: input.displayEnd !== false,
           data
@@ -332,7 +461,11 @@ const statePolicy = (id: string): OperationPolicy =>
   })
 /** A card slot's link to a shared note, as a saved edit of that slot: Undo restores its revision. */
 const unlinkPolicy = (): OperationPolicy => {
-  const { title: _title, ...base } = refPolicy("UnlinkNote") as unknown as Policy<{ refId: RefId }, RefSnapshot>
+  const {
+    title: _title,
+    stands: _stands,
+    ...base
+  } = refPolicy("UnlinkNote") as unknown as Policy<{ refId: RefId }, RefSnapshot>
   const at = (input: Input<"UnlinkNote">) => ({ refId: input.noteRefId })
   const elsewhere = "Unlink a chat's own note in that chat's Notes."
   return policy<Input<"UnlinkNote">, RefSnapshot>({
@@ -386,6 +519,11 @@ const noteBinSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: { enti
       item: item?.id ?? null
     }
   })
+/** Why a note's delete can't be undone, once the user took it out of the bin themselves. */
+const restoredNote = (current: Effect.Success<ReturnType<typeof noteBinSnapshot>>) =>
+  current.deleted
+    ? "The note was deleted again since. Restore it from the bin."
+    : "The note was already restored from the bin."
 const chatNoteBinSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: Input<"DeleteChatNote">) =>
   Effect.gen(function* () {
     const [row] = yield* sql<{ entity_id: string }>`SELECT entity_id FROM entity_refs WHERE id = ${input.refId}`
@@ -496,6 +634,7 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
     targetKind: "entity",
     target: (input) => input.entityId,
     before: noteBinSnapshot,
+    refusal: restoredNote,
     undo: (_sql, ops, userId, _input, _before, after) =>
       after.item === null
         ? Effect.fail(refuseOperation("This note is no longer in the bin."))
@@ -514,6 +653,10 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
     // By its text: undoing a later edit writes this one's text again, as another revision.
     matches: (current, expected) =>
       current.hash === expected.hash && JSON.stringify(current.drafts) === JSON.stringify(expected.drafts),
+    refusal: (current, expected) =>
+      current.hash === expected.hash
+        ? "You have unsaved text in this note. Discard it before undoing this change."
+        : "The note was edited since. Its history has the earlier text.",
     undo: (sql, ops, userId, input, before) =>
       Effect.gen(function* () {
         const now = yield* chatNoteSnapshot(sql, userId, input)
@@ -542,6 +685,7 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
     targetKind: "entity",
     target: (_input, after) => after.entityId,
     before: chatNoteBinSnapshot,
+    refusal: restoredNote,
     undo: (_sql, ops, userId, _input, _before, after) =>
       after.item === null
         ? Effect.fail(refuseOperation("This note is no longer in the bin."))
@@ -576,11 +720,11 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
         if (input.chats.length !== 1) return yield* refuseOperation("Rename one chat at a time so it can be undone.")
         return yield* snapshotChat(sql, userId, input.chats[0]!.chatId)
       }),
-    undo: (sql, _ops, userId, input, before, after) =>
+    // By its name alone: the rest of the row changes with every message and setting.
+    matches: (current, expected) => current.title === expected.title && current.title_source === expected.title_source,
+    refusal: () => "The chat was renamed again since.",
+    undo: (sql, _ops, _userId, _input, before) =>
       Effect.gen(function* () {
-        const now = yield* snapshotChat(sql, userId, input.chats[0]!.chatId)
-        if (JSON.stringify(now) !== JSON.stringify(after))
-          return yield* refuseOperation("This chat changed since. Open it before undoing the rename.")
         yield* sql`UPDATE chats SET title = ${before.title}, title_source = ${before.title_source}, row_version = row_version + 1 WHERE id = ${before.id}`
         return {}
       })

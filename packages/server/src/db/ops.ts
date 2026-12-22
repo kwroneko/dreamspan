@@ -496,6 +496,9 @@ const LibrarySightPosition = Schema.Struct({
 })
 export type LibrarySightPosition = typeof LibrarySightPosition.Type
 const LibraryWriteSight = Schema.Struct({ ...LibrarySightPosition.fields, refId: RefId })
+/** The library items a workshop's change chooses, or puts in view: each still its to open when it is saved. */
+const LibraryOpened = Schema.Struct({ ...LibrarySightPosition.fields, refIds: Schema.Array(RefId) })
+export type LibraryOpened = typeof LibraryOpened.Type
 export type LibraryWriteSight = typeof LibraryWriteSight.Type
 /** Where a reply sees library functions from, and as which agent of its branch (attachments have one). */
 const FunctionSight = Schema.Struct({ ...LibrarySightPosition.fields, agent: Schema.String })
@@ -3582,6 +3585,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
         Schema.Struct({ maxAddedBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
       ),
       expected: Schema.Unknown,
+      opened: Schema.optionalKey(LibraryOpened),
       operation: Schema.String,
       payload: Schema.Unknown
     },
@@ -5136,7 +5140,6 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     success: LibraryRef,
     error: Schema.Union([NotFound, StorageError])
   }),
-  /** A note of the live chat's own (DESIGN §4.1), an upstream like a card's note; `link` as above. */
   /**
    * A chat's own note's text, replaced on one branch from its latest message on, as its editor's
    * Save does. Refused where `revisionId` isn't what that branch has now, or the user has unsaved
@@ -5157,6 +5160,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     success: LibraryRef,
     error: Schema.Union([NotFound, InvalidDocument, RefOperationRefused, StorageError])
   }),
+  /** A note of the live chat's own (DESIGN §4.1), an upstream like a card's note; `link` as above. */
   Rpc.make("CreateChatNote", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
@@ -9384,6 +9388,13 @@ const WorkflowReadOps = RpcGroup.make(
             locked: Schema.optionalKey(Schema.Boolean)
           })
         )
+      ),
+      /** The account's defaults as they would be, in place of the saved ones. */
+      defaults: Schema.optionalKey(
+        Schema.Struct({
+          model: Schema.optionalKey(Schema.NullOr(ModelChoice)),
+          preset: Schema.optionalKey(Schema.NullOr(RefId))
+        })
       )
     },
     success: Schema.Struct({
