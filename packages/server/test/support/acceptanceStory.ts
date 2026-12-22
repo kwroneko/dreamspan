@@ -369,7 +369,7 @@ export const runStory = <A, E>(
 ) => test.pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(config))))
 
 /** Every string and key in a request, decoded, so nothing hides behind JSON's escapes. */
-const textIn = (value: unknown): string => {
+export const textIn = (value: unknown): string => {
   if (typeof value === "string") return value
   if (typeof value !== "object" || value === null) return ""
   return Object.entries(value)
