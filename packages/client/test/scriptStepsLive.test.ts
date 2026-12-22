@@ -10,7 +10,20 @@ import { Atom, AtomRegistry } from "effect/reactivity"
 import { act, createElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { approval, call, detail, effect, NONE, script, step, subagent, type Step } from "./scriptFixtures.ts"
+import {
+  approval,
+  call,
+  detail,
+  details,
+  effect,
+  NONE,
+  scratchReport,
+  script,
+  step,
+  subagent,
+  type Step,
+  use
+} from "./scriptFixtures.ts"
 
 type Payload = Record<string, unknown>
 const server = vi.hoisted(() => ({
@@ -60,12 +73,15 @@ vi.mock("@tanstack/react-router", async (original) => ({
 }))
 
 import { ApprovalPanel } from "../src/features/chat/agent/ApprovalPanel.tsx"
+import { ScriptFunctions } from "../src/features/chat/agent/ScriptFunctions.tsx"
+import { SCRATCH_STALE_MS, ScriptScratch } from "../src/features/chat/agent/ScriptScratch.tsx"
 import { ScriptCalls, ScriptCode, ScriptResultSection } from "../src/features/chat/agent/ScriptSteps.tsx"
 import { SCRIPT_POLL_MS, scriptSections } from "../src/features/chat/agent/scripts.ts"
 import { stepActions } from "../src/features/chat/agent/stepActions.ts"
 import { StepRow } from "../src/features/chat/agent/Steps.tsx"
 import { SubagentPanel } from "../src/features/chat/agent/SubagentPanel.tsx"
 import { chatKindLooks } from "../src/features/chat/kindLooks.ts"
+import { rpcConnection } from "../src/rpcConnection.ts"
 import { CHANGES } from "../src/features/workshop/effects.ts"
 import { StepEffects } from "../src/features/workshop/StepEffects.tsx"
 
@@ -78,11 +94,22 @@ let held: {
   whole: (callId: string) => unknown
   effects: ReadonlyArray<RolloutEffect>
   steps: ReadonlyArray<Step>
+  scratch: (key?: string) => unknown
+  source: unknown
   broken: string | null
 }
 const view = { chat: { kind: "workshop" } }
+/** Reads the page still waits for, of those it can give up. The server answers a given-up one all the same. */
+const awaited = new Set<AbortSignal>()
 const session = {
-  call: run,
+  call: async (work: (client: never) => unknown, signal?: AbortSignal) => {
+    if (!signal) return run(work)
+    awaited.add(signal)
+    signal.addEventListener("abort", () => awaited.delete(signal))
+    const result = await run(work)
+    awaited.delete(signal)
+    return result
+  },
   subscribe: () => () => undefined,
   snapshot: () => view
 } as never
@@ -156,13 +183,25 @@ const open = (id: string, over: Partial<Step> = {}, rest: Partial<ScriptCallView
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] })
-  held = { scripts: [], detail: detail([]), whole: () => null, effects: [], steps: [], broken: null }
+  held = {
+    scripts: [],
+    detail: detail([]),
+    whole: () => null,
+    effects: [],
+    steps: [],
+    scratch: () => null,
+    source: null,
+    broken: null
+  }
   server.asked = []
   server.synced = 0
+  awaited.clear()
   server.answer = (tag, payload) => {
     if (held.broken === tag) throw new Error("offline")
     if (tag === "ListStepScripts") return held.scripts
     if (tag === "GetStepScript") return "callId" in payload ? held.whole(payload["callId"] as string) : held.detail
+    if (tag === "GetStepScratch") return held.scratch(payload["key"] as string | undefined)
+    if (tag === "GetStepFunction") return held.source
     if (tag === "ListVersionEffects") return held.effects
     if (tag === "GetRolloutSteps") return held.steps
     return undefined
@@ -173,7 +212,9 @@ beforeEach(() => {
     stepActions.register({ id: "workshop.step-effects", order: 20, component: StepEffects }),
     scriptSections.register({ id: "script.code", order: 10, component: ScriptCode }),
     scriptSections.register({ id: "script.calls", order: 20, component: ScriptCalls }),
-    scriptSections.register({ id: "script.result", order: 40, component: ScriptResultSection })
+    scriptSections.register({ id: "script.functions", order: 25, component: ScriptFunctions }),
+    scriptSections.register({ id: "script.result", order: 40, component: ScriptResultSection }),
+    scriptSections.register({ id: "script.scratch", order: 60, component: ScriptScratch })
   )
   if (!chatKindLooks.get("workshop")) undo.push(chatKindLooks.register({ id: "workshop", shows: [CHANGES] } as never))
   // Atoms are kept by version, so each test has its own.
@@ -440,4 +481,288 @@ it("several scripts of one reply are read together, and progress reads nothing",
   held.scripts = held.scripts.map((one) => ({ ...one, status: "completed", counts: NONE }))
   await show(...rows("4", "done"))
   expect(reads("ListStepScripts")).toBe(3)
+})
+
+const SECRET = '[{"name":"Hidden harbor"}]'
+/** A finished script of a run that goes on, whose scratch can be looked at. */
+const keeping = (over: Partial<ScriptStep> = {}, more: Partial<ScriptDetail> = {}) => {
+  hold([call("dsjs_a")], { runLive: true, scratch: true, scratchLive: true, noted: "a", ...over })
+  held.detail = {
+    ...held.detail,
+    details: details({ scratch: scratchReport({ outcome: "committed" }) }),
+    ...more
+  }
+}
+const kept = (key?: string, text = SECRET) => ({
+  bytes: 120,
+  maxBytes: 16_777_216,
+  entries: [
+    { key: "rows", bytes: 120 },
+    { key: "tides", bytes: 9 }
+  ],
+  value: key === undefined ? null : { key, text, truncated: false },
+  reset: null
+})
+const showKept = async () => {
+  held.scratch = (key) => kept(key)
+  await show(step())
+  await unfold()
+  expect(reads("GetStepScratch")).toBe(0)
+  await press(button("Show what’s kept now"))
+  expect(host.textContent).not.toContain(SECRET)
+  await press(button("rows"))
+  expect(host.textContent).toContain(SECRET)
+}
+
+it("shows a kept value on request, and drops it as soon as it is reset or the run ends", async () => {
+  keeping()
+  await showKept()
+  held.scratch = () => ({ ...kept(), entries: [], bytes: 0, reset: { reason: "permissions", keys: 2 } })
+  await flush(SCRIPT_POLL_MS)
+  expect(host.textContent).not.toContain(SECRET)
+  expect(host.textContent).toContain("Cleared because what the agent may use was reduced. 2 keys were lost.")
+
+  held.scratch = () => null
+  await flush(SCRIPT_POLL_MS)
+  expect(host.textContent).toContain("Nothing is kept any more.")
+  const asked = reads("GetStepScratch")
+  await flush(SCRIPT_POLL_MS)
+  expect(reads("GetStepScratch")).toBe(asked)
+})
+
+it("hides kept values when the connection drops, and shows none that was asked for before", async () => {
+  keeping()
+  await showKept()
+  let late: (value: unknown) => void = () => undefined
+  held.scratch = () => new Promise((resolve) => (late = resolve))
+  await flush(SCRIPT_POLL_MS)
+  act(() => void window.dispatchEvent(new Event("rp:disconnected")))
+  expect(host.textContent).not.toContain(SECRET)
+  late(kept("rows"))
+  await flush()
+  expect(host.textContent).not.toContain(SECRET)
+  // Connected again, only a fresh answer shows.
+  held.scratch = (key) => kept(key, '"after"')
+  act(() => void window.dispatchEvent(new Event("rp:connected")))
+  await flush()
+  expect(host.textContent).toContain('"after"')
+})
+
+it("hides kept values when no answer comes, a read fails, or another key is chosen", async () => {
+  keeping()
+  await showKept()
+  held.scratch = () => new Promise(() => undefined)
+  await flush(SCRATCH_STALE_MS)
+  expect(host.textContent).not.toContain(SECRET)
+  act(() => void window.dispatchEvent(new Event("rp:connected")))
+  held.scratch = (key) => kept(key)
+  act(() => void window.dispatchEvent(new Event("rp:connected")))
+  await flush()
+  expect(host.textContent).toContain(SECRET)
+  held.scratch = () => new Promise(() => undefined)
+  await flush(SCRATCH_STALE_MS - 1000)
+  await press(button("tides"))
+  expect(host.textContent).not.toContain(SECRET)
+  // Back at once: neither its old value, nor the keys for longer than they were good for.
+  await press(button("rows"))
+  expect(host.textContent).not.toContain(SECRET)
+  expect(button("rows")).toBeDefined()
+  await flush(1000)
+  expect(button("rows")).toBeUndefined()
+  held.scratch = (key) => kept(key)
+  act(() => void window.dispatchEvent(new Event("rp:connected")))
+  await flush()
+  expect(host.textContent).toContain(SECRET)
+  held.broken = "GetStepScratch"
+  await flush(SCRIPT_POLL_MS)
+  expect(host.textContent).not.toContain(SECRET)
+  expect(host.textContent).toContain("It couldn’t be read. Trying again…")
+})
+
+/** The answers to kept-value reads, given when the test says. */
+const slowly = () => {
+  const answers: Array<(value: unknown) => void> = []
+  held.scratch = () => new Promise((resolve) => answers.push(resolve))
+  return answers
+}
+
+it("a kept value is shown for five seconds from when it was asked for, however late it comes", async () => {
+  keeping()
+  await showKept()
+  const answers = slowly()
+  await flush(SCRIPT_POLL_MS)
+  // Within its time, but most of that is gone.
+  await flush(SCRATCH_STALE_MS - 1000)
+  answers[0]!(kept("rows", '"slow"'))
+  await flush()
+  expect(host.textContent).toContain('"slow"')
+  await flush(999)
+  expect(host.textContent).toContain('"slow"')
+  await flush(1)
+  expect(host.textContent).not.toContain('"slow"')
+})
+
+it("an answer after its time never shows, not even one from before a reset for a key set again", async () => {
+  keeping()
+  await showKept()
+  const answers = slowly()
+  await flush(SCRIPT_POLL_MS)
+  expect(answers).toHaveLength(1)
+  await flush(SCRATCH_STALE_MS)
+  expect(host.textContent).toContain("It couldn’t be read. Trying again…")
+  // The store was cleared since, and the same key set again.
+  answers[0]!(kept("rows", '"before the reset"'))
+  await flush()
+  expect(host.textContent).not.toContain("before the reset")
+  await flush(3 * SCRIPT_POLL_MS)
+  expect(answers).toHaveLength(2)
+  answers[1]!({ ...kept("rows", '"set again"'), reset: { reason: "permissions", keys: 2 } })
+  await flush()
+  expect(host.textContent).toContain('"set again"')
+
+  // A minute late, after the computer slept and before any timer noticed.
+  await flush(SCRIPT_POLL_MS)
+  vi.setSystemTime(Date.now() + 60_000)
+  answers[2]!(kept("rows", '"a minute old"'))
+  await flush()
+  expect(host.textContent).not.toContain("a minute old")
+})
+
+it("reads that never end are given up and asked again, one at a time, only while seen and connected", async () => {
+  keeping()
+  await showKept()
+  const answers = slowly()
+  for (let i = 0; i < 30; i++) {
+    await flush(1000)
+    expect(awaited.size).toBeLessThan(2)
+  }
+  const tried = answers.length
+  expect(tried).toBeGreaterThan(2)
+  expect(tried).toBeLessThan(6)
+
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true)
+  act(() => void document.dispatchEvent(new Event("visibilitychange")))
+  expect(awaited.size).toBe(0)
+  await flush(30_000)
+  expect(answers).toHaveLength(tried)
+  // Seen again without a connection.
+  rpcConnection.onDisconnect()
+  hidden.mockReturnValue(false)
+  act(() => void document.dispatchEvent(new Event("visibilitychange")))
+  await flush(30_000)
+  expect(answers).toHaveLength(tried)
+  rpcConnection.onConnect()
+  act(() => void window.dispatchEvent(new Event("rp:connected")))
+  await flush()
+  expect(answers).toHaveLength(tried + 1)
+  hidden.mockRestore()
+
+  // Folded, nothing is waited for or asked.
+  await press(button("Hide what’s kept now"))
+  expect(awaited.size).toBe(0)
+  answers.at(-1)!(kept("rows"))
+  await flush(30_000)
+  expect(answers).toHaveLength(tried + 1)
+  expect(host.textContent).not.toContain(SECRET)
+})
+
+it("choosing another key gives up the read before it, and shows nothing that one answers", async () => {
+  keeping()
+  await showKept()
+  const answers = slowly()
+  await press(button("tides"))
+  await press(button("rows"))
+  await press(button("tides"))
+  expect(answers).toHaveLength(3)
+  expect(awaited.size).toBe(1)
+  answers[1]!(kept("rows", '"late rows"'))
+  answers[0]!(kept("tides", '"first tides"'))
+  await flush()
+  expect(host.textContent).not.toMatch(/late rows|first tides/)
+  answers[2]!(kept("tides", '"last tides"'))
+  await flush()
+  expect(host.textContent).toContain('"last tides"')
+})
+
+it("stops offering what is kept once its stage is over, though its run goes on and nothing else changed", async () => {
+  keeping()
+  await show(step())
+  await unfold()
+  expect(button("Show what’s kept now")).toBeDefined()
+  keeping({ scratchLive: false })
+  await flush(SCRIPT_POLL_MS)
+  await flush()
+  expect(button("Show what’s kept now")).toBeUndefined()
+  expect(reads("GetStepScratch")).toBe(0)
+})
+
+it("reads the script again when what it kept turns out to be gone", async () => {
+  keeping()
+  await showKept()
+  const before = reads("GetStepScript")
+  held.scratch = () => null
+  held.detail = { ...held.detail, scratchLive: false }
+  // Before the list is read again.
+  act(() => void window.dispatchEvent(new Event("rp:connected")))
+  await flush()
+  await flush()
+  expect(reads("GetStepScript")).toBe(before + 1)
+  expect(button("Hide what’s kept now")).toBeUndefined()
+  expect(host.textContent).toContain("Nothing is kept any more.")
+})
+
+it("follows an open script's scratch after its end, and just past its run's", async () => {
+  keeping({}, { details: details({ scratch: scratchReport() }) })
+  await show(step())
+  await flush(SCRIPT_POLL_MS)
+  // Folded, a finished script is read once.
+  expect(reads("ListStepScripts")).toBe(1)
+  await unfold()
+  expect(host.textContent).toContain("Its changes aren’t kept yet.")
+  const opened = reads("GetStepScript")
+  await flush(SCRIPT_POLL_MS)
+  // The list is read again; the script only once something in it changed.
+  expect(reads("GetStepScript")).toBe(opened)
+  keeping({ noted: "b" })
+  await flush(SCRIPT_POLL_MS)
+  expect(host.textContent).toContain("Its changes were kept.")
+
+  keeping({ noted: "b", runLive: false, scratchLive: false })
+  await flush(SCRIPT_POLL_MS)
+  expect(button("Show what’s kept now")).toBeUndefined()
+  // The reset is recorded a moment later.
+  const over = details({
+    scratch: scratchReport({ outcome: "committed" }),
+    scratchResets: [{ reason: "ended", keys: 1, at: 2 }]
+  })
+  keeping({ noted: "c", runLive: false, scratchLive: false }, { details: over })
+  await flush(SCRIPT_POLL_MS)
+  await flush()
+  expect(host.textContent).toContain("Cleared because the agent finished. 1 key was lost.")
+  await flush(SCRIPT_POLL_MS)
+  await flush(SCRIPT_POLL_MS)
+  const done = reads("ListStepScripts")
+  await flush(4 * SCRIPT_POLL_MS)
+  expect(reads("ListStepScripts")).toBe(done)
+})
+
+it("reads a function's code only when it is opened, by the frame that ran it", async () => {
+  hold([call("dsjs_a")])
+  held.detail = { ...held.detail, details: details({ functions: [use(0, "check"), use(1, "check")] }) }
+  held.source = {
+    revisionId: "check-r1",
+    createdAt: 1,
+    definition: { name: "check", description: "Rolls", parameters: { type: "object" }, body: "return 41" }
+  }
+  await show(step())
+  await unfold()
+  expect(reads("GetStepFunction")).toBe(0)
+  const second = find('[data-function-frame="1"] details') as HTMLDetailsElement
+  await act(async () => {
+    second.open = true
+    second.dispatchEvent(new Event("toggle"))
+  })
+  await flush()
+  expect(host.textContent).toContain("return 41")
+  expect(server.asked.find((one) => one.tag === "GetStepFunction")!.payload["frame"]).toBe(1)
 })

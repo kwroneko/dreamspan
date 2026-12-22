@@ -3,6 +3,8 @@
 // provider's transcript, which holds only the outer call and its one result.
 import { Schema } from "effect"
 import { ToolStep } from "./agent.ts"
+import { FunctionDefinition, FunctionRevisionId } from "./functions.ts"
+import { SCRIPT_DETAIL_LIMITS, ScratchReset, ScriptDetails } from "./scriptDetails.ts"
 import { ScriptError, ScriptOutcome, ScriptResult, ScriptRun } from "./scriptJournal.ts"
 import { RolloutEffect } from "./workshopApi.ts"
 
@@ -36,6 +38,20 @@ export const ScriptStep = Schema.Struct({
   subagent: Schema.Boolean,
   stageId: Schema.NullOr(Schema.String),
   status: ScriptRun.fields.status,
+  /** Its run is still going, so its scratch can still be settled, cleared or looked at. */
+  runLive: Schema.Boolean,
+  /** It had `scratch` and reported what it did there. */
+  scratch: Schema.Boolean,
+  /**
+   * The scratch it used is still in memory: `GetStepScratch` can show what's in it. False once its
+   * stage is over, also while other stages of the run go on, and in a read of one call.
+   */
+  scratchLive: Schema.Boolean,
+  /**
+   * Changes whenever `ScriptDetail.details` does, which no count of calls says: a function that
+   * started or ended, output saved while it runs, scratch settled or cleared after its end.
+   */
+  noted: Schema.String,
   counts: ScriptCounts,
   /** Its calls whose subagent is still at work, which may outlast the script. */
   working: Schema.Int,
@@ -79,11 +95,7 @@ export const ScriptCallView = Schema.Struct({
 })
 export type ScriptCallView = typeof ScriptCallView.Type
 
-/**
- * A script opened. Other records of a script (its scratch keys, the stored functions it used, its
- * log) become optional fields here once the journal holds them, each with a section of its own
- * (client `scriptSections`).
- */
+/** A script opened. Each part is a section of its own (client `scriptSections`). */
 export const ScriptDetail = Schema.Struct({
   ...ScriptStep.fields,
   source: Schema.String,
@@ -91,6 +103,29 @@ export const ScriptDetail = Schema.Struct({
   /** The images the code chose to show the model. */
   media: ScriptRun.fields.media,
   /** In the order the code made them. */
-  calls: Schema.Array(ScriptCallView)
+  calls: Schema.Array(ScriptCallView),
+  /** Its console output, scratch activity and stored functions; absent from a read of one call. */
+  details: Schema.optionalKey(ScriptDetails)
 })
 export type ScriptDetail = typeof ScriptDetail.Type
+
+/** What the live run behind a script keeps in `scratch` now, which later scripts may have changed. */
+export const StepScratch = Schema.Struct({
+  bytes: Schema.Int,
+  maxBytes: Schema.Int,
+  entries: Schema.Array(Schema.Struct({ key: Schema.String, bytes: Schema.Int })),
+  /** The start of the value asked for, as JSON; null when none was, or its key is gone. */
+  value: Schema.NullOr(Schema.Struct({ key: Schema.String, text: Schema.String, truncated: Schema.Boolean })),
+  /** The last time it was emptied. */
+  reset: Schema.NullOr(ScratchReset)
+})
+export type StepScratch = typeof StepScratch.Type
+export const StepScratchKey = Schema.String.check(Schema.isMaxLength(SCRIPT_DETAIL_LIMITS.scratchKeyLength))
+
+/** The exact revision a script's function call ran, whatever its name stands for since. */
+export const StepFunction = Schema.Struct({
+  revisionId: FunctionRevisionId,
+  definition: FunctionDefinition,
+  createdAt: Schema.Number
+})
+export type StepFunction = typeof StepFunction.Type

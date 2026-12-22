@@ -15,6 +15,7 @@ import {
 import { AppConfig } from "../config.ts"
 import { isDeepStrictEqual } from "node:util"
 import { outsideEffect } from "../agent/effects.ts"
+import { ScratchActors, type ScratchOwner } from "../agent/javascript/scratchActors.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 type RetryModel = { readonly connection: ConnectionId; readonly model: ModelId }
 import type { AssembledRequest, ContextSnapshot, ModelInput } from "../assembler/types.ts"
@@ -876,12 +877,22 @@ export const makeAgentHandlers = Effect.gen(function* () {
   const reader = yield* Reader
   const writer = yield* Writer
   const files = yield* WorkshopFiles
+  const scratch = yield* ScratchActors
 
   const resume = yield* agentVersionResumer
 
   const registry = yield* ExecutionRegistry
   /** The tools a subagent type may be given (§10): what a workshop offers, less what no subagent gets. */
   const subagentToolCatalog = () => toolCatalog(registry)
+  /** The list and an opened script say it the same way, so a page sees that one is behind the other. */
+  const withScratchLive = <A extends { readonly scratchOwner: Omit<ScratchOwner, "userId"> | null }>(
+    userId: UserId,
+    { scratchOwner, ...script }: A
+  ) =>
+    Effect.map(scratchOwner === null ? Effect.succeed(false) : scratch.isLive({ userId, ...scratchOwner }), (live) => ({
+      ...script,
+      scratchLive: live
+    }))
   return {
     GetRolloutSteps: ({ versionId }) =>
       Effect.flatMap(CurrentUser, (user) => reader.RolloutSteps({ userId: user.id, versionId })).pipe(
@@ -889,19 +900,42 @@ export const makeAgentHandlers = Effect.gen(function* () {
       ),
 
     ListStepScripts: ({ versionId }) =>
-      Effect.flatMap(CurrentUser, (user) => reader.StepScripts({ userId: user.id, versionId })).pipe(
-        internal("ListStepScripts")
-      ),
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        const scripts = yield* reader.StepScripts({ userId: user.id, versionId })
+        return yield* Effect.forEach(scripts, (script) => withScratchLive(user.id, script))
+      }).pipe(internal("ListStepScripts")),
     GetStepScript: ({ versionId, scriptId, callId }) =>
       Effect.flatMap(CurrentUser, (user) =>
-        Effect.map(
-          reader.StepScript({ userId: user.id, versionId, scriptId, ...(callId === undefined ? {} : { callId }) }),
-          (script) => ({
+        Effect.gen(function* () {
+          const stored = yield* reader.StepScript({
+            userId: user.id,
+            versionId,
+            scriptId,
+            ...(callId === undefined ? {} : { callId })
+          })
+          const script = yield* withScratchLive(user.id, stored)
+          return {
             ...script,
             calls: script.calls.map((call) => ({ ...call, effects: files.inspectCommands(user.id, call.effects) }))
-          })
-        )
+          }
+        })
       ).pipe(internal("GetStepScript")),
+
+    GetStepScratch: ({ versionId, scriptId, key }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        // The version finds the script, and the script's own record says whose scratch it used.
+        const found = yield* reader.StepScriptScratch({ userId: user.id, versionId, scriptId })
+        if (found === null) return null
+        const kept = yield* scratch.inspect({ userId: user.id, ...found }, key)
+        return kept && { ...kept, reset: kept.reset ?? null }
+      }).pipe(internal("GetStepScratch")),
+
+    GetStepFunction: ({ versionId, scriptId, frame }) =>
+      Effect.flatMap(CurrentUser, (user) =>
+        reader.StepScriptFunction({ userId: user.id, versionId, scriptId, frame })
+      ).pipe(internal("GetStepFunction")),
 
     ResumeVersion: ({ versionId, forkId, expectedRowVersion, saved }) =>
       resume(

@@ -58,7 +58,8 @@ import {
   storedStepReads,
   subagentsWaitText
 } from "./steps.ts"
-import { Ended, ScriptRow } from "./ScriptSteps.tsx"
+import { Ended } from "./scriptParts.tsx"
+import { ScriptRow } from "./ScriptSteps.tsx"
 import { outcomeText } from "./scripts.ts"
 import { type StepActionProps, useStepActions, waitsForUser } from "./stepActions.ts"
 

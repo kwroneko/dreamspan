@@ -26,6 +26,8 @@ import { bytesLabel } from "../../mcp/data.ts"
 import { storedStepsRevision, type ChatSession } from "../session.ts"
 import {
   atWork,
+  callerOf,
+  framePath,
   placed,
   readSoon,
   SCRIPT_POLL_MS,
@@ -41,6 +43,8 @@ import {
   versionScriptsAtom,
   waits
 } from "./scripts.ts"
+import { AskingFunction } from "./ScriptFunctions.tsx"
+import { Code, Ended, heading } from "./scriptParts.tsx"
 import { PlainStepRow } from "./Steps.tsx"
 import { useStepActions } from "./stepActions.ts"
 import { excerpt } from "./steps.ts"
@@ -51,8 +55,14 @@ type ToolStep = Extract<RolloutStep, { kind: "tool" }>
 /** Nothing asked for yet. */
 const unread = Atom.make(AsyncResult.initial<ScriptDetail, never>())
 
-/** The step's script: read again when the step changes, and every so often while it runs. */
-function useStepScript(version: Version, step: ToolStep) {
+/** Reads after a run's end, for a scratch reset that is recorded just after it. */
+const LAST_READS = 2
+
+/**
+ * The step's script: read again when the step changes, and every so often while it runs. `open`: one
+ * that used scratch is followed until its run has ended, since that is settled and cleared later.
+ */
+function useStepScript(version: Version, step: ToolStep, open: boolean) {
   const registry = useContext(RegistryContext)
   const atom = versionScriptsAtom(version.id)
   const result = useAtomValue(atom)
@@ -78,16 +88,28 @@ function useStepScript(version: Version, step: ToolStep) {
     script?.status === "running" ||
     // Its detached subagents work on after it.
     (script?.working ?? 0) > 0
+  const follows = open && script?.scratch === true
+  const following = follows && script.runLive
+  useEffect(() => {
+    // It may have been cleared while the row was folded, when nothing asked.
+    if (follows) readSoon(`scripts ${version.id}`, refresh)
+  }, [follows, refresh, version.id])
+  const left = useRef(0)
   useEffect(() => {
     // After the last read ends, so a slow connection still gets one through.
-    if (!live || result.waiting) return
+    if (result.waiting) return
+    if (following) left.current = LAST_READS
+    else if (!live) {
+      if (!follows || left.current === 0) return
+      left.current--
+    }
     // One read serves every script of the reply: the first row whose time is up asks for it.
     const read = () => {
       if (!registry.get(atom).waiting) refresh()
     }
     const timer = setTimeout(read, AsyncResult.isFailure(result) ? 3 * SCRIPT_POLL_MS : SCRIPT_POLL_MS)
     return () => clearTimeout(timer)
-  }, [live, result, refresh, registry, atom])
+  }, [live, follows, following, result, refresh, registry, atom])
   return { script, missing, failed: AsyncResult.isFailure(result) && scripts === null, refresh }
 }
 
@@ -159,7 +181,7 @@ export function ScriptRow({
   const id = useId()
   const actions = useStepActions()
   const sections = useScriptSections()
-  const { script, missing, failed, refresh } = useStepScript(version, step)
+  const { script, missing, failed, refresh } = useStepScript(version, step, open)
   const asks = (script?.counts.waiting ?? 0) > 0
   const read = useScriptDetail(
     version,
@@ -274,34 +296,6 @@ export function ScriptRow({
   )
 }
 
-/** A tick, or a cross with how it ended in words: a script or call ends in more ways than failing. */
-export function Ended({ text, done, uncertain = false }: { text: string; done: boolean; uncertain?: boolean }) {
-  if (done)
-    return (
-      <>
-        <Icon name="check" size={14} className="text-success" />
-        <span className="sr-only">{text}</span>
-      </>
-    )
-  const tone = uncertain ? "text-warning" : "text-danger"
-  return (
-    <>
-      <span className={tone}>{text}</span>
-      <Icon name={uncertain ? "alert" : "close"} size={14} className={tone} />
-    </>
-  )
-}
-
-function Code({ text }: { text: string }) {
-  return (
-    <pre className="max-h-64 overflow-auto rounded-md border border-border bg-canvas px-2.5 py-2 font-mono text-xs whitespace-pre-wrap text-text [overflow-wrap:anywhere]">
-      {text}
-    </pre>
-  )
-}
-
-const heading = "font-sans text-[11px] font-medium text-muted"
-
 /** The code as it was submitted. */
 export function ScriptCode({ script }: ScriptSectionProps) {
   return (
@@ -392,7 +386,10 @@ function Call({
   const result = whole ? whole.step.result : cut
   const step = { ...rest, ...(whole ? { args: whole.step.args } : {}), ...(result === undefined ? {} : { result }) }
   const data = whole ? whole.data : read.data
+  const functions = script.details?.functions ?? []
+  const frame = callerOf(functions, callId)
   const facts = [
+    ...(frame === undefined ? [] : [`Called by ${framePath(functions, frame).join(" › ")}`]),
     ...(read.ms !== null && read.ms >= 1000 ? [tookText(read.ms)] : []),
     ...(read.approval === "used" || read.approval === "allowed"
       ? ["You allowed it"]
@@ -419,6 +416,9 @@ function Call({
           {read.error && read.outcome !== "completed" && <p className="text-text">{read.error.message}</p>}
           {facts.length > 0 && <p>{facts.join(" · ")}</p>}
         </div>
+      )}
+      {frame !== undefined && waits(read) && (
+        <AskingFunction frame={frame} functions={functions} script={script} version={version} session={session} />
       )}
       {data !== undefined && (
         <Disclosure className="ml-5" title="Data" hint="Shows the structured value the code got from this call." lazy>
