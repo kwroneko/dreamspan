@@ -882,10 +882,14 @@ describe("a result", () => {
           }
         ]
       } as unknown as ToolContext
-      for (let next: { offset: number } | undefined = { offset: Number(more[1]) }; next;) {
-        const { plain }: ToolOutput = yield* readResultTool.execute(context, { call: "outer", ...next })
+      let offset = Number(more[1])
+      for (;;) {
+        const { plain }: ToolOutput = yield* readResultTool.execute(context, { call: "outer", offset })
         read += plain!.text
-        next = plain!.next
+        if (!plain!.next) break
+        const next = plain!.next.offset
+        if (typeof next !== "number" || next <= offset) throw new Error("Missing or non-advancing page offset")
+        offset = next
       }
       assert.strictEqual(read, text)
     }))
