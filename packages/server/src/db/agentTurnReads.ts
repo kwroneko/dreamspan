@@ -402,7 +402,8 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
         SELECT v.id, o.id AS original_id, v.slot_id, v.status, v.writer, v.speaker_entity_id,
           ${thinkingHiddenIn(sql, fork, "o.id")} AS hidden_thinking,
           r.id AS rollout_id, v.rollout_id AS local_id, recorded.id AS recorded_id, r.status AS rollout_status, r.started_at,
-          (r.id=v.rollout_id AND (p.sent_context_blob IS NOT NULL OR p.sent_context_json IS NOT NULL)) AS has_sent,
+          (r.id=v.rollout_id AND (p.sent_context_blob IS NOT NULL OR p.sent_context_json IS NOT NULL)
+            AND json_extract(${sql.literal(sentMeta)}, '$.unsent') IS NULL) AS has_sent,
           json_extract(${sql.literal(sentMeta)}, '$.stages') AS stages,
           json_extract(${sql.literal(sentMeta)}, '$.phases') AS phases
         FROM json_each(${JSON.stringify(slots.map((s) => s.slotId))}) wanted

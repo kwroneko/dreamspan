@@ -5,7 +5,7 @@ import type { SqlClient } from "effect/sql"
 import type { ContextSnapshot, WireContext } from "../assembler/types.ts"
 import { wireContext, wireDigest } from "../assembler/wire.ts"
 import type { SummaryPrefix } from "../lcm/prefix.ts"
-import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
+import { hydratePayloadValue, sentWire } from "./rolloutPayloadCodec.ts"
 
 /** Admission compares the pinned request, not a newly expanded hypothetical reply. */
 export const summaryIsWarm = (
@@ -36,7 +36,7 @@ export const summaryIsWarm = (
     if (!last) return false
     const snapObj = yield* hydratePayloadValue<ContextSnapshot>(sql, last.snapshot, last.snapshot_blob)
     if (!snapObj) return false
-    const sentObj = yield* hydratePayloadValue<WireContext>(sql, last.sent, last.sent_blob)
+    const sentObj = sentWire(yield* hydratePayloadValue<WireContext>(sql, last.sent, last.sent_blob))
     const previous: ContextSnapshot = {
         ...snapObj,
         ...(sentObj ? { wire: sentObj } : {})

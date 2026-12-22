@@ -55,9 +55,10 @@ export interface CatalogInput {
   readonly controls?: ReadonlyArray<string>
   /**
    * JSON Schemas of what tools return in `data`, by offered name (`mcpOutputs`), frozen with the
-   * run. Null or absent: unspecified. An entry wins over a built-in tool's own.
+   * run. Null or absent: unspecified. An entry wins over a built-in tool's own. A plain record is
+   * how a snapshot keeps them.
    */
-  readonly outputs?: ReadonlyMap<string, unknown>
+  readonly outputs?: ReadonlyMap<string, unknown> | Readonly<Record<string, unknown>>
   /** Groups to list tools under: the run's skills (`Skill`), servers' ones too. Card skills are ignored. */
   readonly groups?: ReadonlyArray<ToolGroup & Pick<Skill, "source">>
   /** The saved functions, or absent where `fn` isn't available. */
@@ -162,7 +163,7 @@ interface Documented {
   readonly signature: string
 }
 
-const toolEntry = (tool: FrozenTool, group: string, outputs: CatalogInput["outputs"]): Documented => {
+const toolEntry = (tool: FrozenTool, group: string, outputs: ReadonlyMap<string, unknown> | undefined): Documented => {
   const doc: ToolDoc = (tool.mcp ? undefined : builtinToolDocs[tool.name]) ?? {}
   const known = outputs?.has(tool.name)
   const output = (known ? outputs?.get(tool.name) : doc.output) ?? undefined
@@ -345,6 +346,11 @@ export const javaScriptCatalog = (input: CatalogInput): JavaScriptCatalog => {
   const images = input.images === true
   const scratch = input.scratch === true
 
+  const outputs =
+    input.outputs === undefined || input.outputs instanceof Map
+      ? (input.outputs as ReadonlyMap<string, unknown> | undefined)
+      : new Map(Object.entries(input.outputs))
+
   // A card's own words reach the model only once the user approved its skill.
   const given = (input.groups ?? []).filter((group) => !group.source)
   const toolGroups = new Map<string, GuestGroup & { readonly rank: number }>()
@@ -353,7 +359,7 @@ export const javaScriptCatalog = (input: CatalogInput): JavaScriptCatalog => {
   for (const tool of byName(tools)) {
     const group = toolGroupOf(tool, given)
     toolGroups.set(group.id, group)
-    const { entry, signature } = toolEntry(tool, group.id, input.outputs)
+    const { entry, signature } = toolEntry(tool, group.id, outputs)
     entries.push(entry)
     signatures.set(tool.name, signature)
   }
