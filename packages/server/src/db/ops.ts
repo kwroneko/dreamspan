@@ -9267,7 +9267,11 @@ const ThinkingPreservationReadOps = RpcGroup.make(
 const ScriptScratchOwner = Schema.NullOr(
   Schema.Struct({ rolloutId: Schema.String, scope: Schema.NullOr(Schema.String) })
 )
-const { scratchLive: _inMemory, ...storedScriptDetail } = ScriptDetail.fields
+/** What storage can say of a script: whether that scratch is still in memory is added by the API. */
+const { scratchLive: _step, ...storedScriptStep } = ScriptStep.fields
+const { scratchLive: _detail, ...storedScriptDetail } = ScriptDetail.fields
+const StoredScriptStep = Schema.Struct({ ...storedScriptStep, scratchOwner: ScriptScratchOwner })
+export type StoredScriptStep = typeof StoredScriptStep.Type
 
 /** The script journal as Steps, Inspector and handoffs read it (db/scriptJournalOps.ts). */
 const ScriptJournalReadOps = RpcGroup.make(
@@ -9306,7 +9310,7 @@ const ScriptJournalReadOps = RpcGroup.make(
   /** The scripts of a version's runs as Steps shows them (db/scriptSteps.ts): no bodies. */
   Rpc.make("StepScripts", {
     payload: { userId: UserId, versionId: VersionId },
-    success: Schema.Array(ScriptStep),
+    success: Schema.Array(StoredScriptStep),
     error: Schema.Union([NotFound, StorageError])
   }),
   /** One of them with its code and calls, long bodies cut; with `callId`, that call alone, uncut. */

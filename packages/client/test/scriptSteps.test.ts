@@ -306,6 +306,38 @@ describe("the rows", () => {
     const none = scratchReport({ outcome: "none", read: [], missing: [], changes: [] })
     expect(section(ScriptScratch, { scratchLive: true, details: details({ scratch: none }) })).toBe("")
 
+    // A reset that came while it ran is said once, whatever the script itself came to.
+    const reset = { reason: "permissions", keys: 2 } as const
+    const after = (
+      report: Partial<typeof scratch>,
+      ...resets: ReadonlyArray<{ reason: "permissions"; keys: number }>
+    ) =>
+      section(ScriptScratch, {
+        details: details({
+          scratch: { ...scratch, reset, ...report },
+          scratchResets: resets.map((one, at) => ({ ...one, at }))
+        })
+      })
+    const failed = after({ discarded: "failed" }, reset)
+    expect(failed).not.toContain("Cleared earlier")
+    expect(failed.match(/what the agent may use was reduced. 2 keys were lost/g)).toHaveLength(1)
+    // It was stopped because of it, so the script alone isn't to blame.
+    expect(failed).toContain(
+      "Its changes weren’t kept: the script didn’t finish properly, and everything kept was cleared."
+    )
+    const { discarded: _none, ...unchanged } = { ...none, reset }
+    const idle = section(ScriptScratch, {
+      details: details({ scratch: unchanged, scratchResets: [{ ...reset, at: 1 }] })
+    })
+    expect(idle).not.toContain("Cleared earlier")
+    expect(idle).not.toContain("Its changes")
+    expect(idle.match(/2 keys were lost/g)).toHaveLength(1)
+    // Another reset than the one it was told of: both are said, and its failure is its own.
+    const two = after({ discarded: "failed" }, { ...reset, keys: 1 })
+    expect(two).toContain("Cleared earlier because what the agent may use was reduced. 2 keys were lost.")
+    expect(two).toContain("Cleared because what the agent may use was reduced. 1 key was lost.")
+    expect(two).toContain("Its changes weren’t kept: the script didn’t finish properly.")
+
     const live = { status: "completed", runLive: true } as const
     expect(outcomeOf({ outcome: "none" }, live)).toBeNull()
     expect(outcomeOf({ outcome: "committed" }, live)).toBe("Its changes were kept.")

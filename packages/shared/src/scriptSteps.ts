@@ -43,6 +43,11 @@ export const ScriptStep = Schema.Struct({
   /** It had `scratch` and reported what it did there. */
   scratch: Schema.Boolean,
   /**
+   * The scratch it used is still in memory: `GetStepScratch` can show what's in it. False once its
+   * stage is over, also while other stages of the run go on, and in a read of one call.
+   */
+  scratchLive: Schema.Boolean,
+  /**
    * Changes whenever `ScriptDetail.details` does, which no count of calls says: a function that
    * started or ended, output saved while it runs, scratch settled or cleared after its end.
    */
@@ -100,9 +105,7 @@ export const ScriptDetail = Schema.Struct({
   /** In the order the code made them. */
   calls: Schema.Array(ScriptCallView),
   /** Its console output, scratch activity and stored functions; absent from a read of one call. */
-  details: Schema.optionalKey(ScriptDetails),
-  /** The scratch it used is still in memory: `GetStepScratch` can show what's in it. */
-  scratchLive: Schema.Boolean
+  details: Schema.optionalKey(ScriptDetails)
 })
 export type ScriptDetail = typeof ScriptDetail.Type
 

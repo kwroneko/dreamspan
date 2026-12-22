@@ -5,12 +5,7 @@ import { ApprovalPrompt, type SubagentRow, type ToolStep } from "@dreamspan/shar
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { FunctionRevisionId } from "@dreamspan/shared/functions.ts"
 import { asksOf, type ScriptError, type ScriptOutcome, type ScriptRun } from "@dreamspan/shared/scriptJournal.ts"
-import {
-  SCRIPT_SHOWN_CHARS,
-  type ScriptCallView,
-  type ScriptCounts,
-  type ScriptStep
-} from "@dreamspan/shared/scriptSteps.ts"
+import { SCRIPT_SHOWN_CHARS, type ScriptCallView, type ScriptCounts } from "@dreamspan/shared/scriptSteps.ts"
 import type { RolloutEffect } from "@dreamspan/shared/workshopApi.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { createHash } from "node:crypto"
@@ -21,7 +16,7 @@ import type { FrozenTool } from "../agent/tools.ts"
 import { storedRollPresentation } from "../agent/tools/dicePresentation.ts"
 import { withReversions } from "./changeReversals.ts"
 import { makeFunctionQueries, toDefinition } from "./functions.ts"
-import { NotFound, type ReadOps } from "./ops.ts"
+import { NotFound, type ReadOps, type StoredScriptStep } from "./ops.ts"
 import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { asks, callEvidence, excerpt } from "./scriptJournal.ts"
 import { live, makeScriptJournalReadHandlers } from "./scriptJournalOps.ts"
@@ -42,13 +37,16 @@ interface StepRun {
   readonly subagent: boolean
 }
 
-/** The live run that ran a script itself, and so whose scratch it used: a copy used another run's. */
+/** Whether script `s` ran in its own run, and so used that run's scratch: a copy of `p` used another's. */
+const ranHere = (sql: Sql) => sql`(s.started_at IS NOT NULL AND (s.source_script_id IS NULL OR s.starts > p.starts))`
+
+/** The live run that ran a script itself, whose scratch it used. */
 const scratchOwner = (sql: Sql, scriptId: string) =>
   Effect.map(
     sql<{ rolloutId: string; scope: string | null }>`SELECT s.rollout_id AS rolloutId, s.scope FROM script_runs s
       JOIN rollouts r ON r.id = s.rollout_id AND r.status IN ('created', 'running')
       LEFT JOIN script_runs p ON p.id = s.source_script_id
-      WHERE s.id = ${scriptId} AND s.started_at IS NOT NULL AND (s.source_script_id IS NULL OR s.starts > p.starts)`,
+      WHERE s.id = ${scriptId} AND ${ranHere(sql)}`,
     ([owner]) => owner ?? null
   )
 
@@ -102,6 +100,7 @@ interface ListedScript {
   readonly error_json: string | null
   readonly started_at: number | null
   readonly ended_at: number | null
+  readonly ran_here: number
   readonly preview: string | null
 }
 
@@ -115,9 +114,10 @@ const summaries = Effect.fnUntraced(function* (sql: Sql, runs: ReadonlyArray<Ste
   const within = (ids: ReadonlyArray<string>) => sql`(SELECT value FROM json_each(${JSON.stringify(ids)}))`
   const scripts = yield* sql<ListedScript>`SELECT s.id, r.chat_id, s.rollout_id, r.status AS rollout_status,
       s.outer_call_id, s.scope, s.status, s.error_json, s.started_at, s.ended_at,
-      substr(json_extract(p.json, '$'), 1, ${PREVIEW_CHARS}) AS preview
+      ${ranHere(sql)} AS ran_here, substr(json_extract(b.json, '$'), 1, ${PREVIEW_CHARS}) AS preview
     FROM script_runs s JOIN rollouts r ON r.id = s.rollout_id
-    LEFT JOIN script_payloads p ON p.chat_id = r.chat_id AND p.hash = s.result_hash
+    LEFT JOIN script_runs p ON p.id = s.source_script_id
+    LEFT JOIN script_payloads b ON b.chat_id = r.chat_id AND b.hash = s.result_hash
     WHERE s.rollout_id IN ${within(runs.map((run) => run.id))}
       ${scriptId === undefined ? sql`` : sql`AND s.id = ${scriptId}`} ORDER BY s.id`
   if (scripts.length === 0) return []
@@ -210,7 +210,7 @@ const summaries = Effect.fnUntraced(function* (sql: Sql, runs: ReadonlyArray<Ste
   const position = new Map(runs.map((run, i) => [run.id, i]))
   return scripts
     .toSorted((a, b) => position.get(a.rollout_id)! - position.get(b.rollout_id)!)
-    .map((script): ScriptStep => {
+    .map((script): StoredScriptStep => {
       const run = runs[position.get(script.rollout_id)!]!
       const status = ended.has(script.id) ? "interrupted" : script.status
       return {
@@ -222,6 +222,10 @@ const summaries = Effect.fnUntraced(function* (sql: Sql, runs: ReadonlyArray<Ste
         status,
         runLive: live(script.rollout_status),
         scratch: saved.get(script.id)!.scratch === 1,
+        scratchOwner:
+          script.ran_here === 1 && live(script.rollout_status)
+            ? { rolloutId: script.rollout_id, scope: script.scope }
+            : null,
         noted: noted(script.id),
         counts: countsOf(script.id),
         working: working.get(script.id)?.size ?? 0,
@@ -491,7 +495,7 @@ export const makeScriptStepReadHandlers = Effect.gen(function* () {
           media: script.media,
           calls: views.map((view, i) => ({ ...view, step: steps[i]! })),
           ...(script.details ? { details: script.details } : {}),
-          scratchOwner: callId === undefined ? yield* scratchOwner(sql, scriptId) : null
+          scratchOwner: callId === undefined ? summary.scratchOwner : null
         }
       }).pipe(query("StepScript")),
 

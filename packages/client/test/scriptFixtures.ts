@@ -23,6 +23,7 @@ export const script = (over: Partial<ScriptStep> = {}): ScriptStep => ({
   status: "completed",
   runLive: false,
   scratch: false,
+  scratchLive: false,
   noted: "",
   counts: { ...NONE, total: 2, completed: 2 },
   ms: 2000,
@@ -75,7 +76,6 @@ export const detail = (calls: ReadonlyArray<ScriptCallView>, over: Partial<Scrip
   result: { text: "Two harbors", isError: false },
   media: [],
   calls,
-  scratchLive: false,
   ...over
 })
 type Details = NonNullable<ScriptDetail["details"]>

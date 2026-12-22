@@ -2,18 +2,24 @@
 // whether its changes were kept, and why the store was emptied. Values are never recorded. While the
 // agent's run is live, what it keeps now can be looked at on request.
 //
-// Those values are shown only as fresh as an answer of the server's: read again every moment, and
-// gone at once when the connection drops, the page is hidden, a read fails or no answer comes.
+// Those values are shown only as fresh as an answer of the server's: read again every moment, one read
+// at a time, and gone at once when the connection drops, the page is hidden, a read fails or no answer
+// comes in time.
+import { useAtomRefresh } from "@effect/atom-react"
 import type { ScratchReport, ScratchReset, ScriptDetails } from "@dreamspan/shared/scriptDetails.ts"
 import type { ScriptDetail, StepScratch } from "@dreamspan/shared/scriptSteps.ts"
 import { useEffect, useId, useRef, useState } from "react"
+import { rpcConnection } from "../../../rpcConnection.ts"
 import { Button } from "../../../ui/Button.tsx"
 import { Tooltip } from "../../../ui/Tooltip.tsx"
 import { bytesLabel } from "../../mcp/data.ts"
-import { SCRIPT_POLL_MS, type ScriptSectionProps } from "./scripts.ts"
+import { SCRIPT_POLL_MS, scriptDetailAtom, type ScriptSectionProps } from "./scripts.ts"
 import { Code, heading } from "./scriptParts.tsx"
 
-/** Without a newer answer for this long, what the last one showed may be gone: it is hidden. */
+/**
+ * How long an answer is good for, from when it was asked for: what it shows may have been cleared
+ * right after the server looked. A read without an answer by then is given up.
+ */
 export const SCRATCH_STALE_MS = 5000
 
 const RESETS: Record<ScratchReset["reason"], string> = {
@@ -45,13 +51,17 @@ export const clearedText = ({ reason, keys }: Pick<ScratchReset, "reason" | "key
           : ` ${keys} keys were lost.`
   }`
 
-/** What became of a script's changes. Null when it made none. */
+/** What became of a script's changes. Null when it made none. `cleared`: a reset came with its end. */
 export const outcomeOf = (
   { outcome, discarded }: Pick<ScratchReport, "outcome" | "discarded">,
-  { status, runLive }: Pick<ScriptDetail, "status" | "runLive">
+  { status, runLive }: Pick<ScriptDetail, "status" | "runLive">,
+  cleared = false
 ): string | null => {
   if (outcome === "none") return null
   if (outcome === "committed") return "Its changes were kept."
+  // A reset also stops a script that holds a copy of what was kept, which then counts as failed.
+  if (outcome === "discarded" && discarded === "failed" && cleared)
+    return `Its changes weren’t kept: ${DISCARDS.failed}, and everything kept was cleared.`
   if (outcome === "discarded") return `Its changes weren’t kept: ${DISCARDS[discarded ?? "failed"]}.`
   if (status === "running") return "Its changes are kept once it finishes."
   return runLive ? "Its changes aren’t kept yet." : "Whether its changes were kept wasn’t recorded."
@@ -69,12 +79,11 @@ export function ScriptScratch({ script, version, session }: ScriptSectionProps) 
   // One still running hasn't reported yet, but its agent may keep something.
   if (!details || !(used(details) || (script.status === "running" && script.scratchLive))) return null
   const { scratch: report, scratchResets: resets } = details
-  const outcome = report && outcomeOf(report, script)
-  // One that came while it ran is on record both ways.
-  const earlier =
-    report?.reset && !(report.discarded === "cleared" && resets.some(({ reason }) => reason === report.reset!.reason))
-      ? report.reset
-      : undefined
+  // One that came while it ran is on record both ways, however the script then ended.
+  const told = report?.reset
+  const cleared = told !== undefined && resets.some(({ reason, keys }) => reason === told.reason && keys === told.keys)
+  const earlier = cleared ? undefined : told
+  const outcome = report && outcomeOf(report, script, cleared)
   const changed = (action: ScratchReport["changes"][number]["action"]) =>
     report?.changes.filter((change) => change.action === action) ?? []
   return (
@@ -108,9 +117,13 @@ export function ScriptScratch({ script, version, session }: ScriptSectionProps) 
           </Button>
         </div>
       )}
-      {open && script.scratchLive && (
+      {open && (
         <div id={id}>
-          <KeptNow key={script.id} script={script} version={version} session={session} />
+          {script.scratchLive ? (
+            <KeptNow key={script.id} script={script} version={version} session={session} />
+          ) : (
+            <NothingKept />
+          )}
         </div>
       )}
     </section>
@@ -142,55 +155,70 @@ function Keys({
 /** `gone`: the run is over. Null while nothing recent enough is known. */
 type Now = StepScratch | "gone" | "failed" | null
 
+const NothingKept = () => <p className="text-muted">Nothing is kept any more.</p>
+
 function useKeptNow({ script, version, session }: Omit<ScriptSectionProps, "step">, key: string | null): Now {
   const [now, setNow] = useState<Now>(null)
   const freshUntil = useRef(0)
   const scriptId = script.id
   useEffect(() => {
-    let turn = 0
+    // The one read under way. Any other's answer is from before, and shows nothing.
+    let asked: AbortController | undefined
     let next: ReturnType<typeof setTimeout> | undefined
     const expire = () => setTimeout(() => setNow(null), Math.max(0, freshUntil.current - Date.now()))
     // The keys another key's read left showing keep their own limit.
     let stale: ReturnType<typeof setTimeout> | undefined = expire()
-    const pause = () => {
-      // An answer still on its way is from before, and shows nothing.
-      turn++
+    const giveUp = () => {
       clearTimeout(next)
+      asked?.abort()
+      asked = undefined
+    }
+    const pause = () => {
+      giveUp()
       clearTimeout(stale)
+    }
+    const read = () => {
+      giveUp()
+      const mine = (asked = new AbortController())
+      const goodUntil = Date.now() + SCRATCH_STALE_MS
+      const end = (answer: NonNullable<Now>) => {
+        pause()
+        setNow(answer)
+        if (answer === "gone") return
+        if (answer !== "failed") {
+          freshUntil.current = goodUntil
+          stale = expire()
+        }
+        next = setTimeout(read, answer === "failed" ? 3 * SCRIPT_POLL_MS : SCRIPT_POLL_MS)
+      }
+      next = setTimeout(() => end("failed"), SCRATCH_STALE_MS)
+      void session
+        .call(
+          (client) => client("GetStepScratch", { versionId: version.id, scriptId, ...(key === null ? {} : { key }) }),
+          mine.signal
+        )
+        .then((result) => {
+          if (mine !== asked) return
+          // A computer that slept may bring the answer before the time limit is noticed.
+          end(result.ok && Date.now() < goodUntil ? (result.value ?? "gone") : "failed")
+        })
     }
     const hide = () => {
       pause()
       setNow(null)
     }
-    const read = () => {
-      const mine = ++turn
-      clearTimeout(next)
-      void session
-        .call((client) =>
-          client("GetStepScratch", { versionId: version.id, scriptId, ...(key === null ? {} : { key }) })
-        )
-        .then((result) => {
-          if (mine !== turn) return
-          clearTimeout(stale)
-          setNow(result.ok ? (result.value ?? "gone") : "failed")
-          if (result.ok && result.value === null) return
-          if (result.ok) {
-            freshUntil.current = Date.now() + SCRATCH_STALE_MS
-            stale = expire()
-          }
-          next = setTimeout(read, result.ok ? SCRIPT_POLL_MS : 3 * SCRIPT_POLL_MS)
-        })
-    }
-    const seen = () => (document.hidden ? hide() : read())
-    if (!document.hidden) read()
+    // Without a connection nothing is asked: `rp:connected` comes once there is one.
+    const canRead = () => !document.hidden && rpcConnection.status() !== "disconnected"
+    const look = () => (canRead() ? read() : hide())
+    if (canRead()) read()
     window.addEventListener("rp:disconnected", hide)
-    window.addEventListener("rp:connected", seen)
-    document.addEventListener("visibilitychange", seen)
+    window.addEventListener("rp:connected", look)
+    document.addEventListener("visibilitychange", look)
     return () => {
       pause()
       window.removeEventListener("rp:disconnected", hide)
-      window.removeEventListener("rp:connected", seen)
-      document.removeEventListener("visibilitychange", seen)
+      window.removeEventListener("rp:connected", look)
+      document.removeEventListener("visibilitychange", look)
       // Chosen again later, a key shows only what is read then.
       setNow((last) => (last !== null && typeof last === "object" ? { ...last, value: null } : last))
     }
@@ -201,8 +229,13 @@ function useKeptNow({ script, version, session }: Omit<ScriptSectionProps, "step
 function KeptNow(props: Omit<ScriptSectionProps, "step">) {
   const [key, setKey] = useState<string | null>(null)
   const now = useKeptNow(props, key)
+  // Its run or stage is over: the script says so too once it is read again, without the button.
+  const refresh = useAtomRefresh(scriptDetailAtom(`${props.version.id} ${props.script.id}`))
+  useEffect(() => {
+    if (now === "gone") refresh()
+  }, [now, refresh])
   if (now === null) return <p className="text-muted">Reading what’s kept…</p>
-  if (now === "gone") return <p className="text-muted">Nothing is kept any more.</p>
+  if (now === "gone") return <NothingKept />
   if (now === "failed")
     return (
       <p role="alert" className="text-danger">

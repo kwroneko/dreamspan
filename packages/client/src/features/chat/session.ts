@@ -832,11 +832,13 @@ export class ChatSession {
 
   // --- The server
 
-  call<A, E>(rpc: (client: Client) => Effect.Effect<A, E>): Promise<Outcome<A>> {
+  /** Aborting `signal` gives the request up, on the server too, and answers as a failure. */
+  call<A, E>(rpc: (client: Client) => Effect.Effect<A, E>, signal?: AbortSignal): Promise<Outcome<A>> {
     return Effect.runPromiseExit(
       Effect.flatMap(Registry.getResult(this.registry, AppClient.runtime), (services) =>
         rpc(Context.get(services, AppClient))
-      )
+      ),
+      signal && { signal }
     ).then((exit) => {
       if (Exit.isSuccess(exit)) return { ok: true, value: exit.value }
       const error = describeCause(exit.cause)

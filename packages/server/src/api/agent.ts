@@ -15,7 +15,7 @@ import {
 import { AppConfig } from "../config.ts"
 import { isDeepStrictEqual } from "node:util"
 import { outsideEffect } from "../agent/effects.ts"
-import { ScratchActors } from "../agent/javascript/scratchActors.ts"
+import { ScratchActors, type ScratchOwner } from "../agent/javascript/scratchActors.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 type RetryModel = { readonly connection: ConnectionId; readonly model: ModelId }
 import type { AssembledRequest, ContextSnapshot, ModelInput } from "../assembler/types.ts"
@@ -884,6 +884,15 @@ export const makeAgentHandlers = Effect.gen(function* () {
   const registry = yield* ExecutionRegistry
   /** The tools a subagent type may be given (§10): what a workshop offers, less what no subagent gets. */
   const subagentToolCatalog = () => toolCatalog(registry)
+  /** The list and an opened script say it the same way, so a page sees that one is behind the other. */
+  const withScratchLive = <A extends { readonly scratchOwner: Omit<ScratchOwner, "userId"> | null }>(
+    userId: UserId,
+    { scratchOwner, ...script }: A
+  ) =>
+    Effect.map(scratchOwner === null ? Effect.succeed(false) : scratch.isLive({ userId, ...scratchOwner }), (live) => ({
+      ...script,
+      scratchLive: live
+    }))
   return {
     GetRolloutSteps: ({ versionId }) =>
       Effect.flatMap(CurrentUser, (user) => reader.RolloutSteps({ userId: user.id, versionId })).pipe(
@@ -891,23 +900,24 @@ export const makeAgentHandlers = Effect.gen(function* () {
       ),
 
     ListStepScripts: ({ versionId }) =>
-      Effect.flatMap(CurrentUser, (user) => reader.StepScripts({ userId: user.id, versionId })).pipe(
-        internal("ListStepScripts")
-      ),
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        const scripts = yield* reader.StepScripts({ userId: user.id, versionId })
+        return yield* Effect.forEach(scripts, (script) => withScratchLive(user.id, script))
+      }).pipe(internal("ListStepScripts")),
     GetStepScript: ({ versionId, scriptId, callId }) =>
       Effect.flatMap(CurrentUser, (user) =>
         Effect.gen(function* () {
-          const { scratchOwner, ...script } = yield* reader.StepScript({
+          const stored = yield* reader.StepScript({
             userId: user.id,
             versionId,
             scriptId,
             ...(callId === undefined ? {} : { callId })
           })
+          const script = yield* withScratchLive(user.id, stored)
           return {
             ...script,
-            calls: script.calls.map((call) => ({ ...call, effects: files.inspectCommands(user.id, call.effects) })),
-            scratchLive:
-              scratchOwner !== null && (yield* scratch.inspect({ userId: user.id, ...scratchOwner })) !== null
+            calls: script.calls.map((call) => ({ ...call, effects: files.inspectCommands(user.id, call.effects) }))
           }
         })
       ).pipe(internal("GetStepScript")),
@@ -918,25 +928,8 @@ export const makeAgentHandlers = Effect.gen(function* () {
         // The version finds the script, and the script's own record says whose scratch it used.
         const found = yield* reader.StepScriptScratch({ userId: user.id, versionId, scriptId })
         if (found === null) return null
-        const owner = { userId: user.id, ...found }
-        const before = key === undefined ? null : yield* scratch.inspect(owner)
-        const value = key === undefined ? null : yield* scratch.inspectValue(owner, key)
-        // Read last: a value from before a reset isn't shown, even where its key is back since.
-        const kept = yield* scratch.inspect(owner)
-        if (kept === null) return null
-        return {
-          bytes: kept.bytes,
-          maxBytes: kept.maxBytes,
-          entries: kept.entries,
-          value:
-            key !== undefined &&
-            value !== null &&
-            before?.reset === kept.reset &&
-            kept.entries.some((entry) => entry.key === key)
-              ? { key, ...value }
-              : null,
-          reset: kept.reset ?? null
-        }
+        const kept = yield* scratch.inspect({ userId: user.id, ...found }, key)
+        return kept && { ...kept, reset: kept.reset ?? null }
       }).pipe(internal("GetStepScratch")),
 
     GetStepFunction: ({ versionId, scriptId, frame }) =>

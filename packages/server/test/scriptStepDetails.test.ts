@@ -190,10 +190,12 @@ describe("a script's details in Steps", () => {
         ["helper-run", null]
       ] as const
       const scripts: Array<string> = []
+      const actors: Array<Effect.Success<ReturnType<typeof liveScratch>>> = []
       for (const [rolloutId, scope] of owners) {
         scripts.push(yield* began(t, "1", t.journalOf(rolloutId, scope)))
         const actor = yield* liveScratch(t, rolloutId, scope)
         yield* actor.keep(`${rolloutId}/${scope}`)
+        actors.push(actor)
       }
       const listed = yield* t.api.ListStepScripts({ versionId })
       assert.strictEqual(listed.find((script) => script.id === scripts[2])!.stageId, "notes")
@@ -210,6 +212,26 @@ describe("a script's details in Steps", () => {
         assert.deepStrictEqual([keys!.value, keys!.entries.map(({ key }) => key)], [null, ["rows"]])
         assert.isNull((yield* t.api.GetStepScratch({ versionId, scriptId, key: "gone" }))!.value)
       }
+      // One stage ends while the run and its other stages go on: the list says so, and the script alike.
+      const lives = Effect.map(t.api.ListStepScripts({ versionId }), (all) =>
+        scripts
+          .map((id) => all.find((script) => script.id === id)!)
+          .map((script) => [script.runLive, script.scratchLive])
+      )
+      assert.deepStrictEqual(
+        yield* lives,
+        scripts.map(() => [true, true])
+      )
+      yield* actors[0]!.end("ended")
+      assert.deepStrictEqual(yield* lives, [
+        [true, false],
+        [true, true],
+        [true, true],
+        [true, true]
+      ])
+      const over = yield* t.api.GetStepScript({ versionId, scriptId: scripts[0]! })
+      assert.deepStrictEqual([over.runLive, over.scratchLive], [true, false])
+      assert.isNull(yield* t.api.GetStepScratch({ versionId, scriptId: scripts[0]!, key: "rows" }))
       // The values themselves are nowhere in what is stored or listed.
       const stored = yield* t.sql({ sql: "SELECT json FROM script_payloads" }, { sql: "SELECT * FROM script_details" })
       assert.notInclude(JSON.stringify([stored, listed]), "notes-run/null")

@@ -82,10 +82,11 @@ export const scriptEnd = (status: ScriptStep["status"]): { readonly text: string
 
 /**
  * Changes whenever a call was made, asked or ended, or anything recorded beside the calls did, also
- * after the script's end. An open script is read again only then.
+ * after the script's end, and when its stage's scratch goes, which may leave no record. An open
+ * script is read again only then.
  */
-export const scriptStamp = ({ id, status, counts, working, runLive, noted }: ScriptStep) =>
-  [id, status, counts.total, counts.open, counts.waiting, working, runLive, noted].join(":")
+export const scriptStamp = ({ id, status, counts, working, runLive, scratchLive, noted }: ScriptStep) =>
+  [id, status, counts.total, counts.open, counts.waiting, working, runLive, scratchLive, noted].join(":")
 
 type FunctionUse = ScriptDetails["functions"][number]
 

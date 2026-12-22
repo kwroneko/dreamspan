@@ -463,7 +463,7 @@ describe("a script in Steps", () => {
       const opened = yield* t.api.GetStepScript({ versionId, scriptId })
       assert.strictEqual(opened.result!.text, text)
       // Opened or listed, a script is described the same, so a page can tell which read is newer.
-      const { source: _s, result: _r, media: _m, calls: _c, details: _d, scratchLive: _l, ...summary } = opened
+      const { source: _s, result: _r, media: _m, calls: _c, details: _d, ...summary } = opened
       assert.deepStrictEqual(summary, listed!)
     }))
 
