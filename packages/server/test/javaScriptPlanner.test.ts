@@ -21,7 +21,8 @@ import {
   savedStageJavaScript,
   unresolvedStageJavaScript
 } from "../src/agent/javaScript.ts"
-import { Reader } from "../src/db/Database.ts"
+import { scriptJournal } from "../src/agent/scriptJournal.ts"
+import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { client } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
@@ -44,6 +45,7 @@ import {
   record,
   resumeTurn,
   rowVersion,
+  savedChildren,
   server,
   setup,
   sidecar,
@@ -70,6 +72,7 @@ import {
 } from "./support/subagentFlow.ts"
 import { tempDir } from "./support/tempDir.ts"
 import type { VersionId } from "@dreamspan/shared/chat.ts"
+import type { UserId } from "@dreamspan/shared/domain.ts"
 
 describe("a story turn's JavaScript mode", () => {
   it.live("is resolved for the run, frozen in its snapshot and handed to the agent as frozen", () => {
@@ -902,6 +905,34 @@ describe("subagents and JavaScript", () => {
   })
   const FOLLOW = { call: { name: "message_agent", args: { agent: "cards", message: "Which is newest?" }, id: "msg" } }
 
+  /** What a finished script of the only subagent would have left: a saved function, in its journal. */
+  const saveIn = (dataDir: string, userId: UserId) =>
+    Effect.gen(function* () {
+      const [reader, writer] = [yield* Reader, yield* Writer]
+      const rolloutId = String((yield* childRollouts(dataDir))[0]!["id"])
+      const status = (to: string) =>
+        fixtureSql(dataDir, [{ sql: "UPDATE rollouts SET status=? WHERE id=?", params: [to, rolloutId] }])
+      yield* status("running")
+      const journal = scriptJournal({ reader, writer, userId, rolloutId, scope: null })
+      const scriptId = (yield* journal.start("synthetic", "return 1")).scriptId!
+      const definition = { name: "made", description: "", parameters: { type: "object" }, body: "return 1" }
+      const { callId } = yield* journal.issue(scriptId, {
+        tool: "save_function",
+        recovery: "receipted",
+        args: definition
+      })
+      yield* journal.dispatch(scriptId, callId)
+      const { text } = yield* writer.ApplyFunctionEffect({
+        userId,
+        rolloutId,
+        toolCallId: callId,
+        change: { _tag: "Save", definition, expectedRevision: null }
+      })
+      yield* journal.settle(scriptId, callId, { status: "completed", output: { text } })
+      yield* journal.finish(scriptId, { status: "completed", result: { text: "1", isError: false } })
+      yield* status("completed")
+    })
+
   for (const fork of [false, true])
     it.live(
       `${fork ? "a fork keeps its first run's mode" : "a subagent takes its parent's mode"} when followed up`,
@@ -939,8 +970,14 @@ describe("subagents and JavaScript", () => {
           const modes = () => childSnapshots(dataDir, "subagent").map((s) => s.agent?.javaScript)
           yield* ask("start one")
           assert.deepStrictEqual(modes(), [record("mixed", "release")])
+          yield* saveIn(dataDir, (yield* api.Whoami()).id as UserId)
           yield* account(api, "only")
           yield* ask("follow up")
+          // The fork's from its own finished script, the other's from the branch.
+          assert.deepStrictEqual(
+            savedChildren(dataDir, "subagent").map((s) => s.agent?.javaScript?.functions?.map((one) => one.name)),
+            [[], ["made"]]
+          )
           assert.deepStrictEqual(modes(), [
             record("mixed", "release"),
             fork ? record("mixed", "release") : record("only", "account")
@@ -1053,6 +1090,7 @@ describe("a frozen JavaScript record", () => {
         { ...whole, catalog: { ...whole.catalog, tools: [{ ...whole.wire!.tool, name: "" }] } },
         { ...whole, functions: [{ name: "roll" }] },
         { ...whole, functions: undefined },
+        { ...whole, appliedScripts: "none" },
         { ...whole, libraryVersion: undefined }
       ])
         assert.include(refusal(resumedJavaScript(damaged, { available: true }, run)), "couldn't be read")
