@@ -361,11 +361,13 @@ const discarded = (report: ScratchReport, reason: ScratchDiscardReason): Scratch
 })
 
 const NOTED = 5
-const named = (keys: ReadonlyArray<string>) =>
-  keys
-    .slice(0, NOTED)
-    .map((key) => JSON.stringify(key.length > 60 ? `${key.slice(0, 60)}…` : key))
-    .join(", ") + (keys.length > NOTED ? ` and ${keys.length - NOTED} more` : "")
+const named = (keys: ReadonlyArray<string>, nameable: (key: string) => boolean) => {
+  const shown = keys.filter(nameable).slice(0, NOTED)
+  const rest = keys.length - shown.length
+  if (shown.length === 0) return `${rest} ${rest === 1 ? "key" : "keys"}`
+  const names = shown.map((key) => JSON.stringify(key.length > 60 ? `${key.slice(0, 60)}…` : key)).join(", ")
+  return rest > 0 ? `${names} and ${rest} more` : names
+}
 
 /** Tells the model of a reset, or undefined when it lost nothing. */
 export const scratchResetNote = ({ reason, keys }: ScratchReset): string | undefined => {
@@ -384,18 +386,34 @@ const DISCARDED: Record<ScratchDiscardReason, string> = {
   foreign: "because it isn't the scratch this script used"
 }
 
-/** What the model must know beside the script's result, once published. Undefined when nothing went missing. */
-export const scratchNote = (report: ScratchReport): string | undefined => {
-  // One the script then set is there now. A cut list may leave that out, so the wording is of the past.
-  const now = new Set(report.outcome === "committed" ? report.changes.map(({ key }) => key) : [])
+/**
+ * What the model must know beside the script's result. Undefined when nothing went missing. A
+ * `pending` report's note says nothing of its changes: they aren't kept yet.
+ */
+export const scratchNote = (
+  report: ScratchReport,
+  options: {
+    /** A script before this one whose own result couldn't say that its changes were dropped. */
+    readonly earlier?: ScratchReport | undefined
+    /** Whether a missing key may be named; the others are only counted. */
+    readonly nameable?: (key: string) => boolean
+  } = {}
+): string | undefined => {
+  const { earlier, nameable = () => true } = options
+  // One the script then set isn't news. A cut list may leave that out, so the wording is of the past.
+  const now = new Set(report.outcome === "discarded" ? [] : report.changes.map(({ key }) => key))
   const missing = report.missing.filter((key) => !now.has(key))
   const changes = report.changes.length > 0 ? "This script's changes" : "Any changes this script made"
   const lines = [
     report.reset &&
       (scratchResetNote(report.reset) ??
-        // Nothing kept was lost, but this script's changes were.
-        (report.discarded === "cleared" ? `scratch was cleared because ${RESETS[report.reset.reason]}.` : undefined)),
-    missing.length > 0 ? `Not in scratch when this script asked: ${named(missing)}.` : undefined,
+        // Nothing kept was lost, but a script's changes were.
+        ([report, earlier].some((each) => each?.discarded === "cleared")
+          ? `scratch was cleared because ${RESETS[report.reset.reason]}.`
+          : undefined)),
+    earlier?.discarded &&
+      `An earlier script's changes to scratch weren't kept, ${earlier.discarded === "failed" ? "because it was interrupted" : DISCARDED[earlier.discarded]}.`,
+    missing.length > 0 ? `Not in scratch when this script asked: ${named(missing, nameable)}.` : undefined,
     report.discarded && `${changes} to scratch weren't kept, ${DISCARDED[report.discarded]}.`
   ].filter((line) => line !== undefined)
   return lines.length > 0 ? lines.join("\n") : undefined
