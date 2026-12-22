@@ -55,6 +55,7 @@ interface Message {
 }
 
 const TRIGGER = "Workshop task:"
+const CHILD = "You are a subagent"
 const call = ([name, args]: Step, id: string) => [
   {
     id: "cmpl-tool",
@@ -84,10 +85,18 @@ export const besideStory = Effect.gen(function* () {
   let steps: ReadonlyArray<Step> = []
   /** Run once, before the reply's call at this index goes out. */
   let between: { readonly at: number; readonly run: () => Promise<unknown> } | undefined
+  /** The calls of the subagent a reply starts, once `after` settles. */
+  let child: { readonly steps: ReadonlyArray<Step>; readonly after: Promise<unknown> } | undefined
   const mock = yield* Effect.acquireRelease(
     Effect.promise(() =>
       startMockProvider((request: Recorded, res: ServerResponse) => {
         const messages = (request.body as unknown as { messages: ReadonlyArray<Message> }).messages
+        if (child && JSON.stringify(messages[0]?.content ?? "").includes(CHILD)) {
+          const { steps: own, after } = child
+          const at = messages.filter((m) => m.role === "tool").length
+          const next = own[at]
+          return void after.then(() => sse(res, next ? call(next, `child-${at}`) : completionChunks(["Done."], {})))
+        }
         const from = messages.findLastIndex((m) => m.role === "user" && JSON.stringify(m.content).includes(TRIGGER))
         const done = messages.slice(from).filter((m) => m.role === "tool").length
         const step = from < 0 ? undefined : steps[done]
@@ -219,6 +228,10 @@ export const besideStory = Effect.gen(function* () {
   const midReply = <E>(at: number, change: Effect.Effect<unknown, E>) => {
     between = { at, run: () => Effect.runPromise(change) }
   }
+  /** The next subagent makes these calls, once `after` settles. */
+  const subagent = (own: ReadonlyArray<Step>, after: Promise<unknown>) => {
+    child = { steps: own, after }
+  }
   /** The story's next reply: what was sent, and how it ended. */
   const storyReply = Effect.gen(function* () {
     const before = mock.requests().length
@@ -240,6 +253,7 @@ export const besideStory = Effect.gen(function* () {
     change,
     reply,
     midReply,
+    subagent,
     beside,
     facts,
     mainPrompt,
