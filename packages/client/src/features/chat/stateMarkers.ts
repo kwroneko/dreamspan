@@ -442,7 +442,7 @@ const workflowKind = folded({
                 return pick?.kind === "same"
                   ? "Same as Main"
                   : pick?.kind === "model"
-                    ? (name(pick.model) ?? "Selected model")
+                    ? (name(pick.model) ?? "a deleted model")
                     : "Unavailable"
               })
               .join(", ")

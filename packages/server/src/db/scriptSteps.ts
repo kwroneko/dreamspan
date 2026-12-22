@@ -22,7 +22,7 @@ import { asks, callEvidence, excerpt } from "./scriptJournal.ts"
 import { live, makeScriptJournalReadHandlers } from "./scriptJournalOps.ts"
 import { chainOf, replySubagents, withSubagents } from "./subagents.ts"
 import { query } from "./tx.ts"
-import { toRolloutEffect, withSwipeState } from "./workshopEffects.ts"
+import { toRolloutEffect, withNoteChats, withSwipeState } from "./workshopEffects.ts"
 
 type Sql = SqlClient.SqlClient
 type Call = ScriptRun["calls"][number]
@@ -350,9 +350,12 @@ const effectsOf = Effect.fnUntraced(function* (sql: Sql, userId: UserId, script:
   const listed = yield* withSwipeState(
     sql,
     userId,
-    yield* withReversions(
+    yield* withNoteChats(
       sql,
-      rows.map((row) => ({ ...toRolloutEffect(row), outerCallId: script.outerCallId }))
+      yield* withReversions(
+        sql,
+        rows.map((row) => ({ ...toRolloutEffect(row), outerCallId: script.outerCallId }))
+      )
     )
   )
   return Map.groupBy(listed, (effect) => effect.toolCallId)

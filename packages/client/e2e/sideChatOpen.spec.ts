@@ -163,6 +163,22 @@ test.describe("a side chat's change rows", () => {
           await expect(page.getByText("No chat uses it yet.")).toHaveCount(0)
           await shoot(page, "opened-note")
         })
+
+        test(`opens a chat note it made in the story's notes, on that branch, ${theme}`, async ({ page }) => {
+          test.setTimeout(90_000)
+          await ready(page)
+          const f = await story(`Made ${screen.name} ${theme}`)
+          const changes = await beside(page, f, [
+            { name: "create_chat_note", arguments: { chat: f.chat.id, title: "Tide", content: "Low water." } }
+          ])
+          const row = changes.locator('[data-effect-kind="library.create"]')
+          await row.getByRole("link", { name: "Open", exact: true }).click()
+          const notes = page.getByRole("tabpanel", { name: "Notes" })
+          await expect(notes.getByRole("textbox", { name: "Text of Tide" })).toHaveText("Low water.")
+          await expect(page).toHaveURL(new RegExp(`/chats/${f.chat.id}\\?.*fork=${f.original}`))
+          await expect(page.getByText("No chat uses it yet.")).toHaveCount(0)
+          await shoot(page, "opened-made-note")
+        })
       }
     })
 })

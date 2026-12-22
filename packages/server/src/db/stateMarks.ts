@@ -6,6 +6,7 @@
 // exports. The cost is the path's segments and those events, then one lookup per kind of id.
 import type { StateMarks } from "@dreamspan/shared/contextsApi.ts"
 import { stateKeyDeclaration } from "@dreamspan/shared/state.ts"
+import { parseModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { NotFound, type ReadOps } from "./ops.ts"
@@ -16,8 +17,18 @@ type Table = "entity" | "ref" | "connection" | "model"
 
 /** The ids a value holds, by the table its key's declaration says each field names. */
 const idsOf = (key: string, value: unknown, into: Record<Table, Set<string>>) => {
+  if (typeof value !== "object" || value === null) return
+  // A stage's models are picks ("same", or a connection and a model), so its key declares no ids.
+  if (key === "slot.model.binding") {
+    const { picks } = value as { readonly picks?: unknown }
+    for (const one of Array.isArray(picks) ? picks : []) {
+      const pick = typeof one === "string" ? parseModelSlotPick(one) : null
+      if (pick?.kind === "model") into.model.add(pick.model)
+    }
+    return
+  }
   const declared = stateKeyDeclaration(key)?.ids
-  if (declared === undefined || typeof value !== "object" || value === null) return
+  if (declared === undefined) return
   for (const [field, id] of Object.entries(declared)) {
     if (id === undefined) continue
     // A workflow's or a stage preset's `ref` may also name one of the app's own, so its key declares

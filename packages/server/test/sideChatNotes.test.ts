@@ -10,6 +10,7 @@ import { Effect, Stream } from "effect"
 import { toolDataBody } from "../src/agent/toolData.ts"
 import { serverLayer, testConfig } from "./support/config.ts"
 import { eventually } from "./support/generation.ts"
+import { fixtureSql } from "./support/lcmFixtures.ts"
 import { besideStory, type Step } from "./support/sideChat.ts"
 
 type Fixture = Effect.Success<typeof besideStory>
@@ -140,6 +141,44 @@ describe("a chat's own notes beside it", () => {
       assert.isTrue((yield* noteOn(f, note.id, here))!.active)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  it.live("a made note's row knows its chat and branch, one from before only its chat, a library note's none", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const f = yield* besideStory
+      const workshop = yield* f.beside([{ capability: "library.write", mode: "allow" }])
+      const chatId = f.story.chat.id
+      const { currentForkId } = yield* f.api.GetChat({ chatId })
+      const { results, versionId } = yield* f.reply(
+        workshop,
+        [
+          ["create_chat_note", { chat: chatId, title: "Tide", content: "Low." }],
+          ["create_shared_note", { title: "House style", content: "Plain." }]
+        ],
+        "allow"
+      )
+      assert.deepStrictEqual(
+        results.map((r) => r.isError),
+        [false, false],
+        JSON.stringify(results)
+      )
+      const lists = [f.api.ListRolloutEffects({ chatId: workshop.id }), f.api.ListVersionEffects({ versionId })]
+      const madeIn = Effect.map(Effect.all(lists), (all) =>
+        all.map((rows) =>
+          Object.fromEntries(rows.map((row) => [row.title.replace(/^Created the note /, ""), row.undo?.chatNote]))
+        )
+      )
+      const now = { Tide: { chatId, forkId: currentForkId }, "House style": undefined }
+      assert.deepStrictEqual(yield* madeIn, [now, now])
+      // As rows recorded before it have it.
+      yield* fixtureSql(config.dataDir, [
+        { sql: "DROP TRIGGER rollout_effects_identity" },
+        { sql: "UPDATE rollout_effects SET undo_json = json_remove(undo_json, '$.chatNote')", params: [] }
+      ])
+      const old = { ...now, Tide: { chatId } }
+      assert.deepStrictEqual(yield* madeIn, [old, old])
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
 
   it.live("undoes edits one by one, and never over the user's own newer text", () =>
     Effect.gen(function* () {
