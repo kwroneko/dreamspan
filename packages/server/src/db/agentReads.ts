@@ -1169,8 +1169,12 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         const sentStageOrder = sentObj?.stageOrder ?? (sentStages ? Object.keys(sentStages) : [])
         const segments = sliceTranscriptStages(rawMessages)
         const records = yield* runRecords(sql, row.rollout_id, rawMessages)
-        // Whose turns these are, for the `run_js` they were sent.
-        let javaScript: unknown = records.own
+        /** The record these turns share, for the `run_js` they were sent: several stages' share none. */
+        const recordOf = (turns: typeof segments): unknown => {
+          const ids = new Set(turns.map((s) => s.stageId))
+          return ids.size === 1 ? records.stage(turns[0]!.stageId) : undefined
+        }
+        let javaScript: unknown = segments.length === 0 ? records.own : recordOf(segments)
 
         let tools: ReadonlyArray<FrozenTool> = allTools
         let messages: ReadonlyArray<AgentMessage> = rawMessages
@@ -1238,10 +1242,10 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
               outStageId = firstSw.stageId
               outStageName = firstSw.stageName
               outStageKind = firstSw.stageKind
-              // Several stages' turns in one list: each may have another `run_js`, or none.
-              javaScript = undefined
               const idSet = new Set(matchingIds)
-              messages = segments.filter((s) => idSet.has(s.stageId)).flatMap((s) => s.messages)
+              const shown = segments.filter((s) => idSet.has(s.stageId))
+              javaScript = recordOf(shown)
+              messages = shown.flatMap((s) => s.messages)
             } else {
               return { tools: [], entries: [], cut: [] }
             }

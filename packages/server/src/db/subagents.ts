@@ -715,7 +715,11 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
           }
           readonly inputs?: { readonly model?: ModelInput }
         }>(child.snapshot, {})
-        const tools = snapshot.subagent?.fork?.offered ?? snapshot.agent?.tools ?? []
+        // What its requests offered, its own `run_js` included: it may have had nothing else to call.
+        const tools = withRunJs(
+          snapshot.subagent?.fork?.offered ?? snapshot.agent?.tools ?? [],
+          snapshot.agent?.javaScript
+        )
         const model = snapshot.inputs?.model ?? null
         const [sent] = yield* sql<{
           sent_context_json: string | null

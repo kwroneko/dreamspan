@@ -9,7 +9,7 @@ import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Tool } from "@earendil-works/pi-ai"
-import { Effect } from "effect"
+import { Effect, Layer, Option } from "effect"
 import { javaScriptCatalog, NATIVE_TOOLS, RUN_JS } from "../src/agent/javascript/catalog.ts"
 import { stageRecord, withRunJs } from "../src/agent/javascript/frozenTools.ts"
 import { javaScriptTool } from "../src/agent/javascript/runTool.ts"
@@ -18,7 +18,9 @@ import { planStepResume, type StepEdit, StepNotResumable } from "../src/agent/re
 import { scriptJournal } from "../src/agent/scriptJournal.ts"
 import { joinStages, stagedStep } from "../src/agent/stageResume.ts"
 import { type FrozenTool, frozenTool } from "../src/agent/tools.ts"
-import { sliceTranscriptStages, stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
+import { type CompletedStageResult, sliceTranscriptStages, stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
+import * as ContextGenerator from "../src/chat/ContextGenerator.ts"
+import { SidecarRunner } from "../src/chat/SidecarRunner.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry, toolForKind } from "../src/execution.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
@@ -573,5 +575,407 @@ describe("a workflow's run_js steps", () => {
       assert.deepStrictEqual(yield* attempt({ mode: "off", source: "stage", apiVersion: 1 }), [RUN_JS, ["roll_dice"]])
       assert.deepStrictEqual(yield* attempt(planned("mixed", [ROLL])), ["Ran JavaScript", ["roll_dice", RUN_JS]])
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+})
+
+/** A run's saved request as a planner's compact columns keep it: the settings of its record, not the plan. */
+const settingsOnly = (snapshot: Record<string, unknown>) => {
+  const agent = snapshot["agent"] as Record<string, unknown> | undefined
+  const { mode, source, apiVersion } = (agent?.["javaScript"] ?? {}) as Record<string, unknown>
+  return { ...snapshot, agent: { ...agent, javaScript: { mode, source, apiVersion } } }
+}
+/** A snapshot is frozen once written, except to a fixture that stands for another saved run. */
+const UNFROZEN = { sql: "DROP TRIGGER IF EXISTS rollout_snapshot_frozen" }
+/** Writes a run's saved payload whole, with metadata that holds no definition of `run_js`. */
+const savePayload = (
+  dataDir: string,
+  rolloutId: string,
+  payload: {
+    readonly snapshot: Record<string, unknown>
+    readonly sent?: Record<string, unknown>
+    readonly transcript: ReadonlyArray<AgentMessage>
+  }
+) => {
+  const sent = payload.sent ? JSON.stringify(payload.sent) : null
+  return fixtureSql(dataDir, [
+    UNFROZEN,
+    {
+      sql: `UPDATE rollout_payloads SET context_snapshot_json=?, context_snapshot_blob=NULL, snapshot_meta_json=?,
+        sent_context_json=?, sent_context_blob=NULL, sent_meta_json=?, transcript_json=? WHERE rollout_id=?`,
+      params: [
+        JSON.stringify(payload.snapshot),
+        JSON.stringify(settingsOnly(payload.snapshot)),
+        sent,
+        sent,
+        JSON.stringify(payload.transcript),
+        rolloutId
+      ]
+    }
+  ])
+}
+const kickoff = { role: "rpRequest", timestamp: 0 } as unknown as AgentMessage
+const prose = {
+  role: "assistant",
+  content: [{ type: "text", text: "Mira nods." }],
+  stopReason: "stop",
+  timestamp: 0
+} as unknown as AgentMessage
+
+describe("where else a saved run_js step shows", () => {
+  /** A plain reply, whose saved run each case then replaces. */
+  const plainReply = Effect.gen(function* () {
+    const mock = yield* mockProvider((_request, res) => sse(res, completionChunks(["Mira nods."], {})))
+    const api = yield* client()
+    const turn = yield* generateReply(api, {
+      connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+      model: { tools: true }
+    })
+    const userId = (yield* api.Whoami()).id as UserId
+    const { rolloutId } = yield* (yield* Reader).SplitSwipeMaterial({ userId, versionId: turn.version.id })
+    /** The tool rows an agent's history shows for this turn. */
+    const history = (stageId: string) =>
+      Effect.map(api.ReadAgentHistory({ chatId: turn.chat.id, stageId, range: { _tag: "Bottom" } }), ({ turns }) =>
+        turns.at(-1)!.events.flatMap((e) => (e.kind === "tool" ? [e.title] : []))
+      )
+    return { api, turn, userId, rolloutId, versionId: turn.version.id, history }
+  })
+  const record = planned("mixed", [ROLL])
+  const stages = {
+    scout: { stageId: "scout", stageName: "Scout", stageKind: "stage", phase: "prep" },
+    gm: { stageId: "gm", stageName: "Gm", stageKind: "stage", phase: "prep" }
+  }
+  const part = (stageId: string, kind: "reply" | "stage", ...messages: ReadonlyArray<AgentMessage>) => ({
+    stageId,
+    stageName: stageId,
+    kind,
+    messages
+  })
+
+  it.live("names it in agent history by the record of the stage or background run it's in", () => {
+    const config = testConfig({ javaScriptTools: true })
+    return Effect.gen(function* () {
+      const { api, turn, userId, rolloutId, versionId, history } = yield* plainReply
+      // A combined turn: the scout made its call up, and Reply is stored under its own stage id.
+      yield* savePayload(config.dataDir, rolloutId, {
+        snapshot: {
+          agent: { tools: [ROLL] },
+          workflow: { javaScript: { scout: null, gm: null, mira_writer: record } }
+        },
+        sent: { javaScript: { gm: record } },
+        transcript: joinStages([
+          part("scout", "stage", ...script("outer", "return 0")),
+          part("gm", "stage", ...script("outer", "return 1")),
+          part("mira_writer", "reply", ...script("outer", "return 2"), prose)
+        ])
+      })
+      assert.deepStrictEqual(yield* history("scout"), ["run_js “return 0”"])
+      assert.deepStrictEqual(yield* history("gm"), ["Ran JavaScript “return 1”"])
+      assert.deepStrictEqual(yield* history(""), ["Ran JavaScript “return 2”"])
+      const event = yield* api.ReadAgentHistoryEvent({
+        chatId: turn.chat.id,
+        stageId: "gm",
+        slotId: turn.version.slotId,
+        versionId,
+        eventId: "call:outer"
+      })
+      assert.deepStrictEqual(event, { text: "ok", args: JSON.stringify({ code: "return 1" }, null, 2) })
+
+      // A background attempt's is its own, whatever the turn froze for that stage.
+      const writer = yield* Writer
+      const attempt = (javaScript: Record<string, unknown>) =>
+        Effect.gen(function* () {
+          const id = uuidv7()
+          const snapshot = { sidecar: { versionId, stageId: "ledger" }, agent: { tools: [ROLL], javaScript } }
+          yield* writer.StartSidecarRollout({
+            userId,
+            parentRolloutId: rolloutId,
+            rolloutId: id,
+            connectionId: turn.connection.id,
+            modelId: turn.model.id,
+            snapshot: JSON.stringify(snapshot),
+            mode: "default",
+            versionId,
+            stageId: "ledger"
+          })
+          yield* savePayload(config.dataDir, id, { snapshot, transcript: [kickoff, ...script("outer", "return 5")] })
+          return [yield* history("ledger"), (yield* labels(api, versionId)).at(-1)]
+        })
+      assert.deepStrictEqual(yield* attempt({ mode: "off", source: "stage", apiVersion: 1 }), [
+        ["run_js “return 5”"],
+        ["ledger", "outer", RUN_JS]
+      ])
+      assert.deepStrictEqual(yield* attempt(record), [
+        ["Ran JavaScript “return 5”"],
+        ["ledger", "outer", "Ran JavaScript"]
+      ])
+
+      // A reply that marks no stages has only its run's own.
+      yield* savePayload(config.dataDir, rolloutId, {
+        snapshot: { agent: { tools: [ROLL], javaScript: record } },
+        transcript: [kickoff, ...script("outer", "return 3"), prose]
+      })
+      assert.deepStrictEqual(yield* history(""), ["Ran JavaScript “return 3”"])
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("is offered in the inspector only where every turn shown shares one record", () => {
+    const config = testConfig({ javaScriptTools: true })
+    return Effect.gen(function* () {
+      const { api, rolloutId, versionId } = yield* plainReply
+      /** The tools the inspector lists, and whether each turn could still call one. */
+      const inspect = (transcript: ReadonlyArray<AgentMessage>, sent?: Record<string, unknown>, phase?: "prep") =>
+        Effect.gen(function* () {
+          yield* savePayload(config.dataDir, rolloutId, {
+            // The run's own record is its reply's, and it has no other tool.
+            snapshot: {
+              agent: { tools: [], javaScript: record },
+              workflow: { javaScript: { scout: null, gm: record, reply: record } }
+            },
+            ...(sent ? { sent } : {}),
+            transcript
+          })
+          const { tools, entries } = yield* api.GetRunTranscript({ versionId, ...(phase ? { phase } : {}) })
+          return [tools.map((t) => t.name), entries.flatMap((e) => (e.role === "assistant" ? [e.toolsOffered] : []))]
+        })
+      const scout = part("scout", "stage", ...script("outer", "return 0"))
+      const gm = part("gm", "stage", ...script("outer", "return 1"))
+      const both = joinStages([scout, gm])
+      const sent = { stages, stageOrder: ["scout", "gm"] }
+      const none = [[], [false, false]]
+      const own = [[RUN_JS], [true]]
+      assert.deepStrictEqual(yield* inspect(both), none, "no stage was recorded as sent")
+      assert.deepStrictEqual(yield* inspect(both, sent), none, "stages without a reply")
+      assert.deepStrictEqual(yield* inspect(both, sent, "prep"), none, "a phase of two stages")
+      for (const args of [[], [sent], [sent, "prep"]] as ReadonlyArray<[] | [typeof sent] | [typeof sent, "prep"]>) {
+        assert.deepStrictEqual(yield* inspect(joinStages([gm]), ...args), own)
+        assert.deepStrictEqual(yield* inspect(joinStages([scout]), ...args), [[], [false]])
+      }
+      assert.deepStrictEqual(yield* inspect([kickoff, ...script("outer", "return 2")]), own, "an ordinary run")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("shows a subagent's in its row, its tools and its turns", () => {
+    const config = testConfig({ javaScriptTools: true })
+    return Effect.gen(function* () {
+      const { api, turn, userId, rolloutId, versionId } = yield* plainReply
+      const writer = yield* Writer
+      const callIds = ["alone", "forked", "off"]
+      yield* savePayload(config.dataDir, rolloutId, {
+        snapshot: { agent: { tools: [ROLL] } },
+        transcript: [kickoff, ...callIds.flatMap((id) => [call(id, "agent"), answered(id, "agent")])]
+      })
+      const status = (value: string) =>
+        fixtureSql(config.dataDir, [{ sql: "UPDATE rollouts SET status=? WHERE id=?", params: [value, rolloutId] }])
+      yield* status("running")
+      const child = (callId: string, snapshot: Record<string, unknown>) =>
+        Effect.gen(function* () {
+          const id = uuidv7()
+          const started = yield* writer.StartSubagent({
+            userId,
+            parentRolloutId: rolloutId,
+            callId,
+            rolloutId: id,
+            type: "research",
+            connectionId: turn.connection.id,
+            modelId: turn.model.id,
+            snapshot: JSON.stringify(snapshot)
+          })
+          assert.notProperty(started, "refused")
+          yield* savePayload(config.dataDir, id, { snapshot, transcript: [kickoff, ...script("outer", "return 7")] })
+          return id
+        })
+      const only = planned("only", [])
+      const ids = {
+        alone: yield* child("alone", { subagent: { type: "research" }, agent: { tools: [], javaScript: only } }),
+        forked: yield* child("forked", {
+          subagent: { type: "research", fork: { wireTools: [], offered: [ROLL] } },
+          agent: { tools: [ROLL], javaScript: record }
+        }),
+        off: yield* child("off", {
+          subagent: { type: "research" },
+          agent: { tools: [], javaScript: { mode: "off", source: "chat", apiVersion: 1 } }
+        })
+      }
+      yield* status("completed")
+      const steps = yield* api.GetRolloutSteps({ versionId })
+      const shown = (callId: keyof typeof ids) =>
+        Effect.gen(function* () {
+          const run = yield* api.GetSubagentRun({ versionId, rolloutId: ids[callId] })
+          const row = steps.find((s) => s.kind === "tool" && s.id === callId)
+          const inRow = row?.kind === "tool" ? (row.subagent?.steps ?? []) : []
+          const named = (list: typeof run.row.steps) => list.flatMap((s) => (s.kind === "tool" ? [s.label] : []))
+          assert.deepStrictEqual(named(inRow), named(run.row.steps))
+          return {
+            labels: named(inRow),
+            tools: run.tools.map((t) => t.name),
+            offered: run.entries.flatMap((e) => (e.role === "assistant" ? [e.toolsOffered] : [])),
+            callable: run.javaScript?.callable?.tools.map((t) => t.name),
+            refused: run.javaScript?.refused
+          }
+        })
+      const labelled = { labels: ["Ran JavaScript"], offered: [true], refused: undefined }
+      assert.deepStrictEqual(yield* shown("alone"), { ...labelled, tools: [RUN_JS], callable: [] })
+      assert.deepStrictEqual(yield* shown("forked"), {
+        ...labelled,
+        tools: ["roll_dice", RUN_JS],
+        callable: ["roll_dice"]
+      })
+      assert.deepStrictEqual(yield* shown("off"), {
+        labels: [RUN_JS],
+        tools: [],
+        offered: [false],
+        callable: undefined,
+        refused: undefined
+      })
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("keeps its label in what a rerun or a Resume shows of the work it kept", () => {
+    const config = testConfig({ javaScriptTools: true })
+    // What each background stage ended with, as the turn takes it on.
+    const outcomes: Array<CompletedStageResult> = []
+    const observed = Layer.effectDiscard(
+      Effect.map(Effect.serviceOption(SidecarRunner), (found) => {
+        const runner = Option.getOrThrow(found) as { launch: SidecarRunner["Service"]["launch"] }
+        const { launch } = runner
+        runner.launch = (input) =>
+          launch({
+            ...input,
+            onComplete: (outcome) => {
+              outcomes.push(outcome)
+              return input.onComplete?.(outcome) ?? Effect.void
+            }
+          })
+      })
+    ).pipe(Layer.provideMerge(ContextGenerator.layer))
+    return Effect.gen(function* () {
+      const control = { failing: true }
+      const mock = yield* mockProvider((request, res) => {
+        const body = JSON.stringify(request.body)
+        if (body.includes("STAGE_ledger") && control.failing)
+          return json(res, 400, { error: { message: "Synthetic failure" } })
+        return body.includes("STAGE_")
+          ? sse(res, toolCall({ name: "finish_stage", args: {}, id: "finish" }, {}))
+          : sse(res, completionChunks(["Mira nods."], {}))
+      })
+      const api = yield* client()
+      const workflow = yield* api.CreateWorkflow({
+        label: "Synthetic",
+        doc: {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: { models: [builtinModelSlot("main")], presets: [builtinPresetSlot("main")], tools: [] },
+          stages: [
+            stage({ id: "scout", builtinTools: ["roll_dice"], javaScript: "off" }),
+            stage({ id: "gm", after: ["scout"], builtinTools: ["roll_dice"], javaScript: "off" }),
+            stage({ id: "reply", after: ["gm"] }),
+            stage({ id: "ledger", after: ["reply"], blocking: false, builtinTools: ["roll_dice"], javaScript: "off" })
+          ]
+        }
+      })
+      const turn = yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1`, providerSettings: { toolLoading: "every" } },
+        model: { tools: true },
+        before: (chat) =>
+          api.ChangeCast({
+            chatId: chat.id,
+            forkId: chat.currentForkId,
+            slotId: chat.activeLeafSlotId,
+            change: { _tag: "Workflow", ref: workflow.id }
+          })
+      })
+      assert.strictEqual(turn.version.status, "complete")
+      const { id: versionId, slotId } = turn.version
+      yield* eventually(() => turn.events.some((e) => e._tag === "Sidecar" && e.status === "failed"))
+      control.failing = false
+      const userId = (yield* api.Whoami()).id as UserId
+      const reader = yield* Reader
+      const source = yield* reader.SplitSwipeMaterial({ userId, versionId })
+
+      // Scripts are put into the finished work: the scout's by no definition, the GM's by its record.
+      const snapshot = JSON.parse(source.snapshot) as {
+        workflow: { javaScript?: Record<string, unknown> }
+      } & Record<string, unknown>
+      const segments = sliceTranscriptStages(JSON.parse(source.transcript!) as Array<AgentMessage>)
+      yield* savePayload(config.dataDir, source.rolloutId, {
+        snapshot: {
+          ...snapshot,
+          workflow: { ...snapshot.workflow, javaScript: { ...snapshot.workflow.javaScript, gm: record } }
+        },
+        sent: JSON.parse(source.sentContext!) as Record<string, unknown>,
+        transcript: joinStages(
+          segments.map((s) =>
+            s.kind === "reply" ? s : { ...s, messages: [...script(`${s.stageId}-js`, "return 1"), ...s.messages] }
+          )
+        )
+      })
+      const background = source.sidecars!.find((s) => s.stageId === "ledger")!
+      const [[saved]] = (yield* fixtureSql(
+        config.dataDir,
+        [
+          {
+            sql: "SELECT snapshot_meta_json AS meta FROM rollout_payloads WHERE rollout_id=?",
+            params: [background.rolloutId]
+          }
+        ],
+        { readOnly: true }
+      )) as [[{ meta: string }]]
+      const meta = JSON.parse(saved.meta) as { agent: Record<string, unknown> }
+      const seed = [
+        kickoff,
+        ...script("ledger-js", "return 9"),
+        call("end", "finish_stage"),
+        answered("end", "finish_stage")
+      ]
+      // It had finished, and only its end was lost: nothing is sent for it again. Its record is in
+      // the metadata too, where this read of a stopped background stage takes it from.
+      yield* fixtureSql(config.dataDir, [
+        UNFROZEN,
+        {
+          sql: `UPDATE rollout_payloads SET context_snapshot_json=?, context_snapshot_blob=NULL, snapshot_meta_json=NULL,
+            transcript_json=? WHERE rollout_id=?`,
+          params: [
+            JSON.stringify({ ...meta, agent: { ...meta.agent, javaScript: record } }),
+            JSON.stringify(seed),
+            background.rolloutId
+          ]
+        }
+      ])
+
+      /** The first steps a version's reply shows, before it's read back. */
+      const live = (id: VersionId) => {
+        const first = turn.events.find((e) => e._tag === "Steps" && e.versionId === id)
+        return first?._tag === "Steps"
+          ? first.steps.flatMap((s) => (s.kind === "tool" && s.tool === RUN_JS ? [[s.stage?.id, s.label]] : []))
+          : undefined
+      }
+      const kept = [
+        ["scout", RUN_JS],
+        ["gm", "Ran JavaScript"]
+      ]
+
+      const resumed = yield* api.ResumeVersion({ versionId, expectedRowVersion: yield* rowVersion(userId, slotId) })
+      yield* eventually(() => finished(turn.events, resumed.version.id) !== undefined && outcomes.length > 0)
+      assert.deepStrictEqual(live(resumed.version.id), kept)
+      assert.deepStrictEqual(
+        outcomes[0]!.steps.flatMap((s) => (s.kind === "tool" && s.tool === RUN_JS ? [s.label] : [])),
+        ["Ran JavaScript"]
+      )
+
+      const again = yield* api.SplitSwipe({
+        versionId,
+        expectedRowVersion: yield* rowVersion(userId, slotId),
+        action: "rerun_stage",
+        stageId: "reply"
+      })
+      yield* eventually(() => finished(turn.events, again.version.id) !== undefined)
+      assert.deepStrictEqual(live(again.version.id), kept)
+      assert.deepStrictEqual(
+        (yield* labels(api, again.version.id)).filter(([, id]) => id!.endsWith("-js")),
+        [
+          ["scout", "scout-js", RUN_JS],
+          ["gm", "gm-js", "Ran JavaScript"]
+        ]
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config, observed)))
   })
 })
