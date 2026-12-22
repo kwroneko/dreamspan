@@ -235,6 +235,101 @@ describe("Undo of a reply that changed the setup and a note", () => {
   )
 })
 
+describe("Undo and the cast", () => {
+  /** Mira and Bram are in, Bram away and Mira muted, and Tobin is played by the user; Wren and Sable are not in. */
+  const peopled = Effect.gen(function* () {
+    const f = yield* besideStory
+    const own = yield* f.preset("Noir prose", "NOIR WORDS")
+    const card = (name: string) => f.api.CreateCard({ label: name, name })
+    const bramCard = yield* card("Bram")
+    const bram = bramCard.entityId
+    const wren = (yield* card("Wren")).entityId
+    const sable = (yield* card("Sable")).entityId
+    const mira = f.story.mira.ref.entityId
+    // A swap goes to another variant of the same card.
+    const variant = (refId: RefId, name: string) =>
+      Effect.map(f.api.ForkCard({ refId, name, nickname: "", characterVersion: "" }), (made) => made.entityId)
+    const miraToo = yield* variant(f.story.mira.ref.id, "Mira too")
+    const bramToo = yield* variant(bramCard.id, "Bram too")
+    yield* f.change({ _tag: "Join", entityId: bram })
+    yield* f.change({ _tag: "Away", entityId: bram, away: true })
+    yield* f.change({ _tag: "Presence", entityId: mira, present: false })
+    const workshop = yield* f.beside([...PRESETS, { capability: "library.cards", mode: "allow" }])
+    return { f, own, workshop, mira, miraToo, bram, bramToo, wren, sable }
+  })
+  const people = (f: Fixture) =>
+    Effect.map(cast(f), ({ participants, absent, away, playedByMe }) => ({ participants, absent, away, playedByMe }))
+
+  it.live("undoing a preset leaves the cast as the user changed it since", () =>
+    Effect.gen(function* () {
+      const { f, own, workshop, mira, miraToo, bram, wren, sable } = yield* peopled
+      const locked = (yield* cast(f)).presetLocked ?? false
+      const byHand: ReadonlyArray<ReadonlyArray<CastChange>> = [
+        [
+          { _tag: "Presence", entityId: bram, present: false },
+          { _tag: "Join", entityId: wren }
+        ],
+        [
+          { _tag: "Join", entityId: sable },
+          { _tag: "Leave", entityId: wren }
+        ],
+        [{ _tag: "Persona", entityId: wren }],
+        [{ _tag: "Swap", entityId: miraToo, replaces: mira }]
+      ]
+      for (const changes of byHand) {
+        const before = yield* people(f)
+        yield* run(f, workshop, [setup(f, { _tag: "Preset", ref: own.id })])
+        assert.strictEqual((yield* cast(f)).preset, own.id)
+        for (const change of changes) yield* f.change(change)
+        const left = yield* people(f)
+        assert.notDeepEqual(left, before)
+        yield* undoNewest(f, workshop)
+        assert.deepStrictEqual(yield* people(f), left, changes[0]!._tag)
+        const now = yield* cast(f)
+        assert.strictEqual(now.presetLocked ?? false, locked)
+        assert.notStrictEqual(now.preset, own.id)
+      }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("undoing only the preset of a reply keeps who joined in it, and the join undoes after", () =>
+    Effect.gen(function* () {
+      const { f, own, workshop, wren } = yield* peopled
+      const before = yield* people(f)
+      yield* run(f, workshop, [setup(f, { _tag: "Preset", ref: own.id }), setup(f, { _tag: "Join", entityId: wren })])
+      const joined = yield* people(f)
+      assert.include(joined.participants, wren)
+      const [, preset] = yield* pending(f, workshop)
+      yield* f.api.UndoRolloutEffect(preset!)
+      assert.deepStrictEqual(yield* people(f), joined)
+      assert.notStrictEqual((yield* cast(f)).preset, own.id)
+      yield* undoNewest(f, workshop)
+      assert.deepStrictEqual(yield* people(f), before)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("undoing a change of the cast itself puts it back exactly", () =>
+    Effect.gen(function* () {
+      const { f, workshop, mira, miraToo, bram, bramToo, wren } = yield* peopled
+      const before = yield* people(f)
+      const changes: ReadonlyArray<CastChange> = [
+        { _tag: "Join", entityId: wren },
+        { _tag: "Leave", entityId: mira },
+        { _tag: "Leave", entityId: bram },
+        { _tag: "Persona", entityId: wren },
+        { _tag: "Swap", entityId: miraToo, replaces: mira },
+        { _tag: "Swap", entityId: bramToo, replaces: bram }
+      ]
+      for (const change of changes) {
+        yield* run(f, workshop, [setup(f, change)])
+        assert.notDeepEqual(yield* people(f), before, change._tag)
+        yield* undoNewest(f, workshop)
+        assert.deepStrictEqual(yield* people(f), before, change._tag)
+      }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+})
+
 describe("why an Undo is refused", () => {
   it.live("says the story has gone on, and still takes the note back", () =>
     Effect.gen(function* () {
