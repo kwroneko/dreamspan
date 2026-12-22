@@ -266,8 +266,9 @@ for (const mode of MODES)
               if (sender(body) === "scribe") assert.notInclude(names(body), "roll_dice")
               if (sender(body) !== "reply" && mode === "only")
                 assert.sameMembers(names(body), ["run_js", "finish_stage"])
-              const told = { ...body, messages: body.messages.filter((m) => m.role !== "assistant") }
-              assert.notMatch(JSON.stringify(told), /synthetic-rule/)
+              // Its own calls are left out only for the GM, who wrote them.
+              const told = sender(body) === "gm" ? body.messages.filter((m) => m.role !== "assistant") : body.messages
+              assert.notMatch(JSON.stringify({ ...body, messages: told }), /synthetic-rule/)
             }
             assert.notMatch(JSON.stringify(second.bodies), /synthetic-rule/)
             const { total } = yield* api.ListBranchFunctions({
@@ -286,7 +287,10 @@ for (const mode of MODES)
           const model = scriptedModel()
           const { mock, api, chat, events } = yield* workshop(model.handler)
           yield* chosen(api, mode)
-          /** The Workshop has only its default permissions: it may change the library, and asks before looking around. */
+          /**
+           * `library.write` and `library.functions` are at their defaults: the Workshop may change the library,
+           * and asks before looking through its functions. The fixture allows the other library classes.
+           */
           const work = (content: string, ...scripts: ReadonlyArray<string>) =>
             Effect.gen(function* () {
               model.run({ [WORKSHOP]: scripts })
@@ -421,16 +425,26 @@ for (const mode of MODES)
           })
           assert.deepStrictEqual(returned(third.bodies, "gm"), ["true", "[201,250]"])
 
-          // The offer itself: a few names at most, however many there are, and never an archived one.
+          // The offer itself: Only's index counts them all and names the first twelve, never an archived one.
+          // Mixed has no index, so it names none.
           const [none, all, fewer] = [first, second, third].map(({ bodies }) =>
             bodies.find((body) => sender(body) === "gm")!
           )
-          for (const body of [all!, fewer!]) {
+          const numbered = (name: string, ids: ReadonlyArray<number>) => ids.map((id) => `${name}_${id}`)
+          for (const [body, count, listed] of [
+            [all!, "300", numbered("old", [200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211])],
+            [fewer!, "200", numbered("rule", [0, 1, 10, 100, 101, 102, 103, 104, 105, 106, 107, 108])]
+          ] as const) {
             const sent = JSON.stringify(body)
             assert.isAtMost(sent.length - JSON.stringify(none).length, 1_000)
-            assert.isAtMost(sent.match(/\b(?:rule|old)_\d+/g)?.length ?? 0, 12)
+            assert.deepStrictEqual(
+              [
+                [...sent.matchAll(/fn \((\d+) saved functions?\)/g)].map((match) => match[1]),
+                sent.match(/\b(?:rule|old)_\d+/g) ?? []
+              ],
+              mode === "only" ? [[count], listed] : [[], []]
+            )
           }
-          assert.notMatch(JSON.stringify(fewer), /\bold_\d/)
         })
       )
     )
