@@ -10,10 +10,11 @@ import { Data, Effect, Schema, type SchemaAST, Scope } from "effect"
 import { ChatId, EntityId } from "./chat.ts"
 import { REPLACEABLE_CARD_FIELDS } from "./docs/note.ts"
 import { BuiltinToolId, StageTrigger, WorkflowSlug, type ToolSlotItem } from "./docs/workflow.ts"
+import { FunctionId, FunctionName, FunctionRevisionId } from "./functions.ts"
 import { ID_TABLE, idSchema } from "./id.ts"
 import { type EntityKind, RefId, RevisionId } from "./library.ts"
 import { McpConnectionId } from "./mcp.ts"
-import { NoteAudience } from "./noteAudience.ts"
+import { NoteAgentId, NoteAudience } from "./noteAudience.ts"
 import { ConnectionId, ModelId } from "./providers.ts"
 import { applyTaskEvent, TaskEdit, TaskEntry, TaskEntryId } from "./workshopTasks.ts"
 import { makeRegistry, type Registry } from "./registry.ts"
@@ -459,6 +460,25 @@ export const StateEventData = Schema.Union([
   event("context.html_depth", HtmlDepth),
   event("var.set", Schema.Struct({ name: Schema.String, value: Schema.Unknown })),
   /**
+   * The branch's stored functions (spec/JAVASCRIPT.md §9; functions.ts). Only the function
+   * operations write these (db/functionWrites.ts), after checking the revision they replace:
+   * a name bound to an exact revision (bound again to restore an older one), taken away, or
+   * archived; and a library revision attached under an alias, for one agent or all (null).
+   */
+  event("function.bind", Schema.Struct({ name: FunctionName, function: FunctionId, revision: FunctionRevisionId })),
+  event("function.remove", Schema.Struct({ name: FunctionName })),
+  event("function.archive", Schema.Struct({ name: FunctionName, archived: Schema.Boolean })),
+  event(
+    "function.attach",
+    Schema.Struct({
+      alias: FunctionName,
+      function: FunctionId,
+      revision: FunctionRevisionId,
+      agent: Schema.NullOr(NoteAgentId)
+    })
+  ),
+  event("function.detach", Schema.Struct({ alias: FunctionName, agent: Schema.NullOr(NoteAgentId) })),
+  /**
    * A workshop beside a story (spec/WORKSHOP.md §4): chat-wide in the workshop, naming the story
    * it talks about. Only `CreateWorkshop { attachTo }` writes it; nothing is written in the story.
    */
@@ -523,6 +543,10 @@ type IdField<F extends string> =
   | { readonly table: "storyFork" }
   /** A message of the story this workshop's `workshop.attached` names. */
   | { readonly table: "storySlot" }
+  /** A stored function: this chat's own (`local`), or a live one of the acting user's library. */
+  | { readonly table: "function"; readonly local: boolean }
+  /** A revision of the function another field names. */
+  | { readonly table: "functionRevision"; readonly function: F }
 
 /** The fields of a value that can hold ids: strings and arrays of strings. */
 type IdFieldName<V> = {
@@ -643,6 +667,21 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
   "lorebook.below_history": { ids: {} },
   "context.html_depth": { ids: {} },
   "var.set": { ids: {} },
+  "function.bind": {
+    ids: {
+      function: { table: "function", local: true },
+      revision: { table: "functionRevision", function: "function" }
+    }
+  },
+  "function.remove": { ids: {} },
+  "function.archive": { ids: {} },
+  "function.attach": {
+    ids: {
+      function: { table: "function", local: false },
+      revision: { table: "functionRevision", function: "function" }
+    }
+  },
+  "function.detach": { ids: {} },
   "chat.background": { ids: {} },
   "chat.asset": { ids: {} },
   "chat.asset_remove": { ids: {} },
@@ -826,6 +865,23 @@ export const scopeIds: StateKeyIds<{ readonly scope: EntityId }> = {
 export const FoldableEvent = Schema.Struct({ scope: Schema.NullOr(StateScope), data: StoredStateEventData })
 export type FoldableEvent = typeof FoldableEvent.Type
 
+/** Whether a key is written only by the function operations, never as a plain state change. */
+export const isFunctionKey = (key: string) => key.startsWith("function.")
+
+/** A name of the branch's own functions: the revision it had last, and whether it can be called. */
+export interface FunctionBinding {
+  readonly function: string
+  readonly revision: string
+  readonly status: "active" | "archived" | "removed"
+}
+/** A library function's exact revision in reach of one agent, or of all (null). */
+export interface FunctionAttachment {
+  readonly alias: string
+  readonly function: string
+  readonly revision: string
+  readonly agent: string | null
+}
+
 interface Binding {
   readonly ref?: string | undefined
   readonly revision?: string | undefined
@@ -947,6 +1003,10 @@ export interface ChatState {
   /** HTML in older messages sent to the model; null (no event) is as written. */
   readonly htmlDepth: HtmlDepth | null
   readonly vars: Readonly<Record<string, unknown>>
+  /** `function.bind`, `.archive`, `.remove`: the branch's own functions by name, removed ones too; absent: never any. */
+  readonly functions?: Readonly<Record<string, FunctionBinding>>
+  /** `function.attach`, `.detach`: library functions in reach, in the order attached; absent: none. */
+  readonly functionAttachments?: ReadonlyArray<FunctionAttachment>
   /** `workshop.attached`: the story a side chat talks about; absent in every other chat. */
   readonly workshopAttached?: string
   /** `workshop.paired`: the story branch this workshop branch goes with. */
@@ -1383,6 +1443,34 @@ const applyCore = (
     }
     case "var.set":
       return { ...state, vars: { ...state.vars, [data.value.name]: data.value.value } }
+    case "function.bind": {
+      const { name, function: id, revision } = data.value
+      return { ...state, functions: { ...state.functions, [name]: { function: id, revision, status: "active" } } }
+    }
+    case "function.remove":
+    case "function.archive": {
+      const { name } = data.value
+      const held = state.functions
+      if (held === undefined || !Object.hasOwn(held, name)) return state
+      const status = data.key === "function.remove" ? "removed" : data.value.archived ? "archived" : "active"
+      return { ...state, functions: { ...held, [name]: { ...held[name]!, status } } }
+    }
+    case "function.attach": {
+      const { alias, agent } = data.value
+      const held = state.functionAttachments ?? []
+      const at = held.findIndex((one) => one.alias === alias && one.agent === agent)
+      return {
+        ...state,
+        functionAttachments: at < 0 ? [...held, data.value] : held.map((one, i) => (i === at ? data.value : one))
+      }
+    }
+    case "function.detach": {
+      const { functionAttachments, ...rest } = state
+      const kept = functionAttachments?.filter(
+        (one) => one.alias !== data.value.alias || one.agent !== data.value.agent
+      )
+      return kept?.length ? { ...rest, functionAttachments: kept } : rest
+    }
     case "workshop.attached":
       return { ...state, workshopAttached: data.value.chat }
     case "workshop.paired":

@@ -59,6 +59,7 @@ import { makeRouteGuardWriteHandlers } from "./routeGuard.ts"
 import { makeWorkflowWriteHandlers } from "./workflowWrites.ts"
 import { makeThinkingPreservationWriteHandlers } from "./thinkingPreservation.ts"
 import { makeMcpWriteHandlers } from "./mcpWrites.ts"
+import { makeFunctionWrites } from "./functionWrites.ts"
 import { makeWriteHandlers } from "./writes.ts"
 import { makeStImportWriteHandlers } from "./stImportWrites.ts"
 import { makeStImportJobWriteHandlers } from "./stImportJobWrites.ts"
@@ -156,6 +157,8 @@ const makeHandlers = (binLimits: BinLimits, draftClock: SharedArrayBuffer | null
                 ...(yield* makeWorkflowWriteHandlers),
                 // --- MCP servers (spec/MCP.md §12)
                 ...(yield* makeMcpWriteHandlers),
+                // --- Stored functions (spec/JAVASCRIPT.md §9)
+                ...makeFunctionWrites(yield* SqlClient.SqlClient, bin.drafts).handlers,
                 ...accounts,
                 ...chatSetup,
                 ...effects,

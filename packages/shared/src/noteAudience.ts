@@ -16,7 +16,8 @@ const validAgentId = (id: string): boolean => {
   return at > 0 && id.length <= 300 && !/\s/.test(id) && isValidWorkflowSlug(id.slice(at + 1))
 }
 
-const NoteAgentId = Schema.String.check(Schema.makeFilter(validAgentId, { expected: "a workflow agent" }))
+/** One agent of a workflow, as notes and attached functions (functions.ts) name it. */
+export const NoteAgentId = Schema.String.check(Schema.makeFilter(validAgentId, { expected: "a workflow agent" }))
 
 /** An explicit selection: nonempty, each agent once. */
 const NoteAgents = Schema.Array(NoteAgentId).check(

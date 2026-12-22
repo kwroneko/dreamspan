@@ -37,6 +37,27 @@ import { WorkflowStageKind } from "@dreamspan/shared/builtins/slots.ts"
 import { NoteAudience } from "@dreamspan/shared/noteAudience.ts"
 import { StageTrigger, WorkflowDoc, WorkflowSlug } from "@dreamspan/shared/docs/workflow.ts"
 import { PresetAgentDefaults } from "@dreamspan/shared/docs/preset.ts"
+import {
+  AgentFunctionChange,
+  AgentLibraryFunctionChange,
+  BranchFunctionChange,
+  BranchFunctionPage,
+  FrozenFunction,
+  FunctionAttachmentCount,
+  FunctionChanged,
+  FunctionHistoryPage,
+  FunctionId,
+  FunctionListQuery,
+  FunctionRefused,
+  FunctionRevisionId,
+  FunctionSourceView,
+  FunctionStatusFilter,
+  LibraryFunction,
+  LibraryFunctionChange,
+  LibraryFunctionPage,
+  LibraryStatusFilter,
+  MAX_FUNCTION_SOURCES
+} from "@dreamspan/shared/functions.ts"
 import { RouteGuardEntry, RouteGuardSpend } from "@dreamspan/shared/routeGuard.ts"
 import { ChatBackgroundChange, ChatBackgroundGallery } from "@dreamspan/shared/chatBackgrounds.ts"
 import { DatabaseStartup } from "@dreamspan/shared/databaseStartup.ts"
@@ -1039,6 +1060,143 @@ const SavedMediaWriteOps = RpcGroup.make(
     },
     success: Schema.Boolean,
     error: StorageError
+  })
+)
+
+/**
+ * Stored JavaScript functions (ARCHITECTURE.md "Stored JavaScript functions"; db/functionWrites.ts,
+ * db/functionReads.ts), merged into WriteOpsChat and ReadOps. A body is checked for its syntax before a
+ * write, on the main thread (functions/FunctionStore.ts), and never run by any of these.
+ */
+const FunctionErrors = Schema.Union([NotFound, FunctionRefused, StorageError])
+const FunctionWriteOps = RpcGroup.make(
+  /** The user's change of a branch's functions or attachments, at the end of what the branch shows. */
+  Rpc.make("ChangeBranchFunction", {
+    payload: { userId: UserId, chatId: ChatId, forkId: Schema.NullOr(ForkId), change: BranchFunctionChange },
+    success: FunctionChanged,
+    error: FunctionErrors
+  }),
+  /**
+   * An agent's change of its own branch's functions, attached to the version it writes, with the call's
+   * receipt: receipted already, nothing is written and the first answer comes back. `text` is what
+   * the model reads.
+   */
+  Rpc.make("ApplyFunctionEffect", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      toolCallId: Schema.String,
+      change: AgentFunctionChange
+    },
+    success: Schema.Struct({ text: Schema.String, changed: FunctionChanged, replayed: Schema.Boolean }),
+    error: FunctionErrors
+  }),
+  /** The user's change of their function library; null once purged. */
+  Rpc.make("ChangeLibraryFunction", {
+    payload: { userId: UserId, change: LibraryFunctionChange },
+    success: Schema.NullOr(LibraryFunction),
+    error: FunctionErrors
+  }),
+  /** A workshop's change of the library, under its `library.write` permission, with an undo. */
+  Rpc.make("AgentChangeLibraryFunction", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      toolCallId: Schema.String,
+      approvalDigest: Schema.optionalKey(Schema.String),
+      change: AgentLibraryFunctionChange
+    },
+    success: Schema.String,
+    error: Schema.Union([NotFound, EffectUndoRefused, FunctionRefused, StorageError])
+  })
+)
+
+/**
+ * Where a branch's functions are read. `slotId` left out: the end of what the branch shows. A
+ * reply's own run gives its slot and `versionId`, and sees its own changes and no other swipe's.
+ * `agent` (noteAudience.ts id): as that agent has them; left out, everything on the branch.
+ */
+const FunctionPosition = {
+  userId: UserId,
+  chatId: ChatId,
+  forkId: Schema.NullOr(ForkId),
+  slotId: Schema.optionalKey(Schema.NullOr(SlotId)),
+  versionId: Schema.optionalKey(VersionId)
+}
+const FunctionReadOps = RpcGroup.make(
+  Rpc.make("ListBranchFunctions", {
+    payload: {
+      ...FunctionPosition,
+      agent: Schema.optionalKey(Schema.String),
+      status: FunctionStatusFilter,
+      ...FunctionListQuery
+    },
+    success: BranchFunctionPage,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** A function's source: the revision in force, or an earlier one the name had on this branch. */
+  Rpc.make("GetBranchFunction", {
+    payload: {
+      ...FunctionPosition,
+      agent: Schema.optionalKey(Schema.String),
+      name: Schema.String,
+      revisionId: Schema.optionalKey(FunctionRevisionId)
+    },
+    success: FunctionSourceView,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** The revisions a name has had on this branch, newest first; other branches' and swipes' never. */
+  Rpc.make("ListBranchFunctionHistory", {
+    payload: { ...FunctionPosition, name: Schema.String, offset: Schema.optionalKey(Schema.Natural) },
+    success: FunctionHistoryPage,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Every function `agent` can call, as a run freezes them: exact revisions, no sources. */
+  Rpc.make("ReadFunctionTable", {
+    payload: { ...FunctionPosition, agent: Schema.String },
+    success: Schema.Array(FrozenFunction),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /**
+   * The sources of functions from a run's frozen table, checked again now: one removed, archived,
+   * detached or deleted since is refused (`unavailable`); one revised since runs as frozen.
+   */
+  Rpc.make("LoadFunctionSources", {
+    payload: {
+      ...FunctionPosition,
+      agent: Schema.String,
+      functions: Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          source: FrozenFunction.fields.source,
+          functionId: FunctionId,
+          revisionId: FunctionRevisionId
+        })
+      ).check(Schema.isMaxLength(MAX_FUNCTION_SOURCES))
+    },
+    success: Schema.Array(Schema.Struct({ function: FrozenFunction, body: Schema.String })),
+    error: FunctionErrors
+  }),
+  Rpc.make("ListLibraryFunctions", {
+    payload: { userId: UserId, status: LibraryStatusFilter, ...FunctionListQuery },
+    success: LibraryFunctionPage,
+    error: StorageError
+  }),
+  Rpc.make("GetLibraryFunction", {
+    payload: { userId: UserId, functionId: FunctionId, revisionId: Schema.optionalKey(FunctionRevisionId) },
+    success: Schema.Struct({ function: LibraryFunction, source: FunctionSourceView }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Where a library function is attached now (functions.ts `FunctionAttachmentCount`). */
+  Rpc.make("CountFunctionAttachments", {
+    payload: { userId: UserId, functionId: FunctionId },
+    success: FunctionAttachmentCount,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("ListLibraryFunctionHistory", {
+    payload: { userId: UserId, functionId: FunctionId, offset: Schema.optionalKey(Schema.Natural) },
+    success: FunctionHistoryPage,
+    error: Schema.Union([NotFound, StorageError])
   })
 )
 
@@ -2842,7 +3000,7 @@ const FileVersionWrite = Schema.Struct({
   toolCallId: Schema.optionalKey(Schema.String)
 })
 
-export class WriteOpsChat extends mergeOps(WriteOpsChatOwn, McpWriteOps) {}
+export class WriteOpsChat extends mergeOps(WriteOpsChatOwn, McpWriteOps, FunctionWriteOps) {}
 
 const TurnReminderInputs = Schema.Array(
   Schema.Struct({
@@ -9013,6 +9171,7 @@ const ScriptJournalReadOps = RpcGroup.make(
 export class ReadOps extends mergeOps(
   ReadOpsOwn,
   McpReadOps,
+  FunctionReadOps,
   WorkflowReadOps,
   ThinkingPreservationReadOps,
   AgentTurnReadOps,

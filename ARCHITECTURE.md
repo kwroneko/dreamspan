@@ -5264,3 +5264,40 @@ The same story request is 1,241–1,310 tokens when off and 509–537 in Only wi
 - **Measured** (2026-12-22, same busy host, 256 MiB heap). An empty store adds nothing noticeable. The process may use 448 MiB. Rewriting 1,000 keys of 16 MiB in all, five times beside a 160 MiB heap, peaked at 301 MiB (452 before the helper kept bytes). The highest peak seen was 398 MiB, in a script that then ran out of memory rewriting one 16 MiB value. Checking 16 MiB takes the server about 50 to 65 ms. A value of 900,000 different keys takes about 40 ms, where parsing it took 0.6 to 1.1 s.
 
 Tests: `javascriptScratch.test.ts`, including the spec's two-script comparison: one search instead of two for the same answer.
+
+### Stored JavaScript functions
+
+The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. The runtime is separate. Its body checker, the agent tools and the editor still need to be connected. A stored function is a definition (`shared/functions.ts`): a name that is a JavaScript identifier, a description, an optional group, an input schema, an optional result schema, the tools and functions it says it needs, and the body.
+
+**Two owners.** `js_functions` (migration `0062_stored_functions`) is a function's identity. With a `chat_id` it belongs to that story or workshop. Without one it is an entry of the user's library, whose name and current revision are on the row. `js_function_revisions` holds immutable definitions; triggers refuse a changed revision, a function that moves to another owner or chat, and a current revision of another function. Identical content makes no new revision.
+
+**A branch's functions are state events.** `function.bind`, `function.remove` and `function.archive` say which exact revision a name has; `function.attach` and `function.detach` pin a library revision under an alias, for every agent (`agent: null`) or one workflow stage. They fold like other branch state (§3.8), so a fork, an earlier message and a swipe each read what stood there, and nothing is copied. An agent's change is attached to the version it writes and holds only while that swipe is shown. The run writing a version reads its own changes even after another swipe is selected (`functionEventsThrough`). When the user changes a name that the shown swipe of the last message made or changed, that change is attached to the same swipe, so another swipe never gets it. Any other change of the user's stands at the message, for all its swipes; so does a later message's change to a function that an earlier swipe made. Only `db/functionWrites.ts` writes these keys: the generic state writes and history edits refuse them, because they would skip the revision check.
+
+**Every change names the revision it replaces**, checked in the write's own transaction. `null` means the name must be free. A refusal is `FunctionRefused` with a `reason` (`stale`, `exists`, `missing`, `name_conflict`, `archived`, `invalid`, `limit`, `read_only`, `unavailable`) and, where it helps, the current revision.
+
+- Creating a removed name again continues its history. Restoring points the name back at an earlier revision that this branch had; another branch's or swipe's revision is `NotFound`.
+- An archived function can't be called and its name stays taken. It must leave the archive before it is saved again.
+- An attachment and a local function can't be given the same name. If selecting a swipe brings two together, the attachment is used and the local one is listed as `blocked: "shadowed"`.
+- Revising a library function changes no story that pinned it; the list says `updateAvailable`. Deleting it blocks its attachments (`blocked: "deleted"`) until it is restored. Purging erases its revisions, and an alias pinned to one of them is empty: `withoutPurged` turns such an attachment into a detachment, so the pin it replaced doesn't come back in any reader of the state.
+- `CountFunctionAttachments` says how many chats and branches have a library function attached now, at the end of what they show, for a warning before deleting it. Deleted chats and branches aren't counted.
+- One alias can be attached for several stages at different revisions. Reading a source with a revision finds the attachment that pins it, among those the asking agent has.
+- `Publish` copies a branch revision into the library, and `Duplicate` copies a library revision. Neither shares identity with its source.
+
+**Deleting for good** (`db/functionPurge.ts`). A swipe, message or branch in the bin keeps its functions. Purging it erases the chat's own revisions, sources included, that no event which can still apply names: one whose message and swipe aren't purged, and that a branch which isn't purged sees. A function left without revisions goes too. A library copy published from an erased revision stays, without the link to it.
+
+**Who can do what.** Every read and write is scoped to the owning user. Agents save, remove, archive and restore their own branch's functions through `ApplyFunctionEffect`, which stores the call's receipt in the same transaction, so a replayed call answers as before and writes nothing. A story's subagent is refused (`read_only`). Attaching is the user's (`ChangeBranchFunction`). Library reads by an agent need a workshop. Library writes go through `AgentChangeLibraryFunction`, under the workshop's `library.write` permission, and record an Undo that is refused if the function changed since. Several changes a run made to one function form a chain, so its transcript still carries into the next turn; anyone else's change to it in between or since ends that (`functionUndoer.unchanged`). The two user operations are in `USER_ONLY_WRITES`, so tools don't have them.
+
+**For the runtime and tools**, `functions/FunctionStore.ts` is the one entry: `agentFunctions(ctx)` takes a tool's context.
+
+- `table()` returns every function the agent can call, with exact revisions and no sources, to freeze for an invocation. `advanceFunctionTable` applies the run's own successful changes to that table.
+- `load()` returns the sources just before a call and checks them again. A function revised or re-pinned since still loads as frozen. One removed, archived, detached or deleted is `unavailable`, and so is a revision from before a removal once the name is made or attached again, unless that revision itself was put back. A revision the stage never had pinned doesn't load.
+- `functionCallProblem` finds cycles and calls nested deeper than eight. `unresolvedUses` lists needed names that are not there; its input comes from what the definition declares and from a text scan for `tools.x` and `fn.x`, so it is a hint and not a permission check.
+- `FunctionBodyCheck` is a `Context.Reference` the runtime provides to parse a body before it is saved. It runs before the storage operation, never in a transaction. Without a checker, saving a body fails with `unavailable`. Storage and isolation tests provide a stand-in.
+
+`FunctionsApi` (`shared/functionsApi.ts`, `api/functions.ts`) is the client's: list, read, history and change, for a branch and for the library, and the attachment count. Lists are paged and searchable and carry group counts, never sources. A branch change publishes the chat's `State` event and a library change `LibraryChanged`.
+
+**Limits:** 256 KiB per body, 8 KiB and 12 levels per schema, 1,000 functions and 2 MiB of descriptions and schemas per branch, 200 attachments, 2,000 library functions, 32 sources per load.
+
+**Not included:** chat export, import and merges don't carry functions. An attachment's stage is not checked against the current workflow. Descriptions and sources are shared by all agents of the branch, so they are no place for one character's private knowledge.
+
+Tests: `packages/server/test/storedFunctions.test.ts`, `packages/shared/test/functions.test.ts`, and the account probes in `isolation.test.ts`.

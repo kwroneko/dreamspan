@@ -1,7 +1,7 @@
 import { consumeHistoryStage, prepareHistoryStage } from "./historyStages.ts"
 import { bulkUndoHistory, makeBulkHistory } from "./historyBulk.ts"
 import { commitPendingChat } from "./pendingChats.ts"
-import { FoldableEvent, branchOwned } from "@dreamspan/shared/state.ts"
+import { isFunctionKey, FoldableEvent, branchOwned } from "@dreamspan/shared/state.ts"
 import { checkStateReferences } from "./stateRefs.ts"
 import { HistoryRejected, type HistoryEdit } from "@dreamspan/shared/historyApi.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
@@ -291,6 +291,11 @@ export const makeHistoryWriteHandlers = Effect.gen(function* () {
                   catch: () => new HistoryRejected({ message: "Invalid state event JSON." })
                 })
               ).pipe(Effect.mapError(() => new HistoryRejected({ message: "Invalid state event." })))
+              const [replaced] = yield* sql<{ key: string }>`SELECT key FROM state_events WHERE id = ${current.id}`
+              if (isFunctionKey(event.data.key) || (replaced !== undefined && isFunctionKey(replaced.key)))
+                return yield* new HistoryRejected({
+                  message: "Saved functions are changed from their own list, not as history."
+                })
               yield* checkStateReferences(sql, userId, chatId, event.data, event.scope)
               const [storedBase] = yield* sql<{
                 slot_id: string | null

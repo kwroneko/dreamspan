@@ -9,6 +9,7 @@
 - The §3 account, Workshop and stage settings, import suggestions and shared resolver are implemented behind a development flag. Existing chats default to Off. The account default lives in Settings → Assistant tools → JavaScript.
 - The §7 journal, receipt reconciliation and script grouping for Resume, swipes and Undo are implemented. Workflow handoffs read only selected results, rolls and recorded changes for their recipients. The live host and Steps UI still need to use these records.
 - The §8 scratch store and runtime bridge are implemented. The synthetic two-script comparison used one search with scratch and two without. Live actor scope, reset notices and Steps inspection still need wiring.
+- Branch-local functions, versioned library entries, pinned attachments, history, revocation and purge in §9 are implemented. The server refuses new bodies until the runtime validator is connected.
 
 **[D]** records owner decisions. **[P]** is a proposed implementation, including example names, limits and defaults. **[O]** identifies choices that remain open. Section status applies to its contents unless marked otherwise.
 

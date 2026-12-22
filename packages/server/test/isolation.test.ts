@@ -1,3 +1,4 @@
+import { FunctionBodyCheck } from "../src/functions/FunctionStore.ts"
 import { docHash } from "../src/db/documents.ts"
 import { DEFAULT_PERSONA } from "../src/db/generationSettings.ts"
 import type { Summary } from "@dreamspan/shared/lcm.ts"
@@ -13,6 +14,12 @@ import { join as joinPath } from "node:path"
 import { readFileSync } from "node:fs"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { AppApi, type AppRpcs } from "@dreamspan/shared/api.ts"
+import type {
+  FunctionDefinition,
+  FunctionRevisionId,
+  LibraryFunction,
+  LibraryFunctionChange
+} from "@dreamspan/shared/functions.ts"
 import { BUILTIN_PRESET_LABEL } from "@dreamspan/shared/generation.ts"
 import {
   type ChatId,
@@ -106,6 +113,8 @@ interface Party {
   readonly recoveredId: string
   /** The composer at the chat's reply, with text in it. */
   readonly composerId: string
+  /** The quiet chat's own function `check`, and a library function. */
+  readonly functions: { readonly check: FunctionRevisionId; readonly library: LibraryFunction }
   /** Publishes a notice to this party's subscribers, as a finished reply would. */
   readonly notify: (notice: Notice) => void
 }
@@ -167,6 +176,13 @@ const settings = (name: string, presetOverrideRefId: RefId | null = null): Conne
   cacheTtlS: null,
   maxConcurrent: null,
   presetOverrideRefId
+})
+
+const functionDefinition = (name: string): FunctionDefinition => ({
+  name,
+  description: "Synthetic.",
+  parameters: { type: "object" },
+  body: "return 1"
 })
 
 const credentialKey = (handle: string) => `sk-${handle}-credential-key`
@@ -4833,6 +4849,142 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         )
       })
   },
+  // --- Stored functions
+  ListBranchFunctions: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const { chatId } = owner.quiet
+        yield* refused(actor.api.ListBranchFunctions({ chatId, forkId: null, status: "active" }), "NotFound")
+        // Their fork or message, from the actor's own chat.
+        const mine = { chatId: actor.quiet.chatId, status: "active" } as const
+        yield* refused(actor.api.ListBranchFunctions({ ...mine, forkId: owner.chat.forkId }), "NotFound")
+        yield* refused(actor.api.ListBranchFunctions({ ...mine, forkId: null, slotId: owner.quiet.slotId }), "NotFound")
+      })
+  },
+  GetBranchFunction: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const { chatId } = owner.quiet
+        yield* refused(actor.api.GetBranchFunction({ chatId, forkId: null, name: "check" }), "NotFound")
+        yield* refused(
+          actor.api.GetBranchFunction({
+            chatId: actor.quiet.chatId,
+            forkId: null,
+            name: "check",
+            revisionId: owner.functions.check
+          }),
+          "NotFound"
+        )
+      })
+  },
+  ListBranchFunctionHistory: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.ListBranchFunctionHistory({ chatId: owner.quiet.chatId, forkId: null, name: "check" }),
+        "NotFound"
+      )
+  },
+  ChangeBranchFunction: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const { functionId, revisionId } = owner.functions.library
+        const attach = { _tag: "Attach", alias: "taken", agent: null, expectedRevision: null } as const
+        yield* refused(
+          actor.api.ChangeBranchFunction({
+            chatId: owner.quiet.chatId,
+            forkId: null,
+            change: { _tag: "Remove", name: "check", expectedRevision: owner.functions.check }
+          }),
+          "NotFound"
+        )
+        const mine = { chatId: actor.quiet.chatId, forkId: null }
+        yield* refused(
+          actor.api.ChangeBranchFunction({ ...mine, change: { ...attach, functionId, revisionId } }),
+          "NotFound"
+        )
+        // Their revision under the actor's own function, and restored under the actor's own name.
+        const own = actor.functions
+        yield* refused(
+          actor.api.ChangeBranchFunction({
+            ...mine,
+            change: { ...attach, functionId: own.library.functionId, revisionId }
+          }),
+          "NotFound"
+        )
+        yield* refused(
+          actor.api.ChangeBranchFunction({
+            ...mine,
+            change: {
+              _tag: "Restore",
+              name: "check",
+              revisionId: owner.functions.check,
+              expectedRevision: own.check
+            }
+          }),
+          "NotFound"
+        )
+      })
+  },
+  ListLibraryFunctions: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const { items } = yield* actor.api.ListLibraryFunctions({ status: "active" })
+        assert.isFalse(items.some((one) => one.functionId === owner.functions.library.functionId))
+      })
+  },
+  GetLibraryFunction: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const { functionId, revisionId } = owner.functions.library
+        yield* refused(actor.api.GetLibraryFunction({ functionId }), "NotFound")
+        yield* refused(
+          actor.api.GetLibraryFunction({ functionId: actor.functions.library.functionId, revisionId }),
+          "NotFound"
+        )
+      })
+  },
+  ListLibraryFunctionHistory: {
+    probe: (actor, owner) =>
+      refused(actor.api.ListLibraryFunctionHistory({ functionId: owner.functions.library.functionId }), "NotFound")
+  },
+  CountFunctionAttachments: {
+    probe: (actor, owner) =>
+      refused(actor.api.CountFunctionAttachments({ functionId: owner.functions.library.functionId }), "NotFound")
+  },
+  ChangeLibraryFunction: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const { functionId, revisionId } = owner.functions.library
+        const expectedRevision = revisionId
+        const changes: ReadonlyArray<LibraryFunctionChange> = [
+          { _tag: "Revise", functionId, definition: functionDefinition("shared"), expectedRevision },
+          { _tag: "SetArchived", functionId, archived: true, expectedRevision },
+          { _tag: "Duplicate", functionId, revisionId, name: "taken" },
+          { _tag: "RestoreRevision", functionId, revisionId, expectedRevision },
+          { _tag: "Delete", functionId, expectedRevision },
+          { _tag: "Undelete", functionId },
+          { _tag: "Purge", functionId },
+          {
+            _tag: "Publish",
+            chatId: owner.quiet.chatId,
+            forkId: null,
+            name: "check",
+            revisionId: owner.functions.check,
+            as: "taken"
+          },
+          {
+            _tag: "Publish",
+            chatId: actor.quiet.chatId,
+            forkId: null,
+            name: "check",
+            revisionId: actor.functions.check,
+            as: "shared",
+            into: { functionId, expectedRevision }
+          }
+        ]
+        for (const change of changes) yield* refused(actor.api.ChangeLibraryFunction({ change }), "NotFound")
+      })
+  },
   // --- Branches, the recycle bin, the composer, notices
   SwitchBranch: {
     probe: (actor, owner) =>
@@ -5606,6 +5758,14 @@ const seed = Effect.gen(function* () {
       const [recovered] = yield* api.ListRecoveredTexts({ limit: 1, before: null })
       const composer = yield* typeInto(api, chat.id, null, "half typed")
       // Import records create forks; seed them before the probes' no-mutation snapshots.
+      const check = yield* api.ChangeBranchFunction({
+        chatId: quiet.id,
+        forkId: null,
+        change: { _tag: "Save", definition: functionDefinition("check"), expectedRevision: null }
+      })
+      const library = yield* api.ChangeLibraryFunction({
+        change: { _tag: "Create", definition: functionDefinition("shared") }
+      })
       const { importId } = yield* api.StartStImport({ unsupported: [] })
       const importRecord = yield* writer.StImportStartChat({
         userId: user.id,
@@ -5635,6 +5795,7 @@ const seed = Effect.gen(function* () {
         binItemId: binItem.id,
         recoveredId: recovered!.id,
         composerId: composer.id,
+        functions: { check: check.revisionId!, library: library! },
         notify: (notice: Notice) => notices.publish(user.id, notice),
         cardId: card.entityId,
         queuedId: queued.queued.id,
@@ -6700,6 +6861,11 @@ const snapshot = (owner: Party) =>
       outcome(owner.api.ListLibrary({ kind: "preset" }), JSON.stringify),
       outcome(owner.api.ListLibrary({ kind: "workflow" }), JSON.stringify),
       outcome(owner.api.GetSlotBindings({}), JSON.stringify),
+      outcome(
+        owner.api.ListBranchFunctions({ chatId: owner.quiet.chatId, forkId: null, status: "active" }),
+        JSON.stringify
+      ),
+      outcome(owner.api.ListLibraryFunctions({ status: "active" }), JSON.stringify),
       outcome(owner.api.GetNetworkSettings(), JSON.stringify),
       outcome(owner.api.ListChats({ limit: 500, before: null }), JSON.stringify),
       // A generating version's saved text grows on its own, so only which one it is counts.
@@ -6750,10 +6916,17 @@ const run = (probe: Probe, actor: (p: Parties["Service"]) => Party, owner: (p: P
     })
   )
 
-layer(Layer.effect(Parties, seed).pipe(Layer.provide(serverLayer(config, slowGenerator))), {
-  excludeTestServices: true,
-  timeout: "60 seconds"
-})("isolation probes", (it) => {
+layer(
+  Layer.effect(Parties, seed).pipe(
+    Layer.provide(
+      serverLayer(config, slowGenerator).pipe(Layer.provide(Layer.succeed(FunctionBodyCheck)(() => Effect.void)))
+    )
+  ),
+  {
+    excludeTestServices: true,
+    timeout: "60 seconds"
+  }
+)("isolation probes", (it) => {
   for (const [tag, probe] of Object.entries(storage)) {
     const ways = [
       ["bob on alice's (an admin's)", (p: Parties["Service"]) => p.bob, (p: Parties["Service"]) => p.alice],

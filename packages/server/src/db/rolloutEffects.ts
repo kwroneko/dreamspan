@@ -20,6 +20,7 @@ import { type FoldableEvent, foldState, type StoredStateEventData } from "@dream
 
 type EventData = typeof StoredStateEventData.Type
 import { Effect } from "effect"
+import type { SqlClient } from "effect/sql"
 import type { LibrarySteps } from "./editorWrites.ts"
 import { shownElsewhere } from "./forks.ts"
 import { imageTarget, writeOverride } from "./forkState.ts"
@@ -55,6 +56,34 @@ const COPIED_FRESH_VERSION_COLS = new Set([
 
 /** A tool call's effects are told apart by their origin ref: `<rollout>:<tool call>`. */
 export const effectRef = (rolloutId: string, toolCallId: string) => `${rolloutId}:${toolCallId}`
+
+/** Where a rollout's state changes go: the version it is writing, and the run's own standing. */
+export const rolloutTarget = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, userId: string, rolloutId: string) {
+  const [rollout] = yield* sql<{
+    readonly chat_id: string
+    readonly chat_kind: string
+    readonly fork_id: string | null
+    readonly version_id: string
+    readonly slot_id: string
+    readonly status: string
+    readonly role: string
+  }>`
+    SELECT r.chat_id, c.kind AS chat_kind, r.fork_id, v.id AS version_id, v.slot_id, r.status, r.role
+    FROM rollouts r JOIN chats c ON c.id = r.chat_id
+    -- A subagent's state is its reply's (spec/SUBAGENTS.md §8): attached to the message that
+    -- holds the call that started it, which a reply that posts several messages knows
+    -- from the child's snapshot; else its newest.
+    JOIN versions v ON v.rollout_id = coalesce(r.spawned_by_rollout_id, r.id)
+    LEFT JOIN rollout_payloads p ON p.rollout_id = r.id AND r.spawned_by_rollout_id IS NOT NULL
+    WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND v.deleted_at IS NULL
+    ORDER BY (v.id IS coalesce(
+      json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.versionId'),
+      json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.sidecar.versionId')
+    )) DESC,
+      (v.status = 'generating') DESC, v.created_at DESC, v.id DESC LIMIT 1`
+  if (!rollout) return yield* new NotFound({ entity: "rollout", id: rolloutId })
+  return rollout
+})
 
 export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
   const { sql, drafts } = steps
@@ -101,27 +130,7 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
       }).pipe(transaction(sql, "RecordRolloutEffects")),
     ApplyRolloutEffect: ({ userId, rolloutId, toolCallId, events, notes, result, expectedTasks, noteAgent }) =>
       Effect.gen(function* () {
-        const [rollout] = yield* sql<{
-          readonly chat_id: string
-          readonly fork_id: string | null
-          readonly version_id: string
-          readonly slot_id: string
-          readonly status: string
-        }>`
-          SELECT r.chat_id, r.fork_id, v.id AS version_id, v.slot_id, r.status
-          FROM rollouts r JOIN chats c ON c.id = r.chat_id
-          -- A subagent's state is its reply's (spec/SUBAGENTS.md §8): attached to the message that
-          -- holds the call that started it, which a reply that posts several messages knows
-          -- from the child's snapshot; else its newest.
-          JOIN versions v ON v.rollout_id = coalesce(r.spawned_by_rollout_id, r.id)
-          LEFT JOIN rollout_payloads p ON p.rollout_id = r.id AND r.spawned_by_rollout_id IS NOT NULL
-          WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND v.deleted_at IS NULL
-          ORDER BY (v.id IS coalesce(
-            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.versionId'),
-            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.sidecar.versionId')
-          )) DESC,
-            (v.status = 'generating') DESC, v.created_at DESC, v.id DESC LIMIT 1`
-        if (!rollout) return yield* new NotFound({ entity: "rollout", id: rolloutId })
+        const rollout = yield* rolloutTarget(sql, userId, rolloutId)
         const [receipt] = yield* sql<{ readonly result_json: string }>`
           SELECT result_json FROM rollout_receipts WHERE rollout_id = ${rolloutId} AND tool_call_id = ${toolCallId}`
         if (receipt) return { result: JSON.parse(receipt.result_json) as string, replayed: true }

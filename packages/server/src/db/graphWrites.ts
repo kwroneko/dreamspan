@@ -9,7 +9,13 @@ import { attachLibrary, copyLibrary, pinLibrary, type VersionWithLibraryPins } f
 import type { ChatId, EntityId, ForkId, NewVersion, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
-import { branchOwned, foldState, type FoldableEvent, type WritableStateEvent } from "@dreamspan/shared/state.ts"
+import {
+  branchOwned,
+  foldState,
+  isFunctionKey,
+  type FoldableEvent,
+  type WritableStateEvent
+} from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import type { Bin } from "./bin.ts"
@@ -37,7 +43,13 @@ import { attachedFrom, mediaHeldBy } from "./media.ts"
 import { recordStoryAt } from "./workshopPairing.ts"
 import type { WorkshopChoice } from "./workshopForks.ts"
 
-export const makeGraphWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts"], creatingWorkshop = false) => {
+export const makeGraphWrites = (
+  sql: SqlClient.SqlClient,
+  drafts: Bin["drafts"],
+  creatingWorkshop = false,
+  /** Only db/functionWrites.ts: it checks the revision a function change replaces. */
+  writingFunctions = false
+) => {
   const { carryChatNoteDrafts } = makeDraftCarry(sql, drafts)
   /** Fails with NotFound unless `query` counts exactly one row. */
   const found = <E>(query: Effect.Effect<ReadonlyArray<{ readonly n: number }>, E>, entity: string, id: string) =>
@@ -288,6 +300,9 @@ export const makeGraphWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts"],
       // (spec/WORKSHOP-BRANCHES.md §2): creation, the story-fork hook and the version insert own them.
       if ((data.key === "workshop.paired" && !creatingWorkshop) || data.key === "workshop.story_at")
         return yield* new NotFound({ entity: "workshop pairing", id: chatId })
+      // A plain state change would skip the check of the revision it replaces (spec/JAVASCRIPT.md §9).
+      if (isFunctionKey(data.key) && !writingFunctions)
+        return yield* new NotFound({ entity: "function change", id: chatId })
       if (
         (data.key === "lcm.settings" || data.key === "lcm.stage_settings") &&
         (slotId !== null || versionId !== null || scope !== null)

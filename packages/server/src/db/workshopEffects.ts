@@ -1,4 +1,5 @@
 import { backgroundSetup, backgroundUndo } from "./backgroundSetup.ts"
+import { functionUndoer, makeFunctionWrites } from "./functionWrites.ts"
 import { checkStoryWrite } from "./storyWriteScope.ts"
 import { displayEndOf } from "./displayPath.ts"
 import type { ChatId, StoryAt } from "@dreamspan/shared/chat.ts"
@@ -614,7 +615,8 @@ export const rolloutUndoers = makeRegistry<Undoer>([
   { ...operationUndo, id: "setting.set" },
   { ...operationUndo, id: "library.delete" },
   { ...operationUndo, id: "reply.generate" },
-  { ...operationUndo, id: "changeset.apply" }
+  { ...operationUndo, id: "changeset.apply" },
+  functionUndoer
 ])
 
 /** A carried transcript includes all ancestors' successful changes. Revalidate their final
@@ -645,6 +647,7 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const lib = makeLibraryQueries(sql)
+    const functions = makeFunctionWrites(sql, bin.drafts)
     const owned = (key: Key) =>
       Effect.gen(function* () {
         const [row] = yield* sql<{
@@ -1387,6 +1390,12 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
           })
         ).pipe(Effect.map((text) => ({ text, addedBytes })))
       },
+      AgentChangeLibraryFunction: (input) =>
+        receipted(
+          input,
+          "library.write",
+          functions.agentLibraryChange(input.userId, input.change, `${input.rolloutId}:${input.toolCallId}`)
+        ),
       AgentReviseEntity: (input) => {
         let addedBytes = 0
         return receipted(
@@ -1707,6 +1716,7 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
       Handlers,
       | "RunWorkshopOperation"
       | "AgentCreateEntity"
+      | "AgentChangeLibraryFunction"
       | "AgentSetBackground"
       | "AgentReviseEntity"
       | "AgentCloneCard"

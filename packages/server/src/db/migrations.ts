@@ -2,6 +2,7 @@ import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node"
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import { runBoundariesMigration } from "./migrationRunBoundaries.ts"
+import { storedFunctionsMigration } from "./migrationStoredFunctions.ts"
 import { baseline } from "./baseline.ts"
 import { filesMigration } from "./migrationFiles.ts"
 import { previewMacroMigration } from "./migrationPreviewMacro.ts"
@@ -872,7 +873,8 @@ export const migrationDefinitions = {
     ]
   },
   // spec/JAVASCRIPT.md §7: a `run_js` call's durable record and the calls its code made.
-  "0061_script_journal": { statements: scriptJournalMigration }
+  "0061_script_journal": { statements: scriptJournalMigration },
+  "0062_stored_functions": { statements: storedFunctionsMigration }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>

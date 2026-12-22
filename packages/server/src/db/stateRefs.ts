@@ -50,6 +50,8 @@ type Reference =
   | { readonly table: "chat"; readonly id: string }
   | { readonly table: "storyFork"; readonly id: string }
   | { readonly table: "storySlot"; readonly id: string }
+  | { readonly table: "function"; readonly id: string; readonly local: boolean }
+  | { readonly table: "functionRevision"; readonly id: string; readonly function: string | undefined }
 
 type Declared = StateKeyDeclaration
 
@@ -104,6 +106,10 @@ const referencesOf = (declared: Declared, of: unknown): ReadonlyArray<Reference>
           return { table: "storyFork", id }
         case "storySlot":
           return { table: "storySlot", id }
+        case "function":
+          return { table: "function", id, local: declaration.local }
+        case "functionRevision":
+          return { table: "functionRevision", id, function: field(declaration.function) }
       }
     })
   })
@@ -259,6 +265,12 @@ export const checkStateReferences = (
               WHERE x.id = ${reference.id} AND s.owner_user_id = ${userId}
                 AND s.id = (SELECT json_extract(value_json, '$.chat') FROM state_events
                   WHERE chat_id = ${chatId} AND key = 'workshop.attached' AND slot_id IS NULL LIMIT 1)`
+              case "function":
+                return sql<{ n: number }>`SELECT count(*) AS n FROM js_functions WHERE id = ${reference.id}
+              AND owner_user_id = ${userId} AND chat_id IS ${reference.local ? chatId : null} AND deleted_at IS NULL`
+              case "functionRevision":
+                return sql<{ n: number }>`SELECT count(*) AS n FROM js_function_revisions
+              WHERE id = ${reference.id} AND function_id = ${reference.function ?? null}`
             }
           })()
           return Effect.gen(function* () {
@@ -310,7 +322,12 @@ export const withoutPurged = <E extends FoldableEvent>(
   partition: (event: E) => string = () => ""
 ) =>
   Effect.gen(function* () {
-    const ids = { entity: new Set<string>(), ref: new Set<string>(), revision: new Set<string>() }
+    const ids = {
+      entity: new Set<string>(),
+      ref: new Set<string>(),
+      revision: new Set<string>(),
+      functionRevision: new Set<string>()
+    }
     for (const event of events) {
       const refId = customRefId(event.data)
       if (refId !== null) ids.ref.add(refId)
@@ -327,10 +344,11 @@ export const withoutPurged = <E extends FoldableEvent>(
         WHERE id IN ${sql.in(list(ids.entity))} AND purged_at IS NOT NULL`
       for (const row of rows) gone.add(row.id)
     }
-    // Purging an entity deletes its refs and revisions.
+    // Purging an entity deletes its refs and revisions, and purging a stored function its revisions.
     for (const [table, set] of [
       ["entity_refs", ids.ref],
-      ["entity_revisions", ids.revision]
+      ["entity_revisions", ids.revision],
+      ["js_function_revisions", ids.functionRevision]
     ] as const) {
       if (set.size === 0) continue
       const rows = yield* sql<{ id: string }>`SELECT id FROM ${sql(table)} WHERE id IN ${sql.in(list(set))}`
@@ -406,6 +424,13 @@ export const withoutPurged = <E extends FoldableEvent>(
         const entities = event.data.value.entities.filter((id) => !gone.has(id) || routing.has(id))
         return [{ ...event, data: { key: event.data.key, value: { entities } } }]
       }
+      // A name whose revision is gone is gone too: dropping the event would bring back what it replaced.
+      if (event.data.key === "function.attach") {
+        const { alias, agent } = event.data.value
+        return [{ ...event, data: { key: "function.detach", value: { alias, agent } } }]
+      }
+      if (event.data.key === "function.bind")
+        return [{ ...event, data: { key: "function.remove", value: { name: event.data.value.name } } }]
       return []
     })
   })
