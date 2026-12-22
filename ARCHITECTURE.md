@@ -5713,6 +5713,34 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
 
 Tests: `javascriptScratchActors.test.ts` (lifetimes, reductions between and during scripts, with real script processes) and `scratchRevocation.test.ts` (the same through the app's own workshop, approval, MCP, workflow, folder and account changes, and a write cut off while the database was locked).
 
+### The scratch experiment, end to end (`spec/JAVASCRIPT.md` §§8, 10, 11, 2026-12-22)
+
+`packages/server/test/javascriptScratchAcceptance.test.ts` plays the spec's 200-record example on `acceptanceStory`, through the real server, session, script processes and MCP client. The GM's first script searches the compendium and returns three titles. The model picks one, and the second script returns that record's details. One arm keeps the rows with `scratch.set` and reads them back. The other searches again. Both are sent the same offer, so only the scripts differ.
+
+- **Result.** Scratch saves the second search and nothing else of note. Both arms take three GM requests and one Writer request. The 22–63 tokens between them are mostly the notice about the second search ("What this script did…"), with a random call id in it, so they vary by run. What keeps the 200 records out of the prompt is filtering in the script, with or without scratch.
+- **Measured, 2026-12-22.** Tokens are counted as for the Off baseline, over all requests of the turn, the Writer's included. Definitions are for one GM request, and results count once.
+
+| Mode and wire (tokenizer) | Scratch | Searches | GM + Writer requests | All requests | Definitions | Arguments | Results |
+|---|---|---|---|---|---|---|---|
+| Off, OpenAI-compatible (`o200k_base`) | – | 1 | 4 + 1 | 33,239 | 427 | 50 | 12,434 |
+| Only, OpenAI-compatible (`o200k_base`) | yes | 1 | 3 + 1 | 3,423 | 281 | 128 | 160 |
+| | no | 2 | 3 + 1 | 3,445 | 281 | 133 | 208 |
+| Mixed, OpenAI-compatible (`o200k_base`) | yes | 1 | 3 + 1 | 3,388 | 583 | 128 | 158 |
+| | no | 2 | 3 + 1 | 3,437 | 583 | 133 | 211 |
+| Only, Responses (`o200k_base`) | yes | 1 | 3 + 1 | 3,410 | 275 | 128 | 161 |
+| | no | 2 | 3 + 1 | 3,439 | 275 | 133 | 206 |
+| Only, Anthropic (`o200k_base`) | yes | 1 | 3 + 1 | 3,658 | 324 | 128 | 158 |
+| | no | 2 | 3 + 1 | 3,714 | 324 | 133 | 215 |
+| Only, Gemini (`gemma2`) | yes | 1 | 3 + 1 | 3,710 | 280 | 151 | 203 |
+| | no | 2 | 3 + 1 | 3,773 | 280 | 162 | 269 |
+
+- **What is kept.** One key of 17,405 bytes, its name included, holds all 200 rows. The first script adds it and the second reads it once, with no missing key. Steps has both, and that the end of the stage cleared one key.
+- **What reaches the models.** No request names a record beyond the three candidates or has text of the others. The Writer gets one request, without tools, with the brief alone. With direct calls all 200 records are in the prompt.
+- **When it goes or stays.** While the stage runs, `GetStepScratch` shows the key, its size and the start of its value, and null once the stage is over. The next turn's stage finds nothing, is told which key is missing, and searches again. A script that replaces the rows and then fails on an MCP error leaves them for the next one, which needs no search. Deleting the MCP server between two scripts clears them, and the next result says so.
+- **The offer.** Every run with JavaScript has `scratch`, so both arms pay for its line in the `run_js` description. No run without it was measured.
+- **Limitations.** The model is scripted: this says nothing about whether a real one uses scratch, picks good keys or avoids stale ones. One script that returned the three records whole would need neither scratch nor a second search. The search is local and instant, so wall times weren't compared, and a scripted provider has no cache. Mixed was run on Chat Completions only, Off likewise.
+- **Open.** Every completed MCP call, a search too, is reported to the model as "Done, and still in effect", under "Don't repeat it". Such a call has the class `mcp`, whatever the server says about it. A model that didn't keep its rows is thus told not to fetch them again.
+
 ### Saved functions in agent scripts (`spec/JAVASCRIPT.md` §9, runtime part of JS4, 2026-12-22)
 
 `runJavaScript({ …, functions })` gives a script `fn.name(args)`; without `functions` there is no `fn`. `checkJavaScriptFunction({ config, body, parameters, result?, signal, owner? })` says whether a function can be saved. Both work on plain structural types (`agent/javascript/functions.ts`), so storage and the journal are connected by whoever runs the script. The check is connected to saving ("Stored JavaScript functions" above). No agent run uses `functions` yet.
