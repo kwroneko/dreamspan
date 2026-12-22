@@ -40,6 +40,7 @@ import {
   type ScriptRow,
   writeOutcome
 } from "./scriptJournal.ts"
+import { hasRedacted, mayBeSame, REDACTED } from "../redacted.ts"
 import { resumeLineage } from "./subagentEffects.ts"
 import { query, transaction } from "./tx.ts"
 
@@ -106,15 +107,31 @@ const carriedRuns = Effect.fnUntraced(function* (sql: Sql, rolloutId: string) {
  * run it came from and then makes their outer calls again. A call left open by a run that ended
  * counts too.
  */
-const uncertainCall = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, digest: string) {
+const uncertainCall = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, tool: string, args: unknown) {
   const runs = yield* carriedRuns(sql, rolloutId)
-  const [found] = yield* sql<{ call_id: string }>`SELECT c.call_id FROM script_runs s
+  const digest = callDigest(tool, args)
+  const hidden = hasRedacted(args)
+  // The secrets taken out can have changed in between, and then the same action has another digest.
+  // Only a call that hides something, here or there, is compared by its arguments.
+  const found = yield* sql<{ call_id: string; same: number; json: string | null; args_bytes: number }>`SELECT
+      c.call_id, c.digest = ${digest} AS same, p.json, c.args_bytes FROM script_runs s
     JOIN rollouts r ON r.id = s.rollout_id JOIN script_calls c ON c.script_id = s.id
-    WHERE s.rollout_id IN (SELECT value FROM json_each(${JSON.stringify(runs)})) AND c.digest = ${digest}
+    LEFT JOIN script_payloads p ON p.chat_id = r.chat_id AND p.hash = c.args_hash
+    WHERE s.rollout_id IN (SELECT value FROM json_each(${JSON.stringify(runs)})) AND c.tool = ${tool}
       AND (c.status = 'unknown'
         OR (c.status = 'dispatched' AND c.recovery <> 'read' AND r.status NOT IN ('created', 'running')))
-    ORDER BY c.issued_at DESC, c.call_id DESC LIMIT 1`
-  return found?.call_id ?? null
+      AND (c.digest = ${digest} OR p.json IS NULL OR ${hidden ? 1 : 0} = 1 OR instr(p.json, ${REDACTED}) > 0)
+    ORDER BY same DESC, c.issued_at DESC, c.call_id DESC`
+  const match = found.find(({ same, json, args_bytes }) =>
+    same === 1
+      ? true
+      : json !== null
+        ? mayBeSame(JSON.parse(json), args ?? {})
+        : // Too large to have been kept, so what it hid isn't known. A much smaller one isn't it:
+          // the mark is at most 2.5 times as long as the secret it stands for.
+          hidden || jsonBytes(args ?? {}) * 2.5 >= args_bytes
+  )
+  return match?.call_id ?? null
 })
 
 interface DirectCall {
@@ -255,7 +272,7 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
           return yield* refuse("limit", `A script can use tools at most ${SCRIPT_LIMITS.calls} times.`)
         if (tool.length > SCRIPT_LIMITS.toolChars) return yield* refuse("limit", "The tool's name is too long.")
         const digest = callDigest(tool, args)
-        if (repeatUncertain !== true && (yield* uncertainCall(sql, script.rollout_id, digest)) !== null)
+        if (repeatUncertain !== true && (yield* uncertainCall(sql, script.rollout_id, tool, args)) !== null)
           return yield* refuse(
             "uncertain",
             "This same action was interrupted earlier and may already have happened. It wasn't done again."
@@ -672,7 +689,7 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
     UncertainScriptCall: ({ userId, rolloutId, tool, args }) =>
       Effect.gen(function* () {
         yield* ownedRun(sql, userId, rolloutId)
-        return yield* uncertainCall(sql, rolloutId, callDigest(tool, args))
+        return yield* uncertainCall(sql, rolloutId, tool, args)
       }).pipe(query("UncertainScriptCall"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
 })

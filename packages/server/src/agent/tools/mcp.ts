@@ -535,8 +535,8 @@ const toolFor = (
   mcp: ref,
   secrets: (userId) =>
     mcp.scrubber(userId, ref.connection as never).pipe(
-      // Gone, or it can't be called now: its secrets are nowhere a script can read.
-      Effect.catchTag(["NotFound", "McpRefused", "StaleWrite"], () => Effect.succeed((text: string) => text))
+      // Gone, and its secrets with it. One that is there but can't be read isn't: that fails.
+      Effect.catchTag("NotFound", () => Effect.succeed({ scrub: (text: string) => text, version: "" }))
     ),
   execute: (context, args) =>
     Effect.gen(function* () {

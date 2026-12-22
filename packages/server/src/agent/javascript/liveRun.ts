@@ -217,6 +217,12 @@ export const REPEAT_UNCHECKED =
 /** One action, for comparing a script's with a direct one. `args` as they are recorded. */
 export const actionDigest = (tool: string, args: unknown) => argsDigest({ tool, args: args ?? {} })
 
+/**
+ * In place of a digest, for an uncertain action whose secrets couldn't be read when it ended: one
+ * taken anyway would be stored with a secret in it. No script calls its tool in that turn.
+ */
+export const uncheckedAction = (tool: string) => `unchecked:${tool}`
+
 /** One direct call that may have acted, by `actionDigest`. */
 export interface UncertainAction {
   readonly toolCallId: string
@@ -236,7 +242,7 @@ interface DirectAction {
   /** With its workflow stage: stages share these and can reuse a provider's id. */
   readonly toolCallId: string
   readonly tool: string
-  /** As its tool took them, after its schema converted what the model wrote. Kept in memory only. */
+  /** As its tool took them, after its schema converted what the model wrote. Secrets included, so in memory only. */
   readonly args: unknown
 }
 
@@ -260,9 +266,10 @@ export const makeUncertainDirect = () => {
       for (const { digest, ...action } of calls)
         if (!spoken.has(key(action))) open.set(key(action), { action, ...(digest === null ? {} : { digest }) })
     },
-    add: (action: DirectAction) => {
+    /** `digest`: as the call's result records it, an `uncheckedAction` too. */
+    add: (action: DirectAction, digest: string) => {
       spoken.add(key(action))
-      open.set(key(action), { action })
+      open.set(key(action), { action, digest })
     },
     settle: (action: DirectAction) => {
       spoken.add(key(action))
@@ -270,7 +277,8 @@ export const makeUncertainDirect = () => {
     },
     /**
      * Whether one of them is this action. `digestOf` is the asking run's own, applied to both sides:
-     * each run takes out the secrets it knows, as they are when it asks.
+     * each run takes out the secrets it knows, as they are when it asks. A recorded digest may be
+     * from before a key changed.
      */
     has: (tool: string, args: unknown, digestOf: (tool: string, args: unknown) => string) => {
       const digest = digestOf(tool, args)
@@ -279,7 +287,9 @@ export const makeUncertainDirect = () => {
           known.digest === digest ||
           (known.action?.tool === tool && digestOf(known.action.tool, known.action.args) === digest)
       )
-    }
+    },
+    /** One of the tool's actions can't be compared, whichever stage made it. */
+    unchecked: (tool: string) => [...open.values()].some(({ digest }) => digest === uncheckedAction(tool))
   }
 }
 export type UncertainDirect = ReturnType<typeof makeUncertainDirect>
