@@ -13,6 +13,7 @@ import {
 } from "@dreamspan/shared/javaScriptMode.ts"
 import { Effect, Schema } from "effect"
 import type { AppConfigShape } from "../config.ts"
+import { offerableTools } from "./loadingPlan.ts"
 import { type FrozenTool, type OfferContext, offeredFor, type RolloutTool } from "./tools.ts"
 
 /** The interface a run's scripts are written against. A run frozen with another one can't go on here. */
@@ -21,7 +22,8 @@ const JAVASCRIPT_API_VERSION = 1
 /** A run's JavaScript record, as its snapshot keeps it. A run without one was made before the feature: off. */
 export interface RunJavaScript {
   readonly mode: JavaScriptMode
-  readonly source: JavaScriptSource
+  /** `unread`: the account default would have decided and couldn't be read; off, since nothing could run anyway. */
+  readonly source: JavaScriptSource | "unread"
   readonly apiVersion: typeof JAVASCRIPT_API_VERSION
   /** The inherited mode the server couldn't run when it started: it kept direct calls. */
   readonly withheld?: JavaScriptMode
@@ -71,7 +73,7 @@ const plan = (
           message: "Your default for JavaScript tool calls couldn't be read. Try again."
         }
       : // Off whatever the account says, so its default isn't needed.
-        { _tag: "Run", javaScript: { mode: "off", source: "account", apiVersion: JAVASCRIPT_API_VERSION } }
+        { _tag: "Run", javaScript: { mode: "off", source: "unread", apiVersion: JAVASCRIPT_API_VERSION } }
   return {
     _tag: "Run",
     javaScript: {
@@ -86,11 +88,15 @@ const plan = (
 /**
  * Whether a run has a tool of its own to call: `hasTools` for a stage. `tools` are the ones resolved
  * for it (`resolveStageTools`), which leaves out what's bound but can't be used here, an image tool
- * without a model say; `offeredFor` then drops those with nothing to work on at this position. What
- * a stage only lists (`stageHasTools`) is a hint for settings pages.
+ * without a model say; `offeredFor` then drops those with nothing to work on at this position, and
+ * `offerableTools` the ones this user may not have, as `planToolLoading` does. What a stage only
+ * lists (`stageHasTools`) is a hint for settings pages.
  */
 export const offersWork = (tools: ReadonlyArray<RolloutTool<never>>, context: OfferContext) =>
-  Effect.map(offeredFor(tools, context), (offered) => offered.length > 0)
+  offeredFor(tools, context).pipe(
+    Effect.flatMap((offered) => offerableTools(context, offered)),
+    Effect.map((offered) => offered.length > 0)
+  )
 
 /** A new run of a workflow stage. `hasTools`: `offersWork`. */
 export const planStageJavaScript = (
@@ -100,6 +106,19 @@ export const planStageJavaScript = (
   }
 ): JavaScriptPlan =>
   plan(input, (inputs) => resolveStageJavaScript({ ...inputs, stage: input.stage, hasTools: input.hasTools }))
+
+/**
+ * What a new run of a stage is refused for by the stage's own choice alone, or undefined: known
+ * without its tools or the account's defaults, so before anything is paid for.
+ */
+export const refusedStageChoice = (
+  stage: { readonly javaScript?: JavaScriptMode | undefined },
+  available: boolean
+): Extract<JavaScriptPlan, { readonly _tag: "Refused" }> | undefined => {
+  if (stage.javaScript === undefined) return undefined
+  const planned = planStageJavaScript({ available, chat: {}, defaults: null, stage, hasTools: true })
+  return planned._tag === "Refused" ? planned : undefined
+}
 
 /** A new Workshop turn. */
 export const planWorkshopJavaScript = (input: JavaScriptPlanInput): JavaScriptPlan =>
@@ -194,7 +213,11 @@ export const priorChildJavaScript = (input: {
   }
 }
 
-/** Each stage's record, by stage id: `workflow.javaScript` in a turn's snapshot, `javaScript` in its sent context. */
+/**
+ * Each stage's record, by stage id: `workflow.javaScript` in a turn's snapshot, `javaScript` in its
+ * sent context. Null: the stage is to run and has none yet, so it's planned from the settings when it
+ * does. No entry at all: the turn is from before the feature, and its stages stay without.
+ */
 export type StageJavaScript = Readonly<Record<string, unknown>>
 
 /**
@@ -208,6 +231,15 @@ export const savedStageJavaScript = (
   const later = sent?.javaScript as StageJavaScript | undefined
   return later === undefined ? snapshot : { ...snapshot, ...later }
 }
+
+/**
+ * What a rerun's new version is made with (`PrepareSplitSwipe`), for the stages it doesn't keep: no
+ * record yet. It may stop before it plans them, and Resume must not take the source turn's for theirs.
+ */
+export const unresolvedStageJavaScript = (
+  stages: ReadonlyArray<{ readonly id: string }>,
+  keeps: (stageId: string) => boolean
+): Readonly<Record<string, null>> => Object.fromEntries(stages.flatMap(({ id }) => (keeps(id) ? [] : [[id, null]])))
 
 /**
  * The stages whose record differs from the one saved with the turn: what a rerun must save before

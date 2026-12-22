@@ -4,8 +4,11 @@ import { serverStoryAt, storyReadStamp } from "../agent/continuity.ts"
 import { loadingWireFor } from "../agent/loadingPlan.ts"
 import { loadedSet } from "../agent/toolLoading.ts"
 import {
+  changedStageJavaScript,
   javaScriptAvailable,
+  refusedStageChoice,
   resumedJavaScript,
+  type RunJavaScript,
   savedStageJavaScript,
   type StageJavaScript
 } from "../agent/javaScript.ts"
@@ -367,9 +370,11 @@ const agentVersionResumer = Effect.gen(function* () {
               )
           }
         })
-      // A stage goes on as it was frozen, or not at all, before a new version is made for it.
+      // A stage goes on as it was frozen, or not at all, before a new version is made for it. One a
+      // rerun never got to plan is a new run: the generator plans it, and only its own choice is known here.
       const checkJavaScript = (id: string, own: unknown) => {
-        const planned = resumedJavaScript(own, scripts)
+        const stage = graph.byId[id]?.stage
+        const planned = own === null ? stage && refusedStageChoice(stage, scripts) : resumedJavaScript(own, scripts)
         return planned?._tag === "Refused"
           ? refuse(`Stage “${graph.byId[id]?.stage.name ?? id}”: ${planned.message}`)
           : Effect.void
@@ -398,6 +403,15 @@ const agentVersionResumer = Effect.gen(function* () {
           ...(javaScript === undefined ? {} : { javaScript })
         })
       }
+      // A background stage's latest attempt can differ from the turn. Saved with the new version, so
+      // that stopping it again before the stage starts doesn't lose it.
+      const ownJavaScript = changedStageJavaScript(
+        stageJavaScript,
+        new Map(backgrounds.flatMap((b) => (b.javaScript ? [[b.stageId, b.javaScript as RunJavaScript]] : [])))
+      )
+      const sentJavaScript = { ...(sent.javaScript as StageJavaScript | undefined), ...ownJavaScript }
+      const newJavaScript = savedStageJavaScript(frozen.workflow?.javaScript, { javaScript: sentJavaScript })
+      const keptJavaScript = Object.keys(sentJavaScript).length > 0 ? { javaScript: sentJavaScript } : {}
       const carried = new Set([...keptSidecars.map((s) => s.rolloutId), ...backgrounds.map((b) => b.sourceId)])
       const left = sidecars.filter((s) => !carried.has(s.rolloutId))
       const messagesOf = (json: string | null) =>
@@ -484,11 +498,11 @@ const agentVersionResumer = Effect.gen(function* () {
         prepSteps: countSteps(checkpoint),
         keptSentContext: JSON.stringify(
           plan.replied || (reply !== undefined && keepContext.has(reply))
-            ? { ...sent, stages: keptSent, stageOrder: order }
+            ? { ...sent, stages: keptSent, stageOrder: order, ...keptJavaScript }
             : {
                 ...(order[0] ? keptSent[order[0]] : {}),
                 ...(order.length ? { stages: keptSent, stageOrder: order } : {}),
-                ...(sent.javaScript === undefined ? {} : { javaScript: sent.javaScript })
+                ...keptJavaScript
               }
         ),
         dropCallIds: plan.cutCalls,
@@ -535,7 +549,7 @@ const agentVersionResumer = Effect.gen(function* () {
           workflow: {
             key: current.workflowKey,
             stages,
-            ...(stageJavaScript ? { javaScript: stageJavaScript } : {})
+            ...(newJavaScript ? { javaScript: newJavaScript } : {})
           },
           backgrounds,
           staleBackground,

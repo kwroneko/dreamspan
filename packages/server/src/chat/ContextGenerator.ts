@@ -33,7 +33,8 @@ import {
   planWorkflowStages,
   type PlannedStage,
   type PresetSlotChoice,
-  type ResolvedWorkflowSlots
+  type ResolvedWorkflowSlots,
+  type WorkflowStagePlan
 } from "@dreamspan/shared/workflowResolution.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { defaultMode, planTurn, type OutputContract } from "../agent/modes.ts"
@@ -46,6 +47,7 @@ import {
   offersWork,
   planStageJavaScript,
   planWorkshopJavaScript,
+  refusedStageChoice,
   resumedJavaScript,
   type RunJavaScript,
   usesJavaScript
@@ -113,6 +115,34 @@ const javaScriptRefused = (refused: Extract<JavaScriptPlan, { readonly _tag: "Re
     class: refused.reason === "unread" ? "server" : "unavailable",
     message: stage === undefined ? refused.message : `Stage “${stage}”: ${refused.message}`
   })
+
+/** Whether a stage runs in this turn, rather than on demand or as its kept run. */
+const runsInTurn = (
+  plan: WorkflowStagePlan,
+  split: GenerationRequest["splitSwipe"],
+  /** Background stages started by hand only. */
+  manual: ReadonlySet<string>,
+  planned: PlannedStage
+): boolean => {
+  const { id, blocking } = planned.stage
+  if (!blocking && split?.backgrounds?.some((b) => b.stageId === id)) return true
+  if (manual.has(id)) return false
+  if (!split) return true
+  if (!blocking) return !split.keptBackground?.some((kept) => kept.stageId === id)
+  const upstream = plan.upstreamWaves.some((wave) => wave.includes(planned))
+  switch (split.mode) {
+    case "resume":
+      return !split.keptStageIds?.includes(id)
+    case "rewrite_keep_upstream":
+      return !upstream
+    case "rerun_upstream":
+      return !upstream || !split.keptStageIds?.includes(id)
+    case "rerun_stage": {
+      const target = split.targetStageId ?? plan.downstreamWaves[0]?.[0]?.stage.id
+      return target !== undefined && !upstream && (id === target || dependsOnStage(plan, id, target))
+    }
+  }
+}
 
 /** What a failed storage or worker call says on the version: the details stay in the log. */
 const serverFailure = (operation: string) => (error: unknown) =>
@@ -444,6 +474,62 @@ export const layer = Layer.effect(
         return parsed(request, generation, reply)
       })
 
+    /**
+     * The refusal a turn is certain to end in: a Workshop's or a blocking stage's own choice of
+     * JavaScript (or what a stage was frozen with) on a server that can't run it. Read before the
+     * turn waits for summaries or asks a decision model, which cost requests. Anything that can't be
+     * told yet, an account default included, is left to the plan of the whole turn.
+     */
+    const certainRefusal = (
+      request: GenerationRequest,
+      at: { readonly parent: SlotId | null; readonly speaker: string | null }
+    ): Effect.Effect<GenerationFailed | undefined> =>
+      scripts
+        ? Effect.succeed(undefined)
+        : Effect.gen(function* () {
+            const { userId, chatId, splitSwipe: split } = request
+            const forkId = request.forkId ?? null
+            const state = foldState(yield* reader.StateEventsAt({ userId, chatId, slotId: at.parent, forkId }))
+            const chat = yield* reader.GetChat({ userId, chatId })
+            const profile = execution.chatKinds.get(chat.kind)
+            const played = at.speaker !== null && (state.playedByMe as ReadonlyArray<string>).includes(at.speaker)
+            if (!profile || played || (request.initial !== undefined && !split)) return undefined
+            if (profile.allowsOutside) {
+              const planned = planTurn(execution.orchestrationModes, state, chat.kind, profile.planner, null)
+              if ("unavailable" in planned || planned.plan.strategy === "reply") return undefined
+              const own = planWorkshopJavaScript({ available: scripts, chat: state, defaults: null })
+              return own._tag === "Refused" ? javaScriptRefused(own) : undefined
+            }
+            const binding = state.workflowBinding
+            const workflow = yield* reader.ReadStoryWorkflow({
+              userId,
+              ...(binding
+                ? {
+                    workflowBinding: {
+                      ref: binding.ref,
+                      ...(binding.revision ? { revision: binding.revision as RevisionId } : {})
+                    }
+                  }
+                : {})
+            })
+            // Without a workflow of its own, a chat's agent or planner runs no stage that chose anything.
+            if (
+              !workflow.explicit &&
+              (state.agentEnabled === true || execution.orchestrationModes.get(profile.planner) !== defaultMode)
+            )
+              return undefined
+            const plan = planWorkflowStages(workflow.doc)
+            const manual = manualSkippedBackgroundIds(plan, state.stageTriggers)
+            for (const planned of [...plan.upstreamWaves.flat(), plan.reply, ...plan.downstreamWaves.flat()]) {
+              const { stage } = planned
+              if (!runsInTurn(plan, split, manual, planned)) continue
+              const frozen = split?.mode === "resume" ? split.workflow?.javaScript?.[stage.id] : null
+              const own = frozen === null ? refusedStageChoice(stage, scripts) : resumedJavaScript(frozen, scripts)
+              if (own?._tag === "Refused") return javaScriptRefused(own, stage.name)
+            }
+            return undefined
+          }).pipe(Effect.orElseSucceed(() => undefined))
+
     const generate = (request: GenerationRequest) =>
       request.resume ? Stream.unwrap(resumed(request, request.resume)) : fresh(request)
 
@@ -458,10 +544,11 @@ export const layer = Layer.effect(
             .GetSlot({ userId, slotId, forkId })
             .pipe(Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("GetSlot")))
           const parent = slot.entry.parentSlotId
+          const refused = yield* certainRefusal(request, { parent, speaker: slot.entry.version.speakerEntityId })
           // In a workflow with persistent stages this waits for nothing: each stage waits for the history
           // it reads (`stagePartialBatch`).
           const partialBatch =
-            parent && !request.replyOnly
+            parent && !request.replyOnly && !refused
               ? yield* summaries.beforeReply({
                   userId,
                   chatId,
@@ -473,7 +560,7 @@ export const layer = Layer.effect(
             .StateEventsAt({ userId, chatId, slotId: parent, forkId })
             .pipe(Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("StateEventsAt")))
           const changed =
-            !request.replyOnly && Option.isSome(decisions)
+            !request.replyOnly && !refused && Option.isSome(decisions)
               ? yield* decisions.value.beforeReply({
                   userId,
                   chatId,
@@ -500,6 +587,8 @@ export const layer = Layer.effect(
               Effect.tap(({ entry }) => Effect.sync(() => hub.publish(chatId, { _tag: "Slot", entry }))),
               Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("GetSlot"))
             )
+          // Its speaker is settled first, as for any reply that fails.
+          if (refused) return yield* refused
           const state = foldState(events)
           const chat = yield* reader
             .GetChat({ userId, chatId })
@@ -1369,12 +1458,15 @@ export const layer = Layer.effect(
           const replyToolsResolved = resolveToolsForStage(plan.reply, replyModelChoice)
           const resuming = request.splitSwipe?.mode === "resume"
           const savedJavaScript = request.splitSwipe?.workflow?.javaScript
-          /** A stage's mode: a resumed turn's as it was frozen, any other run's from the settings now. */
+          /**
+           * A stage's mode: a resumed turn's as it was frozen, any other run's from the settings now. So is
+           * a resumed one's that has no record yet (null): its rerun stopped before planning it.
+           */
           const stageJavaScript = (
             stage: WorkflowStage,
             resolved: ReturnType<typeof resolveToolsForStage>
           ): Effect.Effect<JavaScriptPlan | undefined> =>
-            resuming
+            resuming && savedJavaScript?.[stage.id] !== null
               ? Effect.succeed(resumedJavaScript(savedJavaScript?.[stage.id], scripts))
               : offersWork(resolved.tools, {
                   reader,
@@ -1528,52 +1620,35 @@ export const layer = Layer.effect(
             plan.backgroundStages.length > 0
 
           const skippedManualBackgrounds = manualSkippedBackgroundIds(plan, state.stageTriggers)
-          /** Whether the stage runs in this turn, rather than on demand or as its kept run. */
-          const runsNow = (planned: PlannedStage): boolean => {
-            const split = request.splitSwipe
-            const { id, blocking } = planned.stage
-            if (!blocking && split?.backgrounds?.some((b) => b.stageId === id)) return true
-            if (skippedManualBackgrounds.has(id)) return false
-            if (!split) return true
-            if (!blocking) return !split.keptBackground?.some((kept) => kept.stageId === id)
-            const upstream = plan.upstreamWaves.some((wave) => wave.includes(planned))
-            switch (split.mode) {
-              case "resume":
-                return !split.keptStageIds?.includes(id)
-              case "rewrite_keep_upstream":
-                return !upstream
-              case "rerun_upstream":
-                return !upstream || !split.keptStageIds?.includes(id)
-              case "rerun_stage": {
-                const target = split.targetStageId ?? plan.downstreamWaves[0]?.[0]?.stage.id
-                return target !== undefined && !upstream && (id === target || dependsOnStage(plan, id, target))
-              }
-            }
-          }
           const javaScriptPlans = new Map<string, JavaScriptPlan>()
           for (const planned of [
             ...plan.upstreamWaves.flat(),
             plan.reply,
             ...plan.downstreamWaves.flat(),
             ...plan.backgroundStages
-          ].filter(runsNow)) {
+          ].filter((stage) => runsInTurn(plan, request.splitSwipe, skippedManualBackgrounds, stage))) {
             const { stage } = planned
             const checkpoint = request.splitSwipe?.backgrounds?.find((b) => b.stageId === stage.id)
-            const javaScript = checkpoint
-              ? resumedJavaScript(checkpoint.javaScript, scripts)
-              : planned === plan.reply
-                ? replyJavaScript
-                : yield* stageJavaScript(
-                    stage,
-                    resolveToolsForStage(planned, resolvedSlots.models[stage.modelSlot]?.models[0] ?? replyModelChoice)
-                  )
+            const javaScript =
+              checkpoint && checkpoint.javaScript !== null
+                ? resumedJavaScript(checkpoint.javaScript, scripts)
+                : planned === plan.reply
+                  ? replyJavaScript
+                  : yield* stageJavaScript(
+                      stage,
+                      resolveToolsForStage(
+                        planned,
+                        resolvedSlots.models[stage.modelSlot]?.models[0] ?? replyModelChoice
+                      )
+                    )
             if (javaScript) javaScriptPlans.set(stage.id, javaScript)
-            // A background stage that can't run as chosen fails alone, as it does without a model.
-            if (javaScript?._tag === "Refused" && (stage.blocking || javaScript.reason === "unread"))
+            // A background stage that can't run as chosen, or whose default can't be read, fails alone,
+            // as it does without a model.
+            if (javaScript?._tag === "Refused" && stage.blocking)
               return yield* javaScriptRefused(javaScript, stage.name)
           }
           const runningJavaScript = new Map<string, RunJavaScript>(
-            [...javaScriptPlans].flatMap(([id, { javaScript }]) => (javaScript ? [[id, javaScript]] : []))
+            [...javaScriptPlans].flatMap(([id, planned]) => (planned._tag === "Run" ? [[id, planned.javaScript]] : []))
           )
 
           const rolloutId = request.splitSwipe?.rolloutId ?? uuidv7()
@@ -2097,7 +2172,10 @@ export const layer = Layer.effect(
                 label: wfData.workflowLabel,
                 spoilerSafe: effectiveDoc.spoiler_safe === true,
                 stages: stageGraph(effectiveDoc),
-                javaScript: Object.fromEntries(runningJavaScript)
+                // Null for a background stage refused here: it never starts, so it's planned again if it's run.
+                javaScript: Object.fromEntries(
+                  [...javaScriptPlans.keys()].map((id) => [id, runningJavaScript.get(id) ?? null])
+                )
               }
             }).slice(0, -1)},"agent":${JSON.stringify({
               mode: "default",
