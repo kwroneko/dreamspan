@@ -207,6 +207,36 @@ const recordOpened = (ctx: ToolContext, opened: ReadonlyArray<LibraryRef>, prove
 
 const afterKey = (ctx: ToolContext) => `setup:after:${ctx.toolCallId}`
 
+/** The change's row: what the chat was given, or follows now, by the name it has as it is made. */
+const changeTitle = (ctx: ToolContext, change: CastChange, after: SetupInUse) =>
+  Effect.gen(function* () {
+    const { workflow, model } = after
+    const preset = (used: { readonly ref: string } | null | undefined) =>
+      Effect.map(used ? presetLabel(ctx, used.ref) : Effect.succeed(null), (label) => (label ? ` (now ${label})` : ""))
+    switch (change._tag) {
+      case "Preset":
+        return `Changed the chat's preset to ${yield* presetLabel(ctx, change.ref)}`
+      case "DefaultPreset":
+        return `Unlocked the chat's preset${yield* preset(after.preset)}`
+      case "Model":
+        return `Changed the chat's model to ${(yield* modelName(ctx.reader, ctx.userId, change)) ?? "a deleted model"}`
+      case "DefaultModel": {
+        const name = model && (yield* modelName(ctx.reader, ctx.userId, model))
+        return `Unlocked the chat's model${name ? ` (now ${name})` : ""}`
+      }
+      case "Workflow":
+        return `Changed the chat's workflow${workflow ? ` to ${workflow.name}` : ""}`
+      case "SlotPreset": {
+        if (change.ref === SLOT_SAME) return "Changed a stage's preset to the chat's own"
+        if (change.ref !== null) return `Changed a stage's preset to ${yield* presetLabel(ctx, change.ref)}`
+        const stage = workflow?.stages.find((one) => one.scopeKey === change.scopeKey)
+        return `Unlocked a stage's preset${stage ? yield* preset(stage.preset ?? after.preset) : ""}`
+      }
+      default:
+        return undefined
+    }
+  })
+
 /**
  * Works out the setup a change would leave, before it is made: what that newly opens needs its
  * class's permission, and the setup joins the proof, so that a default, stage or preset changed while
@@ -217,15 +247,20 @@ export const bindSetupChange = (ctx: ToolContext, at: SetupPosition, change: Cas
     ctx.cache.delete(afterKey(ctx))
     if (!CHANGES_SETUP.has(change._tag)) return yield* recordOpened(ctx, [], {})
     const now = yield* setupAt(ctx, at).pipe(Effect.mapError(() => new Error(CANT_WORK_OUT)))
-    const { after, setup } = yield* Effect.gen(function* () {
+    const { after, setup, title } = yield* Effect.gen(function* () {
       const after = yield* setupInUse(ctx.reader, ctx.userId, changedState(now.state, change), {
         workflow: now.workflow
       })
-      return { after, setup: yield* promised(ctx, after) }
+      return { after, setup: yield* promised(ctx, after), title: yield* changeTitle(ctx, change, after) }
     }).pipe(Effect.mapError(() => new Error(CANT_WORK_OUT)))
     const opened = yield* openedBySetup(ctx, after, "this chat's setup")
     ctx.cache.set(afterKey(ctx), after)
-    yield* recordOpened(ctx, opened, { setup }, "ref" in change ? change.ref : undefined)
+    yield* recordOpened(
+      ctx,
+      opened,
+      { setup, ...(title === undefined ? {} : { title }) },
+      "ref" in change ? change.ref : undefined
+    )
   })
 /** The setup as a proof holds it: every preset and the workflow at its version, and who uses which. */
 const promised = (ctx: ToolContext, { model, preset, workflow }: SetupInUse) =>

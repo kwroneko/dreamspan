@@ -179,6 +179,19 @@ export const stateEventsThrough = (
     eventsOnPath<StateEventRow>(sql, chatId, slotId, fork, "ev.key, ev.scope, ev.value_json", shown)
   )
 
+/** `stateEventsThrough`, each with the chat's `state_seq` when it was written (null: before those were kept). */
+export const stateWritesThrough = (sql: SqlClient.SqlClient, chatId: ChatId, slotId: SlotId | null, fork: string) =>
+  Effect.flatMap(displayIn(sql, chatId, slotId, fork), (shown) =>
+    eventsOnPath<StateEventRow & { readonly fork_seq: number | null }>(
+      sql,
+      chatId,
+      slotId,
+      fork,
+      "ev.key, ev.scope, ev.value_json, ev.fork_seq",
+      shown
+    )
+  )
+
 /**
  * Events with identity and provenance on the fork's display path, as `stateEventsThrough`.
  */

@@ -484,6 +484,8 @@ export interface RolloutTool<A = never> {
   readonly resumeBackground?: (ctx: ToolContext, args: A | undefined) => Effect.Effect<void>
   /** The step's one-line title from its arguments: “lighthouse”. */
   readonly summarize?: (args: A) => string
+  /** The step's title once the call has found what its arguments name by id; undefined before. */
+  readonly stepTitle?: (context: ToolContext) => string | undefined
   /** Optional state frozen before a result is returned; shared keys prepare once per run.
    * The generator persists it in the existing snapshot and the session restores it on Resume/step edit.
    * undefined means this tool needs no frozen state for this view. */
