@@ -10,7 +10,7 @@ import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { McpConnection } from "@dreamspan/shared/mcp.ts"
-import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
+import { RUN_JS, SCRIPT_CALL_PREFIX } from "@dreamspan/shared/scriptJournal.ts"
 import { HANDOFF_RESULT_CHARS, type ScriptHandoff } from "@dreamspan/shared/scriptHandoffs.ts"
 import { foldState, type ChatState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
@@ -29,6 +29,7 @@ import type { Reader } from "../db/Database.ts"
 import type { ExecutionRegistry } from "../execution.ts"
 import { toolForKind } from "../execution.ts"
 import type { McpConnectionsShape } from "../mcp/McpConnections.ts"
+import { callsNamed } from "./callIdentity.ts"
 import { outsideEffect } from "./effects.ts"
 import { type RecordedCall, withScriptCalls } from "./scriptJournal.ts"
 import { toolData, toolDataParts } from "./toolData.ts"
@@ -463,6 +464,16 @@ export const parseFinishStageArgs = (
   }
 }
 
+/**
+ * A chosen id as the stage's records have it. A script's own calls are named exactly. An id that
+ * could mean several calls chooses none, so no result is handed on that wasn't asked for.
+ */
+const chosenIds = (messages: ReadonlyArray<AgentMessage>, id: string): ReadonlyArray<string> => {
+  if (id.startsWith(SCRIPT_CALL_PREFIX)) return [id]
+  const named = callsNamed(messages, id)
+  return named.length > 1 ? [] : [named[0] ?? id]
+}
+
 /** What a finished stage's handoff to `targetStage` takes from it, by its brief, the mode and the ids it chose. */
 export const handoffParts = (
   targetStage: PlannedStage,
@@ -475,7 +486,14 @@ export const handoffParts = (
     summary: src.includeAutoSummary && (inbound.mode !== "optional" || brief.length > 0),
     callIds:
       src.outboundHandoffs.length === 1 || brief.length > 0
-        ? [...new Set((src.handoff.includeCallIds ?? []).map((id) => id.trim()).filter(Boolean))]
+        ? [
+            ...new Set(
+              (src.handoff.includeCallIds ?? [])
+                .map((id) => id.trim())
+                .filter(Boolean)
+                .flatMap((id) => chosenIds(src.messages, id))
+            )
+          ]
         : []
   }
 }

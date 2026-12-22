@@ -3,7 +3,7 @@ import type { Message } from "@earendil-works/pi-ai"
 import { newResultRef, resultRecovery } from "./resultRecovery.ts"
 import { detachedReports } from "./detachedWork.ts"
 import { workshopBlocks } from "./workshopBlocks.ts"
-import { claimCall, DUPLICATE_CALL, registerCalls } from "./callIdentity.ts"
+import { claimCall, DUPLICATE_CALL, nameOfCall, registerCalls } from "./callIdentity.ts"
 import { placedSteps } from "./steps.ts"
 import { toolData, toolDataPage, toolDataParts, TOOL_RESULT_CHARS } from "./toolData.ts"
 import { admitsEffect } from "./effects.ts"
@@ -1549,7 +1549,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         if (!workshopData)
           return text.length <= TOOL_RESULT_CHARS
             ? null
-            : { sentText: storyMcpResultPage(body.text, callId, body.frame) }
+            : { sentText: storyMcpResultPage(body.text, nameOfCall(agent.state.messages, callId), body.frame) }
         const resultRef = newResultRef(rolloutId)
         const recovery = resultRecovery(resultRef)
         const page = (limit: number) => toolDataPage(body.text, { limit, frame: body.frame, more: () => recovery }).text
@@ -1893,7 +1893,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               quoted && fullText.length > TOOL_RESULT_CHARS
                 ? workshopData
                   ? page(TOOL_RESULT_CHARS) || recovery
-                  : storyMcpResultPage(source.text, toolCallId, source.frame)
+                  : storyMcpResultPage(source.text, nameOfCall(agent.state.messages, toolCallId), source.frame)
                 : fullText
             const sentText = await fitResult(
               initial,
