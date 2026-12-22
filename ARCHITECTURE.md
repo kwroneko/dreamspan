@@ -5748,7 +5748,7 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
 - **Incomplete turns and revocation.** `ends` (the first turn) and `play`'s last argument name another expected end, such as `stopped`. The turn's `version` has the error and partial text. The story and each strategy call have the `api`, the `connection` and the `compendium` server, so either can be revoked or broken between two calls. A workflow stage uses the servers its slots are bound to, so the account's Stories switch doesn't revoke one there. Deleting the connection does.
 - **What reaches the Writer.** `assertPlainWriter` requires one Writer request, without tools, that has the exact handoff once. Outside it and the Writer's own earlier replies, no text field of any record may appear, nor a compendium tool name or payload key. It can't look for the number in `targetAC`, only for its key.
 - **What a direct GM sees of an MCP answer.** When the server sends a text block, `structuredContent` never reaches the model. With only the server's label as text, a direct GM can't act on the data, so the Off comparisons use `payloadAsText`, where the server also sends the JSON as text.
-- **Measured with JavaScript off, 2026-12-22.** Tokens are counted locally over the JSON sent, and vary by a few from run to run with ids and dice. "All requests" is the whole turn, the Writer's included. Definitions are for one GM request, and results count once. The scripted provider has no cache, so cache reads aren't known. The 200 records were measured on Chat Completions only, so that row says nothing of the other wires. On Responses, `read_result` doesn't yet find a result by the call id the model was given.
+- **Measured with JavaScript off, 2026-12-22.** Tokens are counted locally over the JSON sent, and vary by a few from run to run with ids and dice. "All requests" is the whole turn, the Writer's included. Definitions are for one GM request, and results count once. The scripted provider has no cache, so cache reads aren't known. The 200 records were measured on Chat Completions only, so that row says nothing of the other wires. On Responses, `read_result` doesn't yet find a result by the call id the model was given. The §2 rows send each call in a response of its own. With the roll to hit beside the fetch it takes 4 + 1 requests ("The same work in Off, Mixed and Only" below).
 
 | Case and wire (tokenizer) | GM + Writer requests | All requests | Definitions | Arguments | Results |
 |---|---|---|---|---|---|
@@ -5808,52 +5808,85 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
 
 `packages/server/test/javascriptWorkloadCost.test.ts` plays the same work in `acceptanceStory` by direct calls, by a script written out each turn, and by a function saved in the first turn and called in every turn. It runs the live session, script runtime, journal and MCP client, with a scripted local model. The three pieces of work are a single compendium search, the §2 attack (two dependent lookups, two rolls) and §9's `check` (one roll and a subtraction). The last two run for four turns.
 
-**What is asserted:** the same lookups reach the compendium each turn, every script and call completes, the number of model requests and child calls, the tools each request offers, the same model settings in the first request of every turn (all but messages, tools and the chat's cache key), and a Writer that gets the brief, no tools and nothing of a script. Tokens and times are only printed.
+**Batched and unbatched.** A model may send several calls in one response, so work with more than one call is measured both ways:
 
-**Measured 2026-12-22** on the OpenAI-compatible wire, tokens counted locally with `o200k_base` as in the Off baseline above. They vary by a few from run to run with ids and dice.
+| | Unbatched: each call in a response of its own | Batched: together what can go together |
+|---|---|---|
+| §2, direct | Search, fetch, roll to hit, damage, brief: 5 GM requests | The roll to hit goes with the fetch: 4. The fetch needs the search's id, and the damage needs the fetched dice and the hit. |
+| First turn of a saved function | Save, call, brief: 3 | One response has `run_js` with `save_function` and `run_js` with the call: 2. The session runs a response's scripts in order, and the second has the function the first saved. |
+
+A lone lookup and `check` have one call, so there is nothing to batch directly.
+
+**What is asserted**, each turn:
+
+- **The same work.** The app's record (Steps, and the script journal for calls made in scripts) has the same tools with the same arguments in the same order, all completed, and the compendium got the same lookups. The brief must be the one that follows from the recorded rolls: the damage or the margin as a number, within what the dice can give.
+- **The way the row says.** The GM's requests and calls, the calls of each script by tool name, one use of the function in each turn, always of the revision saved in the first, and the tools each request offers. The first request of every turn has the same model settings (all but messages, tools and the chat's cache key).
+- **A plain Writer.** `assertPlainWriter` with the exact handoff: the roll results and the brief. Nothing in the request names a script, a server's tool or the host's words about a script, and outside the handoff it reads as in Off, digits aside.
+- **One exception.** In the turn that saves a function, the handoff also has the app's line for a change made before the stage: `save_function: function guard_attack created, revision …`. So that Writer does see the function's name, but not its description, parameters or source.
+
+Tokens and times are only printed.
+
+**Measured 2026-12-22**, all rows in one run, on the OpenAI-compatible wire, tokens counted locally with `o200k_base` as in the Off baseline above. They vary by a few from run to run with ids and dice.
 
 | Before any call | Off | Mixed | Only |
 |---|---|---|---|
 | Tool definitions in each GM request | 427 | 583 | 281 |
-| First GM request, whole (single lookup) | 672 | 850–852 | 851 |
+| First GM request, whole (single lookup) | 673 | 847–848 | 849 |
 
 Only's definitions are the smallest, but its guidance lists the signatures instead, so its first request is as large as Mixed's.
 
-One turn. "Requests" are GM + Writer, "written" is all call arguments with the code, "returned" counts each result once, "sent" is every request of the turn, whole:
+The first turn. "Requests" are GM + Writer, "written" is all call arguments with the code, "returned" counts each result once, "sent" is every request of the turn, whole:
 
 | Work | Mode and way | Requests | Child calls | Code | Written | Returned | Sent |
 |---|---|---|---|---|---|---|---|
-| Single lookup | Off, direct | 2 + 1 | 0 | 0 | 16 | 135 | 1,777 |
-| | Mixed, direct | 2 + 1 | 0 | 0 | 16 | 135 | 2,135 |
-| | Mixed, script | 2 + 1 | 1 | 32 | 48 | 84 | 2,120 |
-| | Only, script | 2 + 1 | 1 | 32 | 48 | 84 | 2,116 |
-| §2 hit | Off, direct | 5 + 1 | 0 | 0 | 55 | 420 | 5,688 |
-| | Mixed, script | 2 + 1 | 4 | 146 | 167 | 195 | 2,434 |
-| | Only, script | 2 + 1 | 4 | 146 | 167 | 195 | 2,430 |
+| Single lookup | Off, direct | 2 + 1 | 0 | 0 | 16 | 135 | 1,780 |
+| | Mixed, direct | 2 + 1 | 0 | 0 | 16 | 135 | 2,129 |
+| | Mixed, script | 2 + 1 | 1 | 32 | 48 | 95 | 2,116 |
+| | Only, script | 2 + 1 | 1 | 32 | 48 | 93 | 2,119 |
+| §2 hit | Off, direct, unbatched | 5 + 1 | 0 | 0 | 55 | 420 | 5,718 |
+| | Off, direct, batched | 4 + 1 | 0 | 0 | 55 | 420 | 4,496 |
+| | Mixed, script | 2 + 1 | 4 | 146 | 167 | 211 | 2,429 |
+| | Mixed, saved, unbatched | 3 + 1 | 5 | 240 | 280 | 528 | 4,562 |
+| | Mixed, saved, batched | 2 + 1 | 5 | 240 | 280 | 544 | 3,031 |
+| | Only, script | 2 + 1 | 4 | 146 | 167 | 206 | 2,438 |
+| | Only, saved, unbatched | 3 + 1 | 5 | 240 | 280 | 539 | 4,582 |
+| | Only, saved, batched | 2 + 1 | 5 | 240 | 280 | 532 | 3,017 |
 
 Four turns, summed. A child call is a tool call made by a script, `save_function` included. The use of a saved function isn't one:
 
 | Work | Mode and way | Requests | Child calls | Code | Written | Returned | Sent | Wall ms |
 |---|---|---|---|---|---|---|---|---|
-| §2 hit | Off, direct | 20 + 4 | 0 | 0 | 220 | 1,680 | 23,688 | 1,259 |
-| | Mixed, script each turn | 8 + 4 | 16 | 584 | 668 | 795 | 10,219 | 2,357 |
-| | Mixed, saved | 9 + 4 | 17 | 300 | 385 | 1,113 | 11,856 | 3,175 |
-| | Only, script each turn | 8 + 4 | 16 | 584 | 668 | 797 | 10,205 | 4,523 |
-| | Only, saved | 9 + 4 | 17 | 300 | 385 | 1,126 | 11,958 | 4,269 |
-| §9 `check` | Off, direct | 8 + 4 | 0 | 0 | 68 | 68 | 7,244 | 966 |
-| | Mixed, script each turn | 8 + 4 | 4 | 112 | 176 | 288 | 8,928 | 2,390 |
-| | Mixed, saved | 9 + 4 | 5 | 126 | 196 | 618 | 10,875 | 2,715 |
-| | Only, script each turn | 8 + 4 | 4 | 112 | 176 | 296 | 8,968 | 2,247 |
-| | Only, saved | 9 + 4 | 5 | 126 | 196 | 608 | 10,856 | 3,689 |
+| §2 hit | Off, direct, unbatched | 20 + 4 | 0 | 0 | 220 | 1,680 | 23,808 | 1,456 |
+| | Off, direct, batched | 16 + 4 | 0 | 0 | 220 | 1,680 | 18,764 | 1,073 |
+| | Mixed, script each turn | 8 + 4 | 16 | 584 | 668 | 821 | 10,161 | 2,457 |
+| | Mixed, saved, unbatched | 9 + 4 | 17 | 300 | 385 | 1,156 | 11,910 | 2,938 |
+| | Mixed, saved, batched | 8 + 4 | 17 | 300 | 385 | 1,166 | 10,382 | 2,744 |
+| | Only, script each turn | 8 + 4 | 16 | 584 | 668 | 824 | 10,220 | 2,332 |
+| | Only, saved, unbatched | 9 + 4 | 17 | 300 | 385 | 1,154 | 11,968 | 2,991 |
+| | Only, saved, batched | 8 + 4 | 17 | 300 | 385 | 1,134 | 10,408 | 2,849 |
+| §9 `check` | Off, direct | 8 + 4 | 0 | 0 | 68 | 68 | 7,148 | 840 |
+| | Mixed, script each turn | 8 + 4 | 4 | 112 | 176 | 332 | 8,996 | 2,073 |
+| | Mixed, saved, unbatched | 9 + 4 | 5 | 126 | 196 | 656 | 10,827 | 3,014 |
+| | Mixed, saved, batched | 8 + 4 | 5 | 126 | 196 | 656 | 9,491 | 2,992 |
+| | Only, script each turn | 8 + 4 | 4 | 112 | 176 | 331 | 8,991 | 2,217 |
+| | Only, saved, unbatched | 9 + 4 | 5 | 126 | 196 | 651 | 10,916 | 2,930 |
+| | Only, saved, batched | 8 + 4 | 5 | 126 | 196 | 645 | 9,547 | 2,818 |
 
-- **Dependent calls are where scripts save.** §2 goes from five GM requests to two, and sends 57% fewer tokens in a turn. The model writes about three times as much for it.
-- **One call is overhead.** A lookup or a single roll takes as many requests either way. Scripts sent about 340 tokens more in the turn of a single lookup, nearly all of it the offer in two GM requests: Mixed costs the same when its model calls directly. For a result as short as a roll, the script's result is also longer than the direct one, because the host lists the calls it made with their ids.
-- **Saving a function costs a request and its definition once.** The turn that saves sent about 2,100 tokens more than the same script written out for §2, and about 1,940 more for `check`.
-  - In written tokens §2 is ahead after one later turn (35 instead of 167 each), `check` is even after four (24 instead of 44).
-  - In sent tokens a call saves about 130–160 a turn for §2, so it would be ahead after some 14–17 later turns. For `check` it saves next to nothing. A GM's earlier calls aren't in its next turn's requests, so a script written out is sent again only within its own turn.
-- **Wall time is the app's own work.** The scripted model answers at once, so the time a real model needs for each request is missing, which is what fewer requests save. Later turns of `check` took 207–253 ms in Off and 480–798 ms with a script. These are single runs on a host that ran other tests, and the spread within a mode is as large as that between Mixed and Only.
-- **Cache reads are unknown.** The scripted provider has no cache and reports none. "Sent" counts every request in full, so with a cache the difference in cost between five requests and two is smaller than that in tokens.
-- **What this can't say.** The scripted model already knows the shape of the compendium's data. The server declares no output schema, so a real model may need a request more to look at it first. Whether a model chooses scripts or saves functions, and writes them correctly, isn't measured. Nor are the other wires or large results.
+What these rows show, for these stories and this wire only:
+
+- **Dependent calls are where scripts send less.** For §2 a script takes two GM requests where direct calls take four when batched, five when not. In the first turn it sent 46% fewer tokens than the batched way and 57% fewer than the unbatched one. The model writes about three times as much for it (167 tokens, not 55).
+- **One call is overhead.** A lookup or a single roll takes as many requests either way. Scripts sent about 340 tokens more in the turn of a single lookup, nearly all of it the offer in two GM requests: Mixed costs the same when its model calls directly. For a result as short as a roll, the script's result is also longer than the direct one, because the host states what the script did.
+- **Saving a function costs its definition once, and a request only if it is sent alone.** Compared with the same script written out, the turn that saves sent about 2,140 tokens more for §2 and 1,920 more for `check` unbatched, but only about 590 and 540 more batched.
+  - In written tokens §2 is ahead after one later turn (35 instead of 167 each), `check` is even after four (24 instead of 44). Batching doesn't change that.
+  - In sent tokens a later call saved about 120–140 a turn for §2. At that rate it makes up for the saving turn after some 5 later turns batched and some 17 unbatched, so neither had within the four turns played. For `check` it saved from nothing to about 35.
+  - A GM's earlier calls aren't in its next turn's requests, so a script written out is sent again only within its own turn.
+- **Fewer tokens sent isn't a lower price.** No row is a cost, and there is no turn count or size at which scripts or saved functions pay off in general:
+  - Output is usually priced several times higher than input, and scripts trade input for output. For §2 a script sent some 2,070–2,230 tokens less a turn than batched direct calls and wrote 112 more.
+  - Most of what the extra direct requests send repeats the one before, which a provider's cache may bill at a fraction. The discount shrinks the script's advantage and leaves the price of what it writes, so with a warm cache §2 can cost less by direct calls.
+  - The story is nearly empty. Each request of a long one sends its whole context again, cached or not, so a request saved is worth more there, and the fixed offer and a function's definition weigh less. That pulls the other way.
+  - Which of these wins depends on the model's prices, its cache and the story. The scripted provider has no cache and reports no reads, so none of it is measured here.
+- **Wall time is the app's own work.** The scripted model answers at once, so the time a real model needs for each request is missing, and so is the time it needs to write a script. Later turns of `check` took 143–183 ms in Off and 469–566 ms with a script. These are single runs on a host that ran other tests, and Mixed and Only don't differ by more than that spread.
+- **What else this can't say.** The scripted model already knows the shape of the compendium's data. The server declares no output schema, so a real model may need a request more to look at it first. Whether a model batches its calls, chooses scripts or saves functions, and writes them correctly, isn't measured. Nor are a miss, the other wires, large results or reasoning tokens.
 
 The tests are tagged `slow`, so `npm run test:slow` runs them. `--reporter=verbose` prints the tables, with each turn's own numbers. Measure again after a change to the offer, the guidance or the text around a script's result.
 
