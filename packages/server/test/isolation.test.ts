@@ -6775,6 +6775,14 @@ const storage: Record<
       assert.strictEqual(yield* reader.GetBoardDraft({ userId: owner.user.id, ...at }), "{}")
       assert.isNull(yield* reader.GetBoardDraft({ userId: actor.user.id, ...at }))
     }),
+  LastBoardDraft: (reader, actor, owner, writer) =>
+    Effect.gen(function* () {
+      const { rolloutId } = owner.chat
+      const draft = JSON.stringify({ board: { id: "own" } })
+      yield* writer.SaveBoardDraft({ userId: owner.user.id, rolloutId, ref: "draft-last", draft })
+      assert.isNotNull(yield* reader.LastBoardDraft({ userId: owner.user.id, rolloutId }))
+      assert.isNull(yield* reader.LastBoardDraft({ userId: actor.user.id, rolloutId }))
+    }),
   ListSelectedSubagents: (reader, actor, owner) =>
     refused(reader.ListSelectedSubagents({ userId: actor.user.id, rolloutId: owner.chat.rolloutId }), "NotFound"),
   DetachedReports: (reader, actor, owner) =>

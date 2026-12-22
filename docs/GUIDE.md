@@ -47,7 +47,7 @@ The cover image and **External media** setting apply across branches. Allowing e
 
 ## Play on a map
 
-Open **Chat actions → Maps** in a roleplay chat. Try **Ruined chapel** and choose **Save**. The map name now appears above the message box. Tap the name to open or close it. A wide window lets you play alongside the conversation or expand the map. A phone uses the whole chat area.
+After the first message in a roleplay chat, open **Chat actions → Maps**. Try **Ruined chapel** and choose **Save**. The map name now appears above the message box. Tap the name to open or close it. A wide window lets you play alongside the conversation or expand the map. A phone uses the whole chat area.
 
 1. Choose **Bram** or tap his piece at G12. Tap again to select something underneath. Drag to pan, pinch or scroll to zoom, and press the percentage to fit the map. With the map focused, use the arrows and Enter to choose a cell, + and − to zoom and 0 to fit.
 2. Choose **Measure route** and tap H10, just inside the chapel. The closed door blocks the way. Switch between four directions and diagonals to compare routes. The ruler starts with four directions, the same default the GM uses. The map reports direct distance, walking distance and line of sight. It leaves movement allowances, rolls and initiative to the GM.
@@ -56,9 +56,11 @@ Open **Chat actions → Maps** in a roleplay chat. Try **Ruined chapel** and cho
 
 ### Let the Game Master draw
 
-Choose **TTRPG (GM + Writer)**, **TTRPG + Illustrated** or **TTRPG (Research + GM Writer)**. Try asking the GM to draw the next encounter, check the routes and show the scene when you enter. On a later turn, ask to open a door or move a token. The GM can draw with shapes and symbols alone. A picture can also serve as its backdrop.
+Choose **TTRPG (GM + Writer)**, **TTRPG + Illustrated** or **TTRPG (Research + GM Writer)**. Try asking the GM to draw the next encounter, check the routes and show the scene when you enter. On a later turn, ask to open a door or move a token. The GM can draw with shapes and symbols alone. The GM can also use images you attached or saved as backdrops.
 
-For a custom workflow, open the stage's **Built-in tools → Maps**. Enable reading, previewing, measuring and editing as needed. To create background images with a provider, also enable image generation under **Visual assets** and configure an image model. To ask a separate helper to prepare a map, enable the story helper under **Subagents**. The GM chooses whether to ask and whether to save the result. The [agent guide](BOARD-TOOLS.md) shows how a script can draw and test a map in one call.
+To let the GM create new images, choose **Tools** by the message box and add an image model to **Image tools**. The GM can use any image models and MCP servers already assigned to that slot. In **TTRPG + Illustrated**, the GM and Illustrator share the slot.
+
+For a custom workflow, open the stage's **Built-in tools → Maps**. Enable reading, previewing, measuring and editing as needed. To create background images with a provider, also give the stage a tool slot and add an image model to it. To ask a separate helper to prepare a map, enable the story helper under **Subagents**. The GM chooses whether to ask and whether to save the result. The [agent guide](BOARD-TOOLS.md) shows how a script can draw and test a map in one call.
 
 ### Make and manage scenes
 

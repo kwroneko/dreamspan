@@ -33,6 +33,8 @@ export const ScriptHandoff = Schema.Struct({
   scope: Schema.NullOr(Schema.String),
   /** It made a hidden roll, or one whose arguments weren't kept, so its own result may tell it. */
   hiddenRoll: Schema.Boolean,
+  /** It called a map tool, so its own result may tell what a map hides. */
+  usedMap: Schema.Boolean,
   calls: Schema.Array(ScriptHandoffCall)
 })
 export type ScriptHandoff = typeof ScriptHandoff.Type

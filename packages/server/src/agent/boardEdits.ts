@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto"
 import type { Board, BoardItem } from "@dreamspan/shared/board.ts"
 import { boardProblem, cellName, publicBoard } from "@dreamspan/shared/boardEngine.ts"
+import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
 
 type Fields = Readonly<Record<string, unknown>>
 
@@ -153,6 +154,49 @@ export const boardHandoffLine = (result: string): string | null => {
 
 /** Names of the map tools, whose arguments may name what the player hasn't found. */
 export const BOARD_TOOL_IDS: ReadonlySet<string> = new Set(["read_board", "edit_board", "preview_board", "query_board"])
+
+const MAP_READERS: ReadonlySet<string> = new Set(["read_board", "preview_board", "query_board"])
+const NAMES_MAP_TOOL = /\b(?:read|edit|preview|query)_board\b/
+
+/**
+ * The calls whose results may tell what a map hides, which no handoff passes on: readings of maps,
+ * scripts that used one or could have kept a reading in `scratch`, a helper's account of a draft,
+ * and pages of any of these. `scripts`: the script calls known to have used a map tool.
+ */
+export const mapReadings = <
+  Call extends {
+    readonly id: string
+    readonly name: string
+    readonly args: Readonly<Record<string, unknown>>
+    readonly result: string
+  }
+>(
+  calls: ReadonlyArray<Call>,
+  scripts: ReadonlySet<string> = new Set()
+): ReadonlySet<Call> => {
+  const found = new Set<Call>()
+  const ids = new Set<string>()
+  const code = (call: Call) => (call.name === RUN_JS && typeof call.args.code === "string" ? call.args.code : "")
+  for (const call of calls) {
+    // Its own public line is what is passed on of it.
+    if (call.name === "edit_board") continue
+    if (
+      MAP_READERS.has(call.name) ||
+      (call.name === RUN_JS &&
+        (scripts.has(call.id) ||
+          NAMES_MAP_TOOL.test(code(call)) ||
+          (ids.size > 0 && /\bscratch\b/.test(code(call))))) ||
+      (call.name === "read_result" &&
+        ids.size > 0 &&
+        (typeof call.args.call !== "string" || ids.has(call.args.call))) ||
+      /\bdraft-[0-9a-f]{20}\b/.test(call.result)
+    ) {
+      found.add(call)
+      ids.add(call.id)
+    }
+  }
+  return found
+}
 
 // --- Drafts ----------------------------------------------------------------------------
 

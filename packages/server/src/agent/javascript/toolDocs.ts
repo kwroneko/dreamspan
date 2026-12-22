@@ -68,10 +68,16 @@ export const builtinToolDocs: Readonly<Record<string, ToolDoc>> = {
   },
   edit_board: {
     brief: ["revision"],
-    note: "Pass data.revision on to the next edit. Put many items in one call.",
+    note: "This makes a map; to change one, give read_board's data.revision and patch:[{id, …}]. Pass data.revision on to the next edit. Put many items in one call.",
     aliases: ["map", "move token", "draw", "door", "reveal"],
     example: {
-      args: { revision: "", patch: [{ id: "mira", x: 6, y: 5 }] },
+      args: {
+        revision: "",
+        board: "yard",
+        set: { name: "Yard", width: 12, height: 8 },
+        put: [{ id: "mira", kind: "token", x: 6, y: 5, label: "Mira" }],
+        active: true
+      },
       then: ".data.revision"
     }
   },

@@ -11,7 +11,7 @@ A story can have maps: a grid with walls, doors, props and tokens that the Game 
 | Research Game Master | The Game Master's reply itself. |
 | Your own workflow | Each stage whose tools include `read_board`, `edit_board`, `preview_board` or `query_board`. |
 
-A map is only worth its upkeep when positions matter to play, and the Game Master is told so.
+A map is only worth its upkeep when positions matter to play, and the Game Master is told so. While a map is shown, each request of a stage with the map tools ends with a reminder of its name. The reminder says nothing of what is on the map, and other stages don't get it.
 
 ## The four tools
 
@@ -94,12 +94,27 @@ On the map above, before the door is opened, this answers that G7 is 15 ft away 
 
 ### Pictures
 
-A background, prop or token can have a `mediaId`, from `list_assets` or `generate_image`. Preview the map with its grid and adjust the background's `x`, `y`, `width` and `height` until walls and doors line up.
+A background, prop or token can have a `mediaId`. The built-in Game Masters have two tools to find one:
+
+- `list_assets` lists the images attached to recent messages, the backgrounds and saved images of the chat, your own backgrounds, and the characters' card images.
+- `inspect_image` shows one to a model with vision.
+
+To let the Game Master make art as well, bind an image model: choose **Tools** by the message box, open the **Image tools** slot and add one or more under **Image models**. It is optional in both TTRPG workflows with a Game Master, and `generate_image` is offered only when an image model is bound. TTRPG + Illustrated needs the slot for its Illustrator anyway, and its Game Master uses the same one. The slot is shared by all built-in workflows, and image servers (MCP) bound to it are offered to the Game Master too. In your own workflow, add an `images` tool slot to the stage that has the map tools, and `list_assets` and `inspect_image` to its tools.
+
+A Game Master's requests don't carry the list of the story's images on each turn, as an Illustrator's do. It asks for the list when a map needs art.
+
+Preview the map with its grid and adjust the background's `x`, `y`, `width` and `height` until walls and doors line up.
+
+### What is drawn over what
+
+The order is fixed: background, floor shapes (`rect`, `circle`, `polygon` and `line`), grid, walls, doors, props, text, tokens. Only among items of one of these groups does their order in the list count, so put the largest floor shape first.
 
 ## What is hidden
 
+- The player can read the map's name and summary, and the label and detail of every item that isn't hidden. Secrets belong only on hidden items.
 - `hidden: true` keeps an item off the player's map. It can't hide something painted in a background picture.
 - The Writer is told what the player can see of a change, such as “Oak door at G9 opened; Mira moved G10 → G7.” Changes to hidden items aren't handed on, and steps in the chat don't show ids.
+- What a stage read, previewed or measured on a map is never handed on, even when it names the call in `include_call_ids`. The same goes for a script that used a map tool. The stage is told to put what the Writer needs in its brief.
 - A character that replies from its own knowledge sees only the shown map, without hidden items, and can't change it.
 
 ## In scripts
@@ -119,4 +134,4 @@ return { blockers: way.data.blockers, change: saved.data.change }
 
 ## Leaving a map to the story helper
 
-No built-in workflow does this. To allow it, add `ask_helper` to the tools of a stage that has the map tools. The helper can then draw and check a map in its own context and report a draft reference, which the stage saves with `edit_board`. The stage never carries the drawing or its pictures, and the helper can't change the story's maps. Pick a model with vision for the helper if it should look at the picture.
+No built-in workflow does this. To allow it, add `ask_helper` to the tools of a stage that has the map tools. The helper can then draw and check a map in its own context and report a draft reference, which the stage saves with `edit_board`. The stage never carries the drawing or its pictures, and the helper can't change the story's maps. If the helper reaches its limit, fails or forgets the reference, its result still gives the last draft it previewed. Pick a model with vision for the helper if it should look at the picture.

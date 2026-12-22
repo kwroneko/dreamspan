@@ -36,8 +36,8 @@ import { toolData, toolDataParts } from "./toolData.ts"
 import type { BoundImageModel, FrozenTool, RolloutTool } from "./tools.ts"
 import { mcpEntriesForSlotItems, mcpOfferTools, readResultTool, type McpWorkshopEntry } from "./tools/mcp.ts"
 import { STORY_REF_TOOLS } from "./tools/storyFiles.ts"
-import { VISUAL_MEDIA_TOOL_IDS } from "./tools/visualMedia.ts"
-import { BOARD_TOOL_IDS, boardHandoffLine } from "./boardEdits.ts"
+import { wantsAssetsManifest } from "./tools/visualMedia.ts"
+import { BOARD_TOOL_IDS, boardHandoffLine, mapReadings } from "./boardEdits.ts"
 
 /** Generalized terminal tool name ending any non-Reply workflow stage. */
 export const FINISH_STAGE = "finish_stage"
@@ -295,6 +295,9 @@ const chosenScriptText = (call: RecordedCall, holdsHiddenRoll: boolean): string 
   ].join("\n")
 }
 
+const MAPS_IN_BRIEF =
+  "What was read, previewed or measured on a map is never passed on, nor is a script that used one: put what the next stage needs of it in the brief."
+
 /**
  * Dynamically builds the terminal `finish_stage` tool definition for any non-Reply workflow stage
  * based on its effective `outboundHandoffs` (spec/WORKFLOWS.md §5.4):
@@ -304,6 +307,7 @@ const chosenScriptText = (call: RecordedCall, holdsHiddenRoll: boolean): string 
  */
 export const finishStageDefinition = (plannedStage: PlannedStage, allowPass: boolean): FrozenTool => {
   const targets = plannedStage.outboundHandoffs
+  const maps = plannedStage.stage.builtinTools.some((id) => BOARD_TOOL_IDS.has(id)) ? ` ${MAPS_IN_BRIEF}` : ""
   const passField = allowPass
     ? {
         pass: Type.Optional(
@@ -348,7 +352,7 @@ export const finishStageDefinition = (plannedStage: PlannedStage, allowPass: boo
           : Type.Optional(Type.String({ description: briefDescription })),
         include_call_ids: Type.Optional(
           Type.Array(Type.String(), {
-            description: `Tool call IDs from this stage whose full outputs should be passed verbatim to "${t.toName}".`
+            description: `Tool call IDs from this stage whose full outputs should be passed verbatim to "${t.toName}".${maps}`
           })
         ),
         ...passField
@@ -383,8 +387,7 @@ export const finishStageDefinition = (plannedStage: PlannedStage, allowPass: boo
       handoffs: anyRequired && !allowPass ? handoffsObj : Type.Optional(handoffsObj),
       include_call_ids: Type.Optional(
         Type.Array(Type.String(), {
-          description:
-            "Tool call IDs from this stage whose full outputs should be passed verbatim to addressed downstream stages."
+          description: `Tool call IDs from this stage whose full outputs should be passed verbatim to addressed downstream stages.${maps}`
         })
       ),
       ...passField
@@ -545,8 +548,13 @@ export const buildIncomingHandoffs = (
     if (includeCallIds.length > 0) {
       const hidden = new Set(scripts.flatMap((script) => (script.hiddenRoll ? [script.outerCallId] : [])))
       const refBlocks: Array<string> = []
+      // They may tell what is hidden, so none is passed on; the stage was told to put it in its brief.
+      const unsaid = mapReadings(
+        calls,
+        new Set(scripts.flatMap((script) => (script.usedMap ? [script.outerCallId] : [])))
+      )
       for (const id of includeCallIds) {
-        const matchedCalls = calls.filter((c) => c.id === id)
+        const matchedCalls = calls.filter((c) => c.id === id && !unsaid.has(c))
         for (const call of matchedCalls) {
           if (summary && call.name === ROLL && !call.isError) continue
           const meta = toolByName.get(call.name)
@@ -789,7 +797,10 @@ export interface ResolvedStageTools {
   readonly availableImageModels: ReadonlyArray<BoundImageModel>
   readonly subagentModelPicks: ReadonlyArray<string> | undefined
   readonly hasRefTools: boolean
-  readonly hasVisualTools: boolean
+  /** Its requests list the story's images. */
+  readonly listsAssets: boolean
+  /** Its requests name the map the player sees. */
+  readonly hasMapTools: boolean
 }
 
 const REF_TOOL_SET: ReadonlySet<string> = new Set(STORY_REF_TOOLS)
@@ -906,7 +917,8 @@ export const resolveStageTools = (input: {
     availableImageModels: imageModels,
     subagentModelPicks,
     hasRefTools: builtinTools.some((t) => REF_TOOL_SET.has(t.id)),
-    hasVisualTools: builtinTools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id))
+    listsAssets: wantsAssetsManifest(builtinTools),
+    hasMapTools: builtinTools.some((t) => BOARD_TOOL_IDS.has(t.id))
   }
 }
 
