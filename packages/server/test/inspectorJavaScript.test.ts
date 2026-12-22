@@ -39,11 +39,10 @@ const stage = (over: Partial<WorkflowStage> & { readonly id: string }): Workflow
 })
 const DICE = { builtinTools: ["roll_dice"] }
 
-/**
- * What scripts could call, for a run as today's planners freeze it: only the mode and its source. Once
- * they freeze the catalog, each use of this is that run's own tools instead.
- */
-const NOT_FROZEN_YET = null
+/** What only a story's scripts can call: the function tools, and paging a result. */
+const STORY_SCRIPTS = ["list_functions", "read_function", "save_function", "remove_function", "read_result"]
+const FUNCTION_TOOLS = STORY_SCRIPTS.slice(0, -1)
+const namesOf = (tools: ReadonlyArray<{ readonly name: string }> | undefined) => (tools ?? []).map((tool) => tool.name)
 
 const SECRET = "synthetic-function-source"
 const callable = {
@@ -53,7 +52,7 @@ const callable = {
   parameters: { type: "object" },
   effect: "read"
 }
-/** A record as the planner is to freeze it, with what must never leave the server. */
+/** A record with more than its run had, among it what must never leave the server. */
 const full = (mode: "mixed" | "only") => {
   const runJs = runJavaScriptDefinition({
     tools: [callable as never],
@@ -169,7 +168,7 @@ describe("the JavaScript offer in the Request Inspector", () => {
       assert.deepStrictEqual(scout.javaScript, {
         mode: "mixed",
         source: "release",
-        callable: NOT_FROZEN_YET,
+        callable: { tools: ["roll_dice", ...STORY_SCRIPTS].map((name) => ({ name })), functions: [] },
         controls: ["finish_stage"]
       })
       assert.deepStrictEqual((yield* read(version.id)).javaScript, {
@@ -181,6 +180,8 @@ describe("the JavaScript offer in the Request Inspector", () => {
       const ledger = yield* read(version.id, "ledger")
       assert.strictEqual(ledger.javaScript?.mode, "only")
       assert.strictEqual(ledger.javaScript?.source, "stage")
+      assert.deepStrictEqual(namesOf(ledger.javaScript?.callable?.tools), ["roll_dice", ...STORY_SCRIPTS])
+      assert.deepStrictEqual(ledger.javaScript?.controls, ["finish_stage"])
       // The definitions stay those captured, each with its estimated tokens, by attempt.
       const [attempt] = scout.requests
       const sent = scout.toolDeclarations!.attempts[attempt!.id]!.map((id) => scout.toolDeclarations!.definitions[id]!)
@@ -363,12 +364,20 @@ describe("the JavaScript offer in the Request Inspector", () => {
       const run = yield* api.GetRunContext({ versionId })
       assert.strictEqual(run.javaScript?.mode, "mixed")
       assert.strictEqual(run.javaScript?.source, "workshop")
-      assert.strictEqual(run.javaScript?.callable, NOT_FROZEN_YET)
+      assert.includeMembers(namesOf(run.javaScript?.callable?.tools), ["agent", "list_library", ...FUNCTION_TOOLS])
+      assert.notInclude(namesOf(run.javaScript?.callable?.tools), "read_result")
+      assert.deepStrictEqual(run.javaScript?.callable?.functions, [])
       const [child] = yield* childRollouts(dataDir)
       const subagent = yield* api.GetSubagentRun({ versionId, rolloutId: String(child!["id"]) })
       assert.strictEqual(subagent.javaScript?.actor, "subagent")
       assert.strictEqual(subagent.javaScript?.mode, "mixed")
       assert.notProperty(subagent.javaScript!, "refused")
+      // Research only reads, with its scripts too.
+      assert.deepStrictEqual(run.javaScript?.controls, ["ask_user"])
+      assert.deepStrictEqual(subagent.javaScript!.controls, [])
+      const own = namesOf(subagent.javaScript!.callable?.tools)
+      assert.includeMembers(own, ["list_library", "list_functions", "read_function"])
+      for (const name of ["agent", "save_function", "remove_function"]) assert.notInclude(own, name)
 
       yield* rewriteSnapshot(dataDir, api, versionId, (agent) => ({ ...agent, javaScript: full("only") }))
       const recorded = yield* api.GetRunContext({ versionId })
@@ -423,7 +432,16 @@ describe("the JavaScript offer in the Request Inspector", () => {
         (id) => fork.toolDeclarations!.definitions[id]!.name
       )
       assert.include(sent, "agent", "it's declared all the same")
-      assert.strictEqual(fork.javaScript!.callable, NOT_FROZEN_YET)
+      const own = namesOf(fork.javaScript!.callable?.tools)
+      assert.includeMembers(own, ["list_library", "list_functions"])
+      assert.notInclude(own, "agent")
+      for (const name of fork.javaScript!.refused!) assert.notInclude(own, name)
+      // Its parent's question to the user is declared for the parent alone.
+      const parent = (yield* api.GetRunContext({ versionId })).javaScript!
+      assert.deepStrictEqual(parent.controls, ["ask_user"])
+      assert.notProperty(parent, "refused")
+      assert.include(fork.javaScript!.refused!, "ask_user")
+      assert.deepStrictEqual(fork.javaScript!.controls, [])
     }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
   })
 })

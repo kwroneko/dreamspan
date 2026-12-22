@@ -58,7 +58,15 @@ import { detachedFileRead, FILE_TOOLS, type ApproveCopy, type SubagentWorkspaces
 import { forkStart } from "./messages.ts"
 import { danglingCalls, planResume } from "./resume.ts"
 import { runAgent, type AgentRun } from "./session.ts"
-import { childJavaScript, freezeJavaScript, priorChildJavaScript, type RunJavaScript } from "./javaScript.ts"
+import {
+  childJavaScript,
+  freezeJavaScript,
+  type JavaScriptActor,
+  priorChildJavaScript,
+  resumedScriptTools,
+  type RunJavaScript,
+  type ScriptAccess
+} from "./javaScript.ts"
 import { countSteps } from "./steps.ts"
 import { escapeToolData, toolData, TOOL_RESULT_CHARS } from "./toolData.ts"
 import { PROGRESS } from "../db/subagents.ts"
@@ -432,6 +440,8 @@ interface ChildStart {
   readonly fork?: ForkWire
   /** How it calls its tools from JavaScript, as frozen with it. */
   readonly javaScript?: RunJavaScript
+  /** What only its scripts can call. */
+  readonly scriptTools?: ReadonlyArray<RolloutTool<never>>
   /** Where it works on files (§3.3); a copy is made again for a run carrying it on. */
   readonly workspace?: SubagentWorkspaceRecord
 }
@@ -445,6 +455,33 @@ interface ForkWire {
 }
 
 type Host = NonNullable<ToolContext["subagentHost"]>
+
+/** Whose functions a child's scripts have: those its reply's have, where the reply stands now. */
+const scriptActor = (ctx: ToolContext, host: Host) =>
+  Effect.map(executionRegistry, (execution): JavaScriptActor => ({
+    execution,
+    reader: ctx.reader,
+    userId: ctx.userId,
+    chatId: ctx.chatId,
+    forkId: ctx.forkId,
+    slotId: ctx.slotId,
+    versionId: ctx.versionId,
+    noteAgent: host.input.generation.noteAgent
+  }))
+
+/**
+ * What a child has in its scripts beyond its own tools: never more than its type may use and its
+ * reply's scripts have. In a story only the reply changes the branch's functions.
+ */
+const childScriptAccess = (host: Host, type: Pick<SubagentType, "tools"> | undefined): ScriptAccess => {
+  const parents = new Set((host.run.javaScript?.catalog?.tools ?? []).map((tool) => tool.name))
+  const workshop = host.run.allowsOutside === true
+  return {
+    functions: { write: workshop, workshop },
+    readResult: false,
+    allows: (tool) => type !== undefined && mayUse(type, tool) && parents.has(tool.id)
+  }
+}
 
 /** The child's tools now: those it may have (`names`) among the parent's, less what's Off (§6.1). */
 const childTools = (
@@ -1105,11 +1142,21 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
         }
       : undefined
     // Its parent's mode, over its own tools: a fork shares the wire, never what it may call.
-    const javaScript = freezeJavaScript({
+    const planned = yield* freezeJavaScript({
+      actor: yield* scriptActor(ctx, host),
       javaScript: childJavaScript(host.run.javaScript),
+      offered: frozen,
       tools,
-      offered: forkWire?.offered ?? frozen
+      cardSkills: skills,
+      loadingWire: undefined,
+      // Detached work has the tools listed for it, and nothing of the chat's.
+      access: detached ? { functions: false, readResult: false } : childScriptAccess(host, type),
+      outputs: host.run.javaScript?.catalog?.outputs,
+      images: model.vision !== false,
+      ...(fork ? { parent: host.run.javaScript } : {})
     })
+    if (planned._tag === "Refused") return refuse(planned.message)
+    const scriptRun = planned.run
     const generation = childGeneration(host, request, model, input.generation.leafSlotId)
     const rolloutId = uuidv7()
     const subagent: SubagentSnapshot = {
@@ -1152,7 +1199,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
             turnCap: caps.requests,
             tools: frozen,
             cardSkills: skills,
-            ...javaScript
+            ...(scriptRun.javaScript ? { javaScript: scriptRun.javaScript } : {})
           },
           subagent
         }),
@@ -1194,7 +1241,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
       frozen,
       skills,
       limits: { caps, runCost, runConcurrent: limits.runConcurrent, accountConcurrent: limits.accountConcurrent },
-      ...javaScript,
+      ...scriptRun,
       ...(background ? { background: true } : {}),
       ...(workspace ? { workspace } : {}),
       // A fork starts from the reply's conversation, then its task; its own run counts from there.
@@ -1531,7 +1578,7 @@ const prepareCarry = (
           frozen: prepared.frozen,
           skills: prepared.skills,
           limits: prepared.limits,
-          ...prepared.javaScript,
+          ...prepared.scriptRun,
           resume: {
             transcript: plan.transcript,
             ...(plan.continuation === undefined ? {} : { continuation: plan.continuation }),
@@ -1580,7 +1627,8 @@ const preparePriorSubagent = (
     const planned = priorChildJavaScript({
       parent: host.run.javaScript,
       frozen: snapshot.agent?.javaScript,
-      keep
+      keep,
+      owner: fork ? { _tag: "Fork", offered: fork.offered, own: snapshot.agent?.tools ?? [] } : { _tag: "Child" }
     })
     if (planned?._tag === "Refused") return { ok: false as const, error: planned.message }
     const workspace = yield* placeAgain(ctx, host, snapshot.subagent?.workspace)
@@ -1601,11 +1649,37 @@ const preparePriorSubagent = (
       !fork,
       snapshot.agent?.cardSkills ?? []
     )
-    const javaScript = keep
-      ? planned && { javaScript: planned.javaScript }
-      : freezeJavaScript({ javaScript: planned?.javaScript, tools, offered: frozen })
     const now = at.limits
     const kind = continuation ?? (yield* registeredType(snapshot.subagent?.type))
+    const actor = yield* scriptActor(ctx, host)
+    const access = childScriptAccess(host, kind)
+    let scriptRun: { readonly javaScript?: RunJavaScript; readonly scriptTools?: ReadonlyArray<RolloutTool<never>> } =
+      {}
+    if (planned && keep)
+      scriptRun = {
+        javaScript: planned.javaScript,
+        ...(yield* resumedScriptTools({
+          actor,
+          javaScript: planned.javaScript,
+          direct: snapshot.agent?.tools ?? [],
+          access
+        }))
+      }
+    else if (planned) {
+      const again = yield* freezeJavaScript({
+        actor,
+        javaScript: planned.javaScript,
+        offered: frozen,
+        tools,
+        cardSkills: skills,
+        loadingWire: undefined,
+        access,
+        outputs: host.run.javaScript?.catalog?.outputs,
+        images: model.vision !== false
+      })
+      if (again._tag === "Refused") return { ok: false as const, error: again.message }
+      scriptRun = again.run
+    }
     // A follow-up gets a new budget on the still-allowed model. Resume keeps
     // the budget frozen when that particular run started (§8).
     const caps = continuation || !snapshot.subagent?.caps ? capsFor(kind, now, entry.caps) : snapshot.subagent.caps
@@ -1616,7 +1690,7 @@ const preparePriorSubagent = (
       tools,
       frozen,
       skills,
-      javaScript,
+      scriptRun,
       kind,
       now,
       limits: {
@@ -1734,6 +1808,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       plan: { strategy: "agent", tools: tools.map((t) => t.id), contract: "final_text", turnCap: caps.requests },
       mode: "subagent",
       ...(start.javaScript ? { javaScript: start.javaScript } : {}),
+      ...(start.scriptTools ? { scriptTools: start.scriptTools } : {}),
       tools,
       cardSkills: start.skills,
       // A fork's requests send its parent's definitions and cache layout (§2.3); it runs only its own tools.
@@ -2710,7 +2785,7 @@ const continueChild = (
         caps: prepared.limits.caps,
         perRun: prepared.now.perRun,
         runCost: prepared.limits.runCost,
-        javaScript: prepared.javaScript?.javaScript ? JSON.stringify(prepared.javaScript.javaScript) : null,
+        javaScript: prepared.scriptRun.javaScript ? JSON.stringify(prepared.scriptRun.javaScript) : null,
         versionId: ctx.versionId
       })
       .pipe(Effect.option)
@@ -2750,7 +2825,7 @@ const continueChild = (
       frozen: prepared.frozen,
       skills: prepared.skills,
       limits: prepared.limits,
-      ...prepared.javaScript,
+      ...prepared.scriptRun,
       // Its run so far is the start of this one: its limits count from here.
       resume: { transcript, historical: transcript.length, receiptStart },
       inbox: [fromParent(message)],

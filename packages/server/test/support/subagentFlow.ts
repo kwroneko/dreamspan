@@ -77,11 +77,13 @@ export const toolCall = (call: Call, usage: Record<string, unknown>) => [
  * A loopback provider. `parent(messages)`: the reply's next turn, from its messages since the task
  * (a promise waits); `child(messages)`: a subagent's. `holdChild(at)` holds a subagent's request
  * after `at` of its results until `holdChild(null)`; `usage`: what each subagent answer reports.
+ * `isChild` tells a subagent's request by something else than its own prompt, which a fork hasn't.
  */
 export const scripted = (options: {
   readonly parent: (messages: ReadonlyArray<Message>) => Reply | Promise<Reply>
   readonly child: (messages: ReadonlyArray<Message>) => Reply
   readonly usage?: Record<string, unknown>
+  readonly isChild?: (body: Body) => boolean
 }) => {
   let holdAt: number | null = null
   let held = false
@@ -93,7 +95,7 @@ export const scripted = (options: {
   }
   const handler = (request: Recorded, res: ServerResponse) => {
     const body = request.body as unknown as Body
-    if (isChild(body)) {
+    if ((options.isChild ?? isChild)(body)) {
       if (holdAt === toolsDone(body.messages)) {
         held = true
         release = () => send(res, options.child(body.messages), usage)
