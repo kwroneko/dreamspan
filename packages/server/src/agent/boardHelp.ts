@@ -56,4 +56,6 @@ edit_board({"revision":"…","patch":[{"id":"door","open":true},{"id":"mira","x"
 
 To check a map before the player sees it, give the same set, put, patch and drop to preview_board. It answers with a draft; edit_board({"revision":"…","draft":"draft-…","active":true}) saves exactly that.
 
+With ask_helper you can leave a large map to the helper: say what is where and what is hidden, and ask for its draft. It can only preview; you save the draft it reports in the same way.
+
 To use a picture, give its mediaId (from list_assets or generate_image) as the background, preview with the grid, and adjust its x, y, width and height until walls and doors line up.`

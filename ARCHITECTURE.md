@@ -6156,6 +6156,8 @@ How agents read, change, preview and measure the maps. [docs/BOARD-TOOLS.md](doc
 
 **Scripts.** `toolDocs.ts` documents the tools in a group "maps". The three reads are in `HARMLESS_READS`, so a script that was cut off may repeat them. `edit_board` in a script has its own receipt, like any `chat_state` tool.
 
+**Story helper.** A stage that has the map tools and `ask_helper` can leave a map to the helper. It gets the three reading tools, previews in its own run and reports the draft reference, which the parent adopts with `edit_board`. No built-in workflow offers it.
+
 **Limitations.** A draft can't be used in a later reply. Previews and measurements wait behind thumbnails in the same worker. A picture can't show that something painted in the background should be hidden.
 
 Tests: `packages/server/test/boardEdits.test.ts` (batches, change lines, drafts, drawing), `boardTools.test.ts` (Game Master and Writer turns, no vision, scripts, Resume, the helper, roles) and the draft probes in `isolation.test.ts`.

@@ -114,3 +114,7 @@ return { blockers: way.data.blockers, change: saved.data.change }
 ```
 
 `set` and `put` are those of the map above. Without vision `made.images` is absent, so leave out `showImage`.
+
+## Leaving a map to the story helper
+
+No built-in workflow does this. To allow it, add `ask_helper` to the tools of a stage that has the map tools. The helper can then draw and check a map in its own context and report a draft reference, which the stage saves with `edit_board`. The stage never carries the drawing or its pictures, and the helper can't change the story's maps. Pick a model with vision for the helper if it should look at the picture.
