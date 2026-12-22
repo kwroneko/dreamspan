@@ -53,6 +53,7 @@ import { useTitle } from "../shell.tsx"
 import { BlindPanelVeil, useBlindChat } from "./blindChats.tsx"
 import { SlotOutlet } from "../../slots.tsx"
 import { runInspectorSections, runInspectorTranscript } from "./presentation.tsx"
+import { attemptsOf, JavaScriptModeRow, JavaScriptOfferCard } from "./agent/JavaScriptOffer.tsx"
 import { RequestTools, requestTokenText, toolsForRequest, toolTokens } from "./agent/RequestTools.tsx"
 
 /** How much of a collapsed message shows. */
@@ -1235,6 +1236,7 @@ function Inspector({ run }: { run: RunContext | SummaryRunContext }) {
           <dd>
             {run.preset.label ?? BUILTIN_PRESET_LABEL} ({run.preset.scope})
           </dd>
+          {reply?.javaScript && <JavaScriptModeRow offer={reply.javaScript} />}
           {summary && <SummaryFacts summary={summary.summary} />}
           {reply?.speakerPick && (
             <>
@@ -1309,6 +1311,14 @@ function Inspector({ run }: { run: RunContext | SummaryRunContext }) {
           />
           <Usage requests={run.requests} />
         </Card>
+      )}
+      {reply?.javaScript && (
+        <JavaScriptOfferCard
+          key={`javascript:${requestKey}`}
+          offer={reply.javaScript}
+          declarations={run.toolDeclarations}
+          attempts={attemptsOf(run.requests, run.toolDeclarations)}
+        />
       )}
       <RequestTools key={requestKey} tools={tools} />
       <section id="request-messages" aria-label="Messages" className="flex flex-col gap-2">
