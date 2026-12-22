@@ -8,6 +8,7 @@
 // is told. A script that was recorded is never run again, and a call that was issued is never made
 // again: what became of it is read from storage.
 import type { TSchema } from "@earendil-works/pi-ai"
+import { SCRIPT_DETAIL_LIMITS, type ScriptEndDetails } from "@dreamspan/shared/scriptDetails.ts"
 import {
   SCRIPT_LIMITS,
   type ScriptError,
@@ -27,7 +28,10 @@ import { type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./l
 import { isRoll, type NoticedCall, rollNumbers, scriptNotice } from "./notice.ts"
 import { runJavaScriptDefinition } from "./offer.ts"
 import { type HostImage, type ProjectedToolOutput, projectToolOutput, selectResultImages } from "./results.ts"
+import { LOGS_DROPPED } from "./protocol.ts"
 import { JavaScriptCallError, type JavaScriptInvocation, runJavaScript } from "./runtime.ts"
+import { scratchNote, type ScratchReport, type ScratchReset, type ScratchStore } from "./scratch.ts"
+import type { ScratchActor } from "./scratchActors.ts"
 
 /** Image bytes (as base64) kept for one script's handles; later images are left out, marked `truncated`. */
 const KEPT_IMAGE_CHARS = 64 * 2 ** 20
@@ -57,7 +61,7 @@ export interface ScriptEndReport {
   readonly scriptId: string
   readonly callId: string
   readonly status: "completed" | "failed" | "interrupted" | "stopped"
-  /** What the script logged, for its step; never for the model. */
+  /** What the script logged, as it is recorded for its step; never for the model. */
   readonly logs: ReadonlyArray<string>
   readonly error?: ScriptError
   readonly counters: Readonly<Record<string, number>>
@@ -65,16 +69,13 @@ export interface ScriptEndReport {
   readonly loads: ReadonlyArray<string>
 }
 
-/** What one script gets beyond the run's catalog: its saved functions, its scratch. */
+/** What one script gets beyond the run's catalog, such as its saved functions. */
 interface ScriptPreparation {
   /** In place of the run's, for functions that changed since. Its tools must be the run's. */
   readonly catalog?: JavaScriptCatalog
   /** Trusted guest source, run after the catalog's. It must freeze what it defines. */
   readonly bootstrap?: string
-  /**
-   * Once, after the result is recorded: `true` only for a script that completed and whose result
-   * stands. So scratch is published here, or dropped.
-   */
+  /** Once, after the result is recorded: `true` only for a script that completed and whose result stands. */
   readonly finished?: (succeeded: boolean) => Effect.Effect<void>
 }
 
@@ -104,6 +105,16 @@ export interface JavaScriptHost {
   readonly gate?: (tool: string | null) => Effect.Effect<string | undefined>
   /** Takes secrets out of a call's arguments, for the record alone. */
   readonly redact?: (tool: string, args: Readonly<Record<string, unknown>>) => unknown
+  /**
+   * Takes secrets out of a script's console output and scratch keys, for the record alone. Without
+   * it they are recorded as they are.
+   */
+  readonly scrub?: (text: string) => string
+  /**
+   * What this run's scripts keep between them, acquired for the same user, rollout and `scope`. Set
+   * the catalog's `scratch` with it. Its changes are published here, once the result is recorded.
+   */
+  readonly scratch?: ScratchActor | undefined
   /** Whether the user and the model may still see an image, asked when the script chose to show it. */
   readonly imageAllowed?: (image: Omit<HostImage, "data"> & { readonly tool: string }) => Effect.Effect<boolean>
   readonly prepare?: (script: {
@@ -147,7 +158,66 @@ interface Delivery {
 const NOT_RECORDED = "The script couldn't be recorded, so it wasn't run. Try again."
 const CALL_NOT_RECORDED = "A tool call couldn't be recorded, so the script was ended."
 const RESULT_LOST = "The script ended, but its result couldn't be saved."
+const NOT_PREPARED = "The app couldn't prepare the script, so it wasn't run."
+/** The runtime's own word for a script its signal ended, too. */
 const STOPPED = "The script was stopped"
+const REVOKED = "Access was turned off meanwhile, so the script was ended."
+
+/** A key that may stand in the host's own words: nothing else a script wrote does. */
+const PLAIN_KEY = /^[\w.:-]{1,60}$/
+/** Lines the runtime takes. */
+const LOG_LINES = 1000
+
+/** Dropped changes that the script's recorded result doesn't tell of, until a later result does. */
+const unsaid = new WeakMap<ScratchActor, ScratchReport>()
+
+/** A line the runtime cut may end inside a secret, which then no longer reads as one: its last word goes. */
+const withoutCutWord = (line: string) => {
+  const marker = line.endsWith(LOGS_DROPPED) ? LOGS_DROPPED : ""
+  let end = line.length - marker.length
+  while (end > 0 && !/[\s"'`,;(){}[\]<>]/.test(line[end - 1]!)) end--
+  return line.slice(0, end) + marker
+}
+
+/** What Steps may show of a script. Undefined when there is nothing to record. */
+const endDetails = (
+  host: JavaScriptHost,
+  logs: ReadonlyArray<string>,
+  logBytes: number,
+  report: ScratchReport | undefined
+): Effect.Effect<ScriptEndDetails> => {
+  // One long line is cut to exactly this much, without a word.
+  const cut = logs.reduce((sum, line) => sum + Buffer.byteLength(line), 0) >= logBytes
+  const logsTruncated = cut || logs.length >= LOG_LINES
+  return Effect.sync((): ScriptEndDetails => {
+    const { scrub } = host
+    if (!scrub) return { logs, logsTruncated, ...(report && { scratch: report }) }
+    const keyOf = (key: string) => scrub(key).slice(0, SCRIPT_DETAIL_LIMITS.scratchKeyLength).toWellFormed() || "?"
+    const keyed = <A extends { readonly key: string }>(items: ReadonlyArray<A>) =>
+      items.map((item) => ({ ...item, key: keyOf(item.key) }))
+    return {
+      logs: logs.map((line, at) => scrub(cut && at === logs.length - 1 ? withoutCutWord(line) : line)),
+      logsTruncated,
+      ...(report && {
+        scratch: {
+          ...report,
+          read: keyed(report.read),
+          missing: report.missing.map(keyOf),
+          changes: keyed(report.changes)
+        }
+      })
+    }
+  }).pipe(
+    // Never as they are: that secrets are out isn't known.
+    Effect.catchCause((cause) =>
+      Effect.as(Effect.logWarning(`run_js: scrub failed (${failureKind(cause)})`), {
+        logs: [],
+        logsTruncated: logs.length > 0,
+        ...(report && { scratch: { ...report, read: [], missing: [], changes: [], truncated: true as const } })
+      })
+    )
+  )
+}
 
 /**
  * A recorded result, an interrupted script's included. Every one is a frame and one quoted body, so
@@ -175,8 +245,7 @@ const endedBy = (tool: string, { reason, outcome, unsaved, output }: NestedResul
           ? `The user declined ${tool}, so the script was ended. ${output.text}`
           : `The user declined part of what ${tool} asked for, so the script was ended.`
     }
-  if (reason === "revoked")
-    return { code: "revoked", message: "Access was turned off meanwhile, so the script was ended." }
+  if (reason === "revoked") return { code: "revoked", message: REVOKED }
   if (unsaved || reason === "unsaved") return { code: "unsaved", message: CALL_NOT_RECORDED }
   // The executor's own words for a call it didn't start.
   if (reason === "ended") return { code: "ended", message: output.text }
@@ -198,7 +267,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const { toolCallId: outer, userId, rolloutId } = context
-      const { reader, writer, scope } = host
+      const { reader, writer, scope, scratch } = host
       const journal = scriptJournal({ reader, writer, userId, rolloutId, scope })
 
       /**
@@ -404,6 +473,8 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
           const result = yield* Fiber.join(fiber)
           // Refused before it was the executor's to settle, or its record failed: once more, from here.
           if (delivery.child.status === undefined) yield* Effect.exit(settle(delivery, result))
+          // While its script still counts as running, so that what it had read goes with it.
+          if (result.reason !== undefined && host.scratch) yield* host.scratch.denied(result.reason)
           const { child, projected, closed } = delivery
           const { callId, status, tool } = child
           if (status === undefined || projected === undefined)
@@ -459,30 +530,56 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       }
       if (Exit.isFailure(ready)) {
         if (!stopped) yield* Effect.logWarning(`run_js: prepare failed (${failureKind(ready.cause)})`)
-        notRun("internal", "The app couldn't prepare the script, so it wasn't run.")
+        notRun("internal", NOT_PREPARED)
       } else if (ready.value.refused !== undefined) notRun("not_allowed", ready.value.refused)
-      else {
-        const running = runJavaScript({
-          config: host.config,
-          code,
-          signal: controller.signal,
-          names: catalog.tools.map((tool) => tool.name),
-          bootstrap: prepared.bootstrap ? `${catalog.bootstrap}\n${prepared.bootstrap}` : catalog.bootstrap,
-          ...(host.limits ? { limits: host.limits } : {}),
-          parent: host.parent,
-          call: (name, args, { signal, invocation }) => {
-            const issued = line.then(() => runPromise(guarded(issue(name, args, signal, invocation))))
-            line = issued.then(over, over)
-            const job = issued.then((call) => runPromise(guarded(conclude(call))))
-            jobs.push(job.then(over, over))
-            return job
-          }
-        })
-        stopped = Exit.isFailure(yield* Effect.exit(restore(Effect.promise(() => running))))
-        if (stopped) controller.abort()
-        ran = yield* Effect.promise(() => running)
-        // Its end aborted the calls it left. Each is recorded before anything is said of the script.
-        yield* Effect.promise(() => Promise.all(jobs))
+      else if (
+        scratch &&
+        (scratch.owner.userId !== userId || scratch.owner.rolloutId !== rolloutId || scratch.owner.scope !== scope)
+      ) {
+        yield* Effect.logWarning(`run_js: script ${scriptId} was given another run's scratch`)
+        notRun("internal", NOT_PREPARED)
+      } else {
+        let done = false
+        const run = (kept?: { readonly store: ScratchStore; readonly signal: AbortSignal }) =>
+          Effect.uninterruptibleMask((interruptible) =>
+            Effect.gen(function* () {
+              const running = runJavaScript({
+                config: host.config,
+                code,
+                signal: kept ? AbortSignal.any([controller.signal, kept.signal]) : controller.signal,
+                names: catalog.tools.map((tool) => tool.name),
+                bootstrap: prepared.bootstrap ? `${catalog.bootstrap}\n${prepared.bootstrap}` : catalog.bootstrap,
+                ...(host.limits ? { limits: host.limits } : {}),
+                parent: host.parent,
+                ...(kept ? { scratch: kept.store } : {}),
+                call: (name, args, { signal, invocation }) => {
+                  const issued = line.then(() => runPromise(guarded(issue(name, args, signal, invocation))))
+                  line = issued.then(over, over)
+                  const job = issued.then((call) => runPromise(guarded(conclude(call))))
+                  jobs.push(job.then(over, over))
+                  return job
+                }
+              })
+              stopped = Exit.isFailure(yield* Effect.exit(interruptible(Effect.promise(() => running))))
+              if (stopped) controller.abort()
+              ran = yield* Effect.promise(() => running)
+              // Its end aborted the calls it left. Each is recorded before anything is said of the script.
+              yield* Effect.promise(() => Promise.all(jobs))
+              if (!stopped && kept?.signal.aborted && ran.error === STOPPED) {
+                // Less access ends the script. Any other reset is the end of the run, as Stop is.
+                if ((kept.signal.reason as ScratchReset).reason === "permissions") notRun("revoked", REVOKED)
+                else stopped = true
+              }
+              done = true
+            })
+          )
+        const exit = yield* Effect.exit(restore(scratch ? scratch.script(run) : run()))
+        // Before it ran, while what the actor may use was read. Afterwards all is known already.
+        if (!done && Exit.isFailure(exit)) {
+          stopped = Exit.hasInterrupts(exit)
+          if (!stopped) yield* Effect.logWarning(`run_js: scratch failed (${failureKind(exit.cause)})`)
+          notRun("internal", NOT_PREPARED)
+        }
       }
 
       const own = children.flatMap(({ tool, status, loads }) =>
@@ -496,7 +593,9 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
         resultBytes: children.reduce((sum, c) => sum + c.resultBytes, 0),
         logLines: ran.logs.length
       }
-      const finished = (status: ScriptEndReport["status"], error?: ScriptError) =>
+      /** What it did with scratch, by the store's own report: only that one can be published. */
+      let report = ran.scratch
+      const finished = (status: ScriptEndReport["status"], details: ScriptEndDetails, error?: ScriptError) =>
         Effect.andThen(
           told("finished", prepared.finished?.(status === "completed")),
           told(
@@ -505,7 +604,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
               scriptId,
               callId: outer,
               status,
-              logs: ran.logs,
+              logs: details.logs ?? [],
               ...(error ? { error } : {}),
               counters,
               loads
@@ -514,12 +613,20 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
         )
 
       if (stopped) {
+        if (scratch && report) report = yield* scratch.discard(report)
+        const details = yield* endDetails(host, ran.logs, limits.logBytes, report)
         // One that used no tool stays open: Resume may start it once more.
         if (children.length > 0)
           yield* journal
-            .interrupt(scriptId, true)
+            .interrupt(scriptId, true, details)
             .pipe(Effect.catchCause(() => Effect.logWarning(`run_js: stopped script ${scriptId} is left to Resume`)))
-        yield* finished("stopped")
+        else
+          yield* journal
+            .details(scriptId, details)
+            .pipe(
+              Effect.catchCause(() => Effect.logWarning(`run_js: details of stopped script ${scriptId} weren't saved`))
+            )
+        yield* finished("stopped", details)
         return yield* Effect.interrupt
       }
 
@@ -567,16 +674,33 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
         const frame = scriptNotice(children, { succeeded: error === undefined, notes })
         return { text, frame, error, whole: toolData(text, frame) }
       }
-      let result = compose(said, failure, chosen.notes)
+      /** Of scratch. Only what is certain by now: its changes are published after this is recorded. */
+      const kept = (of: ScratchReport | undefined): ReadonlyArray<string> => {
+        const nameable = (key: string) => {
+          try {
+            return PLAIN_KEY.test(key) && (host.scrub?.(key) ?? key) === key
+          } catch {
+            return false
+          }
+        }
+        const note = of && scratchNote(of, { earlier: scratch && unsaid.get(scratch), nameable })
+        return note === undefined ? [] : [note]
+      }
+      let result = compose(said, failure, [...chosen.notes, ...kept(report)])
       let shown: Pick<ToolOutput, "images" | "imageInfo"> = chosen.output
       // Quoting can make a returned value several times longer. Never a part that looks whole.
       if (Buffer.byteLength(result.whole) > SCRIPT_LIMITS.resultBytes) {
         const message = "The script's result is too large to show. Return less of it."
-        result = compose(message, { code: "result_too_large", message }, [])
+        if (scratch && report) report = yield* scratch.discard(report)
+        result = compose(message, { code: "result_too_large", message }, kept(report))
         shown = {}
       }
+      const details = yield* endDetails(host, ran.logs, limits.logBytes, report)
 
-      const interrupt = Effect.map(journal.interrupt(scriptId), (recorded) => ({ recorded, own: false }))
+      const interrupt = Effect.map(journal.interrupt(scriptId, false, details), (recorded) => ({
+        recorded,
+        own: false
+      }))
       const { error } = result
       const media = (shown.imageInfo ?? []).flatMap((info) => (info.mediaId ? [info.mediaId] : []))
       const closed = yield* // It can't be called finished while one of its actions may or may not have happened.
@@ -589,7 +713,8 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
                 result: { text: result.whole, isError: error !== undefined },
                 ...(error ? { error } : {}),
                 ...(media.length ? { media } : {}),
-                counters
+                counters,
+                details
               })
               .pipe(
                 Effect.map((recorded) => ({ recorded, own: !recorded.replayed })),
@@ -597,17 +722,42 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
               )
       ).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
 
+      if (scratch && report) {
+        // The model gets what is recorded, so a reset is told only if that is this very text.
+        const told = closed?.recorded.text === result.whole
+        if (told) scratch.acknowledge(report)
+        const settled = yield* closed?.own && !error ? scratch.publish(report) : scratch.discard(report)
+        // One recorded as waiting. If the script didn't complete, storage dropped it already.
+        if (closed && report.outcome === "pending" && details.scratch) {
+          const { outcome, discarded } = settled
+          const record = journal.scratchSettled(scriptId, {
+            ...details.scratch,
+            outcome,
+            ...(discarded === undefined ? {} : { discarded })
+          })
+          yield* record.pipe(
+            Effect.catchCause(() => record),
+            Effect.catchCause((cause) =>
+              Effect.logWarning(`run_js: scratch of script ${scriptId} wasn't settled (${failureKind(cause)})`)
+            )
+          )
+        }
+        if (told) unsaid.delete(scratch)
+        // Dropped after the result was made, or beside a result that isn't this script's own.
+        if (settled.outcome === "discarded" && (!told || report.outcome === "pending")) unsaid.set(scratch, settled)
+      }
+
       if (closed === undefined) {
         // Still open in storage, so Resume settles it. The model hears what is known now.
         const lost = compose(RESULT_LOST, { code: "unsaved", message: RESULT_LOST }, [])
-        yield* finished("failed", lost.error)
+        yield* finished("failed", details, lost.error)
         return withLoads({ text: lost.text, frame: lost.frame, isError: true }, scriptCallLoads)
       }
       if (!closed.own) {
-        yield* finished("interrupted", ending ?? error)
+        yield* finished("interrupted", details, ending ?? error)
         return withLoads(recordedOutput(closed.recorded), scriptCallLoads)
       }
-      yield* finished(error ? "failed" : "completed", error)
+      yield* finished(error ? "failed" : "completed", details, error)
       return withLoads(
         { text: result.text, frame: result.frame, ...(error ? { isError: true as const } : {}), ...shown },
         scriptCallLoads

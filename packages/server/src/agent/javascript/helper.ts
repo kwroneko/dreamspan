@@ -19,6 +19,7 @@ import {
   type FromHelper,
   GUEST_STACK_BYTES,
   INTERPRETER_BYTES,
+  LOGS_DROPPED,
   type Start,
   type ToHelper
 } from "./protocol.ts"
@@ -221,7 +222,7 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
       if (logs >= MAX_LOGS || logged >= limits.logBytes) return
       let payload = Buffer.from(text(line!))
       if (++logs === MAX_LOGS || logged + payload.length > limits.logBytes) {
-        payload = Buffer.from(`${payload.toString("utf8", 0, limits.logBytes - logged)} [more output was dropped]`)
+        payload = Buffer.from(`${payload.toString("utf8", 0, limits.logBytes - logged)}${LOGS_DROPPED}`)
         logs = MAX_LOGS
       }
       logged += payload.length
