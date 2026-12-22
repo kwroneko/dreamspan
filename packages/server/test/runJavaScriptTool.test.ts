@@ -426,7 +426,7 @@ describe("a server's tool", () => {
           .map((line) => `${line}: ok`)
           .join("\n")
       )
-      assert.isTrue(cut.frame.endsWith(` ${REPEATING}`), cut.frame)
+      assert.isTrue(cut.frame?.endsWith(` ${REPEATING}`), cut.frame)
     }))
 
   test("whose answer never came ends the script, which is never run or repeated", (t) =>
