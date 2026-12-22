@@ -1,5 +1,5 @@
 import { Notices } from "./Notices.ts"
-import { admitsEffect, outsideEffect } from "../agent/effects.ts"
+import { admitsEffect } from "../agent/effects.ts"
 import { toolForKind } from "../execution.ts"
 import { storyReadStamp, type ContinuousSnapshot } from "../agent/continuity.ts"
 import {
@@ -73,7 +73,6 @@ import {
   legacyPhaseForStage,
   makeLiveStageMcpPolicy,
   reconstructStageHandoff,
-  resolveStageTools,
   sliceTranscriptStages,
   stageContractText,
   synthesizeLegacySingleStageWorkflow,
@@ -91,6 +90,16 @@ import {
   stageResultRecord,
   withStageScripts
 } from "./stageRuns.ts"
+import {
+  plannerGone,
+  presenceRefusal,
+  replyEndings,
+  replyTerms,
+  stageToolResolver,
+  storyWorkflowOf,
+  unstagedTools,
+  WORKFLOW_GONE
+} from "./turnOffer.ts"
 import type { StageAssembly } from "../agent/session.ts"
 import type { PersistentStage } from "../agent/workshopCompactor.ts"
 import {
@@ -99,10 +108,6 @@ import {
   frozenTool,
   offeredFor,
   type RolloutTool,
-  noReplyDefinition,
-  sendMessageDefinition,
-  sendMessageWithPresence,
-  severalMessageDefinition,
   prepareToolSnapshots,
   toolWriter
 } from "../agent/tools.ts"
@@ -120,7 +125,6 @@ import {
   enabledServers,
   enabledStoryServers,
   mcpLoadingOverrides,
-  mcpOfferTools,
   mcpSkillOf,
   mcpToolFromFrozen,
   readResultTool
@@ -529,17 +533,17 @@ export const layer = Layer.effect(
     const certainRefusal = (
       request: GenerationRequest,
       scripts: Effect.Success<ReturnType<typeof javaScriptAvailable>>,
-      at: { readonly parent: SlotId | null; readonly speaker: string | null }
+      speaker: string | null
     ): Effect.Effect<GenerationFailed | undefined> =>
       scripts.available
         ? Effect.succeed(undefined)
         : Effect.gen(function* () {
-            const { userId, chatId, splitSwipe: split } = request
+            const { userId, chatId, slotId, splitSwipe: split } = request
             const forkId = request.forkId ?? null
-            const state = foldState(yield* reader.StateEventsAt({ userId, chatId, slotId: at.parent, forkId }))
+            const state = foldState((yield* reader.StateBeforeSlot({ userId, chatId, slotId, forkId })).events)
             const chat = yield* reader.GetChat({ userId, chatId })
             const profile = execution.chatKinds.get(chat.kind)
-            const played = at.speaker !== null && (state.playedByMe as ReadonlyArray<string>).includes(at.speaker)
+            const played = speaker !== null && (state.playedByMe as ReadonlyArray<string>).includes(speaker)
             if (!profile || played || (request.initial !== undefined && !split)) return undefined
             if (profile.allowsOutside) {
               const planned = planTurn(execution.orchestrationModes, state, chat.kind, profile.planner, null)
@@ -599,10 +603,7 @@ export const layer = Layer.effect(
           const parent = slot.entry.parentSlotId
           // One answer for the whole turn, so what the check below lets through isn't refused after it paid.
           const scripts = yield* javaScriptAvailable(config)
-          const refused = yield* certainRefusal(request, scripts, {
-            parent,
-            speaker: slot.entry.version.speakerEntityId
-          })
+          const refused = yield* certainRefusal(request, scripts, slot.entry.version.speakerEntityId)
           // In a workflow with persistent stages this waits for nothing: each stage waits for the history
           // it reads (`stagePartialBatch`).
           const partialBatch =
@@ -614,9 +615,11 @@ export const layer = Layer.effect(
                   ...(forkId === null ? {} : { forkId })
                 })
               : false
-          const events = yield* reader
-            .StateEventsAt({ userId, chatId, slotId: parent, forkId })
-            .pipe(Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("StateEventsAt")))
+          // The state and the tools' position are those the messages are read at: the message shown before
+          // the reply, which can be one inserted below its parent.
+          const { events, slotId: shownBefore } = yield* reader
+            .StateBeforeSlot({ userId, chatId, slotId, forkId })
+            .pipe(Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("StateBeforeSlot")))
           const changed =
             !request.replyOnly && !refused && Option.isSome(decisions)
               ? yield* decisions.value.beforeReply({
@@ -878,54 +881,17 @@ export const layer = Layer.effect(
 
           let storyWorkflowData: Effect.Success<ReturnType<typeof reader.ReadStoryWorkflow>> | undefined
           if (!profile.allowsOutside) {
-            const mainPresetBinding = state.presetBindings[""]
-            const mainModelBinding = state.modelBindings[""]
-            storyWorkflowData = yield* reader
-              .ReadStoryWorkflow({
-                userId,
-                ...(state.workflowBinding
-                  ? {
-                      workflowBinding: {
-                        ref: state.workflowBinding.ref,
-                        ...(state.workflowBinding.revision
-                          ? { revision: state.workflowBinding.revision as RevisionId }
-                          : {})
-                      }
-                    }
-                  : {}),
-                ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
-                ...(state.slotPresetBindings
-                  ? {
-                      slotPresetBindings: Object.fromEntries(
-                        Object.entries(state.slotPresetBindings).map(([k, v]) => [
-                          k,
-                          { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
-                        ])
-                      )
-                    }
-                  : {}),
-                ...(state.slotToolBindings ? { slotToolBindings: state.slotToolBindings } : {}),
-                mainModelBinding: mainModelBinding ?? null,
-                mainPresetBinding:
-                  mainPresetBinding !== undefined
-                    ? {
-                        ref: mainPresetBinding.ref ?? null,
-                        ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
-                        locked: true
-                      }
-                    : null
-              })
-              .pipe(
-                Effect.catchTag("NotFound", () =>
-                  Effect.fail(
-                    new GenerationFailed({
-                      class: "not_found",
-                      message: "The workflow bound to this chat is gone or invalid. Choose another."
-                    })
-                  )
-                ),
-                Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("ReadStoryWorkflow"))
-              )
+            storyWorkflowData = yield* reader.ReadStoryWorkflow(storyWorkflowOf(userId, state)).pipe(
+              Effect.catchTag("NotFound", () =>
+                Effect.fail(
+                  new GenerationFailed({
+                    class: "not_found",
+                    message: WORKFLOW_GONE
+                  })
+                )
+              ),
+              Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("ReadStoryWorkflow"))
+            )
           }
 
           const restoring = request.splitSwipe?.workflow
@@ -948,7 +914,7 @@ export const layer = Layer.effect(
             if ("unavailable" in planned)
               return yield* new GenerationFailed({
                 class: "unavailable",
-                message: `The reply planner “${planned.unavailable}” is unavailable.`
+                message: plannerGone(planned.unavailable)
               })
             const plainTurn =
               request.initial !== undefined ||
@@ -967,16 +933,8 @@ export const layer = Layer.effect(
               : passedHere
                 ? { ...planned.plan, noReply: false }
                 : planned.plan
-            if (
-              plan.sendPresence &&
-              plan.contract !== "final_text" &&
-              (state.contextPerSpeaker ?? "shared") === "shared"
-            )
-              return yield* new GenerationFailed({
-                class: "context_view",
-                message:
-                  "Replies that say who's in the scene need Separate contexts. Choose Separate contexts, or set Who's in the scene to Replies don't say."
-              })
+            const presenceRefused = presenceRefusal(state, plan)
+            if (presenceRefused) return yield* new GenerationFailed({ class: "context_view", message: presenceRefused })
             const agentic = plan.strategy !== "reply"
             const storyMcp = agentic && mcp !== undefined && admitsEffect({ ...profile, allowsOutside: false }, "mcp")
             const mcpChoices = state.agentMcp ?? {}
@@ -1005,16 +963,14 @@ export const layer = Layer.effect(
                     )
                   : []
             const mcpServers = mcpListed.filter((entry) => entry.connection.transport !== "stdio" || mcp?.localPrograms)
-            const candidates = [
-              ...plan.tools.flatMap((id) => {
-                const tool = toolForKind(execution, chat.kind, id)
-                return tool && (profile.allowsOutside || !outsideEffect(tool.effect)) ? [tool] : []
-              }),
-              ...(mcp && mcpServers.length ? mcpOfferTools(mcp, mcpServers) : []),
-              ...(mcp && mcpServers.length && !profile.allowsOutside
-                ? [readResultTool as unknown as RolloutTool<never>]
-                : [])
-            ]
+            const candidates = unstagedTools({
+              execution,
+              chatKind: chat.kind,
+              allowsOutside: profile.allowsOutside,
+              planned: plan.tools,
+              mcp,
+              mcpServers
+            })
             const { tools, off } = yield* offeredByGrants({ registries: execution, reader, userId, chatId }, candidates)
             const javaScriptPlan = !agentic
               ? undefined
@@ -1028,7 +984,7 @@ export const layer = Layer.effect(
                       userId,
                       chatId,
                       forkId: forkId ?? null,
-                      leafSlotId: parent,
+                      leafSlotId: shownBefore,
                       contract: plan.contract,
                       kind: chat.kind,
                       execution
@@ -1257,17 +1213,7 @@ export const layer = Layer.effect(
                   }
                 )
               : { offer: { tools: runTools, deferred: new Set<string>() }, cardSkills: [] }
-            const contractTools =
-              plan.contract === "final_text"
-                ? []
-                : [
-                    plan.contract === "several"
-                      ? severalMessageDefinition
-                      : plan.sendPresence
-                        ? sendMessageWithPresence(plan.sendPresence)
-                        : sendMessageDefinition,
-                    ...(plan.noReply && plan.contract === "send_message" ? [noReplyDefinition] : [])
-                  ]
+            const contractTools = replyEndings(plan)
             const frozenTools: ReadonlyArray<FrozenTool> = [
               ...frozenOffer(offer.tools, offer.deferred, frozenTool),
               ...contractTools,
@@ -1518,62 +1464,17 @@ export const layer = Layer.effect(
             accountDefaults?.thinkingDefaults ?? null
           )
 
-          const resolveToolsForStage = (
-            plannedStage: PlannedStage,
-            stageModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } | null
-          ) => {
-            if (isLegacyBranchAgent && plannedStage.stage.kind === "reply") {
-              const legacyMcpChoices = state.agentMcp ?? {}
-              const mcpServers = mcp
-                ? enabledStoryServers(allMcpConnections, legacyMcpChoices).filter(
-                    (e) => e.connection.transport !== "stdio" || mcp.localPrograms
-                  )
-                : []
-              const base = resolveStageTools({
-                plannedStage,
-                resolvedSlots,
-                imageModelKeys: wfData.imageModelKeys,
-                execution,
-                chatKind: chat.kind,
-                hasReferenceFolder: state.storyReferenceFolder !== undefined,
-                mcp: undefined,
-                allMcpConnections: [],
-                stageModelChoice,
-                mainModelChoice: replyModelChoice,
-                allowLegacyImageFallback: true
-              })
-              const mcpTools = mcp && mcpServers.length > 0 ? mcpOfferTools(mcp, mcpServers) : []
-              return {
-                ...base,
-                availableImageModels: undefined as ReadonlyArray<BoundImageModel> | undefined,
-                tools: [
-                  ...base.tools,
-                  ...mcpTools,
-                  ...(mcpTools.length > 0 ? [readResultTool as unknown as RolloutTool<never>] : [])
-                ],
-                mcpServers,
-                mcpChoices: legacyMcpChoices,
-                // Legacy branch `ask_helper` reads `state.subagentModels` via SubagentModelsAt (no picksOverride).
-                subagentModelPicks: undefined
-              }
-            }
-            const resolved = resolveStageTools({
-              plannedStage,
-              resolvedSlots,
-              imageModelKeys: wfData.imageModelKeys,
-              execution,
-              chatKind: chat.kind,
-              hasReferenceFolder: state.storyReferenceFolder !== undefined,
-              ...(mcp ? { mcp } : {}),
-              allMcpConnections,
-              stageModelChoice,
-              mainModelChoice: replyModelChoice
-            })
-            return {
-              ...resolved,
-              availableImageModels: resolved.availableImageModels as ReadonlyArray<BoundImageModel> | undefined
-            }
-          }
+          const resolveToolsForStage = stageToolResolver({
+            execution,
+            mcp,
+            allMcpConnections,
+            chatKind: chat.kind,
+            state,
+            resolvedSlots,
+            imageModelKeys: wfData.imageModelKeys,
+            mainModelChoice: replyModelChoice,
+            legacy: isLegacyBranchAgent
+          })
 
           const replyToolsResolved = resolveToolsForStage(plan.reply, replyModelChoice)
           const resuming = request.splitSwipe?.mode === "resume"
@@ -1599,7 +1500,7 @@ export const layer = Layer.effect(
                   userId,
                   chatId,
                   forkId: forkId ?? null,
-                  leafSlotId: parent,
+                  leafSlotId: shownBefore,
                   contract: "final_text",
                   kind: chat.kind,
                   execution,
@@ -1613,41 +1514,16 @@ export const layer = Layer.effect(
           const replyHasTools =
             replyOffersTools || (replyJavaScript?._tag === "Run" && usesJavaScript(replyJavaScript.javaScript))
 
-          const replyRawContract: OutputContract = replyStage.outputContract ?? "send_message"
-          const replySendPresence =
-            state.sendPresence === "required"
-              ? ("required" as const)
-              : replyRawContract === "final_text"
-                ? undefined
-                : state.sendPresence
-          const replyContract: OutputContract = !replyHasTools
-            ? "final_text"
-            : replySendPresence === "required"
-              ? "send_message"
-              : replyRawContract
-          const replyNoReply = replyHasTools && replyContract === "send_message" && !passedHere
+          const {
+            contract: replyContract,
+            sendPresence: replySendPresence,
+            noReply: replyNoReply,
+            endings: replyContractTools
+          } = replyTerms({ stage: replyStage, state, hasTools: replyHasTools, passed: passedHere })
           const replyTurnCap = replyStage.requestCap ?? DEFAULT_REQUEST_CAP
 
-          if (
-            replyHasTools &&
-            replySendPresence &&
-            replyContract !== "final_text" &&
-            (state.contextPerSpeaker ?? "shared") === "shared"
-          ) {
-            return yield* new GenerationFailed({
-              class: "context_view",
-              message:
-                "Replies that say who's in the scene need Separate contexts. Choose Separate contexts, or set Who's in the scene to Replies don't say."
-            })
-          }
-
-          const replyContractTools: ReadonlyArray<FrozenTool> =
-            !replyHasTools || replyContract === "final_text"
-              ? []
-              : [
-                  replySendPresence ? sendMessageWithPresence(replySendPresence) : sendMessageDefinition,
-                  ...(replyNoReply ? [noReplyDefinition] : [])
-                ]
+          const presenceRefused = presenceRefusal(state, { contract: replyContract, sendPresence: replySendPresence })
+          if (presenceRefused) return yield* new GenerationFailed({ class: "context_view", message: presenceRefused })
 
           // The stage's own text is the workflow's and replaces all of it; without one, the preset may
           // word the guidance and the app adds how the reply is given.

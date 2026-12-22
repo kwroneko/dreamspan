@@ -1,7 +1,8 @@
-// What the next reply on a branch is told about JavaScript (spec/JAVASCRIPT.md §§3–4), for the context
+// What the next reply on a branch is told about its tools (spec/JAVASCRIPT.md §§3–4), for the context
 // chip (`CacheWarmth`) and the request behind it (`NextRequest`): both ask here, so they agree. The
 // mode is resolved as the planner will. What only freezing a run finds out, the text of Only's
-// guidance and whether the tools can have scripts at all, is taken from the branch's last run.
+// guidance and whether the tools can have scripts at all, is taken from the branch's last run: a guess
+// that the main process replaces with its plan where they differ (chat/nextOffer.ts).
 import type { SqlClient } from "effect/sql"
 import { Effect } from "effect"
 import {
@@ -9,9 +10,10 @@ import {
   resolveStageJavaScript,
   resolveWorkshopJavaScript
 } from "@dreamspan/shared/javaScriptMode.ts"
-import { type JavaScriptPrompt, javaScriptAssembly } from "../assembler/javaScriptPrompt.ts"
+import { type JavaScriptAssembly, type JavaScriptPrompt, javaScriptAssembly } from "../assembler/javaScriptPrompt.ts"
 import type { RunJavaScript } from "../agent/javaScript.ts"
 import type { ContextSnapshot } from "../assembler/types.ts"
+import { displayEndOf } from "./displayPath.ts"
 import { originalSql } from "./forkState.ts"
 import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
 import { activePathSlots } from "./thinkingPreservation.ts"
@@ -44,6 +46,13 @@ const toldBy = (snapshot: ToldSnapshot | null, replyStageId: string | undefined)
     ? undefined
     : javaScriptAssembly(snapshot?.workflow?.javaScript?.[replyStageId] ?? undefined).javaScript)
 
+/** How the next reply's prompt is told it calls tools. */
+export interface ToldRun {
+  /** It's a tool run, so it sends no prefill. */
+  readonly toolRun: boolean
+  readonly javaScript: JavaScriptAssembly | null
+}
+
 /** The chat's last request, any branch's. */
 export interface LastRequest {
   readonly rolloutId: string
@@ -65,10 +74,15 @@ export const nextJavaScript = (
     readonly reply: WorkflowThinkingInfo | undefined
     readonly last: LastRequest | null
   }
-): Effect.Effect<JavaScriptPrompt, Effect.Error<ReturnType<typeof activePathSlots>>> =>
+): Effect.Effect<
+  {
+    readonly told: ToldRun
+    /** Only is asked for: its guidance is known for certain only from a plan. */
+    readonly only: boolean
+  },
+  Effect.Error<ReturnType<typeof activePathSlots>>
+> =>
   Effect.gen(function* () {
-    // Nothing chosen can run without it: a default stays off, and a choice of its own is refused.
-    if (!at.available) return {}
     const path = yield* activePathSlots(sql, at.chatId, at.leafSlotId)
     const state = yield* readFoldedState(
       sql,
@@ -77,16 +91,22 @@ export const nextJavaScript = (
       at.forkId,
       STATE_KEYS
     )
+    const hasTools = at.reply?.replyHasTools === true || (!state.workflowBinding && state.agentEnabled === true)
+    const toolRun = at.workshop || hasTools
+    // Nothing chosen can run without it: a default stays off, and a choice of its own is refused.
+    if (!at.available) return { told: { toolRun, javaScript: null }, only: false }
     const inputs = { available: true, chat: state, account: at.account }
     const resolved = at.workshop
       ? resolveWorkshopJavaScript(inputs)
       : resolveStageJavaScript({
           ...inputs,
           stage: at.reply?.replyJavaScript === undefined ? {} : { javaScript: at.reply.replyJavaScript },
-          hasTools: at.reply?.replyHasTools === true || (!state.workflowBinding && state.agentEnabled === true)
+          hasTools
         })
-    if (resolved._tag === "Unavailable" || resolved.mode === "off") return {}
+    if (resolved._tag === "Unavailable" || resolved.mode === "off")
+      return { told: { toolRun, javaScript: null }, only: false }
     const { mode } = resolved
+    const only = mode === "only"
     const versions = path.flatMap((p) => (p.shownVersionId === null ? [] : [p.shownVersionId]))
     const [reply] = yield* sql<{
       id: string
@@ -117,7 +137,24 @@ export const nextJavaScript = (
           : yield* hydratePayloadValue<ToldSnapshot>(sql, reply.snapshot, reply.snapshot_blob).pipe(
               Effect.orElseSucceed(() => null)
             ))
-    if (withheldBy(snapshot, at.reply?.replyStageId) === mode) return {}
+    if (withheldBy(snapshot, at.reply?.replyStageId) === mode) return { told: { toolRun, javaScript: null }, only }
     const told = toldBy(snapshot, at.reply?.replyStageId)
-    return { javaScript: mode === "only" && told?.mode === mode ? told : { mode } }
+    return { told: { toolRun: true, javaScript: only && told?.mode === mode ? told : { mode } }, only }
+  })
+
+/** What the assembler is given of it. */
+export const toldAssembly = ({ toolRun, javaScript }: ToldRun): JavaScriptPrompt & { readonly toolRun?: true } => ({
+  ...(toolRun ? { toolRun } : {}),
+  ...(javaScript ? { javaScript } : {})
+})
+
+/** The leaf as the next reply sees it: at the fork's tip, the last message shown there (displayPath.ts). */
+export const shownLeaf = (sql: SqlClient.SqlClient, chatId: string, leafSlotId: string | null, forkId: string | null) =>
+  Effect.gen(function* () {
+    const [fork] =
+      forkId === null
+        ? []
+        : yield* sql<{ id: string; tip_slot_id: string | null }>`SELECT id, tip_slot_id FROM forks WHERE id = ${forkId}`
+    if (!fork || (leafSlotId !== null && leafSlotId !== fork.tip_slot_id)) return leafSlotId
+    return yield* displayEndOf(sql, chatId, fork)
   })

@@ -4,12 +4,14 @@
 // chat) names it its first request, as its context chip does: the opening view says so, else
 // the chat as `GetChat` reads it.
 import type { ChatId, ForkId } from "@dreamspan/shared/chat.ts"
-import type { DraftRequest } from "@dreamspan/shared/inspectorApi.ts"
+import { type DraftRequest, NextRequestUnavailable, type NextRunOffer } from "@dreamspan/shared/inspectorApi.ts"
 import { useSearch } from "@tanstack/react-router"
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react"
 import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { useCaller } from "../editor/caller.ts"
+import { NextRunProblems } from "./agent/NextRuns.tsx"
+import { useJavaScriptSettings } from "../pickers/javaScript.ts"
 import { useTitle } from "../shell.tsx"
 import { BlindPanelVeil, useBlindChat } from "./blindChats.tsx"
 import { nextRequestOf, nextRequests } from "./nextRequest.ts"
@@ -29,11 +31,18 @@ export function NextRequestPage() {
   const title = `Your ${request}`
   useTitle(title)
   const call = useCaller()
-  const asked = JSON.stringify([chat, at.leaf, at.fork, at.revision])
+  // How tools are called follows the account default and whether scripts can run, neither of which is
+  // the chat's: it's built again when they change, not when they're first read.
+  const { known, enabled, unavailable, account } = useJavaScriptSettings()
+  const scripts = known ? JSON.stringify([enabled, unavailable, account]) : null
+  const [firstScripts, setFirstScripts] = useState<string | null>(null)
+  if (firstScripts === null && scripts !== null) setFirstScripts(scripts)
+  const changedScripts = firstScripts !== null && scripts !== firstScripts ? scripts : null
+  const asked = JSON.stringify([chat, at.leaf, at.fork, at.revision, changedScripts])
   const [state, setState] = useState<{
     asked: string | null
     request: { value: DraftRequest; chatId: ChatId; forkId: ForkId | null } | null
-    error: string | null
+    error: { message: string; runs?: ReadonlyArray<NextRunOffer> } | null
   }>({
     asked: null,
     request: null,
@@ -56,7 +65,14 @@ export function NextRequestPage() {
                 request: result.value === null ? null : { value: result.value, chatId: chat, forkId: at.fork },
                 error: null
               }
-            : { asked, request: null, error: result.error.message }
+            : {
+                asked,
+                request: null,
+                error: {
+                  message: result.error.message,
+                  ...(result.cause instanceof NextRequestUnavailable ? { runs: result.cause.runs } : {})
+                }
+              }
         )
       }
     )
@@ -95,7 +111,10 @@ export function NextRequestPage() {
       ) : !fresh ? (
         <Loading label="Building the request…" />
       ) : (
-        <p className="text-sm">{state.error ?? `Choose a model for this chat to see its ${request}.`}</p>
+        <>
+          <p className="text-sm">{state.error?.message ?? `Choose a model for this chat to see its ${request}.`}</p>
+          <NextRunProblems runs={state.error?.runs} />
+        </>
       )}
     </div>
   )

@@ -531,6 +531,8 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
           ...(consent && turnsOn ? { consent } : {})
         })
         if (mode === "off") cancelCapability(chatId, capability, target)
+        // What the next request offers changed with it.
+        hub.publish(chatId, { _tag: "State" })
         // Commands running with what this took away stop now.
         yield* files.recheckCommands([userId])
         return yield* capabilitiesOf(userId, chatId, forkId ?? null)

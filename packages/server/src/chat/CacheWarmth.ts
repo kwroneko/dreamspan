@@ -14,8 +14,11 @@ import { javaScriptAvailability } from "../agent/javascript/availability.ts"
 import { AppConfig } from "../config.ts"
 import { ExecutionRegistry } from "../execution.ts"
 import { Reader } from "../db/Database.ts"
+import { McpConnections } from "../mcp/McpConnections.ts"
 import { Providers } from "../providers/Providers.ts"
 import { ChatHub } from "./ChatHub.ts"
+import { type NextRun, plannedTold } from "./nextOffer.ts"
+import { Notices } from "./Notices.ts"
 
 /** Changes that come together (a send, then its reply starting) make one estimate. */
 const SETTLE_MS = 250
@@ -26,7 +29,7 @@ const SETTLE_MS = 250
  */
 const REPLY_EXPECTED_MS = 2000
 
-type Estimate = Omit<Effect.Success<ReturnType<Reader["Service"]["CacheWarmth"]>>, "uncounted" | "modelRef">
+type Estimate = Omit<Effect.Success<ReturnType<Reader["Service"]["CacheWarmth"]>>, "uncounted" | "modelRef" | "run">
 type EstimateError =
   | Effect.Error<ReturnType<Reader["Service"]["CacheWarmth"]>>
   | Effect.Error<ReturnType<Reader["Service"]["NextContextAccess"]>>
@@ -78,6 +81,26 @@ export class CacheWarmth extends Context.Service<
           ? Effect.succeed(false)
           : Effect.map(javaScriptAvailability(config.value), (now) => now.available)
       )
+      const mcp = yield* Effect.serviceOption(McpConnections)
+      /**
+       * The reader's estimate. Under JavaScript only the prompt has instructions that only a plan of the
+       * reply knows: where the reader guessed others, it estimates again with the plan's. A plan that
+       * can't be made leaves the guess.
+       */
+      const read = (
+        at: Pick<Parameters<typeof reader.CacheWarmth>[0], "userId" | "chatId" | "leafSlotId" | "forkId">
+      ) =>
+        Effect.gen(function* () {
+          const asked = { ...at, builtinWorkshop: builtinWorkshop(), javaScriptAvailable: yield* scriptsRun }
+          const { run: guessed, ...first } = yield* reader.CacheWarmth(asked)
+          if (guessed === undefined || Option.isNone(execution) || Option.isNone(config)) return first
+          const planned = yield* plannedTold(
+            { reader, execution: execution.value, config: config.value, mcp: Option.getOrUndefined(mcp) },
+            { userId: at.userId, chatId: at.chatId, leafSlotId: at.leafSlotId ?? null, forkId: at.forkId ?? null },
+            JSON.parse(guessed) as NextRun
+          ).pipe(Effect.orElseSucceed(() => undefined))
+          return planned === undefined ? first : yield* reader.CacheWarmth({ ...asked, planned })
+        })
       const hub = yield* ChatHub
       const run = yield* FiberSet.runtime(yield* FiberSet.make())()
       const watched = new Map<ChatId, Watched>()
@@ -98,7 +121,7 @@ export class CacheWarmth extends Context.Service<
         readonly next: Estimate
       }> =>
         Effect.gen(function* () {
-          const { uncounted, modelRef, ...rest } = raw
+          const { uncounted, modelRef, run: _run, ...rest } = raw
           if (!modelRef || !rest.size || Option.isNone(providers)) {
             return { uncounted, next: rest }
           }
@@ -120,15 +143,7 @@ export class CacheWarmth extends Context.Service<
           return { uncounted, next: nextCost ? { ...rest, nextCost } : rest }
         })
       const estimate = (chatId: ChatId, entry: Watched) =>
-        scriptsRun.pipe(
-          Effect.flatMap((javaScriptAvailable) =>
-            reader.CacheWarmth({
-              userId: entry.userId,
-              chatId,
-              builtinWorkshop: builtinWorkshop(),
-              javaScriptAvailable
-            })
-          ),
+        read({ userId: entry.userId, chatId }).pipe(
           Effect.flatMap((raw) => enrich(entry.userId, raw)),
           Effect.flatMap(({ uncounted, next }) =>
             Effect.gen(function* () {
@@ -195,6 +210,16 @@ export class CacheWarmth extends Context.Service<
           return
         schedule(chatId)
       })
+      const ofUser = (userId: UserId) => {
+        for (const [chatId, entry] of watched) if (entry.userId === userId) schedule(chatId)
+      }
+      // The library changed, by hand or by an agent: its functions, tools and texts can be in any chat of the
+      // user's.
+      const notices = yield* Effect.serviceOption(Notices)
+      if (Option.isSome(notices))
+        yield* notices.value.listen((userId, notice) => {
+          if (notice._tag === "LibraryChanged") ofUser(userId)
+        })
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           for (const entry of watched.values()) clearTimeout(entry.timer)
@@ -282,14 +307,7 @@ export class CacheWarmth extends Context.Service<
                 })
               })
             // What to count is the server's own business (ImageTokenCounts).
-            const raw = yield* reader.CacheWarmth({
-              userId,
-              chatId,
-              leafSlotId,
-              forkId,
-              builtinWorkshop: builtinWorkshop(),
-              javaScriptAvailable: yield* scriptsRun
-            })
+            const raw = yield* read({ userId, chatId, leafSlotId, forkId })
             const { next } = yield* enrich(userId, raw)
             return next
           })

@@ -54,6 +54,7 @@ import { BlindPanelVeil, useBlindChat } from "./blindChats.tsx"
 import { SlotOutlet } from "../../slots.tsx"
 import { runInspectorSections, runInspectorTranscript } from "./presentation.tsx"
 import { attemptsOf, JavaScriptModeRow, JavaScriptOfferCard } from "./agent/JavaScriptOffer.tsx"
+import { NextRunProblems, NextRunRows, NextRunTools, NextStages, replyRun } from "./agent/NextRuns.tsx"
 import { RequestTools, requestTokenText, toolsForRequest, toolTokens } from "./agent/RequestTools.tsx"
 
 /** How much of a collapsed message shows. */
@@ -1356,13 +1357,16 @@ export function DraftRequestView({
 }) {
   const tokens = request.messages.reduce((sum, m) => sum + m.tokens, 0)
   const run = { ...request, chatId }
+  const reply = replyRun(request.runs)
+  const tools = toolsForRequest(reply?.toolDeclarations) ?? []
   return (
     <div className="flex flex-col gap-4">
+      <NextRunProblems runs={request.runs} />
       <Card>
         <CardHeader
           title="Request"
-          about="A preview of the assembled messages, with a local token estimate."
-          description={`Built now: ${counted(request.messages.length, "message")}, about ${counted(tokens, "token")}. ${request.tokenizer ? tokenizerText(request.tokenizer) : ""}`}
+          about="A preview of the assembled messages and tool definitions, with a local token estimate."
+          description={`Built now: ${counted(request.messages.length, "message")}, about ${tools.length ? requestTokenText(tokens, toolTokens(tools)) : counted(tokens, "token")}. ${request.tokenizer ? tokenizerText(request.tokenizer) : ""}`}
         />
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm [&_dd]:break-words">
           <dt className="text-muted">Model</dt>
@@ -1383,8 +1387,10 @@ export function DraftRequestView({
               .map(([name, value]) => `${name} ${value}`)
               .join(", ")}
           </dd>
+          {reply && <NextRunRows run={reply} />}
         </dl>
       </Card>
+      {reply && <NextRunTools run={reply} />}
       {request.issues.length > 0 && (
         <Alert tone="warning" title="Notes on this context">
           <ul className="list-disc pl-5">
@@ -1403,6 +1409,7 @@ export function DraftRequestView({
           <Messages run={run} />
         </section>
       </ViewedFork.Provider>
+      <NextStages runs={request.runs} />
     </div>
   )
 }

@@ -64,13 +64,14 @@ const settingsAtom = Atom.swr(settingsQuery, {
 
 /**
  * Whether the JavaScript settings show, why scripts can't run on this server (undefined when they
- * can), and the account default; `account` is undefined until it's read.
+ * can), and the account default; `account` is undefined until it's read. `known`: both were read.
  */
 export function useJavaScriptSettings() {
   // The last answer stays while it's read again, also when that fails.
   const settings = Option.getOrUndefined(AsyncResult.value(useAtomValue(settingsAtom)))
   const defaults = useAtomValue(defaultsAtom)
   return {
+    known: settings !== undefined && AsyncResult.isSuccess(defaults),
     enabled: settings?.enabled ?? false,
     unavailable: settings?.unavailable,
     account: AsyncResult.isSuccess(defaults) ? (defaults.value.javaScript ?? null) : undefined

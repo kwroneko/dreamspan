@@ -6067,6 +6067,17 @@ const storage: Record<
       }),
       "NotFound"
     ),
+  StateBeforeSlot: (reader, actor, owner) =>
+    Effect.gen(function* () {
+      const { slotId, chatId } = owner.chat
+      yield* refused(reader.StateBeforeSlot({ userId: actor.user.id, chatId, slotId, forkId: null }), "NotFound")
+      const mine = { userId: actor.user.id, chatId: actor.chat.chatId }
+      yield* refused(reader.StateBeforeSlot({ ...mine, slotId, forkId: null }), "NotFound")
+      yield* refused(
+        reader.StateBeforeSlot({ ...mine, slotId: actor.chat.slotId, forkId: owner.chat.forkId }),
+        "NotFound"
+      )
+    }),
   AddVersion: (_reader, actor, owner, writer) =>
     refused(
       writer.AddVersion({

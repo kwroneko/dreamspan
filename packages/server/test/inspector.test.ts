@@ -2,7 +2,7 @@
 // server, its workers and a socket, with a reply generated through a mock provider.
 import { assert, describe, it } from "@effect/vitest"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
-import type { CacheWarmth } from "@dreamspan/shared/inspectorApi.ts"
+import { type CacheWarmth, NextRequestUnavailable } from "@dreamspan/shared/inspectorApi.ts"
 import { Effect } from "effect"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { readVersionSnapshot } from "./support/rolloutPayload.ts"
@@ -43,7 +43,7 @@ describe("the request inspector", () => {
     Effect.gen(function* () {
       const mock = yield* mockProvider
       const api = yield* client()
-      const { version, chat, preset } = yield* generateReply(api, {
+      const { version, chat, preset, connection, model } = yield* generateReply(api, {
         connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
         model: { prefill: "assistant" },
         preset: { assistant_prefill: "Hm." }
@@ -56,6 +56,20 @@ describe("the request inspector", () => {
         assert.strictEqual(prefill?.sources[0]?.ref, preset.ref.id)
         assert.deepStrictEqual(prefill?.sources[0]?.item, { kind: "prompt", identifier: "prefill.assistant" })
       }
+      // A request that can't be built says why, not that no model is chosen.
+      const { id: userId } = yield* api.Whoami()
+      yield* (yield* Writer).AddStateEvent({
+        userId,
+        chatId: chat.id,
+        slotId: null,
+        versionId: null,
+        scope: null,
+        data: { key: "model.binding", value: { connection: connection.id, model: model.id } }
+      })
+      yield* api.DeleteConnection({ connectionId: connection.id })
+      const failed = yield* Effect.flip(api.GetNextRequest({ chatId: chat.id, leafSlotId: null }))
+      assert.instanceOf(failed, NextRequestUnavailable)
+      assert.include(failed.message, "The model this chat is bound to is gone")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 

@@ -1,9 +1,11 @@
 // The MCP server RPCs (McpApi, spec/MCP.md §13.1): the user's own connections, their secrets,
 // Check, the allow list and the call ledger. Every one acts as the signed-in user on what they own.
 import { CurrentUser } from "@dreamspan/shared/api.ts"
-import { MCP_CALLS_PAGE, McpRefused } from "@dreamspan/shared/mcp.ts"
+import type { UserId } from "@dreamspan/shared/domain.ts"
+import { MCP_CALLS_PAGE, type McpConnection, McpRefused } from "@dreamspan/shared/mcp.ts"
 import type { McpApi } from "@dreamspan/shared/mcpApi.ts"
 import { Effect } from "effect"
+import { CacheWarmth } from "../chat/CacheWarmth.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import { McpConnections } from "../mcp/McpConnections.ts"
 import { allowedToolCount, mcpHostOf } from "../agent/tools/mcp.ts"
@@ -13,7 +15,18 @@ export const makeMcpHandlers = Effect.gen(function* () {
   const reader = yield* Reader
   const writer = yield* Writer
   const mcp = yield* McpConnections
+  const warmth = yield* CacheWarmth
   const userId = Effect.map(CurrentUser, (user) => user.id)
+  /**
+   * The servers a user can use, or their tools, changed: their open chats read what the next request
+   * offers again. So do everyone's where the server is, or was, shared.
+   */
+  const changedFor = (id: UserId, shared: boolean) =>
+    Effect.andThen(warmth.refreshUser(id, true), shared ? warmth.refreshAll : Effect.void)
+  const changed = (id: UserId, connection: McpConnection) => changedFor(id, connection.share.scope !== "private")
+  /** Runs a change as the signed-in user, then refreshes what it's offered in. */
+  const changing = <E, R>(change: (id: UserId) => Effect.Effect<McpConnection, E, R>) =>
+    Effect.flatMap(userId, (id) => Effect.tap(change(id), (connection) => changed(id, connection)))
   /**
    * A local program runs code on the server (spec/MCP.md §2.2): only an admin adds or changes
    * one, only where the instance allows it. Database triggers refuse non-admins too.
@@ -49,45 +62,44 @@ export const makeMcpHandlers = Effect.gen(function* () {
     CreateMcpConnection: ({ settings, apiKey, credentialId }) =>
       Effect.gen(function* () {
         const user = yield* localProgramGate(settings.transport)
-        return yield* mcp.create({
-          userId: user.id,
-          settings,
-          apiKey: apiKey ?? null,
-          credentialId: credentialId ?? null
-        })
+        return yield* mcp
+          .create({ userId: user.id, settings, apiKey: apiKey ?? null, credentialId: credentialId ?? null })
+          .pipe(Effect.tap(({ connection }) => changed(user.id, connection)))
       }).pipe(internal("CreateMcpConnection")),
     UpdateMcpConnection: ({ connectionId, settings, expectedRowVersion }) =>
       Effect.gen(function* () {
         const user = yield* localProgramGate(settings.transport)
-        return yield* mcp.update(user.id, connectionId, settings, expectedRowVersion)
+        return yield* mcp
+          .update(user.id, connectionId, settings, expectedRowVersion)
+          .pipe(Effect.tap(({ connection }) => changed(user.id, connection)))
       }).pipe(internal("UpdateMcpConnection")),
     SetMcpEnvironment: ({ connectionId, env, expectedRowVersion }) =>
       Effect.gen(function* () {
         const user = yield* localProgramGate("stdio")
-        return yield* mcp.setEnvironment(user.id, connectionId, env, expectedRowVersion)
+        return yield* mcp
+          .setEnvironment(user.id, connectionId, env, expectedRowVersion)
+          .pipe(Effect.tap((connection) => changed(user.id, connection)))
       }).pipe(internal("SetMcpEnvironment")),
     GetMcpLocalPrograms: () =>
       Effect.flatMap(CurrentUser, (user) => mcp.localProgramsFor(user.role)).pipe(internal("GetMcpLocalPrograms")),
     GetMcpProgramOutput: ({ connectionId }) =>
       Effect.flatMap(userId, (id) => mcp.programOutput(id, connectionId)).pipe(internal("GetMcpProgramOutput")),
     SetMcpKey: ({ connectionId, apiKey, expectedRowVersion }) =>
-      Effect.flatMap(userId, (id) => mcp.setKey(id, connectionId, apiKey, expectedRowVersion)).pipe(
-        internal("SetMcpKey")
-      ),
+      changing((id) => mcp.setKey(id, connectionId, apiKey, expectedRowVersion)).pipe(internal("SetMcpKey")),
     SetMcpCredential: ({ connectionId, credentialId }) =>
-      Effect.flatMap(userId, (id) =>
-        writer.SetMcpCredential({ userId: id, connectionId, credentialId, at: Date.now() })
-      ).pipe(internal("SetMcpCredential")),
-    SetMcpHeaders: ({ connectionId, headers, expectedRowVersion }) =>
-      Effect.flatMap(userId, (id) => mcp.setHeaders(id, connectionId, headers, expectedRowVersion)).pipe(
-        internal("SetMcpHeaders")
+      changing((id) => writer.SetMcpCredential({ userId: id, connectionId, credentialId, at: Date.now() })).pipe(
+        internal("SetMcpCredential")
       ),
+    SetMcpHeaders: ({ connectionId, headers, expectedRowVersion }) =>
+      changing((id) => mcp.setHeaders(id, connectionId, headers, expectedRowVersion)).pipe(internal("SetMcpHeaders")),
     SetMcpProxy: ({ connectionId, mode, url }) =>
-      Effect.flatMap(userId, (id) => mcp.setProxy(id, connectionId, mode, url)).pipe(internal("SetMcpProxy")),
+      changing((id) => mcp.setProxy(id, connectionId, mode, url)).pipe(internal("SetMcpProxy")),
     CheckMcpConnection: ({ connectionId }) =>
-      Effect.flatMap(userId, (id) => mcp.check(id, connectionId)).pipe(internal("CheckMcpConnection")),
-    SetMcpUse: ({ connectionId, stories, workshops, tools }) =>
       Effect.flatMap(userId, (id) =>
+        Effect.tap(mcp.check(id, connectionId), ({ connection }) => changed(id, connection))
+      ).pipe(internal("CheckMcpConnection")),
+    SetMcpUse: ({ connectionId, stories, workshops, tools }) =>
+      changing((id) =>
         writer.SetMcpUse({
           userId: id,
           connectionId,
@@ -98,7 +110,7 @@ export const makeMcpHandlers = Effect.gen(function* () {
         })
       ).pipe(internal("SetMcpUse")),
     SetMcpLoading: ({ connectionId, loading, useInstructions }) =>
-      Effect.flatMap(userId, (id) =>
+      changing((id) =>
         writer.SetMcpLoading({
           userId: id,
           connectionId,
@@ -110,9 +122,10 @@ export const makeMcpHandlers = Effect.gen(function* () {
     StartMcpSignIn: ({ connectionId, appOrigin }) =>
       Effect.flatMap(userId, (id) => mcp.startSignIn(id, connectionId, appOrigin)).pipe(internal("StartMcpSignIn")),
     FinishMcpSignIn: ({ state, code, error }) =>
-      Effect.flatMap(userId, (id) => mcp.finishSignIn(id, state, code, error)).pipe(internal("FinishMcpSignIn")),
-    SignOutOfMcp: ({ connectionId }) =>
-      Effect.flatMap(userId, (id) => mcp.signOut(id, connectionId)).pipe(internal("SignOutOfMcp")),
+      Effect.flatMap(userId, (id) =>
+        Effect.tap(mcp.finishSignIn(id, state, code, error), () => changedFor(id, false))
+      ).pipe(internal("FinishMcpSignIn")),
+    SignOutOfMcp: ({ connectionId }) => changing((id) => mcp.signOut(id, connectionId)).pipe(internal("SignOutOfMcp")),
     SetMcpShare: ({ connectionId, scope, userIds }) =>
       Effect.gen(function* () {
         const user = yield* CurrentUser
@@ -128,13 +141,16 @@ export const makeMcpHandlers = Effect.gen(function* () {
         })
         // Those who lost it have no session left with it.
         yield* mcp.closeKept(connectionId)
+        yield* changedFor(user.id, true)
         return connection
       }).pipe(internal("SetMcpShare")),
     DeleteMcpConnection: ({ connectionId }) =>
-      Effect.flatMap(userId, (id) => writer.DeleteMcpConnection({ userId: id, connectionId })).pipe(
-        Effect.tap(() => mcp.closeKept(connectionId)),
-        internal("DeleteMcpConnection")
-      ),
+      Effect.flatMap(userId, (id) =>
+        writer.DeleteMcpConnection({ userId: id, connectionId }).pipe(
+          Effect.tap(() => mcp.closeKept(connectionId)),
+          Effect.tap(() => changedFor(id, true))
+        )
+      ).pipe(internal("DeleteMcpConnection")),
     ListMcpCalls: ({ connectionId, before }) =>
       Effect.flatMap(userId, (id) =>
         reader.ListMcpCalls({ userId: id, connectionId, before, limit: MCP_CALLS_PAGE })

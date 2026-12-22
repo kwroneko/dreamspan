@@ -411,6 +411,23 @@ export const runWire = (javaScript: RunJavaScript | undefined): WireOffer | unde
   }
 
 /**
+ * The definitions a new run's first request shows the model: its plan's offer, or its direct one
+ * without JavaScript. Tools declared to the provider but shown only once loaded (`waits`) are left
+ * out, as `captureRequestTools` leaves them out of a request that was sent.
+ */
+export const firstDefinitions = (
+  javaScript: RunJavaScript | undefined,
+  offered: ReadonlyArray<FrozenTool>,
+  loadingWire: LoadingWire | undefined
+): { readonly tools: ReadonlyArray<Tool>; readonly waits: boolean } => {
+  const planned = runWire(javaScript)
+  const direct = planned ? undefined : directOffer(offered, loadingWire)
+  const { tools, deferred } = planned ?? { tools: direct!.direct, deferred: direct!.deferred }
+  const waiting = new Set(deferred.map((tool) => tool.name))
+  return { tools: tools.filter((tool) => !waiting.has(tool.name)), waits: waiting.size > 0 }
+}
+
+/**
  * The catalog of a run's scripts, from its record alone. `functions`: the table as the run's own
  * changes have left it (`advanceFunctionTable`), else as it was frozen; null: no `fn`. Throws `CatalogRefused`
  * where the run has no plan, so call it for a run that uses JavaScript.
@@ -466,8 +483,10 @@ const planOffer = (input: {
 /** Whose run it is and where: what its functions and grants are read by. */
 export interface JavaScriptActor extends Pick<OfferContext, "reader" | "userId" | "chatId" | "forkId"> {
   readonly execution: ExecutionRegistry["Service"]
-  readonly slotId: SlotId
-  readonly versionId: VersionId
+  /** The message being written; for a preview of the next one, the last message (null: none). */
+  readonly slotId: SlotId | null
+  /** Absent in a preview: nothing is being written yet, so the shown version decides. */
+  readonly versionId?: VersionId
   /** The generation's `noteAgent`: a function attached to one agent is only that agent's. */
   readonly noteAgent?: string | undefined
 }
@@ -600,7 +619,7 @@ export const freezeJavaScript = (
             chatId: actor.chatId,
             forkId: actor.forkId,
             slotId: actor.slotId,
-            versionId: actor.versionId,
+            ...(actor.versionId === undefined ? {} : { versionId: actor.versionId }),
             agent: actor.noteAgent ?? WRITER_AGENT
           })
           .pipe(Effect.result)

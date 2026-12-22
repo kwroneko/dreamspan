@@ -5,7 +5,7 @@ import { presenceOf, type VersionPresence } from "@dreamspan/shared/knowledge.ts
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
-import { displayThrough, slotAtPosition } from "./displayPath.ts"
+import { slotBefore } from "./displayPath.ts"
 import { stateEventsThrough } from "./stateRead.ts"
 import { withoutPurged } from "./stateRefs.ts"
 
@@ -48,15 +48,7 @@ export const presenceBefore = Effect.fnUntraced(function* (
   slotId: string,
   fork: string
 ) {
-  const [row] = yield* sql<{ parent_slot_id: string | null }>`SELECT parent_slot_id FROM slots WHERE id = ${slotId}`
-  const shown = yield* displayThrough(sql, chatId, fork, slotId)
-  const leaf =
-    shown === null
-      ? row!.parent_slot_id
-      : shown.end === 0
-        ? null
-        : yield* slotAtPosition(sql, shown.pieces, shown.end - 1)
-  return yield* presenceAt(sql, chatId, leaf, fork)
+  return yield* presenceAt(sql, chatId, yield* slotBefore(sql, chatId, fork, slotId), fork)
 })
 
 /** The stored form of a presence record: NULL when nobody was away and none narrated. */
