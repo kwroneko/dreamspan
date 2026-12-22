@@ -5100,7 +5100,7 @@ A read-only page, `/chats/$chatId/history`, shows what one workflow agent receiv
 
 ### Stored JavaScript functions
 
-The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. **Nothing here runs JavaScript**: there is no runtime, agent tool, prompt text or UI yet. A stored function is a definition (`shared/functions.ts`): a name that is a JavaScript identifier, a description, an optional group, an input schema, an optional result schema, the tools and functions it says it needs, and the body.
+The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. **Nothing here runs JavaScript**: there is no runtime, agent tool or prompt text yet. A stored function is a definition (`shared/functions.ts`): a name that is a JavaScript identifier, a description, an optional group, an input schema, an optional result schema, the tools and functions it says it needs, and the body.
 
 **Two owners.** `js_functions` (migration `0062_stored_functions`) is a function's identity. With a `chat_id` it belongs to that story or workshop. Without one it is an entry of the user's library, whose name and current revision are on the row. `js_function_revisions` holds immutable definitions; triggers refuse a changed revision, a function that moves to another owner or chat, and a current revision of another function. Identical content makes no new revision.
 
@@ -5130,3 +5130,37 @@ The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. **Nothing 
 **Not included:** chat export, import and merges don't carry functions. An attachment's stage is not checked against the current workflow. Descriptions and sources are shared by all agents of the branch, so they are no place for one character's private knowledge.
 
 Tests: `packages/server/test/storedFunctions.test.ts`, `packages/shared/test/functions.test.ts`, and the account probes in `isolation.test.ts`.
+
+#### The Functions panel
+
+The client's manager for stored functions (`packages/client/src/features/functions/`). **No page mounts it yet**, and nothing in it runs a function.
+
+- `index.tsx` is the way in. `FunctionsButton` opens the panel in a wide dialog: `session` null shows the library alone, and `agent` is the workflow stage it stands beside, which attaching then starts with. `stageAgent(workflowRef, stage)` builds that agent with the id attachments use (`noteAgentId`; the Writer is `main`). `FunctionLibrarySection` is a card for a settings page. The panel's code loads when it is first opened.
+- `FunctionsPanel.tsx` can also be placed directly. Its host keeps `place` (`place.ts`: the list, a new function, a branch's own, an attachment with its agent, or a library entry). The button keeps it in the URL's `open` list, so a reload opens the same function.
+- `FunctionList.tsx` and `pages.ts` list by group with counts, search on the server, and read pages of 50. Above 60 functions the groups start folded, and only the rows near the viewport are mounted. A refresh reads as much as was loaded and swaps it in; an older answer never replaces a newer one.
+- `FunctionDetail.tsx` has one view per kind of function. An attachment is read-only and is read by its exact pinned revision, so one alias on two stages stays two functions. An update shows its differences and what it calls before the pin moves.
+- `DefinitionEditor.tsx` keeps its boxes as one durable draft (§3.10) under a `function:` key, with the revision the typing started from. If another revision was saved meanwhile, Save stays off until the user compares and picks one.
+- `Needs.tsx` and `reach.ts` check what a function calls against the open branch, for the stage it is for, before it is saved, attached, restored or moved. They warn and never block. Tools are only listed: whether an agent has one isn't known here. In the library alone nothing can be checked.
+
+Everything is read again after each write, made or refused, after a chat event that can change the branch, and when the library changes (`useFunctionChanges`). The views say that a chat's functions and attachments hold from that point of that branch on, that exports and merges leave them out, that deleting a library function stops it in every chat that attached it, and that an attachment's stage is no longer in the workflow.
+
+**Fixture tests** plug into `functionTests` (`testing.ts`), a slot rendered under the editor and under read-only definitions. It receives the definition as typed (null while invalid), the saved revision, whether they differ, the branch or library function, and the agent. It is outside the editor's form, so its buttons don't save.
+
+Call sites:
+
+```tsx
+// Beside a workflow stage's Tool calls setting. `refId` is the workflow's library id.
+<FunctionsButton session={session} agent={stageAgent(refId, stage)} />
+// A workshop, or a story without one stage in view.
+<FunctionsButton session={session} />
+// No chat open.
+<FunctionsButton session={null} />
+// The library's card in Settings → Assistant tools.
+assistantToolsSections.register({ id: "function-library", order: 40, component: FunctionLibrarySection })
+// The fixture runner.
+functionTests.register({ id: "functions.fixture", order: 10, component: FunctionFixtures })
+```
+
+One button per agent and page: two for the same agent would share the URL value and open together.
+
+Tests: `packages/client/test/functionModel.test.ts` and `functionsPanel.test.ts`.

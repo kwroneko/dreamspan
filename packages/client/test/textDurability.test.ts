@@ -125,6 +125,10 @@ const SITES: Readonly<Record<string, ReadonlyArray<Site>>> = {
       via: ["features/forkMerge/MergeDialog.tsx", "features/editor/SaveRevision.tsx"]
     }
   ],
+  "features/functions/DefinitionEditor.tsx": [
+    { durable: "useDurableForm", what: "a function's code and schemas (one shared CodeEditor)" },
+    { durable: "useDurableForm", what: "a function's description" }
+  ],
   "features/workshop/CardSkills.tsx": [
     { durable: "useDurableForm", what: "card skill dialog's description" },
     { durable: "useDurableForm", what: "card skill dialog's instructions" }
@@ -345,6 +349,12 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
   "features/files/FileBrowser.tsx": [kept("useDurableText", "rename, new folder and new file names")],
   "features/files/FolderChip.tsx": [kept("useDurableText", "the folder chip's new folder name")],
   "features/files/ShareDialog.tsx": [kept("useDurableText", "Share: account name")],
+  "features/functions/DefinitionEditor.tsx": times(
+    5,
+    kept("useDurableForm", "a function: name, group, tools, functions, what changed")
+  ),
+  "features/functions/FunctionList.tsx": [search("find a function")],
+  "features/functions/forms.tsx": [kept("useDurableText", "Duplicate, Publish and Attach: name")],
   "features/gallery/Gallery.tsx": [kept("useDurableText", "Rename image: name")],
   "features/library/list.tsx": [search("the library")],
   "features/library/stImport.tsx": [kept("useDurableText", "SillyTavern import: folder path")],
