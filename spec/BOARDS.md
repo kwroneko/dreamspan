@@ -1,6 +1,10 @@
 # Story boards and maps
 
-**Status — Proposed for implementation, 2026-12-22.** The player needs a persistent map beside play. A DM should be able to make one from code, use a supplied image, check the alignment visually and run an encounter across turns. These were requested. The specific controls, formats and limits below are implementation choices.
+**Status — Obsolete, implemented 2026-12-22.** See [Story maps in the architecture](../ARCHITECTURE.md#19-story-maps), [playing on a map](../docs/GUIDE.md#play-on-a-map) and [the map tools](../docs/BOARD-TOOLS.md).
+
+The player needs a persistent map beside play. A DM should be able to make one from code, use a supplied image, check the alignment visually and run an encounter across turns. These were requested. The specific controls, formats and limits below are implementation choices.
+
+The implementation uses a square grid that can be hidden, a shared vector illustrator, a map library on the story branch and a single active scene. A measured route defaults to four directions. The editor keeps one unfinished new map per branch and a separate draft for each saved map. Map changes follow the selected reply. Chat exports, imports and chat merges do not transfer the maps. Verification uses synthetic chats and scripted providers. How often a particular model chooses to prepare or update a map in ordinary play remains unmeasured.
 
 ## A playable encounter
 
