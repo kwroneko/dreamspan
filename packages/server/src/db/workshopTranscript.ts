@@ -11,6 +11,7 @@ import { attachedElements, inlineLimit } from "../agent/libraryView.ts"
 import type { HistoryLibraryItem } from "../assembler/types.ts"
 import { libraryDocuments } from "./libraryAttachments.ts"
 import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
+import { childCalls } from "./scriptJournal.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 
 /** One set-based, owner/chat-scoped read. A rollout's prefix is never summary material. */
@@ -78,16 +79,23 @@ export const workshopTranscript = Effect.fnUntraced(function* (
       return step.kind === "thinking" ? [] : [step]
     })
     // Include undone state independently of generated prose. Summaries can never authorize Undo.
+    // A script's changes are listed under the `run_js` call the transcript shows.
+    const stepIds = steps.flatMap(({ step }) => (step.kind === "tool" ? [step.id] : []))
+    const outerOf = new Map((yield* childCalls(sql, row.rollout, stepIds)).map((child) => [child.receipt, child.outer]))
     const effects = yield* sql<{ call: string; kind: string; target: string; title: string; undone: number | null }>`
       SELECT tool_call_id AS call,kind,target_id AS target,title,undone_at AS undone FROM rollout_effects
-      WHERE rollout_id=${row.rollout} AND tool_call_id IN (SELECT value FROM json_each(${JSON.stringify(steps.flatMap(({ step }) => (step.kind === "tool" ? [step.id] : [])))})) ORDER BY created_at,tool_call_id,seq`
+      WHERE rollout_id=${row.rollout} AND tool_call_id IN (SELECT value FROM json_each(${JSON.stringify([...stepIds, ...outerOf.keys()])})) ORDER BY created_at,tool_call_id,seq`
     found.set(row.id, {
       ...found.get(row.id),
       transcript: JSON.stringify({
         version: row.id,
         summaries: summaries.map((s) => ({ id: s.id, from: s.from, through: s.through, content: s.content })),
         steps: material,
-        changes: effects.map((e) => ({ ...e, state: e.undone === null ? "completed" : "undone" }))
+        changes: effects.map((e) => ({
+          ...e,
+          call: outerOf.get(e.call) ?? e.call,
+          state: e.undone === null ? "completed" : "undone"
+        }))
       })
     })
   }

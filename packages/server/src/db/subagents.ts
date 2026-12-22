@@ -24,6 +24,7 @@ import { WorkerAssembler } from "../assembler/assembler.ts"
 import type { ModelInput } from "../assembler/types.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
 import { type CapturedRequestTools, toolText } from "../providers/requestTools.ts"
+import { childCalls } from "./scriptJournal.ts"
 import { retainedChildRuns } from "./subagentEffects.ts"
 import { LIMIT_STOP } from "@dreamspan/shared/subagents.ts"
 import { NotFound, type ReadOps, type WriteOps } from "./ops.ts"
@@ -275,6 +276,7 @@ const selectedSubagents = Effect.fnUntraced(function* (sql: SqlClient.SqlClient,
       if (!payload?.transcript_json) continue
       const transcript = JSON.parse(payload.transcript_json) as ReadonlyArray<AgentMessage>
       const ids = new Set([...selected].flatMap((v) => [...callsFrom(transcript, v, { final: true }).keys()]))
+      for (const child of yield* childCalls(sql, run, ids)) ids.add(child.call)
       for (const child of yield* replySubagents(sql, run, transcript))
         if (handles.has(child.handle) && ids.has(child.spawned_by_call_id)) visible.set(child.id, child)
     }

@@ -8,6 +8,7 @@ import { editWorkshopBlocks } from "../agent/workshopBlocks.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { cloneRolloutPayload } from "./rolloutPayloadCodec.ts"
 import { type VersionRow, versionSteps } from "./rows.ts"
+import { cloneScripts } from "./scriptJournal.ts"
 
 /** The caller owns both versions and runs this with the version write in one transaction. */
 export const writeWorkshopEdit = Effect.fnUntraced(function* (
@@ -40,6 +41,13 @@ export const writeWorkshopEdit = Effect.fnUntraced(function* (
       sourceRolloutId: source.rollout_id,
       targetRolloutId: rollout,
       transcriptOverride: json
+    })
+    // As this copy's other calls, its scripts are a trace: receipts and changes stay with the original run.
+    yield* cloneScripts(sql, {
+      sourceRolloutId: source.rollout_id,
+      targetRolloutId: rollout,
+      keep: () => true,
+      receipts: false
     })
     yield* sql`UPDATE versions SET rollout_id = ${rollout} WHERE id = ${target}`
   }

@@ -18,6 +18,7 @@ import {
   withRunRequest
 } from "../src/agent/compaction.ts"
 import { StepNotResumable } from "../src/agent/resume.ts"
+import { scriptJournal } from "../src/agent/scriptJournal.ts"
 import { backgroundCheckpoint, joinStages, planStagedResume, stagedStep } from "../src/agent/stageResume.ts"
 import { sliceTranscriptStages, stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
@@ -1066,6 +1067,87 @@ describe("persistent stage replay", () => {
       assert.strictEqual(again._tag, "NotResumable")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  it.live("carries on a stage stopped inside a script: closed with what it did, or started once more", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const { api, control, postRequests, start, userId, writer } = yield* setup(
+        workflow([
+          stage({ id: "reply", name: "Writer", kind: "reply" }),
+          stage({
+            id: "scribe",
+            name: "Scribe",
+            after: ["reply"],
+            builtinTools: ["write_note"],
+            instructions: SCRIBE
+          })
+        ])
+      )
+      const reader = yield* Reader
+      for (const used of [true, false]) {
+        const first = yield* start(true)
+        const versionId = first.version.id
+        const source = yield* reader.SplitSwipeMaterial({ userId, versionId })
+        const [scribe] = sliceTranscriptStages(JSON.parse(source.transcript!))
+        assert.strictEqual(scribe!.stageId, "scribe")
+        const turn = scribe!.messages.find((m) => m.role === "assistant")!
+        const setStatus = (status: string) =>
+          fixtureSql(config.dataDir, [
+            { sql: "UPDATE rollouts SET status=? WHERE id=?", params: [status, source.rolloutId] }
+          ])
+        const [was] = yield* fixtureSql(config.dataDir, [
+          { sql: "SELECT status FROM rollouts WHERE id=?", params: [source.rolloutId] }
+        ])
+        // The server went away while the stage's script ran, in one case after it had called a tool.
+        yield* setStatus("running")
+        const journal = scriptJournal({ reader, writer, userId, rolloutId: source.rolloutId, scope: "scribe" })
+        const began = yield* journal.start("script", "return 1")
+        if (used) {
+          const { callId } = yield* journal.issue(began.scriptId!, { tool: "send", recovery: "external", args: {} })
+          yield* journal.dispatch(began.scriptId!, callId)
+        }
+        yield* setStatus(was![0]!["status"] as string)
+        yield* writer.SaveRolloutTranscript({
+          userId,
+          rolloutId: source.rolloutId,
+          transcript: JSON.stringify(
+            joinStages([{ ...scribe!, messages: [{ ...turn, ...call("script", "run_js") } as AgentMessage] }])
+          ),
+          steps: 1
+        })
+        const { entry } = yield* reader.GetSlot({ userId, slotId: first.version.slotId })
+        control.failAfterTool = false
+        const before = postRequests.length
+        const resumed = yield* api.ResumeVersion({ versionId, expectedRowVersion: entry.rowVersion })
+        yield* eventually(() => finished(first.events, resumed.version.id)?.status === "complete")
+        assert.isAbove(postRequests.length, before)
+        const after = yield* reader.SplitSwipeMaterial({ userId, versionId: resumed.version.id })
+        const kept = yield* reader.RolloutScripts({ userId, rolloutId: after.rolloutId })
+        const sent = JSON.stringify(postRequests[before]!.messages)
+        const receipt = yield* reader.RolloutToolReceipt({
+          userId,
+          rolloutId: after.rolloutId,
+          toolCallId: "scribe:script"
+        })
+        if (used) {
+          assert.deepEqual(
+            kept.map((s) => [s.scope, s.status, s.calls.map((c) => c.status)]),
+            [["scribe", "interrupted", ["unknown"]]]
+          )
+          assert.isTrue(receipt!.isError)
+          assert.include(sent, JSON.stringify(receipt!.text).slice(1, -1))
+        } else {
+          assert.deepEqual(
+            kept.map((s) => [s.scope, s.restartable, s.calls.length]),
+            [["scribe", true, 0]]
+          )
+          // No session runs scripts yet, so the call was answered as a tool the stage doesn't have.
+          assert.include(sent, "run_js")
+          assert.isNull(receipt)
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
 
   it.live("carries on a failed background after the Writer finished, resolving a committed call from its receipt", () =>
     Effect.gen(function* () {
