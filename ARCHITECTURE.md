@@ -6093,3 +6093,35 @@ The shared part of story maps: what a map may hold, what the player may see of i
   - An invalid query throws an `Error`. The board itself isn't checked again.
 - **Search.** `boardRoute.ts` runs A* over places one cell apart. Each shape is first drawn into a byte per place that says which steps it blocks, so the search doesn't test shapes. An end between cell centres keeps its offset as it moves, and the cell centres and the other end's offset are tried too, so there are at most three searches of 65,536 places each. With diagonals, such a route may be slightly longer than the best at arbitrary angles. The limits above bound the work: on the development host, maps made to be as slow as the limits allow took up to 1.3 s and an empty map of the largest size about 10 ms.
 - **Tests:** `packages/shared/test/boardValidation.test.ts` and `boardEngine.test.ts`, which also compares routes on 150 random maps with a plain search that tests each step against the shapes. `test/fixtures/boards.ts` has sample maps: a chapel with a closed door, a pillar and a hidden guard, and a coast without a grid.
+
+### Story maps: storage and RPC (`spec/BOARDS.md`, delivery step 2, 2026-12-22)
+
+Where a story's maps are kept, who may change them, and how a change survives swipes, branches and Resume. The documents and their checks are the section above.
+
+**Documents and events.** `story_boards` (migration `0066_story_boards`) holds each map document once per chat, under the SHA-256 of its canonical JSON. A trigger refuses any change to a row. Which maps a branch has are three small state events: `board.put` (map id, name, document key), `board.remove` and `board.active` (a map id, or null to put the scene away). They fold like other branch state (§3.8) into `ChatState.boards`, so forks, earlier messages, swipes and deleted messages need no code of their own, and no read of the chat's state loads a document. Only `db/boardWrites.ts` writes these keys: the generic state writes and history edits refuse them.
+
+**The revision** (`db/boardRevision.ts`) is a hash of the documents' keys in order and the active id, and `""` when there are no maps. Equal revisions are equal sets, on any swipe or branch. Every change names the revision it replaces, checked in its own transaction. A put that stores what is there already, or an active scene that is active already, writes nothing.
+
+**Where a change goes.**
+
+- An agent's change is attached to the version its run writes. It holds while that swipe is shown, and the run reads its own changes even after another swipe is selected (`GetReplyBoards`).
+- The user's change goes to the last message the branch shows (`lastShown`). `leafSlotId` must be that message or the branch's tip; any other message on the path is refused as `stale`. Reading works at every message on the path.
+- The user's change stands at the message, for all its swipes, unless a swipe of that message changed the same map (or, for the active scene, chose a scene or changed the map now chosen). Then it is attached to the swipe shown. So a map drawn by the user stays when the reply is regenerated, and an edit of a swipe's own map never reaches another swipe.
+
+**Receipts.** `ApplyBoardEffect` stores the call's receipt in the same transaction. Its text is the `result` the tool gives, or a line with the new revision and no names. The same call made again writes nothing and answers with the maps as they stand at the reply. A call id whose receipt changed no map is refused as `invalid`. Resume and split swipes copy the events and receipts of the calls they keep, as for every state event.
+
+**Images.** Each image of a saved map must be one the account's tools may read (`toolMediaHeldBy`) and a PNG, JPEG, GIF or WebP, else the change is `NotFound`. Saving gives the account a lasting hold (`media_refs`), also on an image its run made or its background gallery holds. The hold stays when the map goes, since an earlier message, another branch or an undo can show it again.
+
+**Refusals** are `BoardRefused` with a `reason`: `stale` (with `currentRevision`), `missing`, `invalid`, `limit` or `read_only`. A refused change leaves nothing behind. The set's limits are checked only when a map is saved. Selecting a swipe can bring more maps together than one save may, and then they still read and one can be removed. A document that is missing is a `corrupt` storage error, never a set without it.
+
+**Who can do what.** Every read and write is scoped to the owning user. Only stories have maps: a Workshop reads an empty set and is refused as `read_only`, and so is a story's subagent that writes. `ChangeBoard` is in `USER_ONLY_WRITES`, so tools don't have it.
+
+- **Client:** `BoardsApi` (`shared/boardsApi.ts`, `api/boards.ts`) has `GetBoards` and `ChangeBoard`, which both answer with the whole `BoardSet`, hidden items included, since the owner edits them. A view for the player goes through `publicBoard`. Undo is a `ChangeBoard` with the earlier map and the current revision.
+- **Tools:** `agent/boardStore.ts` has `readBoards(ctx)` and `changeBoard(ctx, change, result?)`. `result` is at most 16,000 characters and mustn't tell what is hidden. A failed call keeps no receipt here.
+- **Open tabs:** `Cast.boards` is `{ revision, active, name }`, absent without maps, and never has a document. The user's change publishes the chat's `State` event, on which tabs read the cast again. For an agent's change the executor does so, if the tool declares `effect: "chat_state"`.
+
+**Deleting for good** (`db/functionPurge.ts`, `eraseUnreachable`) erases the documents that no event which can still apply names, by the rule for stored functions. Documents count towards the size of a deleted chat.
+
+**Limitations.** Every saved state of a map is kept while its message is, up to 256 KiB each, so a client saves finished edits and not each step of a drag. Chat export, import and merges don't carry maps. Two edits to different maps from the same revision conflict, and the second must be made again.
+
+Tests: `packages/server/test/boards.test.ts` and the account probes in `isolation.test.ts`.

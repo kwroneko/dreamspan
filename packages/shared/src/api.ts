@@ -1,5 +1,6 @@
 import { PluginApi } from "./plugins.ts"
 import { FunctionsApi } from "./functionsApi.ts"
+import { BoardsApi } from "./boardsApi.ts"
 import { FunctionTestApi } from "./functionTestApi.ts"
 import { WorkflowApi } from "./workflowApi.ts"
 import { UpdateApi } from "./updates.ts"
@@ -592,12 +593,16 @@ export class AuthenticatedWorkflowApi extends WorkflowApi.middleware(Authenticat
 /** Stored functions of story branches and the library (functionsApi.ts). */
 export class AuthenticatedFunctionsApi extends FunctionsApi.middleware(Authentication) {}
 
+/** A story's maps (boardsApi.ts). */
+export class AuthenticatedBoardsApi extends BoardsApi.middleware(Authentication) {}
+
 /** Tests of stored functions against fixtures (functionTestApi.ts). */
 export class AuthenticatedFunctionTestApi extends FunctionTestApi.middleware(Authentication) {}
 
 export class AppApi extends AppCoreApi.merge(AuthenticatedMessageVersionApi)
   .merge(AuthenticatedWorkflowApi)
   .merge(AuthenticatedFunctionsApi)
+  .merge(AuthenticatedBoardsApi)
   .merge(AuthenticatedFunctionTestApi)
   .merge(AuthenticatedNoticeApi)
   .merge(AuthenticatedComposerLibraryApi)

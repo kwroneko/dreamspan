@@ -1,4 +1,5 @@
 import {
+  AuthenticatedBoardsApi,
   AuthenticatedFunctionsApi,
   AuthenticatedFunctionTestApi,
   AuthenticatedNoticeApi,
@@ -144,6 +145,7 @@ import { makeBinHandlers } from "./api/bin.ts"
 import { makeComposerHandlers, makeComposerLibraryHandlers } from "./api/composer.ts"
 import { makeNoticeHandlers } from "./api/notices.ts"
 import { makeWorkflowHandlers } from "./api/workflows.ts"
+import { makeBoardHandlers } from "./api/boards.ts"
 import { makeFunctionHandlers } from "./api/functions.ts"
 import { makeFunctionTestHandlers } from "./api/functionTest.ts"
 import { functionBodyCheckLayer } from "./functions/functionBodyCheck.ts"
@@ -309,6 +311,7 @@ const HandlerLayers = Layer.mergeAll(
   AuthenticatedNoticeApi.toLayer(makeNoticeHandlers),
   AuthenticatedWorkflowApi.toLayer(makeWorkflowHandlers),
   AuthenticatedFunctionsApi.toLayer(makeFunctionHandlers),
+  AuthenticatedBoardsApi.toLayer(makeBoardHandlers),
   AuthenticatedFunctionTestApi.toLayer(makeFunctionTestHandlers),
   AuthenticatedOwnTurnNoteApi.toLayer(makeOwnTurnNoteHandlers),
   AuthenticatedComposerLibraryApi.toLayer(makeComposerLibraryHandlers),
