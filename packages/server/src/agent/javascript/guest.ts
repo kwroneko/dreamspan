@@ -68,8 +68,10 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
         if (input.length > 1 || typeof args !== "object" || args === null || isArray(args))
           throw new TypeErrorOf(`tools[${stringify(name)}] takes one object of named arguments`)
         const text = encode(args, "arguments", config.argumentLimits)
-        const id = ++issued
+        const id = issued + 1
         host.call(id, name, text)
+        // Only now: a call the helper refused was never made, and the server counts those made.
+        issued = id
         pending[id] = { resolve, reject, error }
         waiting++
       })

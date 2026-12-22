@@ -1,0 +1,104 @@
+// The server's memory for script processes (spec/JAVASCRIPT.md §5). A script holds its largest
+// size from before its process starts until that process has ended, so what's held is never more
+// than the total, whatever scripts do after waiting for a tool. Because nothing is lent out in
+// between, a script that a tool runs for another script needs room beside it: such scripts go
+// first, and one that could only wait for itself is refused at once.
+
+/** One script's memory. A script run by one of its calls names it as `parent`. */
+export interface Holding {
+  readonly parent: Holding | undefined
+  /** 0 once its process has ended. */
+  bytes: number
+}
+
+/**
+ * `stopped`: the signal. `busy`: no room within `queueMs`. `too_large`: more than the total by
+ * itself. `nested`: its memory can't come free, since the scripts holding it wait for this one.
+ */
+export type Refusal = "stopped" | "busy" | "too_large" | "nested"
+
+interface Request {
+  readonly bytes: number
+  readonly total: number
+  readonly queueMs: number
+  readonly parent: Holding | undefined
+  readonly signal: AbortSignal
+}
+
+interface Waiter extends Request {
+  readonly settle: (result: Granted | Refusal) => void
+}
+
+interface Granted {
+  readonly holding: Holding
+  /** Only once the process has ended. */
+  readonly release: () => void
+}
+
+let held = 0
+const waiters: Array<Waiter> = []
+
+const ancestors = ({ parent }: Pick<Holding, "parent">): Array<Holding> => {
+  const all: Array<Holding> = []
+  for (let next = parent; next; next = next.parent) if (next.bytes > 0) all.push(next)
+  return all
+}
+const sum = (holdings: Iterable<Holding>) => {
+  let bytes = 0
+  for (const holding of holdings) bytes += holding.bytes
+  return bytes
+}
+const nestedWaiters = () => waiters.filter((waiter) => ancestors(waiter).length > 0)
+
+const grant = (waiter: Waiter) => {
+  const holding: Holding = { parent: waiter.parent, bytes: waiter.bytes }
+  held += waiter.bytes
+  waiter.settle({
+    holding,
+    release: () => {
+      held -= holding.bytes
+      holding.bytes = 0
+      review()
+    }
+  })
+}
+
+const review = () => {
+  // Scripts with a waiting descendant end only after it. When everything else has ended and still
+  // none of the waiting ones fits, they wait for each other: the newest gives way.
+  for (let nested = nestedWaiters(); nested.length > 0; nested = nestedWaiters()) {
+    const kept = sum(new Set(nested.flatMap(ancestors)))
+    if (nested.some((waiter) => kept + waiter.bytes <= waiter.total)) break
+    nested.at(-1)!.settle("nested")
+  }
+  const fits = (waiter: Waiter) => held + waiter.bytes <= waiter.total
+  for (const waiter of nestedWaiters()) if (fits(waiter)) grant(waiter)
+  // First come, first served, and never into room a nested script waits for.
+  while (waiters[0] && nestedWaiters().length === 0 && fits(waiters[0])) grant(waiters[0])
+}
+
+/** Waits until the script's largest size fits beside everything held. Never rejects. */
+export const admit = (request: Request): Promise<Granted | Refusal> =>
+  new Promise((resolve) => {
+    if (request.signal.aborted) return resolve("stopped")
+    if (request.bytes > request.total) return resolve("too_large")
+    if (sum(ancestors(request)) + request.bytes > request.total) return resolve("nested")
+    const waiter: Waiter = {
+      ...request,
+      settle: (result) => {
+        waiters.splice(waiters.indexOf(waiter), 1)
+        clearTimeout(timer)
+        request.signal.removeEventListener("abort", stop)
+        resolve(result)
+      }
+    }
+    const leave = (reason: Refusal) => {
+      waiter.settle(reason)
+      review()
+    }
+    const stop = () => leave("stopped")
+    const timer = setTimeout(() => leave("busy"), request.queueMs)
+    request.signal.addEventListener("abort", stop, { once: true })
+    waiters.push(waiter)
+    review()
+  })

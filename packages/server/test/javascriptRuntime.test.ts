@@ -1,18 +1,28 @@
 // Agent scripts in their helper process (agent/javascript/): what a script can do, what it
 // can't reach, and that every way of ending one ends its process and its calls.
+import { spawnSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { ConfigProvider, Effect } from "effect"
 import { afterEach, describe, expect, it } from "vitest"
 import { makeEncoder, withinShape } from "../src/agent/javascript/data.ts"
-import { javaScriptConfig } from "../src/agent/javascript/limits.ts"
+import { admit, type Holding } from "../src/agent/javascript/admission.ts"
+import { fitMemory, javaScriptConfig, serverMemoryBytes } from "../src/agent/javascript/limits.ts"
 import { encodeFrame, FrameReader, fromHelper } from "../src/agent/javascript/protocol.ts"
-import { JavaScriptCallError, type JavaScriptOptions, runJavaScript } from "../src/agent/javascript/runtime.ts"
+import {
+  JavaScriptCallError,
+  javaScriptReadiness,
+  type JavaScriptOptions,
+  runJavaScript
+} from "../src/agent/javascript/runtime.ts"
 
 const linux = process.platform === "linux"
 const MiB = 2 ** 20
 
+const config = { memoryMb: 256, totalMemoryMb: 4096, activeSeconds: 15 }
+
 const run = (code: string, options: Partial<JavaScriptOptions> = {}) =>
   runJavaScript({
+    config,
     code,
     signal: new AbortController().signal,
     names: ["echo", "fail", "odd-name.x"],
@@ -163,6 +173,45 @@ describe("values", () => {
     ])
   })
 
+  it("encodes in parts, the same as at once", () => {
+    const encode = makeEncoder()
+    const limits = { length: 1e6, depth: 5, nodes: 1e5 }
+    const value = { a: [1, [], {}, "é\n"], skipped: undefined, b: { c: null, d: [[true]] }, "": 0 }
+    const parts = (count: number) => {
+      const encoding = encode.start(value, "x", limits)
+      const texts: Array<string> = []
+      while (!encoding.done) texts.push(encoding.next(count))
+      return texts
+    }
+    for (const count of [1, 3, Infinity]) expect(parts(count).join("")).toBe(JSON.stringify(value))
+    expect(parts(1).length).toBeGreaterThan(15)
+    const large = encode.start(["x".repeat(50), "y"], "x", { ...limits, length: 40 })
+    expect(() => large.next(9)).toThrow("x[0] is larger than 40 bytes of JSON")
+    expect(large.oversized).toBe(true)
+  })
+
+  it("lets the server do other work while it encodes a large result", async () => {
+    let turn = 0
+    const seen = new Set<number>()
+    let count = setImmediate(function next() {
+      turn++
+      count = setImmediate(next)
+    })
+    const rows = new Proxy(
+      Array.from({ length: 200_000 }, (_, i) => ({ i })),
+      {
+        getOwnPropertyDescriptor: (target, key) => {
+          seen.add(turn)
+          return Reflect.getOwnPropertyDescriptor(target, key)
+        }
+      }
+    )
+    const result = await run("return (await tools.echo()).length", { call: async () => rows })
+    clearImmediate(count)
+    expect(result.value).toBe(200_000)
+    expect(seen.size).toBeGreaterThan(5)
+  })
+
   it("bounds text from the helper before parsing it", () => {
     const encode = makeEncoder()
     expect(encode({ a: [1, '],}\\"', null] }, "x", { length: 100, depth: 3, nodes: 10 })).toBe(
@@ -216,6 +265,20 @@ describe("tool calls", () => {
       }
     })
     expect(unknown.value).toEqual(["tool_failed", "The tool failed"])
+  })
+
+  it("counts only calls that were made", async () => {
+    // Refused by size in the helper alone: it's within the limit by length, but not as UTF-8.
+    const result = await run(`
+      const refused = []
+      for (let i = 0; i < 2; i++)
+        try { await tools.echo({ a: "é".repeat(600_000) }) } catch (e) { refused.push(e.message) }
+      return [refused, (await tools.echo({ n: 1 })).data, (await tools.echo({ n: 2 })).data]`)
+    expect(result).toEqual({
+      value: [Array(2).fill("arguments is larger than 1048576 bytes of JSON"), { n: 1 }, { n: 2 }],
+      logs: [],
+      images: []
+    })
   })
 
   it("ends the script on a fatal failure, whatever it catches", async () => {
@@ -512,30 +575,205 @@ describe("stopping", () => {
     expect((await run("return 1")).value).toBe(1)
   })
 
-  it("queues scripts past the memory budget, but not behind one that waits for a tool", async () => {
-    // Room for one busy helper of this size, with a waiting one beside it.
-    const limits = { memoryBytes: 256 * MiB, totalMemoryBytes: 450 * MiB }
-    const outer = run("await tools.echo(); return 'outer'", {
-      limits,
-      call: async () => {
-        // A subagent's own script, while its parent waits for it.
-        const inner = await run("return 'inner'", { limits })
-        return inner.value
-      }
-    })
-    expect((await outer).value).toBe("outer")
+  it("resolves whatever it's given", async () => {
+    const crashed = { ...stopped, error: "The JavaScript runtime stopped unexpectedly" }
+    expect(await run(null as never)).toEqual(crashed)
+    expect(await run("return 1", { config: undefined as never })).toEqual(crashed)
+  })
+})
 
-    const busy = new AbortController()
-    const first = run("while (true) {}", { limits, signal: busy.signal })
-    expect((await run("return 1", { limits: { ...limits, queueMs: 100 } })).error).toMatch(/too many scripts/)
+describe("memory for all scripts", () => {
+  const signal = new AbortController().signal
+  const ask = (bytes: number, options: Partial<Parameters<typeof admit>[0]> = {}) =>
+    admit({ bytes, total: 100, queueMs: 60_000, parent: undefined, signal, ...options })
+  const granted = async (request: ReturnType<typeof admit>) => {
+    const result = await request
+    if (typeof result === "string") throw new Error(result)
+    return result
+  }
+  /** Whether it's settled once everything that can happen now has. */
+  const waits = (request: Promise<unknown>) =>
+    Promise.race([request.then(() => false), new Promise<boolean>((resolve) => setImmediate(() => resolve(true)))])
+
+  it("never grants more than the total, first come first served", async () => {
+    expect(await ask(101)).toBe("too_large")
+    const first = await granted(ask(60))
+    const large = ask(50)
+    const small = ask(10)
+    expect([await waits(large), await waits(small)]).toEqual([true, true])
+    expect(await ask(50, { queueMs: 5 })).toBe("busy")
+    first.release()
+    first.release()
+    const [second, third] = [await granted(large), await granted(small)]
+    const last = ask(50)
+    expect(await waits(last)).toBe(true)
+    second.release()
+    third.release()
+    ;(await granted(last)).release()
+    ;(await granted(ask(100))).release()
+  })
+
+  it("lets nested scripts go first, and passes over one that left", async () => {
+    const outer = await granted(ask(40))
+    const other = await granted(ask(40))
+    const top = ask(20 + 1)
     const leaver = new AbortController()
-    const second = run("return 1", { limits, signal: leaver.signal })
-    const third = run("return 3", { limits })
+    const left = ask(50, { signal: leaver.signal })
+    const nested = ask(50, { parent: outer.holding })
     leaver.abort()
-    expect(await second).toEqual(stopped)
-    busy.abort()
-    await first
-    expect((await third).value).toBe(3)
+    expect(await left).toBe("stopped")
+    expect([await waits(top), await waits(nested)]).toEqual([true, true])
+    other.release()
+    const inner = await granted(nested)
+    expect(await waits(top)).toBe(true)
+    inner.release()
+    outer.release()
+    ;(await granted(top)).release()
+  })
+
+  it("refuses at once what could only wait for itself", async () => {
+    const chain = async (sizes: Array<number>) => {
+      const all: Array<{ holding: Holding; release: () => void }> = []
+      for (const bytes of sizes) all.push(await granted(ask(bytes, { parent: all.at(-1)?.holding })))
+      return all
+    }
+    const [a, b] = await chain([40, 40])
+    expect(await ask(30, { parent: b!.holding })).toBe("nested")
+    // Its parent over, it's a script like any other.
+    b!.release()
+    a!.release()
+    ;(await granted(ask(100, { parent: b!.holding }))).release()
+
+    // Two that each fit beside their own parent, but not beside both.
+    const [one, two] = [await granted(ask(40)), await granted(ask(40))]
+    const first = ask(30, { parent: one.holding })
+    expect(await waits(first)).toBe(true)
+    expect(await ask(30, { parent: two.holding })).toBe("nested")
+    expect(await waits(first)).toBe(true)
+    two.release()
+    ;(await granted(first)).release()
+    one.release()
+  })
+
+  it.runIf(linux)("holds for the processes themselves, when scripts grow after waiting", async () => {
+    // Two of 128 MiB and their overhead at a time.
+    const limits = { memoryBytes: 128 * MiB, totalMemoryBytes: 900 * MiB }
+    let most = { helpers: 0, bytes: 0 }
+    const timer = setInterval(() => {
+      const sizes = helpers().map((pid) => {
+        try {
+          return Number(/^VmRSS:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ?? 0) * 1024
+        } catch {
+          return 0
+        }
+      })
+      most = {
+        helpers: Math.max(most.helpers, sizes.length),
+        bytes: Math.max(
+          most.bytes,
+          sizes.reduce((a, b) => a + b, 0)
+        )
+      }
+    }, 20)
+    const code = `
+      await tools.echo()
+      const all = []
+      try { for (;;) all.push(new Uint8Array(2 ** 20).fill(1)) } catch {}
+      await tools.echo()
+      return all.length > 100`
+    const stop = new AbortController()
+    const results = await Promise.all([
+      ...Array.from({ length: 4 }, () =>
+        run(code, { limits, call: () => new Promise((resolve) => setTimeout(() => resolve(1), 100)) })
+      ),
+      run("await tools.echo()", { limits, signal: stop.signal, call: async () => (stop.abort(), never()) })
+    ])
+    clearInterval(timer)
+    expect(results.slice(0, 4).map(({ value }) => value)).toEqual(Array(4).fill(true))
+    expect(results[4]).toEqual({ logs: [], images: [], error: "The script was stopped" })
+    expect(most.helpers).toBe(2)
+    expect(most.bytes).toBeGreaterThan(300 * MiB)
+    expect(most.bytes).toBeLessThan(900 * MiB)
+  })
+
+  it("runs a script inside another, or says at once that there's no room", async () => {
+    const outer = (totalMemoryMb: number) => {
+      const small = { memoryMb: 64, totalMemoryMb, activeSeconds: 15 }
+      return run("try { return (await tools.echo()).data } catch (e) { return e.message }", {
+        config: small,
+        call: async (_name, _args, { signal, invocation }) => {
+          const inner = await run("return 'inner'", { config: small, signal, parent: invocation })
+          return { data: inner.value ?? inner.error }
+        }
+      })
+    }
+    expect((await outer(640)).value).toBe("inner")
+    const began = performance.now()
+    expect((await outer(600)).value).toMatch(/^This script can't run while the script that started this work waits/)
+    expect(performance.now() - began).toBeLessThan(15_000)
+    // Side by side, each inner one short of room while both outer ones wait: one gives way.
+    const both = (await Promise.all([outer(700), outer(700)])).map(({ value }) => value as string)
+    expect(both).toContain("inner")
+    expect((await run("return 1", { config: { ...config, totalMemoryMb: 300 } })).error).toMatch(
+      /has no room for one script$/
+    )
+  })
+})
+
+describe("starting", () => {
+  it("answers whether scripts can run, from memory after the first time", async () => {
+    const [first, again] = await Promise.all([javaScriptReadiness(config), javaScriptReadiness(config)])
+    expect(first.available).toBe(true)
+    expect(again).toBe(first)
+    expect(await javaScriptReadiness({ ...config, totalMemoryMb: 300 })).toMatchObject({ available: false })
+  })
+
+  it.runIf(linux)("survives having no descriptors to spare, and recovers", () => {
+    const runtime = new URL("../src/agent/javascript/runtime.ts", import.meta.url).href
+    // In a process of its own, whose limit it reaches.
+    const code = `
+      import { closeSync, openSync, readdirSync } from "node:fs"
+      const { javaScriptReadiness, runJavaScript } = await import(${JSON.stringify(runtime)})
+      const config = { memoryMb: 64, totalMemoryMb: 1024, activeSeconds: 15 }
+      const run = async () => {
+        const { value, error } = await runJavaScript({
+          config, code: "return 1", names: [], call: async () => 1, signal: new AbortController().signal
+        })
+        return value ?? error
+      }
+      const taken = []
+      const take = () => { try { for (;;) taken.push(openSync("/dev/null", "r")) } catch {} }
+      const free = (count) => { for (const fd of taken.splice(0, count)) closeSync(fd) }
+      const seen = {}
+      take()
+      seen.probe = await run()
+      free(Infinity)
+      seen.ready = await javaScriptReadiness(config)
+      const open = readdirSync("/proc/self/fd").length
+      take()
+      seen.launch = await run()
+      seen.few = []
+      for (let i = 0; i < 24; i++) { free(1); seen.few.push(await run()) }
+      free(Infinity)
+      seen.again = [await run(), await javaScriptReadiness(config)]
+      seen.leaked = readdirSync("/proc/self/fd").length - open
+      console.log("RESULT " + JSON.stringify(seen))`
+    const child = spawnSync(
+      "/bin/sh",
+      ["-c", 'ulimit -n 128 && exec "$0" --input-type=module -e "$1"', process.execPath, code],
+      { encoding: "utf8", timeout: 25_000 }
+    )
+    expect(child.stderr).toBe("")
+    expect(child.status).toBe(0)
+    const seen = JSON.parse(/^RESULT (.*)$/m.exec(child.stdout)![1]!)
+    const unavailable = "JavaScript isn't available on this server: its process couldn't start"
+    expect(seen).toMatchObject({ probe: unavailable, launch: unavailable, leaked: 0 })
+    expect(new Set(seen.few)).toEqual(new Set([unavailable, 1]))
+    // The shortage said nothing about what the system supports.
+    expect(seen.ready.available).toBe(true)
+    if (existsSync("/usr/bin/setpriv")) expect(seen.ready.protection).not.toBe("node-permissions")
+    expect(seen.again).toEqual([1, seen.ready])
+    expect(child.stdout).toContain("couldn't start: EMFILE")
   })
 })
 
@@ -548,6 +786,26 @@ it("reads the operator's limits", () => {
     _tag: "Success",
     value: { memoryMb: 64, activeSeconds: 5, totalMemoryMb: 900 }
   })
-  expect(read({})).toMatchObject({ _tag: "Success", value: { memoryMb: 256, activeSeconds: 15 } })
+  expect(read({})).toMatchObject({ _tag: "Success", value: { activeSeconds: 15 } })
+  expect(read({ JAVASCRIPT_TOTAL_MEMORY_MB: "400" })).toMatchObject({ value: { memoryMb: 144, totalMemoryMb: 400 } })
   expect(read({ JAVASCRIPT_MEMORY_MB: "9000" })._tag).toBe("Failure")
+  expect(read({ JAVASCRIPT_TOTAL_MEMORY_MB: "200" })._tag).toBe("Failure")
+  const impossible = read({ JAVASCRIPT_MEMORY_MB: "256", JAVASCRIPT_TOTAL_MEMORY_MB: "400" })
+  expect(JSON.stringify(impossible)).toContain("JAVASCRIPT_MEMORY_MB=256 needs 512")
+})
+
+it("sizes memory by what the server has, container limits included", () => {
+  const GiB = 1024 * MiB
+  expect(serverMemoryBytes(0, 8 * GiB)).toBe(8 * GiB)
+  expect(serverMemoryBytes(2 ** 64, 8 * GiB)).toBe(8 * GiB)
+  expect(serverMemoryBytes(GiB, 8 * GiB)).toBe(GiB)
+  expect([64, 4, 1, 0.75, 0.25].map((size) => fitMemory({}, size * GiB))).toEqual([
+    { memoryMb: 256, totalMemoryMb: 2048 },
+    { memoryMb: 256, totalMemoryMb: 1024 },
+    { memoryMb: 256, totalMemoryMb: 512 },
+    { memoryMb: 128, totalMemoryMb: 384 },
+    { memoryMb: 16, totalMemoryMb: 272 }
+  ])
+  expect(fitMemory({ memoryMb: 1024 }, GiB)).toEqual({ memoryMb: 1024, totalMemoryMb: 1280 })
+  expect(fitMemory({ memoryMb: 256, totalMemoryMb: 511 }, 64 * GiB)).toBeUndefined()
 })

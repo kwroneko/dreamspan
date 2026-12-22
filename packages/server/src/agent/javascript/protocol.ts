@@ -33,12 +33,16 @@ export interface Start {
 export type ToHelper =
   { readonly type: "start" } | { readonly type: "result"; readonly id: number; readonly ok: boolean }
 
-/** `idle`: nothing left to run until another result, having received `results` of them. */
+/**
+ * `ready`: first and once, before any guest code runs. `idle`: nothing left to run until another
+ * result, having received `results` of them.
+ */
 export type FromHelper =
+  | { readonly type: "ready" }
   | { readonly type: "call"; readonly id: number; readonly name: string }
   | { readonly type: "log" }
   | { readonly type: "image" }
-  | { readonly type: "idle"; readonly results: number; readonly memoryBytes: number }
+  | { readonly type: "idle"; readonly results: number }
   | { readonly type: "done"; readonly outcome: "value" | "empty" | "error" }
 
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
@@ -46,15 +50,16 @@ const count = (value: unknown): value is number => Number.isSafeInteger(value) &
 /** The header as a message, or undefined when it isn't one. */
 export const fromHelper = (header: unknown): FromHelper | undefined => {
   if (typeof header !== "object" || header === null) return undefined
-  const { type, id, name, results, memoryBytes, outcome } = header as Record<string, unknown>
+  const { type, id, name, results, outcome } = header as Record<string, unknown>
   switch (type) {
     case "call":
       return count(id) && typeof name === "string" ? { type, id, name } : undefined
+    case "ready":
     case "log":
     case "image":
       return { type }
     case "idle":
-      return count(results) && count(memoryBytes) ? { type, results, memoryBytes } : undefined
+      return count(results) ? { type, results } : undefined
     case "done":
       return outcome === "value" || outcome === "empty" || outcome === "error" ? { type, outcome } : undefined
     default:
@@ -62,14 +67,15 @@ export const fromHelper = (header: unknown): FromHelper | undefined => {
   }
 }
 
-export const encodeFrame = (header: ToHelper | FromHelper, payload = ""): Buffer => {
+export const encodeFrame = (header: ToHelper | FromHelper, payload: string | Buffer = ""): Buffer => {
   const head = Buffer.from(JSON.stringify(header))
   const size = Buffer.byteLength(payload)
   const frame = Buffer.allocUnsafe(8 + head.length + size)
   frame.writeUInt32BE(head.length, 0)
   frame.writeUInt32BE(size, 4)
   head.copy(frame, 8)
-  frame.write(payload, 8 + head.length)
+  if (typeof payload === "string") frame.write(payload, 8 + head.length)
+  else payload.copy(frame, 8 + head.length)
   return frame
 }
 

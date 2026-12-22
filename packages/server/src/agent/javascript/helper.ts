@@ -48,6 +48,8 @@ const start = async ({ code, bootstrap, names, limits }: Start) => {
     maximum: Math.ceil((limits.memoryBytes + WASM_HEADROOM_BYTES) / PAGE)
   })
   const quickjs = await newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmMemory: memory }))
+  // All of it loaded: what fails from here on is the script's run, not the server's setup.
+  send({ type: "ready" })
   const runtime = quickjs.newRuntime()
   runtime.setMemoryLimit(limits.memoryBytes)
   runtime.setMaxStackSize(GUEST_STACK_BYTES)
@@ -175,7 +177,7 @@ const start = async ({ code, bootstrap, names, limits }: Start) => {
     while (!done && runtime.hasPendingJob()) enter(() => runtime.executePendingJobs(1))
     if (done) return
     if (issued === settled) return finish("error", "The script is waiting for a promise that nothing will settle")
-    send({ type: "idle", results: settled, memoryBytes: memory.buffer.byteLength })
+    send({ type: "idle", results: settled })
   }
 
   const prelude = evaluate(`(${guestPrelude.toString()})`, "prelude.js")!
