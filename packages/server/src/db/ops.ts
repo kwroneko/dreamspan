@@ -6,6 +6,7 @@ import {
   ScriptFunctionRef
 } from "@dreamspan/shared/scriptDetails.ts"
 import {
+  SCRIPT_LIMITS,
   ScriptCounters,
   ScriptError,
   ScriptFinish,
@@ -5980,6 +5981,15 @@ const ScriptJournalWriteOps = RpcGroup.make(
       error: Schema.optionalKey(ScriptError),
       /** The images the script chose to show. */
       media: Schema.optionalKey(Schema.Array(Schema.String)),
+      /**
+       * The same images for giving the result again, each by the script's own call that gave it.
+       * One whose `mediaId` doesn't name exactly these bytes, or isn't the user's, is kept as lost.
+       */
+      images: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({ callId: Schema.String, mediaId: Schema.NullOr(Schema.String), sha256: Schema.String })
+        ).check(Schema.isMaxLength(SCRIPT_LIMITS.images))
+      ),
       counters: Schema.optionalKey(ScriptCounters),
       details: Schema.optionalKey(ScriptEndDetails)
     },
@@ -9276,6 +9286,30 @@ const ScriptJournalReadOps = RpcGroup.make(
       steps: Schema.optionalKey(Schema.Boolean)
     },
     success: Schema.Array(ScriptRun),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /**
+   * The images the completed script behind this outer call chose for its result, in order, with the
+   * tool that gave each. `mediaId` is null once the file is gone. Whether the user may still see one
+   * is asked when it is read (agent/javascript/recordedResult.ts).
+   */
+  Rpc.make("ScriptImages", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      scope: Schema.NullOr(Schema.String),
+      outerCallId: Schema.String
+    },
+    success: Schema.Array(
+      Schema.Struct({
+        callId: Schema.String,
+        tool: Schema.String,
+        mediaId: Schema.NullOr(Schema.String),
+        mimeType: Schema.NullOr(Schema.String),
+        width: Schema.NullOr(Schema.Int),
+        height: Schema.NullOr(Schema.Int)
+      })
+    ),
     error: Schema.Union([NotFound, StorageError])
   }),
   /**

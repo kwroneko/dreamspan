@@ -101,18 +101,19 @@ export const makeRolloutMediaHost = (input: {
           )
       })
       const recorded = input.holds ? yield* input.holds.holding([sha256], persist) : yield* persist
-      const fileSaved = input.saveWorkshopFile
-        ? yield* input
-            .saveWorkshopFile({
-              bytes,
-              mime: info.mime,
-              mediaId: recorded.mediaId,
-              ...(opts?.hint ? { hint: opts.hint } : {}),
-              ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
-              ...(opts?.workspaceRoot ? { workspaceRoot: opts.workspaceRoot } : {})
-            })
-            .pipe(Effect.orElseSucceed(() => null))
-        : null
+      const fileSaved =
+        input.saveWorkshopFile && opts?.workshopFile !== false
+          ? yield* input
+              .saveWorkshopFile({
+                bytes,
+                mime: info.mime,
+                mediaId: recorded.mediaId,
+                ...(opts?.hint ? { hint: opts.hint } : {}),
+                ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
+                ...(opts?.workspaceRoot ? { workspaceRoot: opts.workspaceRoot } : {})
+              })
+              .pipe(Effect.orElseSucceed(() => null))
+          : null
       return {
         mediaId: recorded.mediaId,
         mime: info.mime,

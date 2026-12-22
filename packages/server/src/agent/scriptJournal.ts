@@ -46,6 +46,7 @@ import {
 import type { ScriptHandoffCall } from "@dreamspan/shared/scriptHandoffs.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Reader, Writer } from "../db/Database.ts"
+import type { KeptScriptImage } from "./javascript/recordedResult.ts"
 import type { RolloutTool } from "./tools.ts"
 
 /** The guest API a script was written for, kept with its source. */
@@ -224,6 +225,8 @@ export const scriptJournal = (run: {
         readonly result: ScriptResult
         readonly error?: ScriptError
         readonly media?: ReadonlyArray<string>
+        /** What `keepScriptImages` answered (javascript/recordedResult.ts), for giving the result again. */
+        readonly images?: ReadonlyArray<KeptScriptImage>
         readonly counters?: Readonly<Record<string, number>>
         /** For Steps only. `scratch` as the runtime answered it, not yet published. */
         readonly details?: ScriptEndDetails

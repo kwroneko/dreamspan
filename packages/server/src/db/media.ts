@@ -55,6 +55,14 @@ export const stagedAttachmentHeldBy = (sql: SqlClient.SqlClient, column: string,
     WHERE i.media_id = ${sql.literal(column)} AND i.staged = 1 AND i.status = 'active'
       AND d.user_id = ${userId} AND c.deleted_at IS NULL)`
 
+/**
+ * What an agent's tools may read for the account (`readOwnedMedia`, agent/mediaHost.ts): all it holds,
+ * an upload waiting in its composer, a background, and the images its runs made.
+ */
+export const toolMediaHeldBy = (sql: SqlClient.SqlClient, column: string, userId: string) =>
+  sql`(${mediaHeldBy(sql, column, userId)} OR ${stagedAttachmentHeldBy(sql, column, userId)}
+    OR ${rolloutMediaHeldBy(sql, column, userId)} OR ${backgroundHeldBy(sql, column, userId)})`
+
 /** Drops the row only when the bytes have no other holder, returning the hash for disk cleanup. */
 export const discardUnheldMedia = (sql: SqlClient.SqlClient, mediaId: string) =>
   sql<{ sha256: string }>`DELETE FROM media_assets WHERE id = ${mediaId}

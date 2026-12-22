@@ -50,6 +50,8 @@ export const SCRIPT_LIMITS = {
   /** The same lists where there is room, and the script's own list of images. */
   listBytes: 16 * 1024,
   counters: 32,
+  /** The images one result shows, and its record keeps. */
+  images: 16,
   excerptChars: 4_000,
   /** The outer result, which is always kept exactly. */
   resultBytes: 256 * 1024,
