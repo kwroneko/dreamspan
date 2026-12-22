@@ -3706,7 +3706,7 @@ The instruction is always one final user-role message (DESIGN §2.2), for both p
 
 **W3 integration with W2 and Resume (review-workshop3 follow-up, 2026-11-12).** The registered workshop planner offers all four library reads and all four setup tools, independently of story tool preferences. Frozen offers include their capability and plain step-title metadata, survive Resume and step editing with the original schemas, and retain the inspector metadata imported with W2. Setup steps use the existing row to say, for example, “Created the card Mara Quill”; W4 adds each change's Undo and Open under it (“Workshop approvals and undo” below). Kept calls carry their receipts to the resumed rollout. Chat-state effects follow the existing version-copy rules; library/setup effects remain canonical independent records on their originating rollout, visible in the workshop’s effects list and undoable after Resume. Editing an earlier step leaves discarded calls’ library changes and effect records intact: if the model then chooses a new create call, it makes a separate card and effect. No old change is silently repeated or undone. A dangling setup call without a receipt still refuses pending W4’s approval flow.
 
-`WorkshopApi.ListWorkshopCapabilities` is an authenticated, owner-scoped read over the existing chat/state readers and the registered kind planner, tool metadata and `ExecutionRegistry.workshopCapabilities`. It returns only registered capabilities of tools offered for that kind. The chip reads this server result instead of maintaining a separate client catalog: library reads say “Always allowed”; W4 adds each row's choice and the grants behind it (below). Story chats return no workshop capabilities; other users cannot inspect the list. Registrations can replace labels or change the planner’s offered set. `workshopEffects.test.ts`, `workshopKinds.test.ts` and the isolation matrix cover the read; `workshopEffects.test.ts` exercises an actual stop after creation, receipt-preserving Resume, an earlier-step edit and undo. `workshop.spec.ts` and the workshop layout audit cover three capability rows, creation labels and effects retained after editing an earlier read result at 1440/390 in both themes. The W3 baseline changes remain; this follow-up adds no baseline table or column.
+`WorkshopApi.ListWorkshopCapabilities` is an authenticated, owner-scoped read over the existing chat/state readers and the registered kind planner, tool metadata and `ExecutionRegistry.workshopCapabilities`. It returns only registered capabilities of tools offered for that kind, by the settings of the branch shown (`forkId`; "The Functions panel"). The chip reads this server result instead of maintaining a separate client catalog: library reads say “Always allowed”; W4 adds each row's choice and the grants behind it (below). Story chats return no workshop capabilities; other users cannot inspect the list. Registrations can replace labels or change the planner’s offered set. `workshopEffects.test.ts`, `workshopKinds.test.ts` and the isolation matrix cover the read; `workshopEffects.test.ts` exercises an actual stop after creation, receipt-preserving Resume, an earlier-step edit and undo. `workshop.spec.ts` and the workshop layout audit cover three capability rows, creation labels and effects retained after editing an earlier read result at 1440/390 in both themes. The W3 baseline changes remain; this follow-up adds no baseline table or column.
 
 **Setup bounds (review-workshop3).** All four setup argument schemas reject unknown fields, including nested edit alternatives. Execution validates them again after receipt lookup. Names, lookups and titles allow 200 characters; text fields allow 65,536; tags, alternate greetings and edit lists allow 32 entries; chat casts allow 16 cards. The bounds limit what one call writes (its arguments, also capped by `boundedArguments` at 64,000 characters a string and 128,000 in all) and how much one run does, never the size of what a call works on (bigcards, 2026-11-29; owner: no limit on card size). An edit, revert, clone or chat start works on any card, lorebook or note the app holds, as import (8 MiB of card JSON, 32 MiB of lorebook JSON) and the editor (no limit) let it in; the earlier 262,144-byte document cap, the clone's 32-note and 1 MiB caps and the greeting setup's 33-option, 128-greeting and 1 MiB caps are gone, since they refused real imported cards with big embedded lorebooks or many long greetings. `edit_card` changes one alternate greeting at a time, numbered from 1 as `read_card` numbers them (`greeting` with `text` or `find`/`replace`, `add` with an optional `before`, `remove`), so a card with any number of greetings stays editable by a call that carries only the greetings it touches; `items` still replaces the whole list (at most 32). Its approval shows only the greetings between the unchanged ones at either end. Each saved edit stores the whole document as a new revision, as the editor's saves do (`entity_revisions.doc_json`); the agent saves all of one call's changes in one revision. A run permits 32 successful non-read calls and 128 effect rows; excess work rolls back with a correctable error. Receipted calls still replay after a limit is reached. These bounds apply to the built-in setup operations; trusted plugin tools retain responsibility for their own work limits. Regression coverage: `workshopEffects.test.ts` (a synthetic card of over 2 MB with a 300-entry embedded lorebook and 40 long greetings: edited, greetings added, edited and removed, cloned and started; a bad greeting number refused), `versionTools.test.ts` (a revert on a large card).
 
@@ -5350,7 +5350,7 @@ Tests: `javascriptScratch.test.ts`, including the spec's two-script comparison: 
 
 ### Stored JavaScript functions
 
-The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. The runtime is separate. Its body checker, the agent tools and the editor still need to be connected. A stored function is a definition (`shared/functions.ts`): a name that is a JavaScript identifier, a description, an optional group, an input schema, an optional result schema, the tools and functions it says it needs, and the body.
+The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. The runtime is separate. Its body checker and the agent tools still need to be connected. The editor is "The Functions panel". A stored function is a definition (`shared/functions.ts`): a name that is a JavaScript identifier, a description, an optional group, an input schema, an optional result schema, the tools and functions it says it needs, and the body.
 
 **Two owners.** `js_functions` (migration `0062_stored_functions`) is a function's identity. With a `chat_id` it belongs to that story or workshop. Without one it is an entry of the user's library, whose name and current revision are on the row. `js_function_revisions` holds immutable definitions; triggers refuse a changed revision, a function that moves to another owner or chat, and a current revision of another function. Identical content makes no new revision.
 
@@ -5417,7 +5417,7 @@ After a restart the host rebuilds the table, and never by running a tool again:
 2. For each recorded call, `recoverFunctionChange(tool, ctx)` with that call's own id. It only reads: the successful receipt of this user's run, whose revision must be of this chat and name. A refused call, another tool or a missing receipt gives `null`. No body is parsed.
 3. `functionTableFrom(snapshot, [{ order, changed }])` applies them once each, in the order the calls were made, whatever order they are given in. Applying an old change to a newer table would take a revision back or return a removed name.
 
-**For the integration.** Give every call's context `sight` (`makeLibrarySight`), and its real id. Offer the tools through the JavaScript catalog, and add their `capability` and `gatedBy` to what `capabilitiesFrom` (`api/workshop.ts`) counts as offered: until then the chip has no `library.functions` row. A creation counts as the Workshop's in later replies by the call ids in the transcript, so `attributedEffects` must also take the ids of the calls a script made; until then those functions ask in later replies.
+**For the integration.** Give every call's context `sight` (`makeLibrarySight`), and its real id. Offer the tools through the JavaScript catalog. `capabilitiesFrom` (`api/workshop.ts`) already counts their `capability` and `gatedBy` as offered while a workshop uses JavaScript ("The Functions panel"). A creation counts as the Workshop's in later replies by the call ids in the transcript, so `attributedEffects` must also take the ids of the calls a script made; until then those functions ask in later replies.
 
 **Limits.** A body is only parsed before it is saved once the runtime provides `FunctionBodyCheck`.
 
@@ -5425,7 +5425,7 @@ Tests: `packages/server/test/functionTools.test.ts`.
 
 ### The Functions panel
 
-The client's manager for stored functions (`packages/client/src/features/functions/`). **No page mounts it yet**, and nothing in it runs a function.
+The client's manager for stored functions (`packages/client/src/features/functions/`). It is mounted beside the Tool calls settings and in Settings ("Where it's mounted" below), and shows only while the server has the JavaScript settings on (`JAVASCRIPT_TOOLS`). Nothing in it runs a function.
 
 - `index.tsx` is the way in. `FunctionsButton` opens the panel in a wide dialog: `session` null shows the library alone, and `agent` is the workflow stage it stands beside, which attaching then starts with. `stageAgent(workflowRef, stage)` builds that agent with the id attachments use (`noteAgentId`; the Writer is `main`). `FunctionLibrarySection` is a card for a settings page. The panel's code loads when it is first opened.
 - `FunctionsPanel.tsx` can also be placed directly. Its host keeps `place` (`place.ts`: the list, a new function, a branch's own, an attachment with its agent, or a library entry). The button keeps it in the URL's `open` list, so a reload opens the same function. It changes only its own entry, in the URL as it is by then (`writePlaceValue`), and only while that is there. On a narrow screen, where the function takes the list's place, the focus goes to the function, and back to its row.
@@ -5440,28 +5440,30 @@ Everything is read again after each write, made or refused, after a chat event t
 
 **Fixture tests** plug into `functionTests` (`testing.ts`), a slot rendered under the editor and under read-only definitions. It receives the definition as typed (null while invalid), the saved revision, whether they differ, the branch or library function, the agent, and for an attachment (`attachment`) its alias and library function. It is outside the editor's form, so its buttons don't save. "Fixture tests of stored functions" below has what plugs in.
 
-Call sites:
+**Where it's mounted.** Each place reads `useJavaScriptSettings().enabled`, so with the settings off there is no button, whatever the URL holds. While the settings are on but scripts can't run, the buttons stay: managing functions runs none.
 
-```tsx
-// Beside a workflow stage's Tool calls setting. `refId` is the workflow's library id.
-<FunctionsButton session={session} agent={stageAgent(refId, stage)} />
-// A workshop, or a story without one stage in view.
-<FunctionsButton session={session} />
-// No chat open.
-<FunctionsButton session={null} />
-// The library's card in Settings → Assistant tools.
-assistantToolsSections.register({ id: "function-library", order: 40, component: FunctionLibrarySection })
-// The fixture runner, once the server has the test RPC.
-registerFunctionFixtures((client, request) => client("RunFunctionTest", request))
-```
+| Place | Opens | Code |
+|---|---|---|
+| Under a workflow stage's Tool calls, in the chat's Workflow tab and the large editor or view | The open story, for that stage's agent | `StageFunctions.tsx` |
+| Beside a workshop's Tool calls (This chat → Model access) | The workshop, without an agent | `WorkshopFunctions`, `JavaScriptControls`' `functions` |
+| Settings → Assistant tools, section `function-library` | The library alone | `FunctionLibrarySection`, `register.ts` |
 
-One button per agent and page: two for the same agent would share the URL value and open together.
+- **A stage's button is the chat's, not the workflow's.** It is there only where the edited workflow is the one the open story uses on the branch shown (`cast.workflowBinding`, else the built-in default). In a workflow opened on its own, beside a workshop, or beside a story that uses another one, the stage is no agent of that chat, so there is none. A read-only built-in workflow has it, since attaching changes the chat.
+- **A reload** loads stages folded, and a stage's button exists only while it is unfolded. `OpenFunctionsStage` finds the stage named in the URL's `open` list and unfolds it, so the panel opens again.
+- One button per agent and page: two for the same agent would share the URL value and open together. Each workbench tab has its own URL.
 
-Tests: `packages/client/test/functionModel.test.ts`, `functionsPanel.test.ts`, and `functionsPanelDrafts.test.ts` over the real draft store and URL with slow calls.
+**The capability chip.** While a workshop's turns use JavaScript (`planWorkshopJavaScript`, the resolver its runs use), `ListWorkshopCapabilities` counts what `functionTools` names as offered. This adds the `library.functions` row, Ask first by default, and a sentence about functions to `library.write`. Neither mode moves the other, no grant is made, and a workshop's own functions have no row because they never ask. With JavaScript off, or while this server can't run it (`javaScriptAvailable`: turned off, or the runtime isn't ready), the row is gone and can't be granted. A workshop not made yet lists the same.
+
+- **By branch.** Branches of one workshop can have different modes, and two pages can show different ones. `ListWorkshopCapabilities` and `SetWorkshopGrant` take the `forkId` shown (absent or null: the chat's current fork) and read the settings at that fork's display end, as `GetCast` does. A fork of another chat, or a deleted one, is `NotFound`. What is offered, and so what `SetWorkshopGrant` refuses, is that branch's. The grant itself is the workshop's and holds on every branch.
+- **On the client.** `useCapabilities(session)` (`features/workshop/capabilities.ts`) is the one way to read them: the chip, the working folder's chip and the subagent models use it. It keeps one read per workshop and fork, waits until the page's fork is known, and reads again when the chat's next context, a grant or the account's settings change.
+
+**Limits.** Runs don't offer the function tools yet, so the chip's row is ahead of what a workshop can do. The server provides no `FunctionBodyCheck` yet, so saving a function's code is refused as unavailable; what was typed stays in its draft.
+
+Tests: `packages/client/test/functionModel.test.ts`, `functionsPanel.test.ts`, and `functionsPanelDrafts.test.ts` over the real draft store and URL with slow calls. The mounts: `functionMounts.test.ts`, `packages/client/e2e/functionMounts.spec.ts`, three places in `textDurability.spec.ts`, and for the chip `packages/server/test/functionCapabilities.test.ts` and `packages/client/test/workshopCapabilities.test.ts`.
 
 #### Fixture tests of stored functions
 
-The Test section of the function editor, and the contract it calls (`shared/functionTestApi.ts`). **It isn't registered and the server has no handler yet**, so nobody sees it and nothing runs.
+The Test section of the function editor, and the contract it calls (`shared/functionTestApi.ts`). The server has no handler yet. `register.ts` registers the section only if `AppApi` has `RunFunctionTest`, so until then nobody sees it.
 
 **The contract.** `FunctionTestApi` is an RPC group of its own with one call, `RunFunctionTest`, for the user only.
 
@@ -5492,7 +5494,7 @@ The Test section of the function editor, and the contract it calls (`shared/func
 - A whole returned value is laid out for reading up to 128 KiB (`laidOut`), counted before it's built, and shown as it came past that.
 - Ten results of a tool and 50 calls are mounted at first, more on request.
 
-**To mount it:** merge `FunctionTestApi.middleware(Authentication)` into `AppApi`, add its handler layer in `server.ts`, and call `registerFunctionFixtures` (`registerFixtures.tsx`) as above where the features register. The section's code loads when a function is first opened.
+**To turn it on:** merge `FunctionTestApi.middleware(Authentication)` into `AppApi` and add its handler layer in `server.ts`. The client needs no change (`registerFunctionTests`), except that `functionMounts.spec.ts` expects no Run test until then. The section's code loads when a function is first opened.
 
 Tests: `packages/shared/test/functionTestApi.test.ts`, `packages/client/test/functionFixtures.test.ts`, and `functionFixturesDrafts.test.ts` for the move, over the real draft store.
 

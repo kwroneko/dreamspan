@@ -6,6 +6,7 @@ import { Switch } from "../../ui/Choice.tsx"
 import { Alert } from "../../ui/Surface.tsx"
 import { TabRow } from "../../ui/Tabs.tsx"
 import type { ChatSession } from "../chat/session.ts"
+import { OpenFunctionsStage } from "../functions/StageFunctions.tsx"
 import { NumberField, TextField } from "./controls.tsx"
 import { SearchNavigation } from "./searchNavigation.ts"
 import { type EditorStore, useWorkingDoc } from "./store.ts"
@@ -66,6 +67,16 @@ function WorkflowBody(props: WorkflowView) {
             ))}
           </ul>
         </Alert>
+      )}
+      {props.session && (
+        <OpenFunctionsStage
+          refId={props.refId}
+          stages={doc.stages}
+          onOpen={(id) => {
+            setPage("stages")
+            setExpanded((before) => (before.includes(id) ? before : [...before, id]))
+          }}
+        />
       )}
       {page === "stages" ? (
         <WorkflowStages {...props} expanded={expanded} setExpanded={setExpanded} />

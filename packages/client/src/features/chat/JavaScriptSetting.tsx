@@ -10,7 +10,7 @@ import {
   resolveStageJavaScript,
   resolveWorkshopJavaScript
 } from "@dreamspan/shared/javaScriptMode.ts"
-import { useState, useSyncExternalStore } from "react"
+import { type ReactNode, useState, useSyncExternalStore } from "react"
 import { useAction } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
@@ -28,6 +28,7 @@ import {
   useJavaScriptControl,
   useJavaScriptSettings
 } from "../pickers/javaScript.ts"
+import { WorkshopFunctions } from "../functions/index.tsx"
 import { ChatSettingRow } from "./ChatSettingRow.tsx"
 import { useWorkflowSelection } from "../pickers/workflowSelection.ts"
 import type { ChatSettingProps } from "./presentation.tsx"
@@ -132,7 +133,15 @@ export function JavaScriptSetting({ session, openDetail }: ChatSettingProps) {
     setPending(false)
     setError(outcome.ok ? null : `The setting wasn’t changed: ${outcome.error.message}`)
   }
-  return <JavaScriptControls {...calls} pending={pending} error={error} change={(next) => void change(next)} />
+  return (
+    <JavaScriptControls
+      {...calls}
+      pending={pending}
+      error={error}
+      change={(next) => void change(next)}
+      functions={calls.workshop && <WorkshopFunctions session={session} />}
+    />
+  )
 }
 
 /** The stages that run with a mode of their own. */
@@ -204,7 +213,8 @@ export function JavaScriptControls({
   unavailable,
   pending,
   error,
-  change
+  change,
+  functions
 }: {
   /** Whether this server has the settings. Without them only a choice that can't run shows, to reset it. */
   enabled: boolean
@@ -218,6 +228,8 @@ export function JavaScriptControls({
   pending: boolean
   error: string | null
   change: (next: CastChange) => void
+  /** A workshop's Functions button, beside its Tool calls. */
+  functions?: ReactNode
 }) {
   const inherited = inheritedHere(cast, account, unavailable)
   const follows = cast.javaScriptFollowsAccount === true
@@ -227,8 +239,8 @@ export function JavaScriptControls({
   return (
     <section aria-label="JavaScript" className="flex max-w-controls flex-col gap-3 border-t border-border py-3">
       {workshop && (
-        <div className="flex min-w-0 items-end gap-2">
-          <Field label="Tool calls" about={TOOL_CALLS_ABOUT} className="flex-1">
+        <div className="flex min-w-0 flex-wrap items-end gap-2">
+          <Field label="Tool calls" about={TOOL_CALLS_ABOUT} className="min-w-48 flex-1">
             <Select<JavaScriptMode | "inherit">
               value={cast.javaScript ?? "inherit"}
               disabled={pending}
@@ -245,6 +257,7 @@ export function JavaScriptControls({
           >
             Reset
           </Button>
+          {functions}
         </div>
       )}
       {enabled && (

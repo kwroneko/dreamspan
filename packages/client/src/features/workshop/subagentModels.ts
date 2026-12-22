@@ -12,7 +12,7 @@ import { showToast } from "../../ui/Toast.tsx"
 import type { ModelChoice } from "../chat/modelChoices.ts"
 import type { ChatSession } from "../chat/session.ts"
 import { noSnapshot, noSubscribe } from "../pickers/defaults.ts"
-import { capabilitiesAtom, type WorkshopCapability } from "./capabilities.ts"
+import { useCapabilities, type WorkshopCapability } from "./capabilities.ts"
 
 /** The capability that allows subagents (agent/capabilities.ts on the server). */
 const SUBAGENTS = "subagents"
@@ -31,8 +31,6 @@ export const subagentSettingsAtom = AppClient.query(
   }
 )
 
-const idleCapabilitiesAtom: Atom.Atom<AsyncResult.AsyncResult<ReadonlyArray<WorkshopCapability> | null, unknown>> =
-  Atom.make(AsyncResult.success(null))
 const idleSettingsAtom: Atom.Atom<AsyncResult.AsyncResult<SubagentSettings | null, unknown>> = Atom.make(
   AsyncResult.success(null)
 )
@@ -89,7 +87,7 @@ export interface WorkshopSubagentSlotState {
  */
 export function useWorkshopSubagentSlot(session: ChatSession | null, active: boolean): WorkshopSubagentSlotState {
   const action = useAction()
-  const capabilitiesResult = useAtomValue(active && session ? capabilitiesAtom(session.chatId) : idleCapabilitiesAtom)
+  const { result: capabilitiesResult } = useCapabilities(active ? session : null)
   const settingsResult = useAtomValue(active ? subagentSettingsAtom : idleSettingsAtom)
   const view = useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.snapshot ?? noSnapshot)
 
