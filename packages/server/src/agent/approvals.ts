@@ -443,6 +443,9 @@ export const offeredByGrants = <
  * `callerEnded` (`ToolContext.callerEnded`) is asked right before the question, which then isn't
  * shown, and once the user allowed it, which then counts for nothing here. The answer has its text.
  * What the user declined, or Off, is told as that.
+ *
+ * `denied`: the user declined it, or its access was withdrawn before the answer could be used. Absent
+ * on another `allow: false`: the question couldn't be asked or its answer couldn't be read.
  */
 export const askUser = (
   deps: Pick<PermitDeps, "reader" | "writer" | "userId" | "chatId" | "rolloutId">,
@@ -455,7 +458,12 @@ export const askUser = (
     readonly key?: string
     readonly callerEnded?: (() => string | undefined) | undefined
   }
-): Effect.Effect<{ readonly allow: boolean; readonly note: string | null; readonly callerEnded?: string }> =>
+): Effect.Effect<{
+  readonly allow: boolean
+  readonly note: string | null
+  readonly callerEnded?: string
+  readonly denied?: "declined" | "revoked"
+}> =>
   Effect.gen(function* () {
     const { writer, userId, rolloutId } = deps
     const { capability } = input
@@ -486,15 +494,18 @@ export const askUser = (
         ),
         Effect.ensuring(Effect.sync(() => (waiters.delete(key), input.onWaiting(null))))
       )
-    if (answered.revoked || answered.answer === "deny") return { allow: false, note: answered.note }
+    if (answered.revoked) return { allow: false, note: answered.note, denied: "revoked" as const }
+    if (answered.answer === "deny") return { allow: false, note: answered.note, denied: "declined" as const }
     const consumed = yield* writer.SettleToolApproval({
       userId: userId as never,
       rolloutId,
       toolCallId,
       status: "used"
     })
-    const late = consumed ? input.callerEnded?.() : undefined
-    return late === undefined ? { allow: consumed, note: null } : { allow: false, note: null, callerEnded: late }
+    // Allowed, but turned off (or its run stopped) before the answer was used.
+    if (!consumed) return { allow: false, note: null, denied: "revoked" as const }
+    const late = input.callerEnded?.()
+    return late === undefined ? { allow: true, note: null } : { allow: false, note: null, callerEnded: late }
   }).pipe(
     Effect.catchTag(["NotFound", "StorageError", "RpcClientError", "ApprovalRefused"], () =>
       Effect.succeed({ allow: false, note: null })

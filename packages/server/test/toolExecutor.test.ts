@@ -3,11 +3,13 @@
 // and stops. nestedCalls.test.ts runs it inside real agent loops.
 import { assert, describe, it } from "@effect/vitest"
 import { Type } from "@earendil-works/pi-ai"
+import type { LibraryRef } from "@dreamspan/shared/library.ts"
 import { Data, Deferred, Effect, Exit, Fiber, Logger, Option, Scheduler, Semaphore } from "effect"
 import type { PermitInput, PermitResult } from "../src/agent/approvals.ts"
 import { BAD_ARGS, missingTool } from "../src/agent/dispatcher.ts"
 import { issueOrder } from "../src/agent/parallelReads.ts"
 import { toolData } from "../src/agent/toolData.ts"
+import { cardSightRefusal } from "../src/agent/tools/library.ts"
 import {
   CallerEnded,
   callState,
@@ -858,6 +860,81 @@ describe("nested calls", () => {
         assert.deepStrictEqual([out[0]!.outcome, out[0]!.reason, out[0]!.fatal], [outcome, reason, fatal])
         assert.strictEqual(out[1]!.reason === "ended", fatal)
       }
+    })
+  )
+
+  it.effect("a denial the tool reports ends the caller, also once its code is over; a direct call has none", () =>
+    Effect.gen(function* () {
+      for (const reason of ["declined", "revoked"] as const) {
+        let over = false
+        const copies = tool("agent", (context) =>
+          Effect.sync(() => {
+            over = true
+            assert.strictEqual(context.callerEnded!(), "over")
+            context.userDenied!(reason)
+            return { text: "No copy was made.", isError: true }
+          })
+        )
+        const { out } = yield* nesting(
+          [copies],
+          (_nested, call) =>
+            Effect.gen(function* () {
+              return [
+                yield* call("a", "agent", { callerEnded: () => (over ? "over" : undefined) }),
+                yield* call("b", "agent")
+              ]
+            }),
+          {
+            context: (toolCallId) => ({ toolCallId }) as never
+          }
+        )
+        assert.deepStrictEqual(
+          out.map((r) => [r.outcome, r.reason, r.fatal]),
+          [
+            ["failed", reason, true],
+            ["refused", "ended", true]
+          ]
+        )
+      }
+      let direct: ToolContext | undefined
+      yield* nesting([], () => Effect.void, {
+        outer: { execute: (context) => Effect.sync(() => ((direct = context), { text: "" })) }
+      })
+      assert.isUndefined(direct!.userDenied)
+    })
+  )
+
+  it.effect("looking up whether a class is allowed ends nothing; a card whose access went does", () =>
+    Effect.gen(function* () {
+      const modes: Array<string | undefined> = []
+      const sight = {
+        inView: () => Effect.succeed(false),
+        allows: () => Effect.succeed(false),
+        gate: (_class: string, _line: string, mode?: "current") =>
+          Effect.sync(() => (modes.push(mode), { ok: false, text: "Off now.", reason: "revoked" }))
+      }
+      const card = { kind: "card", id: "card", entityId: "card", label: "Mara Quill" } as unknown as LibraryRef
+      const { out } = yield* nesting(
+        [
+          tool("peek", (context) =>
+            Effect.map(context.sight!.allows!("library.functions"), (allowed) => ({ text: String(allowed) }))
+          ),
+          tool("reopen", (context) =>
+            Effect.map(cardSightRefusal(context, card), (refusal) => ({ text: refusal!, isError: true }))
+          )
+        ],
+        (_nested, call) =>
+          Effect.gen(function* () {
+            return [yield* call("a", "peek"), yield* call("b", "reopen"), yield* call("c", "peek")]
+          }),
+        { context: (toolCallId) => ({ toolCallId, sight }) as never }
+      )
+      assert.deepStrictEqual(out.map((r) => [r.outcome, r.reason, r.fatal, r.output.text]).slice(0, 2), [
+        ["completed", undefined, false, "false"],
+        ["refused", "revoked", true, "Off now."]
+      ])
+      assert.strictEqual(out[2]!.reason, "ended")
+      assert.deepStrictEqual(modes, ["current"])
     })
   )
 

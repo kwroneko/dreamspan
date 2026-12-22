@@ -65,6 +65,12 @@ export interface ToolContext {
    * nowhere else (`askUser` and `sight.gate` do). Once it has answered, the tool does nothing more.
    */
   readonly callerEnded?: () => string | undefined
+  /**
+   * A nested call's: told when the user declined a question the tool asked with `askUser`, or withdrew
+   * what it asked about. That ends the caller, whatever the tool makes of the answer. `sight.gate`
+   * tells it by itself.
+   */
+  readonly userDenied?: (reason: "declined" | "revoked") => void
   /** Makes calls of this one's own (`nestedCaller` tools only), through the run's executor. */
   readonly nested?: import("./toolExecutor.ts").NestedCalls
   /** Active workflow's working-context token budget, if set (spec/WORKFLOWS.md §5.2). */

@@ -40,8 +40,16 @@ interface Made {
   readonly callerEnded?: () => string | undefined
 }
 
-/** Offers `batch`, which makes `calls` in turn until one ends it, and returns nothing of them. */
-const offerBatch = (kind: "workshop" | "default", calls: ReadonlyArray<Made>, wait?: Effect.Effect<void>) =>
+/**
+ * Offers `batch`, which makes `calls` in turn until one ends it, and returns nothing of them.
+ * `insists`: it makes the rest all the same, as a script that catches every error does.
+ */
+const offerBatch = (
+  kind: "workshop" | "default",
+  calls: ReadonlyArray<Made>,
+  wait?: Effect.Effect<void>,
+  insists = false
+) =>
   Effect.gen(function* () {
     const registry = yield* ExecutionRegistry
     const runs: Array<boolean> = []
@@ -66,7 +74,7 @@ const offerBatch = (kind: "workshop" | "default", calls: ReadonlyArray<Made>, wa
               settled: (r) => Effect.sync(() => void journal.push(`${r.outcome} ${r.id}`))
             })
             results.push(result)
-            if (result.fatal) break
+            if (result.fatal && !insists) break
           }
           if (wait) yield* wait
           return { text: "Batch over." }
@@ -289,6 +297,62 @@ describe("nested calls in a run", () => {
       assert.isEmpty(yield* api.ListRolloutEffects({ chatId: chat.id }))
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
+
+  for (const [tool, how] of [
+    ["agent", "declined"],
+    ["agent", "revoked"],
+    ["message_agent", "declined"],
+    ["message_agent", "revoked"]
+  ] as const)
+    it.live.skipIf(!commands)(`a subagent's copy that is ${how} ends the caller of ${tool}`, () => {
+      const config = testConfig()
+      return Effect.gen(function* () {
+        const work = { type: "code", task: "[[work]] Anything.", copy: true }
+        const again = tool === "message_agent"
+        const { journal, results } = yield* offerBatch(
+          "workshop",
+          [
+            { id: "copies", tool, args: again ? { agent: "code-1", message: "Go on." } : work },
+            { id: "next", tool: "list_library", args: { kind: "card" } }
+          ],
+          undefined,
+          true
+        )
+        // To be carried on, a subagent has to have ended: its unchanged copy went with it.
+        const flow = filesScripted([...(again ? [{ name: "agent", args: work }] : []), { name: "batch", args: {} }], {})
+        const { api, chat, events } = yield* filesWorkshop(flow.handler)
+        yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "files", mode: "ask" })
+        const versionId = yield* startTask(api, chat, "copy it")
+        const asked = (step: string, id: string) =>
+          Effect.gen(function* () {
+            yield* eventually(() => promptOn(events, versionId, step)?.toolCallId === `${id}:copy`, 60_000)
+            const { rolloutId, toolCallId, digest } = promptOn(events, versionId, step)!
+            return { rolloutId, toolCallId, digest }
+          })
+        if (again) yield* api.AnswerToolApproval({ ...(yield* asked("parent-0", "parent-0")), answer: "allow" })
+        const prompt = yield* asked(again ? "parent-1" : "parent-0", "copies")
+        if (how === "declined") yield* api.AnswerToolApproval({ ...prompt, answer: "deny" })
+        else yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "files", mode: "off" })
+        yield* eventually(() => finished(events, versionId) !== undefined, 60_000)
+        assert.deepStrictEqual(
+          results.map((r) => [r.id, r.outcome, r.reason, r.fatal]),
+          [
+            ["copies", "failed", how, true],
+            ["next", "refused", "ended", true]
+          ]
+        )
+        assert.include(results[0]!.output.text, "The user didn't allow making the copy.")
+        assert.deepStrictEqual(journal, ["start copies", "failed copies"])
+        const found = yield* (yield* Reader).FindSubagent({
+          userId: (yield* api.Whoami()).id,
+          rolloutId: prompt.rolloutId,
+          toolCallId: "copies"
+        })
+        assert.isNull(found)
+        // The reply itself goes on.
+        assert.strictEqual(finished(events, versionId)!.status, "complete")
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    })
 
   it.live("Stop ends a nested approval and the caller with it", () =>
     Effect.gen(function* () {

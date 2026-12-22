@@ -156,7 +156,7 @@ interface CallState {
   invalid?: boolean
   /** A nested call's: what `callerEnded` said when the user was about to be asked, or had allowed it. */
   callerEnded?: string
-  /** A nested call's: the user denied it a look at part of the library (librarySight.ts). */
+  /** A nested call's: the user denied it a question of its tool's own (a look at the library, a copy). */
   denied?: "declined" | "revoked"
 }
 
@@ -257,9 +257,10 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
       const own = deps.context(id, parent)
       const sight = own.sight
       if (parent === undefined) return own
-      const nested: ToolContext = callerEnded ? { ...own, callerEnded } : own
-      if (sight === undefined) return nested
       // The tool turns a denial into its own words, so a nested call's is noted where it is made.
+      const userDenied = (reason: "declined" | "revoked") => void (state.denied ??= reason)
+      const nested: ToolContext = { ...own, ...(callerEnded ? { callerEnded } : {}), userDenied }
+      if (sight === undefined) return nested
       const gate: LibrarySight["gate"] = (capability, line, mode) =>
         Effect.suspend(() =>
           // Refused at an earlier question: a tool that could do without that one still ends here.
@@ -267,8 +268,7 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
             ? Effect.succeed({ ok: false, text: state.callerEnded, reason: "caller_ended" } as const)
             : Effect.tap(sight.gate(capability, line, mode, callerEnded), (decision) =>
                 Effect.sync(() => {
-                  if (!decision.ok && decision.reason && decision.reason !== "caller_ended")
-                    state.denied ??= decision.reason
+                  if (!decision.ok && decision.reason && decision.reason !== "caller_ended") userDenied(decision.reason)
                 })
               )
         )
@@ -584,7 +584,7 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
             return result("failed", output, why)
           })
 
-        /** A look at the library the user denied ends the caller, as a declined approval does. */
+        /** A question of the tool's own that the user denied ends the caller, as a declined approval does. */
         const withDenial = (own: NestedResult): NestedResult => {
           const reason = state.denied
           if (reason === undefined || own.fatal) return own
