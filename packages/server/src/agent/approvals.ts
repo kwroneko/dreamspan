@@ -15,7 +15,7 @@ import type { Reader, Writer } from "../db/Database.ts"
 import { mcpToolAllowed } from "@dreamspan/shared/mcp.ts"
 import { type CapabilityRegistries, MCP_CAPABILITY, resolveMode } from "./capabilities.ts"
 import { mcpHostOf, mcpStoryOn, mcpWorkshopMode } from "./tools/mcp.ts"
-import type { RolloutTool, ToolContext } from "./tools.ts"
+import type { McpToolRef, RolloutTool, ToolContext } from "./tools.ts"
 
 /** Classes whose calls never leave the reply: no capability, no asking (a swipe undoes them). */
 const IN_REPLY = new Set(["read", "chat_state"])
@@ -114,6 +114,49 @@ export interface PermitInput {
   readonly onWaiting: (prompt: ApprovalPrompt | null) => void
 }
 
+/** Which MCP servers and tools may be used now, read once and then asked of any tool. */
+export const readMcpAccess = ({
+  reader,
+  userId,
+  chatId,
+  story
+}: Pick<PermitDeps, "reader" | "userId" | "chatId" | "story">) =>
+  Effect.gen(function* () {
+    const workflowBindings = story?.workflowBindingsNow
+      ? yield* story.workflowBindingsNow.pipe(
+          Effect.orElseSucceed(
+            () =>
+              new Map<string, ReadonlySet<string> | null>() as ReadonlyMap<string, ReadonlySet<string> | null> | null
+          )
+        )
+      : null
+    const choices =
+      story && workflowBindings === null
+        ? story.choicesNow
+          ? yield* story.choicesNow.pipe(Effect.orElseSucceed(() => story.mcpChoices))
+          : story.mcpChoices
+        : undefined
+    const entries = story
+      ? (yield* reader.McpStoryConnections({ userId: userId as never })).map((connection) => ({
+          connection,
+          grant: (workflowBindings !== null ? workflowBindings.has(connection.id) : mcpStoryOn(connection, choices))
+            ? ("allow" as const)
+            : ("off" as const)
+        }))
+      : yield* reader.McpWorkshopConnections({ userId: userId as never, chatId: chatId as never })
+    return (ref: Pick<McpToolRef, "connection" | "tool">) => {
+      const entry = entries.find(({ connection }) => connection.id === ref.connection)
+      if (!entry) return { standing: "missing" } as const
+      const { connection } = entry
+      if (mcpWorkshopMode(entry) === "off") return { standing: "off", connection } as const
+      const listed = connection.tools.find((t) => t.name === ref.tool)
+      const stageSubset = workflowBindings?.get(ref.connection)
+      return !listed || !mcpToolAllowed(listed, connection.use) || (stageSubset && !stageSubset.has(ref.tool))
+        ? ({ standing: "tool_off", connection } as const)
+        : ({ standing: "allowed", connection } as const)
+    }
+  })
+
 export interface PermitDeps {
   readonly registries: CapabilityRegistries
   readonly reader: Reader["Service"]
@@ -193,57 +236,21 @@ export const makePermit =
       if (tool.capability === MCP_CAPABILITY && tool.mcp) {
         const ref = tool.mcp
         const story = deps.story
-        const workflowBindings = story?.workflowBindingsNow
-          ? yield* story.workflowBindingsNow.pipe(
-              Effect.orElseSucceed(
-                () =>
-                  new Map<string, ReadonlySet<string> | null>() as ReadonlyMap<
-                    string,
-                    ReadonlySet<string> | null
-                  > | null
-              )
-            )
-          : null
-        const choices =
-          story && workflowBindings === null
-            ? story.choicesNow
-              ? yield* story.choicesNow.pipe(Effect.orElseSucceed(() => story.mcpChoices))
-              : story.mcpChoices
-            : undefined
-        const entry = story
-          ? (yield* reader.McpStoryConnections({ userId: userId as never }))
-              .filter((c) => c.id === ref.connection)
-              .map((connection) => ({
-                connection,
-                grant: (
-                  workflowBindings !== null ? workflowBindings.has(connection.id) : mcpStoryOn(connection, choices)
-                )
-                  ? ("allow" as const)
-                  : ("off" as const)
-              }))[0]
-          : (yield* reader.McpWorkshopConnections({
-              userId: userId as never,
-              chatId: deps.chatId as never
-            })).find((e) => e.connection.id === ref.connection)
-        if (!entry)
+        const now = (yield* readMcpAccess(deps))(ref)
+        if (now.standing === "missing")
           return { run: false, text: unavailableText ?? `${ref.connectionName} isn't available here now.` } as const
-        if (mcpWorkshopMode(entry) === "off")
+        const { connection } = now
+        if (now.standing === "off")
           return {
             run: false,
-            text: unavailableText ?? (story ? storyOffText(entry.connection.name) : offText(entry.connection.name))
+            text: unavailableText ?? (story ? storyOffText(connection.name) : offText(connection.name))
           } as const
-        const listed = entry.connection.tools.find((t) => t.name === ref.tool)
-        const stageSubset = workflowBindings !== null ? workflowBindings.get(ref.connection) : null
-        if (
-          !listed ||
-          !mcpToolAllowed(listed, entry.connection.use) ||
-          (stageSubset !== null && stageSubset !== undefined && !stageSubset.has(ref.tool))
-        )
+        if (now.standing === "tool_off")
           return {
             run: false,
             text:
               unavailableText ??
-              `${entry.connection.name}'s tool “${ref.tool}” isn't allowed now, so this wasn't done. Don't try it again unless the user allows it.`
+              `${connection.name}'s tool “${ref.tool}” isn't allowed now, so this wasn't done. Don't try it again unless the user allows it.`
           } as const
         const invalidCall = validate?.()
         if (invalidCall) return { run: false, text: invalidCall } as const
@@ -252,9 +259,9 @@ export const makePermit =
         const last = sent.at(-1)
         if (!last) return { run: true } as const
         rerun = {
-          connectionId: entry.connection.id,
-          connection: entry.connection.name,
-          host: mcpHostOf(entry.connection),
+          connectionId: connection.id,
+          connection: connection.name,
+          host: mcpHostOf(connection),
           sentAt: last.startedAt,
           status: last.status
         }
