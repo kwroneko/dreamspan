@@ -36,7 +36,8 @@ import { toolData, toolDataParts } from "./toolData.ts"
 import type { BoundImageModel, FrozenTool, RolloutTool } from "./tools.ts"
 import { mcpEntriesForSlotItems, mcpOfferTools, readResultTool, type McpWorkshopEntry } from "./tools/mcp.ts"
 import { STORY_REF_TOOLS } from "./tools/storyFiles.ts"
-import { VISUAL_MEDIA_TOOL_IDS } from "./tools/visualMedia.ts"
+import { wantsAssetsManifest } from "./tools/visualMedia.ts"
+import { BOARD_TOOL_IDS, boardHandoffLine, mapReadings } from "./boardEdits.ts"
 
 /** Generalized terminal tool name ending any non-Reply workflow stage. */
 export const FINISH_STAGE = "finish_stage"
@@ -229,7 +230,7 @@ const plainLine = (text: string, max: number): string =>
  * definition: a stage run again from storage may not have it, and its brief must stay the same.
  */
 const callLabel = (call: RecordedCall, tool?: FrozenTool): string => {
-  if (call.name === RUN_JS) return ""
+  if (call.name === RUN_JS || BOARD_TOOL_IDS.has(call.name)) return ""
   if (changesFunction(call) || call.name === "read_function") return functionName(call.args.name)
   if (!call.child) return argLabel(call.args, tool)
   if (call.child.attached !== null) return plainLine(call.child.attached, 100)
@@ -259,7 +260,12 @@ const rollLine = (call: RecordedCall): string => {
   return `- ${text}${isHiddenRoll(call) ? ` ${HIDDEN_ROLL}` : ""}`
 }
 
-const stateLine = (call: RecordedCall, tool?: FrozenTool): string => {
+/** Null: nothing a later stage is told of (a map change the player can't see). */
+const stateLine = (call: RecordedCall, tool?: FrozenTool): string | null => {
+  if (call.name === "edit_board") {
+    const line = call.isError ? null : boardHandoffLine(call.result)
+    return line === null ? null : `- ${call.child ? plainLine(line, 600) : oneLine(line, 600)}`
+  }
   if (changesFunction(call)) return functionChange(call)
   const label = callLabel(call, tool)
   const head = label ? `- ${call.name} (${label})` : `- ${call.name}`
@@ -289,6 +295,9 @@ const chosenScriptText = (call: RecordedCall, holdsHiddenRoll: boolean): string 
   ].join("\n")
 }
 
+const MAPS_IN_BRIEF =
+  "What was read, previewed or measured on a map is never passed on, nor is a script that used one: put what the next stage needs of it in the brief."
+
 /**
  * Dynamically builds the terminal `finish_stage` tool definition for any non-Reply workflow stage
  * based on its effective `outboundHandoffs` (spec/WORKFLOWS.md §5.4):
@@ -298,6 +307,7 @@ const chosenScriptText = (call: RecordedCall, holdsHiddenRoll: boolean): string 
  */
 export const finishStageDefinition = (plannedStage: PlannedStage, allowPass: boolean): FrozenTool => {
   const targets = plannedStage.outboundHandoffs
+  const maps = plannedStage.stage.builtinTools.some((id) => BOARD_TOOL_IDS.has(id)) ? ` ${MAPS_IN_BRIEF}` : ""
   const passField = allowPass
     ? {
         pass: Type.Optional(
@@ -342,7 +352,7 @@ export const finishStageDefinition = (plannedStage: PlannedStage, allowPass: boo
           : Type.Optional(Type.String({ description: briefDescription })),
         include_call_ids: Type.Optional(
           Type.Array(Type.String(), {
-            description: `Tool call IDs from this stage whose full outputs should be passed verbatim to "${t.toName}".`
+            description: `Tool call IDs from this stage whose full outputs should be passed verbatim to "${t.toName}".${maps}`
           })
         ),
         ...passField
@@ -377,8 +387,7 @@ export const finishStageDefinition = (plannedStage: PlannedStage, allowPass: boo
       handoffs: anyRequired && !allowPass ? handoffsObj : Type.Optional(handoffsObj),
       include_call_ids: Type.Optional(
         Type.Array(Type.String(), {
-          description:
-            "Tool call IDs from this stage whose full outputs should be passed verbatim to addressed downstream stages."
+          description: `Tool call IDs from this stage whose full outputs should be passed verbatim to addressed downstream stages.${maps}`
         })
       ),
       ...passField
@@ -529,8 +538,8 @@ export const buildIncomingHandoffs = (
       if (diceCalls.length > 0) sections.push(`Dice rolls:\n${diceCalls.map(rollLine).join("\n")}`)
       // 2. Compact state mutations
       const mutations = calls.filter((c) => changedState(c, toolByName.get(c.name)))
-      if (mutations.length > 0) {
-        const lines = mutations.map((c) => stateLine(c, toolByName.get(c.name)))
+      const lines = mutations.map((c) => stateLine(c, toolByName.get(c.name))).filter((line) => line !== null)
+      if (lines.length > 0) {
         sections.push(`State updated before this stage:\n${lines.join("\n")}`)
       }
     }
@@ -539,19 +548,26 @@ export const buildIncomingHandoffs = (
     if (includeCallIds.length > 0) {
       const hidden = new Set(scripts.flatMap((script) => (script.hiddenRoll ? [script.outerCallId] : [])))
       const refBlocks: Array<string> = []
+      // They may tell what is hidden, so none is passed on; the stage was told to put it in its brief.
+      const unsaid = mapReadings(
+        calls,
+        new Set(scripts.flatMap((script) => (script.usedMap ? [script.outerCallId] : [])))
+      )
       for (const id of includeCallIds) {
-        const matchedCalls = calls.filter((c) => c.id === id)
+        const matchedCalls = calls.filter((c) => c.id === id && !unsaid.has(c))
         for (const call of matchedCalls) {
           if (summary && call.name === ROLL && !call.isError) continue
           const meta = toolByName.get(call.name)
           const label = callLabel(call, meta)
           const header = label ? `${call.name} (${label})` : call.name
           const formatted =
-            call.child !== undefined || call.name === RUN_JS
-              ? chosenScriptText(call, call.name === RUN_JS && hidden.has(call.id))
-              : meta?.mcp !== undefined && toolDataParts(call.result).frame === undefined
-                ? toolData(truncateText(call.result.trim()))
-                : cleanToolOutput(call.result)
+            call.name === "edit_board"
+              ? plainLine((call.isError ? null : boardHandoffLine(call.result)) ?? "No change the player can see.", 600)
+              : call.child !== undefined || call.name === RUN_JS
+                ? chosenScriptText(call, call.name === RUN_JS && hidden.has(call.id))
+                : meta?.mcp !== undefined && toolDataParts(call.result).frame === undefined
+                  ? toolData(truncateText(call.result.trim()))
+                  : cleanToolOutput(call.result)
           refBlocks.push(`[${header}]\n${formatted}`)
         }
       }
@@ -781,7 +797,10 @@ export interface ResolvedStageTools {
   readonly availableImageModels: ReadonlyArray<BoundImageModel>
   readonly subagentModelPicks: ReadonlyArray<string> | undefined
   readonly hasRefTools: boolean
-  readonly hasVisualTools: boolean
+  /** Its requests list the story's images. */
+  readonly listsAssets: boolean
+  /** Its requests name the map the player sees. */
+  readonly hasMapTools: boolean
 }
 
 const REF_TOOL_SET: ReadonlySet<string> = new Set(STORY_REF_TOOLS)
@@ -898,7 +917,8 @@ export const resolveStageTools = (input: {
     availableImageModels: imageModels,
     subagentModelPicks,
     hasRefTools: builtinTools.some((t) => REF_TOOL_SET.has(t.id)),
-    hasVisualTools: builtinTools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id))
+    listsAssets: wantsAssetsManifest(builtinTools),
+    hasMapTools: builtinTools.some((t) => BOARD_TOOL_IDS.has(t.id))
   }
 }
 

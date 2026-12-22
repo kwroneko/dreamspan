@@ -162,6 +162,8 @@ export class Draft extends Schema.Class<Draft>("Draft")({
 export const isUserDraftForm = (targetId: string, field: string): boolean => {
   if (targetId.startsWith("bin-capacity:")) return true // The field is the bin section's label.
   switch (field) {
+    case "Story map":
+      return targetId.startsWith("map:")
     case "Settings":
       return targetId === "network" || targetId.startsWith("connection:") || targetId.startsWith("mcp:")
     case "Names":

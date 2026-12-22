@@ -1,4 +1,10 @@
 // Story map wire format (spec/BOARDS.md). Distances are in cells unless noted.
+/** The radius a prop or token has when its item gives none, in cells. */
+export const PROP_RADIUS = 0.45
+export const TOKEN_RADIUS = 0.42
+/** The thickness of a line or wall that gives no weight, in cells. */
+export const LINE_WEIGHT = 0.15
+
 export type BoardPoint = readonly [number, number]
 export interface BoardImage {
   readonly mediaId: string

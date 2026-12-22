@@ -1,6 +1,6 @@
 // The same illustration for story maps and a model's preview. Coordinates are in cells.
 // Only the renderer supplies shapes, paths, element names, ids and paint servers.
-import type { Board, BoardItem, BoardMark } from "./board.ts"
+import { LINE_WEIGHT, PROP_RADIUS, TOKEN_RADIUS, type Board, type BoardItem, type BoardMark } from "./board.ts"
 
 type Attributes = Readonly<Record<string, string | number>>
 export interface Ink {
@@ -220,7 +220,15 @@ export function boardArt(board: Board, prefix: string, options: BoardArtOptions 
       images.set(mediaId, key)
       defs.push({
         tag: "image",
-        attrs: { id: key, href: src, x: 0, y: 0, width: 1, height: 1, preserveAspectRatio: "none" }
+        attrs: {
+          id: key,
+          href: src,
+          x: 0,
+          y: 0,
+          width: 1,
+          height: 1,
+          preserveAspectRatio: mediaId === board.background?.mediaId ? "none" : "xMidYMid slice"
+        }
       })
     }
     return { tag: "use", attrs: { href: "#" + key } }
@@ -255,18 +263,31 @@ export function boardArt(board: Board, prefix: string, options: BoardArtOptions 
       const d =
         "M" + t.points!.map(([px, py]) => `${px + 0.5} ${py + 0.5}`).join("L") + (t.kind === "polygon" ? "Z" : "")
       if (t.kind === "wall") {
-        const thickness = t.weight ?? 0.31
+        const thickness = t.weight ?? LINE_WEIGHT
         shape.push(
-          draw(d, "none", dark, thickness + 0.12),
-          draw(d, "none", pigment(t.stroke, "#ada994"), thickness),
-          draw(d, "none", "#fff3ce", 0.03, { opacity: 0.64, strokeDasharray: ".14 .18" })
+          draw(d, "none", dark, thickness),
+          draw(d, "none", pigment(t.stroke, "#ada994"), thickness * 0.69),
+          draw(d, "none", "#fff3ce", Math.min(thickness * 0.2, 0.03), { opacity: 0.64, strokeDasharray: ".14 .18" })
         )
-      } else shape.push(draw(d, t.kind === "line" ? "none" : fill, pigment(t.stroke, ink), t.weight ?? 0.07))
+      } else
+        shape.push(
+          draw(
+            d,
+            t.kind === "line" ? "none" : fill,
+            pigment(t.stroke, ink),
+            t.weight ?? (t.kind === "line" ? LINE_WEIGHT : 0.07)
+          )
+        )
     } else {
       const items: Ink[] = []
       switch (t.kind) {
         case "prop":
-          items.push(...prop(t.mark ?? "rock", fill))
+          {
+            const r = t.radius ?? PROP_RADIUS
+            const image = t.mediaId && picture(t.mediaId)
+            if (image) items.push(group([image], { transform: `scale(${2 * r}) translate(-.5 -.5)` }))
+            else items.push(group(prop(t.mark ?? "rock", fill), { transform: `scale(${r / PROP_RADIUS})` }))
+          }
           break
         case "door":
           items.push(
@@ -291,7 +312,7 @@ export function boardArt(board: Board, prefix: string, options: BoardArtOptions 
           )
           break
         case "token": {
-          const r = t.radius ?? 0.42,
+          const r = t.radius ?? TOKEN_RADIUS,
             color = pigment(t.fill, "#337c91")
           const avatar = t.mediaId && picture(t.mediaId)
           items.push(

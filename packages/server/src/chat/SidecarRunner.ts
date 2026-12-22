@@ -43,7 +43,8 @@ import { mcpOutputs } from "../agent/javascript/toolDocs.ts"
 import { finalJavaScript, javaScriptAssembly, sameRunModel, tellJavaScript } from "../assembler/javaScriptPrompt.ts"
 import { type BoundImageModel, type FrozenTool, type RolloutTool, frozenTool, offeredFor } from "../agent/tools.ts"
 import { type McpWorkshopEntry, mcpLoadingOverrides, mcpSkillOf } from "../agent/tools/mcp.ts"
-import { VISUAL_MEDIA_TOOL_IDS } from "../agent/tools/visualMedia.ts"
+import { wantsAssetsManifest } from "../agent/tools/visualMedia.ts"
+import { BOARD_TOOL_IDS } from "../agent/boardEdits.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
 import {
   buildIncomingHandoffs,
@@ -63,6 +64,7 @@ import { AppConfig } from "../config.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import { executionRegistry } from "../execution.ts"
 import { WorkshopFiles } from "../files/WorkshopFiles.ts"
+import { Formats } from "../importer/Formats.ts"
 import { MediaHolds } from "../importer/MediaHolds.ts"
 import { replySpeaker, type StageAgent } from "../lcm/stageAgents.ts"
 import { Summarizer } from "../lcm/Summarizer.ts"
@@ -201,6 +203,7 @@ export class SidecarRunner extends Context.Service<
       const mcpOpt = yield* Effect.serviceOption(McpConnections)
       const workshopFilesOpt = yield* Effect.serviceOption(WorkshopFiles)
       const holdsOpt = yield* Effect.serviceOption(MediaHolds)
+      const formatsOpt = yield* Effect.serviceOption(Formats)
       const summarizer = yield* Summarizer
       const scope = yield* Effect.scope
 
@@ -333,9 +336,9 @@ export class SidecarRunner extends Context.Service<
               continuity: input.stageContinuity ?? "per_turn"
             })
             if (!pinned || active.get(key) !== entry) return yield* Effect.interrupt
-            const hasVisualTools = input.tools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id))
+            const hasMapTools = input.tools.some((t) => BOARD_TOOL_IDS.has(t.id))
             const hasMcpTools = input.tools.some((t) => t.mcp !== undefined)
-            const assetsManifest = hasVisualTools
+            const assetsManifest = wantsAssetsManifest(input.tools)
               ? yield* buildStoryAssetsManifest(reader, {
                   userId: input.userId,
                   chatId: input.chatId,
@@ -404,6 +407,7 @@ export class SidecarRunner extends Context.Service<
                 ...(input.workingBudget !== undefined ? { workingBudget: input.workingBudget } : {}),
                 ...(input.referenceManifest ? { referenceManifest: input.referenceManifest } : {}),
                 ...(assetsManifest ? { assetsManifest } : {}),
+                ...(hasMapTools ? { namesMap: true } : {}),
                 ...(markerSkills ? { skills: markerSkills } : {}),
                 ...(input.briefs?.length
                   ? { pendingReminders: input.briefs.map(({ kind, title, content }) => ({ kind, title, content })) }
@@ -559,6 +563,7 @@ export class SidecarRunner extends Context.Service<
               writer,
               providers,
               ...(Option.isSome(holdsOpt) ? { holds: holdsOpt.value } : {}),
+              ...(Option.isSome(formatsOpt) ? { formats: formatsOpt.value } : {}),
               ...(input.request.autoGuard !== undefined ? { auto: input.request.autoGuard } : {}),
               defaultImageModel: null,
               availableImageModels: effectiveImageModels

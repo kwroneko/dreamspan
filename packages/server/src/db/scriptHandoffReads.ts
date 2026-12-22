@@ -4,6 +4,7 @@ import type { ScriptError, ScriptOutput } from "@dreamspan/shared/scriptJournal.
 import { HANDOFF_RESULT_CHARS, type ScriptHandoff, type ScriptHandoffCall } from "@dreamspan/shared/scriptHandoffs.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { BOARD_TOOL_IDS } from "../agent/boardEdits.ts"
 import { recoveredOperationText } from "./operationReceipts.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { readPayloads } from "./scriptJournal.ts"
@@ -160,6 +161,7 @@ export const makeScriptHandoffReadHandlers = Effect.gen(function* () {
             outerCallId: script.outer_call_id,
             scope,
             hiddenRoll: calls.some((call) => inScript(call) && call.status === "completed" && hiddenRoll(call)),
+            usedMap: calls.some((call) => inScript(call) && BOARD_TOOL_IDS.has(call.tool)),
             calls: handed.filter(inScript).map(callOf)
           }
         })

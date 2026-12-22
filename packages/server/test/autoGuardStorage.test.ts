@@ -3,7 +3,9 @@ import { join } from "node:path"
 import { assert, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import type { UserId } from "@dreamspan/shared/domain.ts"
 import { attributed, checkAutoTurn, claimAutoTurn, trackAutoRuns } from "../src/db/autoGuard.ts"
+import { makeBoardWrites } from "../src/db/boardWrites.ts"
 import { writerConnection } from "../src/db/connection.ts"
 import { migrate, migrationDefinitions } from "../src/db/migrations.ts"
 import { transaction } from "../src/db/tx.ts"
@@ -198,6 +200,81 @@ it.effect("own text and tool effects survive, workshop writes with the same roll
         sql`UPDATE version_records SET content = 'Workshop' WHERE id = 'v'`
       )
       yield* refused(token)
+    })
+  )
+)
+
+it.effect("a reply's own map change survives, and another reply's or the user's ends the run", () =>
+  run(
+    Effect.gen(function* () {
+      const { sql, start, refused } = yield* setup
+      for (const id of ["run", "other"])
+        yield* sql`INSERT INTO rollouts (id,chat_id,kind,status,slot_id,fork_id,role,request_class,created_at,updated_at)
+          VALUES (${id},'chat','generation','running','s','chat','assistant','interactive',1,1)`
+      yield* sql`UPDATE versions SET rollout_id = 'run' WHERE id = 'v'`
+      yield* sql`INSERT INTO version_records (id, slot_id, ordinal, status, writer, content, macro_mode, origin, created_at, updated_at, authoring_fork_id, rollout_id)
+        VALUES ('w', 's', 1, 'complete', 'model', 'Another swipe', 'verbatim', 'generated', 1, 1, 'chat', 'other')`
+      // The gallery is the image's only initial holder. A map that adopts it changes
+      // bookkeeping in the gallery, never the pictures or settings a model can see.
+      yield* sql`INSERT INTO media_assets VALUES ('inn-art','sha','image/png',4,4,1,'synthetic',1)`
+      yield* sql`INSERT INTO settings VALUES ('user','u','chat_backgrounds','[{"mediaId":"inn-art","galleryOnly":true}]',1,1)`
+      const maps = attributed(makeBoardWrites(sql, undefined as never))
+      const userId = "u" as UserId
+      const board = {
+        id: "inn",
+        name: "Inn",
+        background: { mediaId: "inn-art" },
+        width: 4,
+        height: 4,
+        grid: true,
+        scale: 5,
+        unit: "ft",
+        theme: "stone",
+        items: []
+      } as const
+      const apply = (rolloutId: string, revision: string, active: string | null) =>
+        maps.ApplyBoardEffect({
+          userId,
+          rolloutId,
+          toolCallId: `${rolloutId}-${revision}-${active}`,
+          change: { revision, board, active }
+        })
+      const token = yield* start
+      const made = yield* apply("run", "", "inn")
+      const [used] = yield* sql<{
+        galleryOnly: number
+      }>`SELECT value_json ->> '$[0].galleryOnly' AS galleryOnly FROM settings WHERE key='chat_backgrounds'`
+      assert.strictEqual(used?.galleryOnly, 0)
+      yield* checkAutoTurn(sql, at, token)
+      yield* apply("other", "", null)
+      yield* refused(token)
+
+      const again = yield* start
+      yield* checkAutoTurn(sql, at, again)
+      yield* maps.ChangeBoard({
+        userId,
+        chatId: "chat" as never,
+        forkId: null,
+        leafSlotId: "s" as never,
+        change: { revision: made.revision, active: null }
+      })
+      yield* refused(again)
+    })
+  )
+)
+
+it.effect("a real gallery edit in a reply still ends Auto", () =>
+  run(
+    Effect.gen(function* () {
+      const { sql, start, write, refused } = yield* setup
+      yield* sql`INSERT INTO settings VALUES ('user','u','chat_backgrounds','[{"mediaId":"a","galleryOnly":true}]',1,1)`
+      const token = yield* start
+      yield* write(
+        "SaveGeneration",
+        { versionId: "v" },
+        sql`UPDATE settings SET value_json='[{"mediaId":"b","galleryOnly":false}]' WHERE key='chat_backgrounds'`
+      )
+      yield* refused(token, "settings")
     })
   )
 )

@@ -121,6 +121,7 @@ import { DecisionEngine } from "../decision/engine.ts"
 import { RefusalJudge } from "../decision/RefusalJudge.ts"
 import { McpConnections } from "../mcp/McpConnections.ts"
 import { WorkshopFiles } from "../files/WorkshopFiles.ts"
+import { Formats } from "../importer/Formats.ts"
 import { MediaHolds } from "../importer/MediaHolds.ts"
 import {
   enabledServers,
@@ -201,6 +202,7 @@ export const layer = Layer.effect(
     const workshopFiles = Option.getOrUndefined(yield* Effect.serviceOption(WorkshopFiles))
     const sidecarRunner = Option.getOrUndefined(yield* Effect.serviceOption(SidecarRunner))
     const mediaHolds = Option.getOrUndefined(yield* Effect.serviceOption(MediaHolds))
+    const formats = Option.getOrUndefined(yield* Effect.serviceOption(Formats))
 
     const { interrupted, unsettledScripts } = yield* writer.InterruptRollouts()
     if (interrupted > 0) yield* Effect.logWarning(`${interrupted} rollouts were interrupted by the last shutdown`)
@@ -394,6 +396,7 @@ export const layer = Layer.effect(
           writer,
           providers,
           ...(mediaHolds ? { holds: mediaHolds } : {}),
+          ...(formats ? { formats } : {}),
           ...(request.autoGuard !== undefined ? { auto: request.autoGuard } : {}),
           defaultImageModel: resumeIsWorkflow ? null : (resumeDefaults?.imageModel ?? null),
           ...(resumeIsWorkflow ? { availableImageModels: frozen.availableImageModels } : {}),
@@ -720,6 +723,7 @@ export const layer = Layer.effect(
               writer,
               providers,
               ...(mediaHolds ? { holds: mediaHolds } : {}),
+              ...(formats ? { formats } : {}),
               ...(request.autoGuard !== undefined ? { auto: request.autoGuard } : {}),
               defaultImageModel:
                 defaultImgOverride !== undefined
@@ -1771,7 +1775,7 @@ export const layer = Layer.effect(
           // B2. Single-Stage Agentic Reply (`builtin:story-tools` / legacy `agent.enabled`)
           // -------------------------------------------------------------------------
           if (!isMultiStage) {
-            const replyAssetsManifest = replyToolsResolved.hasVisualTools
+            const replyAssetsManifest = replyToolsResolved.listsAssets
               ? yield* buildStoryAssetsManifest(reader, { userId, chatId, forkId, leafSlotId: parent, versionId })
               : ""
             const markerSkills =
@@ -1817,6 +1821,7 @@ export const layer = Layer.effect(
                   ...(replyStage.sendNudge?.trim() ? { sendNudge: replyStage.sendNudge.trim() } : {}),
                   ...(replyToolsResolved.hasRefTools && referenceManifest ? { referenceManifest } : {}),
                   ...(replyAssetsManifest ? { assetsManifest: replyAssetsManifest } : {}),
+                  ...(replyToolsResolved.hasMapTools ? { namesMap: true } : {}),
                   ...(markerSkills ? { skills: markerSkills } : {}),
                   ...told
                 }
@@ -2505,7 +2510,7 @@ export const layer = Layer.effect(
               const stageTools = resolveToolsForStage(plannedStage, stageModelChoice)
               const allowPass = position === "upstream" && stage.allowPass === true && !passedHere
               yield* pinRun(stage)
-              const stageAssetsManifest = stageTools.hasVisualTools
+              const stageAssetsManifest = stageTools.listsAssets
                 ? yield* buildStoryAssetsManifest(reader, {
                     userId,
                     chatId,
@@ -2567,6 +2572,7 @@ export const layer = Layer.effect(
                   ...(volatileStageHandoffs ? { stageHandoffs: volatileStageHandoffs } : {}),
                   ...(stageTools.hasRefTools && referenceManifest ? { referenceManifest } : {}),
                   ...(stageAssetsManifest ? { assetsManifest: stageAssetsManifest } : {}),
+                  ...(stageTools.hasMapTools ? { namesMap: true } : {}),
                   ...(stageMarkerSkills ? { skills: stageMarkerSkills } : {}),
                   ...(seesReply ? { writtenReply: tracker.text() } : {}),
                   ...(seesReply && stage.receiveReplyReasoning !== false && tracker.writtenReasoning()
@@ -2993,7 +2999,7 @@ export const layer = Layer.effect(
                 if (turnPassed) return Stream.empty
                 const sources = yield* sourcesOf(plan.reply)
                 yield* pinRun(replyStage)
-                const replyAssetsManifest = replyToolsResolved.hasVisualTools
+                const replyAssetsManifest = replyToolsResolved.listsAssets
                   ? yield* buildStoryAssetsManifest(reader, {
                       userId,
                       chatId,
@@ -3072,6 +3078,7 @@ export const layer = Layer.effect(
                     ...(volatileReplyHandoffs ? { stageHandoffs: volatileReplyHandoffs } : {}),
                     ...(replyToolsResolved.hasRefTools && referenceManifest ? { referenceManifest } : {}),
                     ...(replyAssetsManifest ? { assetsManifest: replyAssetsManifest } : {}),
+                    ...(replyToolsResolved.hasMapTools ? { namesMap: true } : {}),
                     ...(replyMarkerSkills ? { skills: replyMarkerSkills } : {}),
                     ...writerTold
                   }

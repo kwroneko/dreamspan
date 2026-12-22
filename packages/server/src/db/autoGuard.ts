@@ -123,6 +123,23 @@ const overrideTouch = (row: "NEW" | "OLD") =>
   `${touch(FORK, `${row}.chat_id`, `${row}.fork_id`, `${row}.kind NOT IN ('summary_revision', 'summary_choice', 'summary_superseded', 'summary_swipe', 'summary_replace')`)}
    ${touch(SUMMARY, `${row}.chat_id`, `${row}.fork_id`, `${row}.kind IN ('summary_revision', 'summary_choice', 'summary_superseded', 'summary_swipe', 'summary_replace')`)}`
 
+// promoteBackgroundMedia changes only which code is responsible for keeping image bytes alive.
+// Treat that as a library touch for the writing reply, but keep a real gallery change or
+// any other setting in the same transaction a configuration change, including for that reply.
+const settingUpdate = `INSERT INTO auto_touches (kind)
+  SELECT CASE WHEN NEW.scope = 'user' AND (NEW.key = 'chat_backgrounds' OR NEW.key GLOB 'chat_local_backgrounds:*')
+    AND NEW.revision = OLD.revision AND NEW.updated_at = OLD.updated_at
+    AND json_type(OLD.value_json) = 'array' AND json_type(NEW.value_json) = 'array'
+    AND json_array_length(OLD.value_json) = json_array_length(NEW.value_json)
+    AND NOT EXISTS (
+      SELECT 1 FROM json_each(OLD.value_json) AS prior
+      WHERE CASE WHEN prior.type = 'object' AND json_type(prior.value, '$.galleryOnly') = 'true'
+        THEN json_extract(NEW.value_json, prior.fullkey) IS NOT prior.value
+          AND json_extract(NEW.value_json, prior.fullkey) IS NOT json_set(prior.value, '$.galleryOnly', json('false'))
+        ELSE json_extract(NEW.value_json, prior.fullkey) IS NOT prior.value END
+    ) THEN '${LIBRARY}' ELSE '${CONFIG}' END
+  WHERE EXISTS (SELECT 1 FROM auto_guards WHERE broken IS NULL);`
+
 const statements: ReadonlyArray<string> = [
   `CREATE TEMP TABLE IF NOT EXISTS auto_guards (
     id TEXT PRIMARY KEY,
@@ -239,7 +256,13 @@ const statements: ReadonlyArray<string> = [
     return [
       trigger(`split_${name}`, event, "thread_splits", touch(CHAT, `${row}.chat_id`)),
       trigger(`member_${name}`, event, "thread_members", touch(CHAT, splitChat(`${row}.split_id`))),
-      trigger(`setting_${name}`, event, "settings", config(), `${row}.scope IN ${SENT_SCOPES}`),
+      trigger(
+        `setting_${name}`,
+        event,
+        "settings",
+        event === "UPDATE" ? settingUpdate : config(),
+        `${row}.scope IN ${SENT_SCOPES}`
+      ),
       trigger(`draft_${name}`, event, "drafts", config("1", LIBRARY), `${row}.target_kind IN ${SENT_DRAFTS}`)
     ]
   }),
@@ -412,6 +435,7 @@ const own = (sql: SqlClient.SqlClient, guard: GuardRow, by: Actor) =>
       "StartRollout",
       "FinishRollout",
       "ApplyRolloutEffect",
+      "ApplyBoardEffect",
       "DeclareRolloutPresence",
       "PostRolloutMessage",
       "PickSpeaker",

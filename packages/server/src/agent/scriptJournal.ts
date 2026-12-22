@@ -121,6 +121,10 @@ export const HARMLESS_READS: ReadonlySet<string> = new Set([
   "ref_search_files",
   "bash_output",
   "list_assets",
+  // A preview keeps its draft under the hash of its contents: made again, it is the same one.
+  "read_board",
+  "preview_board",
+  "query_board",
   "inspect_image",
   // Card sources
   "list_card_sources",

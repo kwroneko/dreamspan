@@ -3,7 +3,7 @@ import type { Board, BoardPoint } from "./board.ts"
 import { contact, obstaclesOf } from "./boardGeometry.ts"
 import { routeBetween } from "./boardRoute.ts"
 
-export { boardChangeProblem, boardProblem, boardSetProblem } from "./boardValidation.ts"
+export { boardChangeProblem, boardProblem, boardSetProblem, boardSetSizeProblem } from "./boardValidation.ts"
 
 export interface BoardQuery {
   readonly from: BoardPoint

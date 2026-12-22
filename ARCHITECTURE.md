@@ -6129,14 +6129,14 @@ Where a story's maps are kept, who may change them, and how a change survives sw
 **Where a change goes.**
 
 - An agent's change is attached to the version its run writes. It holds while that swipe is shown, and the run reads its own changes even after another swipe is selected (`GetReplyBoards`).
-- The user's change goes to the last message the branch shows (`lastShown`). `leafSlotId` must be that message or the branch's tip; any other message on the path is refused as `stale`. Reading works at every message on the path.
+- The user's change goes to the last message the branch shows (`lastShown`). `leafSlotId` must be that message or the branch's tip; any other message on the path is refused as `stale`. Reading works at every message on the path. A pending new-chat page (`db/pendingChats.ts`) takes no map and is refused as `read_only`: saving one doesn't start the chat, and the sweep of unused pages would delete it unseen.
 - The user's change stands at the message, for all its swipes, unless a swipe of that message changed the same map (or, for the active scene, chose a scene or changed the map now chosen). Then it is attached to the swipe shown. So a map drawn by the user stays when the reply is regenerated, and an edit of a swipe's own map never reaches another swipe.
 
-**Receipts.** `ApplyBoardEffect` stores the call's receipt in the same transaction. Its text is the `result` the tool gives, or a line with the new revision and no names. The same call made again writes nothing and answers with the maps as they stand at the reply. A call id whose receipt changed no map is refused as `invalid`. Resume and split swipes copy the events and receipts of the calls they keep, as for every state event.
+**Receipts.** `ApplyBoardEffect` stores the call's receipt in the same transaction. Its text is the `result` the tool gives, or a line with the new revision and no names. The same call made again writes nothing and answers with the maps as they stand at the reply. A call id whose receipt changed no map is refused as `invalid`. Resume and split swipes copy the events and receipts of the calls they keep, as for every state event. When a run ends in an empty message that is dropped (`discardEmpty`), its state events go to the message before, attached to the version the event's own branch shows there. A reply's own `ApplyBoardEffect` doesn't end an Auto run (`db/autoGuard.ts`); another run's or the user's change does. Reusing an image previously held only by a background gallery changes its retention flag. Auto treats that flag transition alone as library bookkeeping. A change to gallery contents or any other setting still ends the run.
 
 **Images.** Each image of a saved map must be one the account's tools may read (`toolMediaHeldBy`) and a PNG, JPEG, GIF or WebP, else the change is `NotFound`. Saving gives the account a lasting hold (`media_refs`), also on an image its run made or its background gallery holds. The hold stays when the map goes, since an earlier message, another branch or an undo can show it again.
 
-**Refusals** are `BoardRefused` with a `reason`: `stale` (with `currentRevision`), `missing`, `invalid`, `limit` or `read_only`. A refused change leaves nothing behind. The set's limits are checked only when a map is saved. Selecting a swipe can bring more maps together than one save may, and then they still read and one can be removed. A document that is missing is a `corrupt` storage error, never a set without it.
+**Refusals** are `BoardRefused` with a `reason`: `stale` (with `currentRevision`), `missing`, `invalid`, `limit` or `read_only`. A refused change leaves nothing behind. Each document is checked once, by the writer before the transaction that stores it. The set's limits are checked only when a map is saved, from the sizes kept with the documents (`boardSetSizeProblem`), which add up to the bytes a check of the whole set would count. Selecting a swipe can bring more maps together than one save may, and then they still read and one can be removed. A document that is missing is a `corrupt` storage error, never a set without it.
 
 **Who can do what.** Every read and write is scoped to the owning user. Only stories have maps: a Workshop reads an empty set and is refused as `read_only`, and so is a story's subagent that writes. `ChangeBoard` is in `USER_ONLY_WRITES`, so tools don't have it.
 
@@ -6149,3 +6149,47 @@ Where a story's maps are kept, who may change them, and how a change survives sw
 **Limitations.** Every saved state of a map is kept while its message is, up to 256 KiB each, so a client saves finished edits and not each step of a drag. Chat export, import and merges don't carry maps. Two edits to different maps from the same revision conflict, and the second must be made again.
 
 Tests: `packages/server/test/boards.test.ts` and the account probes in `isolation.test.ts`.
+
+### Player map and editor
+
+[ChatPage](packages/client/src/features/chat/ChatPage.tsx) offers Maps in Chat actions for started roleplay chats outside blind play. The active name above the composer opens the same workspace. [BoardWorkspace](packages/client/src/features/chat/boards/BoardWorkspace.tsx) loads on demand. It reads through GetBoards when opened or when the branch position or revision changes. The workspace docks when the chat has at least 920 px available and can cover the conversation. The editor always uses the larger view. The open place is scoped to the chat and fork. An open chat side panel takes precedence.
+
+- Play and library illustrations use publicBoard. Explore uses only that projection for picking, token navigation, route measurement and draft references. A dedicated browser worker runs each measurement and is terminated on replacement. The keyboard cursor, pointer, pinch and wheel share a single map transform. Adding a reference types into the current composer workspace without submitting.
+- The editor deliberately shows hidden pieces. Player view hides the inspector and draws only visible objects. The blank, chapel and crossing templates are ordinary editable documents. Background and piece uploads use the chat image endpoint. The editor maintains up to 30 local undo steps and uses a private compound form for unsaved work. Only Save writes the scene. A new or copied map uses a single recoverable draft address per branch. Each existing map uses its own address. The starting revision travels with edits to an existing map. After another change the editor offers to save a new, inactive copy. The last library or save action can also be undone while its exact resulting revision is current, through a normal compensating ChangeBoard.
+- Tests use synthetic scenes in packages/client/test/boardScenes.test.ts and real tabs at desktop and phone dimensions in packages/client/e2e/boards.spec.ts.
+
+### Agent map tools
+
+How agents read, change, preview and measure the maps. [docs/BOARD-TOOLS.md](docs/BOARD-TOOLS.md) has the modes and worked calls.
+
+**Tools** (`agent/tools/boards.ts`, registered in `execution.ts`): `read_board`, `preview_board` and `query_board` have the effect `read`, `edit_board` has `chat_state`. Their definitions are short; the item format is what `read_board` answers with `help: true` (`agent/boardHelp.ts`, whose example the tests make). `agent/boardEdits.ts` applies a batch (`set`, `put`, `patch`, `drop`) to one map, whole or not at all, and checks the result with `boardProblem`. An item may be named once in a batch.
+
+**Who has them.** Story tools are an allowlist, so only stages that name them do: the Game Master stage of `ttrpg-gm` and `ttrpg-illustrated`, and the reply of `ttrpg-research-gm`. A character that replies from its own knowledge (`viewers` set, no `stageId`) reads the active map through `publicBoard` and is refused changes, previews of changes and drafts.
+
+**Art for maps.** The same three stages have `list_assets` and `inspect_image`, and the tool slot `images`, optional but for the Illustrator's. A bound image model adds `generate_image` (`resolveStageTools`); without one it is never offered. Their requests don't get `<story_assets>`: `wantsAssetsManifest` leaves it out for a run with map tools unless it can also place images (`attach_image`, `save_asset`, `set_chat_background`).
+
+**Reminder.** A run with a map tool is assembled with `namesMap`. While a map is shown, the working-context stage adds `<story_map>` with its name, from the folded branch state, to the volatile end of the request (inspector piece `story:map`). Nothing before it changes, and no document is read for it.
+
+**Revisions.** `edit_board` compares the revision itself, and storage does again in its transaction. The text the model gets has the new revision. The stored receipt has only the public line and a pointer to `read_board`, since a Resume or another stage may read it.
+
+**Pictures of a map.** `preview_board` draws with `RenderBoard` and `query_board` measures with `QueryBoard`, both in the interactive format worker (`importer/Formats.ts`), which thumbnails share. `importer/boardImage.ts` rasterizes `boardSvg` with sharp:
+
+- The longest side is 256 to 1600 pixels, 1024 by default. The result is a PNG, or a JPEG when the PNG is over 3 MB.
+- At most 24 of the map's pictures are drawn, scaled to their drawn size and together at most 6 MB. They are embedded as PNG or JPEG, because sharp's SVG renderer draws nothing for WebP. The tool's text names those left out.
+- The main thread resolves each media id for the user and gives the worker paths. A change may add 32 pictures, each a stored PNG, JPEG, GIF or WebP of at most 10 MB that the user may read.
+- The bundled font is registered first, so labels are drawn on a host without fonts.
+- Without vision nothing is drawn and the positions are given as text. A failed drawing does the same and says so.
+
+**Drafts** (`db/boardDrafts.ts`, `SaveBoardDraft`, `GetBoardDraft`). A preview with changes keeps the map beside its run's receipts, under a key that starts with a tab and that no call has. It isn't an effect, a call's result or part of a transcript, and no client request reads it. A preview repeated becomes the last one again. The reference is a hash of the map and of the saved map it was made from, so an altered or invented one finds nothing. A run finds its own drafts, those of the runs it resumes and those of their subagents, always for the owning user. Nothing is copied on Resume. A run keeps 16. Adopting a draft is refused once the saved map differs from the one it was made from.
+
+**What later stages are told.** `changeLine` describes a change from the player's view before and after: labels or kinds and cells, never ids, details or hidden items. Handoffs (`workflowEngine.ts`, `splitTurn.ts`) take only that line of an `edit_board` result, and nothing when the shown map didn't change. Map tools' arguments aren't used as labels, and their steps have no title of their own but that line.
+
+A stage may also name calls to pass on (`include_call_ids`). `mapReadings` (`boardEdits.ts`) leaves out those that may tell what is hidden: the three reading tools, results with a draft reference (a helper's report), a script that used a map tool (`ScriptHandoff.usedMap`, from the journal), a later script that uses `scratch`, and `read_result` pages of any of these. An `edit_board` call gives its public line, also from a script, and scripts without maps are passed on as before. `finish_stage` of a stage with map tools says to put what the next stage needs in the brief.
+
+**Scripts.** `toolDocs.ts` documents the tools in a group "maps". The three reads are in `HARMLESS_READS`, so a script that was cut off may repeat them. `edit_board` in a script has its own receipt, like any `chat_state` tool.
+
+**Story helper.** A stage that has the map tools and `ask_helper` can leave a map to the helper. It gets the three reading tools, previews in its own run and reports the draft reference, which the parent adopts with `edit_board`. Only a helper with `preview_board` is told how, and only then does the description of `ask_helper` mention maps. When the report doesn't name the last draft of its run, as at a limit or after a failure, the result's metadata adds the reference and map id (`LastBoardDraft`, which reads that helper's runs alone). No built-in workflow offers it.
+
+**Limitations.** A draft can't be used in a later reply. Previews and measurements wait behind thumbnails in the same worker. A picture can't show that something painted in the background should be hidden.
+
+Tests: `packages/server/test/boardEdits.test.ts` (batches, change lines, drafts, drawing), `boardTools.test.ts` (Game Master and Writer turns, art and image models, no vision, scripts, Resume, the helper and its limit, roles), `scriptHandoffs.test.ts` (map readings in handoffs) and the draft probes in `isolation.test.ts`.

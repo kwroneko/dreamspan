@@ -8,6 +8,8 @@ import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { Effect } from "effect"
 import type { Reader, Writer } from "../db/Database.ts"
 import type { ImageGenerationMeta } from "../db/ops.ts"
+import { boardMediaIds } from "@dreamspan/shared/boardEngine.ts"
+import type { Formats } from "../importer/Formats.ts"
 import { describeImage } from "../importer/images.ts"
 import { discardMedia, readMedia, storeMedia } from "../importer/mediaFiles.ts"
 import type { MediaHolds } from "../importer/MediaHolds.ts"
@@ -29,6 +31,7 @@ export const makeRolloutMediaHost = (input: {
   readonly writer: Writer["Service"]
   readonly providers?: Providers["Service"]
   readonly holds?: MediaHolds["Service"]
+  readonly formats?: Formats["Service"]
   readonly auto?: string | null
   readonly defaultImageModel?: { readonly connection: ConnectionId; readonly model: ModelId } | null
   /** Bound image models from a workflow stage's tool slots (strictly confines `generate_image` when defined; empty array denies generation). */
@@ -165,6 +168,34 @@ export const makeRolloutMediaHost = (input: {
         const image = yield* readImage(mediaId, file, opts?.maxBytes ?? DEFAULT_READ_MEDIA_MAX_BYTES)
         return image ?? (yield* Effect.fail(new Error(`Stored file for image "${mediaId}" is missing.`)))
       }),
+    ...(input.formats
+      ? {
+          boards: {
+            query: input.formats.queryBoard,
+            render: (board, { size, grid }) =>
+              Effect.gen(function* () {
+                const pictures: Array<{ mediaId: string; path: string }> = []
+                const missing: Array<string> = []
+                for (const mediaId of boardMediaIds(board)) {
+                  const file = yield* input.reader
+                    .GetMediaFile({ userId: input.userId, mediaId, includeRollout: true, includeStaged: true })
+                    .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+                  if (file && SUPPORTED_IMAGE_MIMES.has(file.mime) && file.byteSize <= DEFAULT_READ_MEDIA_MAX_BYTES)
+                    pictures.push({ mediaId, path: file.path })
+                  else missing.push(mediaId)
+                }
+                const image = yield* input.formats!.renderBoard({
+                  dataDir: input.dataDir,
+                  board: JSON.stringify(board),
+                  size,
+                  grid,
+                  pictures
+                })
+                return { ...image, missing: [...missing, ...image.missing] }
+              }).pipe(Effect.mapError((cause) => new Error("The map couldn't be drawn.", { cause })))
+          }
+        }
+      : {}),
     scriptImages: {
       keep: (rolloutId, bytes) =>
         Effect.map(persistImage(rolloutId, bytes, { replayOnly: true }), ({ mediaId }) => mediaId),

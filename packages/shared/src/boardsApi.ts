@@ -1,6 +1,6 @@
 // Story maps on the wire (spec/BOARDS.md): the schemas of the documents `board.ts` describes, what
 // refuses a change, and the client's RPCs. What a document may hold (sizes, coordinates, ids) is
-// `boardEngine.ts`'s to say; the server checks it again before anything is saved. A group of its
+// `boardEngine.ts`'s to say; the server checks each new document before it is saved. A group of its
 // own, as functionsApi.ts is (TS2589).
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"

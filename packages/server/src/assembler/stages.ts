@@ -3642,6 +3642,14 @@ const libraryAttachmentsStage = sync("library-attachments", (assembly) => {
   )
 })
 
+/** The shown map's name and nothing of what is on it: the reminder that a scene has one. */
+const shownMap = (boards: ChatState["boards"]): string => {
+  const name = boards?.list.find((board) => board.id === boards.active)?.name
+  if (name === undefined) return ""
+  const text = name.replace(/\s+/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  return `<story_map>The player sees the map “${text}”. Its state is in read_board.</story_map>`
+}
+
 /**
  * Tail working context for story chats (spec/AGENTIC-RP.md §4.3, §5.2): active branch-causal
  * pinned references (`<working_context>`) and any read-only reference folder manifest, prepended
@@ -3654,7 +3662,8 @@ const workingContextStage = sync("working-context", (assembly) => {
   const manifest = assembly.request.agent?.referenceManifest?.trim() ?? ""
   const assetsManifest = assembly.request.agent?.assetsManifest?.trim() ?? ""
   const writtenReasoning = assembly.request.agent?.writtenReasoning?.trim() ?? ""
-  if (pins.length === 0 && !manifest && !assetsManifest && !writtenReasoning) return
+  const map = assembly.request.agent?.namesMap ? shownMap(state.boards) : ""
+  if (pins.length === 0 && !manifest && !assetsManifest && !map && !writtenReasoning) return
   const previous = assembly.renderEndOfRequest
   assembly.renderEndOfRequest = () => {
     const end = previous?.()
@@ -3673,6 +3682,10 @@ const workingContextStage = sync("working-context", (assembly) => {
         assetsManifest
       )
       extras.push({ text: assetsManifest, piece })
+    }
+    if (map) {
+      const piece = env.verbatim("story:map", { kind: "assembler", what: "Shown map" }, map)
+      extras.push({ text: map, piece })
     }
     if (pins.length > 0) {
       const budget = assembly.request.agent?.workingBudget ?? state.workingBudget ?? DEFAULT_WORKING_BUDGET

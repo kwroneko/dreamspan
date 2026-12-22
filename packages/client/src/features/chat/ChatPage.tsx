@@ -1,3 +1,6 @@
+import { useOpenChoice } from "../editor/durable.tsx"
+import { OpenMaps } from "./boards/place.ts"
+import { Icon } from "../../ui/Icon.tsx"
 import { TurnWorkMarker } from "./AgentHistory.tsx"
 import { WorkflowTurnProvider } from "./workflowTurn.tsx"
 import { SlowSubmit } from "./SlowSubmit.tsx"
@@ -30,6 +33,8 @@ import type { ChatId, ForkId, PathEntry, SlotId } from "@dreamspan/shared/chat.t
 import { type RouterHistory, useLocation, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { elementScroll, observeElementOffset, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual"
 import {
+  lazy,
+  Suspense,
   type RefObject,
   useCallback,
   useContext,
@@ -104,6 +109,8 @@ export interface ReadingPosition {
    */
   line?: boolean | undefined
 }
+const BoardWorkspace = lazy(() => import("./boards/BoardWorkspace.tsx"))
+
 const readingAt = (reading: ReadingPosition | undefined, userId: string, chatId: ChatId, fork: ForkId | null) =>
   fork !== null &&
   reading?.key === `${userId}/${chatId}/${fork}` &&
@@ -1443,10 +1450,44 @@ function ChatSurface({
   )
   // Two chats side by side: the keys are the focused one's.
   const focused = useTabFocused()
-  useChatCommandKeys({ session, view, onHistory: () => show("history"), onJump: jump }, focused)
   const title = chatDisplayName(view)
   const place = useSidePanelPlace(wide)
   const panelOpen = panel !== null && place.show
+  const [mapPlace, setMapPlace] = useOpenChoice(`maps:${session.id}:${view.forkId ?? ""}:`)
+  const [expanded, setExpanded] = useState(false)
+  const maps = started && view.chat?.kind === "rp" && !blind.state
+  const open = maps && mapPlace !== null && !panelOpen
+  const full = expanded || !!mapPlace?.startsWith("edit:")
+  const openMap = () => {
+    if (panelOpen) show(null)
+    setMapPlace("play")
+  }
+  const [narrow, setNarrow] = useState(false)
+  useChatCommandKeys(
+    { session, view, onHistory: () => show("history"), onJump: jump },
+    focused && !(open && (full || narrow))
+  )
+  const space = useRef<HTMLDivElement>(null)
+  const mapPanel = useRef<HTMLElement>(null)
+  const hadMap = useRef(false)
+  useLayoutEffect(() => {
+    if (open && focused) mapPanel.current?.focus({ preventScroll: true })
+    else if (hadMap.current && !panelOpen && focused) {
+      const chat = chatMain.current
+      const returnTo = chat?.querySelector<HTMLElement>("[data-map-toggle]") ?? chat
+      returnTo?.focus({ preventScroll: true })
+    }
+    hadMap.current = open
+  }, [open, focused, panelOpen, chatMain, mapPlace])
+  useLayoutEffect(() => {
+    if (!open || !space.current) return
+    const node = space.current
+    const measure = () => setNarrow(node.clientWidth < 920)
+    const resize = new ResizeObserver(measure)
+    measure()
+    resize.observe(node)
+    return () => resize.disconnect()
+  }, [open])
   const pictured = useChatPicture(view)
   const tabCharacters = blind.state?.hideIdentity
     ? castCharacters(view).filter((c) => c.entityId !== blind.state?.entityId)
@@ -1476,84 +1517,142 @@ function ChatSurface({
               }
             >
               <SlotOutlet slot={chatColumns} props={{ wide }} />
-              <div ref={chatMain} data-chat-main tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col">
-                <ChatBackdrop
-                  prefs={prefs}
-                  chatId={started ? view.chat?.id : undefined}
-                  kind={view.chat?.kind}
-                  scene={view.cast?.background}
-                />
-                <ChatHeader
-                  session={session}
-                  view={view}
-                  onJump={jump}
-                  onHistory={() => show("history")}
-                  panel={{ userId, open: panel, wide, onToggle: (tab) => show(panel === tab ? null : tab) }}
-                />
-                {view.chat?.status === "pending" && rollId !== null && <CollectionRollBar sessionId={rollId} />}
-                {/* A chat that has outgrown its context with summaries off (spec/LCM.md §2.13): easy to turn on. */}
-                {view.mainLcm !== null &&
-                  summariesAllowed &&
-                  !view.mainLcm.enabled &&
-                  view.mainLcm.leafSlotId === view.leafSlotId &&
-                  (view.history?.historyStart?.depth ?? 0) > 0 && (
-                    // One line, not a block: it stays while the chat is read for hours.
-                    <div
-                      role="status"
-                      className="chat-column flex items-center gap-2 border-b border-border px-2 pb-2 text-sm text-muted"
-                    >
-                      {/* A phone's line has room for the gist only; the button says the rest. */}
-                      <span className="min-w-0 flex-1 truncate">
-                        <span className="sm:hidden">Summaries are off.</span>
-                        <span className="hidden sm:inline">
-                          The oldest messages aren&rsquo;t sent: summaries are off.
-                        </span>
-                      </span>
-                      <Button
-                        hint="Opens summary settings for this chat."
-                        variant="ghost"
-                        className="h-7 shrink-0 px-2 text-accent"
-                        title="The oldest messages aren’t sent to the model. Summaries keep what happened in them in the context."
-                        aria-description="The oldest messages aren’t sent to the model. Summaries keep what happened in them in the context."
-                        onClick={() => setEnabling(true)}
+              <div ref={space} className="relative flex min-w-0 flex-1">
+                <div
+                  ref={chatMain}
+                  inert={open && (full || narrow)}
+                  data-chat-main
+                  tabIndex={-1}
+                  className="relative flex min-w-0 flex-1 flex-col"
+                >
+                  <ChatBackdrop
+                    prefs={prefs}
+                    chatId={started ? view.chat?.id : undefined}
+                    kind={view.chat?.kind}
+                    scene={view.cast?.background}
+                  />
+                  <OpenMaps value={maps ? openMap : null}>
+                    <ChatHeader
+                      session={session}
+                      view={view}
+                      onJump={jump}
+                      onHistory={() => show("history")}
+                      panel={{ userId, open: panel, wide, onToggle: (tab) => show(panel === tab ? null : tab) }}
+                    />
+                  </OpenMaps>
+                  {view.chat?.status === "pending" && rollId !== null && <CollectionRollBar sessionId={rollId} />}
+                  {/* A chat that has outgrown its context with summaries off (spec/LCM.md §2.13): easy to turn on. */}
+                  {view.mainLcm !== null &&
+                    summariesAllowed &&
+                    !view.mainLcm.enabled &&
+                    view.mainLcm.leafSlotId === view.leafSlotId &&
+                    (view.history?.historyStart?.depth ?? 0) > 0 && (
+                      // One line, not a block: it stays while the chat is read for hours.
+                      <div
+                        role="status"
+                        className="chat-column flex items-center gap-2 border-b border-border px-2 pb-2 text-sm text-muted"
                       >
-                        Enable summaries
-                      </Button>
+                        {/* A phone's line has room for the gist only; the button says the rest. */}
+                        <span className="min-w-0 flex-1 truncate">
+                          <span className="sm:hidden">Summaries are off.</span>
+                          <span className="hidden sm:inline">
+                            The oldest messages aren&rsquo;t sent: summaries are off.
+                          </span>
+                        </span>
+                        <Button
+                          hint="Opens summary settings for this chat."
+                          variant="ghost"
+                          className="h-7 shrink-0 px-2 text-accent"
+                          title="The oldest messages aren’t sent to the model. Summaries keep what happened in them in the context."
+                          aria-description="The oldest messages aren’t sent to the model. Summaries keep what happened in them in the context."
+                          onClick={() => setEnabling(true)}
+                        >
+                          Enable summaries
+                        </Button>
+                      </div>
+                    )}
+                  {(view.error ?? branchError) && (
+                    <div className="chat-column">
+                      <Alert tone="danger">{view.error ?? branchError}</Alert>
                     </div>
                   )}
-                {(view.error ?? branchError) && (
-                  <div className="chat-column">
-                    <Alert tone="danger">{view.error ?? branchError}</Alert>
-                  </div>
+                  {!view.loading && view.chat?.status === "pending" && view.entries.length === 0 && (
+                    <PendingIntro view={view} />
+                  )}
+                  {view.loading ? (
+                    // Takes the messages' place, so the composer is where it will stay.
+                    <SkeletonMessages onRetry={() => void session.open(slot ?? null)} />
+                  ) : (
+                    <MessageList
+                      // A replacement layer has different row coordinates. Give it fresh
+                      // virtualizer measurements rather than inheriting the old pixel anchor.
+                      key={summariesInChat ? `summaries:${view.lcmShown}` : "originals"}
+                      session={session}
+                      view={view}
+                      anchor={reading ? readingAnchorOf(reading) : slot}
+                      jump={reading ? null : slot}
+                      flashes={flashes}
+                      restore={reading}
+                      beforeComposerSubmit={beforeComposerSubmit}
+                      rail={rail}
+                      onBranch={switchBranch}
+                      onOpenSummaries={openSummaries}
+                      onSwitch={switchView}
+                    />
+                  )}
+                  {maps && view.cast?.boards?.name && (
+                    <Button
+                      variant="secondary"
+                      data-map-toggle=""
+                      hint="Show or hide the current map"
+                      aria-pressed={open}
+                      className="relative mx-auto mb-1 max-w-[90%] rounded-full!"
+                      onClick={() => (open ? setMapPlace(null) : openMap())}
+                    >
+                      <Icon name="map" size={16} />
+                      <span className="truncate">{view.cast.boards.name}</span>
+                    </Button>
+                  )}
+                  <SlotOutlet slot={chatComposerNotes} props={{ view, session, onOpenNote: openNote }} />
+                  <SlowSubmit session={session} />
+                  <SlotOutlet slot={chatComposer} props={{ session, view, onSettings: show, onBeforeSubmit }} />
+                  <SlotOutlet slot={chatOverlays} props={{ session, view }} />
+                </div>
+                {open && (
+                  <aside
+                    ref={mapPanel}
+                    tabIndex={-1}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && !e.defaultPrevented && !mapPlace.startsWith("edit:")) {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setMapPlace(null)
+                      }
+                    }}
+                    aria-label="Story maps"
+                    className={`@container/maps flex min-h-0 min-w-0 flex-col border-l border-border bg-surface outline-none ${full || narrow ? "absolute inset-0 z-20" : "w-[48%]"}`}
+                  >
+                    <Suspense
+                      fallback={
+                        <Button hint="Return to the story" onClick={() => setMapPlace(null)}>
+                          Close maps
+                        </Button>
+                      }
+                    >
+                      <BoardWorkspace
+                        key={view.forkId}
+                        view={view}
+                        session={session}
+                        userId={userId}
+                        place={mapPlace}
+                        choose={setMapPlace}
+                        wide={!narrow}
+                        expanded={expanded}
+                        expand={() => setExpanded(!expanded)}
+                      />
+                    </Suspense>
+                  </aside>
                 )}
-                {!view.loading && view.chat?.status === "pending" && view.entries.length === 0 && (
-                  <PendingIntro view={view} />
-                )}
-                {view.loading ? (
-                  // Takes the messages' place, so the composer is where it will stay.
-                  <SkeletonMessages onRetry={() => void session.open(slot ?? null)} />
-                ) : (
-                  <MessageList
-                    // A replacement layer has different row coordinates. Give it fresh
-                    // virtualizer measurements rather than inheriting the old pixel anchor.
-                    key={summariesInChat ? `summaries:${view.lcmShown}` : "originals"}
-                    session={session}
-                    view={view}
-                    anchor={reading ? readingAnchorOf(reading) : slot}
-                    jump={reading ? null : slot}
-                    flashes={flashes}
-                    restore={reading}
-                    beforeComposerSubmit={beforeComposerSubmit}
-                    rail={rail}
-                    onBranch={switchBranch}
-                    onOpenSummaries={openSummaries}
-                    onSwitch={switchView}
-                  />
-                )}
-                <SlotOutlet slot={chatComposerNotes} props={{ view, session, onOpenNote: openNote }} />
-                <SlowSubmit session={session} />
-                <SlotOutlet slot={chatComposer} props={{ session, view, onSettings: show, onBeforeSubmit }} />
-                <SlotOutlet slot={chatOverlays} props={{ session, view }} />
               </div>
               {/* Mounted only while open: the surface re-renders with every page of history. */}
               {panelOpen && (

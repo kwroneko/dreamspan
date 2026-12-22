@@ -3,15 +3,10 @@
 // Synthetic chats, no model.
 import { assert, layer } from "@effect/vitest"
 import type { Board, BoardChange } from "@dreamspan/shared/board.ts"
+import { boardSetProblem } from "@dreamspan/shared/boardEngine.ts"
 import { BoardRefused } from "@dreamspan/shared/boardsApi.ts"
-import {
-  type ChatEvent,
-  type ChatId,
-  type ForkId,
-  NewVersion,
-  type SlotId,
-  type VersionId
-} from "@dreamspan/shared/chat.ts"
+import { type ChatId, type ForkId, NewVersion, type SlotId, type VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect, Exit, Stream } from "effect"
@@ -272,6 +267,102 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
         chat.chatId
       )
       assert.deepStrictEqual(places, [row!])
+    })
+  )
+
+  it.effect("a new-chat page takes no map until its first message, since a sweep would take it along", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const { userId } = t
+      const chat = yield* t.writer.CreateChat({
+        userId,
+        kind: "rp",
+        status: "pending",
+        title: "Maps",
+        participants: [],
+        greeting: null
+      })
+      const page = t.user(chat.id, null)
+      assert.deepStrictEqual(yield* page.read, { revision: "", active: null, boards: [] })
+      const refused = yield* refusal(page.change({ board: map("inn"), active: "inn" }))
+      assert.deepStrictEqual([refused.reason, refused.message.includes("first message")], ["read_only", true])
+      const status = yield* t.sql("SELECT status FROM chats WHERE id = ?", chat.id)
+      assert.deepStrictEqual([status[0]!["status"], yield* t.documents(chat.id)], ["pending", []])
+
+      const first = yield* t.writer.AppendMessage({
+        userId,
+        chatId: chat.id,
+        parentSlotId: null,
+        branch: false,
+        version: new NewVersion({
+          speakerEntityId: null,
+          writer: "human",
+          content: "text",
+          status: "complete",
+          macroMode: "verbatim",
+          origin: "user_written"
+        }),
+        commitDraft: null
+      })
+      yield* t.user(chat.id, first.slotId).change({ board: map("inn") })
+      assert.deepStrictEqual(yield* t.documents(chat.id), ["Map inn"])
+    })
+  )
+
+  it.effect("an empty last message leaves its maps to the one before, as its own branch shows that", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const { userId } = t
+      const chat = yield* t.newChat()
+      const { slotId: before } = yield* chat.append(null, "human")
+      const posted = yield* chat.append(before)
+      const { fork } = yield* t.writer.CreateFork({
+        userId,
+        chatId: chat.chatId,
+        fromForkId: chat.main,
+        atSlotId: posted.slotId
+      })
+      // Only this branch shows the second swipe of the message the empty one follows.
+      const swiped = yield* chat.swipe(posted.slotId, fork.id)
+      const empty = yield* t.writer.AppendMessage({
+        userId,
+        chatId: chat.chatId,
+        forkId: fork.id,
+        parentSlotId: posted.slotId,
+        branch: false,
+        version: new NewVersion({
+          speakerEntityId: null,
+          writer: "model",
+          content: "",
+          status: "generating",
+          macroMode: "verbatim",
+          origin: "generated"
+        }),
+        commitDraft: null
+      })
+      const run = yield* t.run(chat, empty.slotId, empty.version.id, { forkId: fork.id })
+      const made = yield* run.change({ board: map("inn"), active: "inn" })
+      const finished = yield* t.writer.FinishGeneration({
+        userId,
+        versionId: empty.version.id,
+        content: "",
+        status: "complete",
+        error: null,
+        discardEmpty: true
+      })
+      assert.strictEqual(finished.removedSlotId, empty.slotId)
+      assert.strictEqual(finished.version.id, swiped.id)
+      const side = t.user(chat.chatId, posted.slotId, fork.id)
+      assert.deepStrictEqual(yield* side.read, made)
+      assert.deepStrictEqual(yield* t.user(chat.chatId, posted.slotId, chat.main).names, [])
+      // They are that swipe's from then on.
+      yield* t.api.SelectVersion({
+        slotId: posted.slotId,
+        forkId: fork.id,
+        versionId: posted.version.id,
+        expectedVersionId: swiped.id
+      })
+      assert.deepStrictEqual(yield* side.names, [])
     })
   )
 
@@ -624,6 +715,44 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
       assert.lengthOf(over.boards, 33)
       assert.strictEqual((yield* refusal(here.change({ board: map("m2", "New") }))).reason, "limit")
       assert.lengthOf((yield* here.change({ remove: "extra" })).boards, 32)
+    })
+  )
+
+  it.effect("the set's size is counted to the byte, as a check of the whole set counts it", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const chat = yield* t.newChat()
+      const { slotId } = yield* chat.append(null, "human")
+      const here = t.user(chat.chatId, slotId)
+      const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8")
+      const LIMIT = 2 * 1024 * 1024
+      /** A valid map of exactly so many bytes, with letters of two and four bytes in it. */
+      const sized = (id: string, bytes: number): Board => {
+        const items: Array<Board["items"][number]> = []
+        let left = bytes - size(map(id, "Küste 🗺", { items }))
+        while (left > 0) {
+          const item = (detail: string) => ({ id: `i${items.length}`, kind: "token" as const, x: 1, y: 1, detail })
+          const free = left - size(item("")) - (items.length === 0 ? 0 : 1)
+          const detail = free > 700 ? "é".repeat(250) : "x".repeat(free > 500 ? 300 : free)
+          items.push(item(detail))
+          left = free - size(detail) + 2
+        }
+        return map(id, "Küste 🗺", { items })
+      }
+      let set = yield* here.from("", { board: sized("m0", 250_000), active: "m0" })
+      for (let i = 1; i < 8; i++) set = yield* here.from(set.revision, { board: sized(`m${i}`, 250_000) })
+      const left = LIMIT - size(set) - 1
+      const over = { ...set, boards: [...set.boards, sized("last", left + 1)] }
+      assert.strictEqual(size(over), LIMIT + 1)
+      const refused = yield* refusal(here.from(set.revision, { board: over.boards.at(-1)! }))
+      assert.deepStrictEqual([refused.reason, refused.message], ["limit", boardSetProblem(over)])
+      const full = yield* here.from(set.revision, { board: sized("last", left) })
+      assert.deepStrictEqual([size(full), boardSetProblem(full)], [LIMIT, null])
+
+      // What isn't a map is refused by storage itself, whoever asks.
+      const wrong = { revision: full.revision, board: map("m0", "Wrong", { width: 0 }) }
+      const at = { userId: t.userId, chatId: chat.chatId, forkId: null, leafSlotId: slotId }
+      assert.strictEqual((yield* refusal(t.writer.ChangeBoard({ ...at, change: wrong }))).reason, "invalid")
     })
   )
 })

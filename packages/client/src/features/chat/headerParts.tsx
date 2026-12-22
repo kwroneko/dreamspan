@@ -1,9 +1,10 @@
+import { OpenMaps } from "./boards/place.ts"
 import { useSplitChats } from "./splitChats.ts"
 // The chat header's built-in buttons and dialogs (headerContributions.tsx registers them),
 // loaded with the chat rather than with the app.
 import type { ChatCost, ChatCostWindowId, CostAmount } from "@dreamspan/shared/inspectorApi.ts"
 import { useNavigate } from "@tanstack/react-router"
-import { useEffect, useState, useSyncExternalStore } from "react"
+import { useContext, useEffect, useState, useSyncExternalStore } from "react"
 import { createPortal } from "react-dom"
 import { Away } from "../../ui/away.ts"
 import { Button } from "../../ui/Button.tsx"
@@ -263,6 +264,7 @@ export function HeaderMenu({ session, view, onHistory, onJump, onRename }: ChatH
         onHistory,
         onJump,
         onRename,
+        onMaps: useContext(OpenMaps),
         navigate,
         deleted,
         splitRootId: split?.group.rootForkId,

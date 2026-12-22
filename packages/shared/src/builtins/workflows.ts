@@ -36,7 +36,22 @@ const RESEARCH_TOOLS: ReadonlyArray<string> = [
 
 const DM_MUTATION_TOOLS: ReadonlyArray<string> = ["write_note", "edit_note", "switch_note", "set_presence", "edit_card"]
 
-const GM_ALL_TOOLS: ReadonlyArray<string> = ["roll_dice", ...RESEARCH_TOOLS, ...DM_MUTATION_TOOLS]
+const MAP_TOOLS: ReadonlyArray<string> = ["read_board", "edit_board", "preview_board", "query_board"]
+
+/** With the maps: art for them is found and looked at first. A bound `images` slot adds `generate_image`. */
+const MAP_ART_TOOLS: ReadonlyArray<string> = ["list_assets", "inspect_image"]
+
+const GM_ALL_TOOLS: ReadonlyArray<string> = [
+  "roll_dice",
+  ...RESEARCH_TOOLS,
+  ...DM_MUTATION_TOOLS,
+  ...MAP_TOOLS,
+  ...MAP_ART_TOOLS
+]
+
+const mapImagesSlot = builtinToolSlot("images", {
+  description: "Optional image models and MCP servers for the Game Master to create map artwork."
+})
 
 const SCRIBE_TOOLS: ReadonlyArray<string> = ["list_notes", ...DM_MUTATION_TOOLS, "unpin_context"]
 
@@ -51,7 +66,9 @@ const VISUAL_ASSET_TOOLS: ReadonlyArray<string> = [
 const RESEARCHER_INSTRUCTIONS =
   "You are a behind-the-scenes research librarian preparing context before another model writes the reply. Only look up lore, past events, notes, or reference files when the turn genuinely needs information not already in context. Do NOT write story prose, decide how the scene unfolds, or script NPC dialogue or reactions. Batch independent read calls in parallel. If this is routine dialogue or everything needed is already in context, finish immediately with an empty brief—doing nothing is the right default."
 
-const GAME_MASTER_ILLUSTRATED_INSTRUCTIONS = `${DEFAULT_PREP_PROMPT} If the turn introduces a major visual moment, new location, or atmosphere shift worth illustrating, you may also pass a brief visual cue to the Illustrator; leave the Illustrator handoff empty on routine turns.`
+const GAME_MASTER_INSTRUCTIONS = `${DEFAULT_PREP_PROMPT} Keep a map only when positions matter to play: update it when what is on it moves, opens or appears, and leave it alone on other turns. If your brief mentions something still hidden on the map, say that it is hidden. Use image tools only to find, check or make art for a map.`
+
+const GAME_MASTER_ILLUSTRATED_INSTRUCTIONS = `${GAME_MASTER_INSTRUCTIONS} If the turn introduces a major visual moment, new location, or atmosphere shift worth illustrating, you may also pass a brief visual cue to the Illustrator; leave the Illustrator handoff empty on routine turns.`
 
 const defineWorkflow = (entry: {
   readonly id: string
@@ -223,7 +240,8 @@ export const BUILTIN_WORKFLOWS: ReadonlyArray<BuiltinWorkflow> = [
         tools: [
           builtinToolSlot("research", {
             description: "Optional rulebook, compendium, or lore MCP servers for the Game Master."
-          })
+          }),
+          mapImagesSlot
         ]
       },
       stages: [
@@ -237,8 +255,8 @@ export const BUILTIN_WORKFLOWS: ReadonlyArray<BuiltinWorkflow> = [
           modelSlot: "agent",
           presetSlot: "agent",
           builtinTools: [...GM_ALL_TOOLS],
-          toolSlots: ["research"],
-          instructions: DEFAULT_PREP_PROMPT,
+          toolSlots: ["research", "images"],
+          instructions: GAME_MASTER_INSTRUCTIONS,
           handoffs: [{ to: "reply", mode: "required" }],
           includeAutoSummary: true,
           allowPass: true,
@@ -295,7 +313,8 @@ export const BUILTIN_WORKFLOWS: ReadonlyArray<BuiltinWorkflow> = [
         tools: [
           builtinToolSlot("research", {
             description: "Optional rulebook, compendium, or lore MCP servers for the Researcher."
-          })
+          }),
+          mapImagesSlot
         ]
       },
       stages: [
@@ -324,8 +343,8 @@ export const BUILTIN_WORKFLOWS: ReadonlyArray<BuiltinWorkflow> = [
           blocking: true,
           modelSlot: "main",
           presetSlot: "main",
-          builtinTools: ["roll_dice", "list_notes", ...DM_MUTATION_TOOLS],
-          toolSlots: [],
+          builtinTools: ["roll_dice", "list_notes", ...DM_MUTATION_TOOLS, ...MAP_TOOLS, ...MAP_ART_TOOLS],
+          toolSlots: ["images"],
           instructions: "",
           handoffs: [],
           outputContract: "send_message",
@@ -423,7 +442,7 @@ export const BUILTIN_WORKFLOWS: ReadonlyArray<BuiltinWorkflow> = [
           }),
           builtinToolSlot("images", {
             required: true,
-            description: "Bind one or more native image models and/or image-generating MCP servers."
+            description: "The Game Master and Illustrator share these image models and MCP servers."
           })
         ]
       },
@@ -438,7 +457,7 @@ export const BUILTIN_WORKFLOWS: ReadonlyArray<BuiltinWorkflow> = [
           modelSlot: "agent",
           presetSlot: "agent",
           builtinTools: [...GM_ALL_TOOLS],
-          toolSlots: ["research"],
+          toolSlots: ["research", "images"],
           instructions: GAME_MASTER_ILLUSTRATED_INSTRUCTIONS,
           handoffs: [
             { to: "reply", mode: "required" },

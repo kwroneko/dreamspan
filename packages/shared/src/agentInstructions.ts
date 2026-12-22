@@ -25,6 +25,9 @@ export const toolGuidance = (
       : "",
     offered.includes("roll_dice")
       ? "Use roll_dice for random checks, saves, attacks, or tables instead of inventing numbers (hidden=true for secret DM rolls)."
+      : "",
+    offered.includes("edit_board")
+      ? `Keep a map only when positions matter to play, and update it when what is on it moves, opens or appears.${offered.includes("inspect_image") && !offered.includes("attach_image") ? " Use image tools only to find, check or make art for a map." : ""}`
       : ""
   ]
     .filter(Boolean)

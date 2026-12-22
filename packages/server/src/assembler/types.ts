@@ -443,6 +443,8 @@ export interface AgentAssembly {
   readonly referenceManifest?: string
   /** Compact reusable visual assets manifest for story chats (spec/IMAGE-MODELS-AND-SIDECAR.md §3.2). */
   readonly assetsManifest?: string
+  /** Name the map the player sees, for a run that has the map tools (ARCHITECTURE.md "Agent map tools"). */
+  readonly namesMap?: boolean
   /**
    * Split-model agentic RP phase (`"prep"`, `"write"`, `"post"`, or `"sidecar"`). Kept for
    * snapshot read compatibility; new multi-stage workflow turns populate `stageId`/`stageKind`/`stagePosition`.

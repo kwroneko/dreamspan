@@ -1,8 +1,10 @@
 import { importStSettings } from "../formats/presetSettings.ts"
+import { queryBoard } from "@dreamspan/shared/boardEngine.ts"
 import { Effect } from "effect"
 import * as Importers from "./importers.ts"
 import * as Exporters from "./exporters.ts"
-import { FormatOps, ownBuffer, type StParserSource } from "./ops.ts"
+import { renderBoardImage } from "./boardImage.ts"
+import { BoardImageFailed, FormatOps, ownBuffer, type StParserSource } from "./ops.ts"
 import * as StParse from "./stParse.ts"
 import { prepareThumbnails, thumbnail, validateImage } from "./thumbnail.ts"
 import { type CardFileEdit as CardFileEditOf, editCardFile, readCardFile } from "../formats/cardFile.ts"
@@ -41,6 +43,23 @@ export const handlers = FormatOps.toLayer(
         }),
       Thumbnail: thumbnail,
       PrepareThumbnails: prepareThumbnails,
+      QueryBoard: ({ board, query }) =>
+        Effect.sync(() => {
+          try {
+            return { result: JSON.stringify(queryBoard(JSON.parse(board), JSON.parse(query))) }
+          } catch (error) {
+            return { problem: error instanceof Error ? error.message : "That can't be measured." }
+          }
+        }),
+      RenderBoard: (input) =>
+        Effect.tryPromise({
+          try: async () => {
+            const image = await renderBoardImage(input)
+            // Always a copy: sharp's buffer is memory of its own, which can't be transferred.
+            return { ...image, bytes: new Uint8Array(image.bytes) }
+          },
+          catch: () => new BoardImageFailed()
+        }),
       CountTokens: ({ encoding, texts }) => Effect.promise(() => countTokens(encoding, texts)),
       PreviewStSettings: ({ text, surface }) => Effect.sync(() => importStSettings(text, surface)),
       Parse: ({ bytes, fileName }) =>
