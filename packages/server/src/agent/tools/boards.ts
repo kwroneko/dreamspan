@@ -177,8 +177,8 @@ const editFields = {
   drop: Type.Optional(Type.Array(boardId, { maxItems: 1500, description: "Item ids to take off." }))
 }
 
-const editOf = (args: BoardEdit): BoardEdit => ({
-  ...(args.set ? { set: args.set } : {}),
+const editOf = (args: Static<typeof editParams> | Static<typeof previewParams>): BoardEdit => ({
+  ...(args.set ? { set: { ...args.set } } : {}),
   ...(args.put ? { put: args.put } : {}),
   ...(args.patch ? { patch: args.patch } : {}),
   ...(args.drop ? { drop: args.drop } : {})
@@ -476,7 +476,7 @@ const cellAt = (text: string): BoardPoint | null => {
 }
 
 const positionOf = (board: Board, value: string | ReadonlyArray<number>) =>
-  Effect.suspend(() => {
+  Effect.suspend((): Effect.Effect<{ at: BoardPoint; id: string | null }, Refused> => {
     if (typeof value !== "string") return Effect.succeed({ at: [value[0]!, value[1]!] as BoardPoint, id: null })
     const item = board.items.find((entry) => entry.id === value)
     if (item) {
