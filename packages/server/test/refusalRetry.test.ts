@@ -93,6 +93,19 @@ describe("Mikuswarm mid-rollout refusal fork point", () => {
     assert.deepStrictEqual(findRefusalForkPoint(siblings, 0, offered, send.id).keep, [turn, result])
   })
 
+  it("keeps a read whose result says something irreversible was done inside it", () => {
+    const offered = [...tools, { id: "batch", effect: "read" }]
+    const turn = assistantMsg([{ type: "toolCall", id: "b", name: "batch", arguments: {} }])
+    const refusal = assistantMsg([{ type: "text", text: "No." }])
+    const plain = toolResultMsg("b", "batch")
+    const marked = { ...plain, details: { irreversible: true } }
+    assert.lengthOf(findRefusalForkPoint([turn, plain, refusal], 0, offered).keep, 0)
+    assert.deepStrictEqual(findRefusalForkPoint([turn, marked, refusal], 0, offered).keep, [turn, marked])
+    const send = { type: "toolCall", id: "send", name: SEND_MESSAGE, arguments: {} } as const
+    const siblings = [assistantMsg([...turn.content, send]), marked, toolResultMsg(send.id, send.name)]
+    assert.deepStrictEqual(findRefusalForkPoint(siblings, 0, offered, send.id).keep, [turn, marked])
+  })
+
   it("preserves irreversible sibling tool calls on the refused assistant turn", () => {
     const messages: Array<AgentMessage> = [
       { role: "user", content: "Save and reply", timestamp: 0 },

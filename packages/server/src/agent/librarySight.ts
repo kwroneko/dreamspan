@@ -28,7 +28,14 @@ export interface LibrarySight {
   readonly gate: (capability: LibraryClass, line: string, mode?: "current") => Effect.Effect<Decision>
 }
 
-type Decision = { readonly ok: true } | { readonly ok: false; readonly text: string }
+type Decision =
+  | { readonly ok: true }
+  | {
+      readonly ok: false
+      readonly text: string
+      /** The user refused it for this reply, or access it had was withdrawn. Absent: off, or it couldn't be checked. */
+      readonly reason?: "declined" | "revoked"
+    }
 
 /** One displayed question for a class across the reply and its subagents. */
 const questions = new Map<string, Deferred.Deferred<Decision | null>>()
@@ -126,19 +133,29 @@ export const makeLibrarySight =
                 }
               if (mode === "allow") return { ok: true }
               const declined = found.replyDeclined.find((answer) => answer.capability === capability)
-              return declined ? { ok: false, text: declinedText(noun, declined.note) } : null
+              return declined ? { ok: false, text: declinedText(noun, declined.note), reason: "declined" } : null
+            }
+            /** After it was allowed, or while it was asked: Off by now means the user withdrew it. */
+            const recheck = (found: Effect.Success<typeof access>): Decision | null => {
+              const decided = decide(found)
+              return decided?.ok === false ? { ...decided, reason: decided.reason ?? "revoked" } : decided
             }
             let found = yield* restore(access)
             const key = `${found.replyId}:${capability}`
             while (true) {
-              const decided = decide(found)
+              const decided = mode === "current" ? recheck(found) : decide(found)
               if (decided) return decided
-              if (mode === "current") return { ok: false, text: `“${label}” needs a current approval. Try again.` }
+              if (mode === "current")
+                return {
+                  ok: false,
+                  text: `“${label}” needs a current approval. Try again.`,
+                  reason: "revoked"
+                } as const
               const pending = questions.get(key)
               if (pending) {
                 const answered = yield* restore(Deferred.await(pending))
                 found = yield* restore(access)
-                const fresh = decide(found)
+                const fresh = recheck(found)
                 if (fresh) return fresh
                 if (answered) return answered
                 continue
@@ -165,10 +182,10 @@ export const makeLibrarySight =
                     }
                   })
                   return (
-                    decide(yield* access) ??
+                    recheck(yield* access) ??
                     (asked.allow
                       ? ({ ok: true } as const)
-                      : ({ ok: false, text: declinedText(noun, asked.note) } as const))
+                      : ({ ok: false, text: declinedText(noun, asked.note), reason: "declined" } as const))
                   )
                 })
               ).pipe(

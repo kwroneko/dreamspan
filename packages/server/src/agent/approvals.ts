@@ -88,7 +88,13 @@ export const argumentRows = (args: unknown) =>
     : [{ label: "arguments", value: JSON.stringify(args) }]
 
 export type PermitResult =
-  { readonly run: true; readonly approvalDigest?: string } | { readonly run: false; readonly text: string }
+  | { readonly run: true; readonly approvalDigest?: string }
+  | {
+      readonly run: false
+      readonly text: string
+      /** The user refused this action, or turned its access off while it waited. */
+      readonly reason?: "declined" | "revoked"
+    }
 
 export interface PermitInput {
   /** Dispatcher lookups must not reveal a forbidden name. */
@@ -340,10 +346,15 @@ export const makePermit =
           ),
           Effect.ensuring(Effect.sync(() => (waiters.delete(key), onWaiting(null))))
         )
-      if (answered.revoked) return { run: false, text: unavailableText ?? offText(capabilityLabel) } as const
+      if (answered.revoked)
+        return { run: false, text: unavailableText ?? offText(capabilityLabel), reason: "revoked" } as const
       if (answered.answer === "deny") {
         const declined = rerun ? NOT_RERUN : DECLINED
-        return { run: false, text: answered.note ? `${declined} Their note: ${answered.note}` : declined } as const
+        return {
+          run: false,
+          text: answered.note ? `${declined} Their note: ${answered.note}` : declined,
+          reason: "declined"
+        } as const
       }
       const grantsNow = new Map<string, CapabilityMode>(
         (yield* reader.WorkshopGrants({ userId: userId as never, chatId: deps.chatId as never, now: Date.now() })).map(
@@ -351,7 +362,7 @@ export const makePermit =
         )
       )
       if (resolveMode(registries, grantsNow, tool.capability, tool.effect) === "off")
-        return { run: false, text: unavailableText ?? offText(capabilityLabel) } as const
+        return { run: false, text: unavailableText ?? offText(capabilityLabel), reason: "revoked" } as const
       const consumed = yield* writer.SettleToolApproval({
         userId: userId as never,
         rolloutId,
