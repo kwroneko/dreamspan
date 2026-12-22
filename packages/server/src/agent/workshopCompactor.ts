@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
+import type { Message } from "@earendil-works/pi-ai"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { STAGE_SUMMARY_INSTRUCTION, WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
@@ -29,7 +30,7 @@ import {
   type RunSummary
 } from "./compaction.ts"
 import { liveSuffix } from "./messages.ts"
-import { loadPoints } from "./toolLoading.ts"
+import { deferredLoading, dispatcherMessages, wireDefinitions } from "./dispatcher.ts"
 import { forTarget, rolloutRequest } from "./wire.ts"
 import type { FrozenTool } from "./tools.ts"
 
@@ -323,13 +324,15 @@ export const workshopCompactor: RunCompactor = {
         summaryModel.modelId === model.modelId &&
         summaryModel.connectionId === model.connectionId &&
         settings.withPreset !== "raw"
-      const livePiTools = tools.map((t) => ({
+      const wireTools = wireDefinitions(tools)
+      const livePiTools = wireTools.declared.map((t) => ({
         name: t.name,
         description: t.description,
         parameters: t.parameters as import("@earendil-works/pi-ai").Tool["parameters"]
       }))
-      const deferredTools = tools.filter((t) => t.deferred === true)
-      const deferredNames = new Set(deferredTools.map((d) => d.name))
+      /** The run's own turns as its requests send them. */
+      const asSent = (suffix: ReadonlyArray<Message>) =>
+        wireTools.dispatch ? dispatcherMessages(suffix, wireTools.deferred) : suffix
       /**
        * Opportunistic on-demand provider-native compaction (Anthropic `compact-2026-09-04` /
        * OpenAI `/responses/compact`): compacts the live prefix + in-run steps `0..through` in one
@@ -368,33 +371,15 @@ export const workshopCompactor: RunCompactor = {
         const compactReq = rolloutRequest(
           baseWire,
           model.api,
-          suffix,
+          asSent(suffix),
           livePiTools.length > 0 ? livePiTools : undefined,
           { ...model, replayReasoning: true, reasoningTarget: targetInfo }
         )
-        const loads = deferredTools.length > 0 ? loadPoints(compactReq.context.messages, deferredNames) : []
-        const loaderByCall = new Map(
-          loads.length === 0
-            ? []
-            : compactReq.context.messages.flatMap((m) =>
-                m.role === "toolResult" ? [[m.toolCallId, m.toolName] as const] : []
-              )
+        const toolLoading = deferredLoading(
+          wireTools,
+          model.api,
+          wireTools.dispatch ? suffix : compactReq.context.messages
         )
-        const toolLoading =
-          deferredTools.length > 0
-            ? {
-                api: model.api,
-                deferred: deferredTools.map(({ name, description, parameters }) => ({
-                  name,
-                  description,
-                  parameters
-                })),
-                loads: loads.map((point) => ({
-                  ...point,
-                  loader: loaderByCall.get(point.toolCallId) ?? "a loading call"
-                }))
-              }
-            : undefined
         const compacted = yield* providers
           .compact({
             userId: request.userId,
@@ -453,10 +438,12 @@ export const workshopCompactor: RunCompactor = {
         const wire = rolloutRequest(
           baseWire,
           summaryModel.api,
-          [...suffix, { role: "user", content: instruction, timestamp: Date.now() }],
+          [...asSent(suffix), { role: "user", content: instruction, timestamp: Date.now() }],
           livePiTools.length > 0 ? livePiTools : undefined,
           summaryModel
         )
+        // The definitions are in the text already: this only labels them in the inspector.
+        const toolLoading = wireTools.dispatch ? deferredLoading(wireTools, summaryModel.api, suffix) : undefined
         const payload =
           livePiTools.length > 0
             ? {
@@ -471,7 +458,12 @@ export const workshopCompactor: RunCompactor = {
             connectionId: summaryModel.connectionId as ConnectionId,
             modelId: summaryModel.modelId as ModelId,
             context: wire.context,
-            options: { ...wire, payload, sessionId: request.chatId },
+            options: {
+              ...wire,
+              payload,
+              sessionId: request.chatId,
+              ...(toolLoading ? { toolLoading } : {})
+            },
             inspection: { request: prefix, model: summaryModel },
             attribution: { purpose: "summarize", ...attribution }
           })

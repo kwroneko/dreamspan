@@ -179,6 +179,16 @@ it.live("loads a deferred tool mid-run without changing the declared tools", () 
     assert.strictEqual(JSON.stringify(nextBody.tools), JSON.stringify(tools))
     assert.include(JSON.stringify(nextBody.messages), "tool_search")
     assert.include(JSON.stringify(nextBody.messages), "Continue the same task.")
+    // Its calls have the ids of the first reply's: its load leaves that reply's results as they were.
+    const unmarked = (messages: unknown) =>
+      JSON.parse(JSON.stringify(messages, (key, value: unknown) => (key === "cache_control" ? undefined : value)))
+    const loadedBody = mock.requests()[from + 1]!.body as unknown as Body
+    assert.deepStrictEqual(
+      unmarked(loadedBody.messages.slice(0, nextBody.messages.length)),
+      unmarked(nextBody.messages)
+    )
+    assert.strictEqual(lastResult(loadedBody)?.tool_use_id, "toolu_1")
+    assert.strictEqual(lastResult(loadedBody)?.content?.[0]?.tool_name, "read_card")
     assert.isUndefined((yield* api.GetRunContext({ versionId: next.entry.version.id })).continuity)
     // An edited result at a load point preserves its references and frozen definitions on resume.
     const { Reader } = yield* Effect.promise(() => import("../src/db/Database.ts"))

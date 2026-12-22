@@ -15,6 +15,8 @@ import type { FrozenTool, RolloutTool } from "./tools.ts"
 export const TOOL_SEARCH = "tool_search"
 export const LOAD_SKILL = "load_skill"
 export const LOADERS: ReadonlySet<string> = new Set([TOOL_SEARCH, LOAD_SKILL])
+/** The one reserved tool a script is submitted with (spec/JAVASCRIPT.md §4). */
+export const RUN_JS = "run_js"
 
 /**
  * Tools whose own setting decides over the kind's profile whether they're sent from the start:
@@ -283,15 +285,52 @@ export const frozenOffer = (
   freeze: (tool: RolloutTool<never>) => FrozenTool
 ): Array<FrozenTool> => tools.map((t) => (deferred.has(t.id) ? { ...freeze(t), deferred: true } : freeze(t)))
 
+/** One call a script made, as the host recorded it; the script journal's calls fit as they are. */
+export interface ScriptCallLoads {
+  readonly tool: string
+  /** Only `completed` and `failed` calls ran. */
+  readonly status: string
+  /** The names in the call's own `ToolOutput.loaded`, never read from its text or data. */
+  readonly loads: ReadonlyArray<string>
+}
+
+/**
+ * What a script's calls loaded, for the outer `run_js` result's `details`: they are load points
+ * however the script ended. The script's host spreads it in, live and when it replays or closes
+ * the script on Resume. Nothing else may write `scriptLoads`: session.ts builds every other tool's
+ * details from named fields, so a tool's output, its `loaded` included, can't. Each call may load
+ * what it could as a direct call: a loading call that succeeded its names, any other its own.
+ */
+export const scriptLoadDetails = (
+  calls: ReadonlyArray<ScriptCallLoads>
+): { readonly scriptLoads?: ReadonlyArray<string> } => {
+  const names = new Set(
+    calls.flatMap(({ tool, status, loads }) =>
+      LOADERS.has(tool)
+        ? status === "completed"
+          ? loads
+          : []
+        : status === "completed" || status === "failed"
+          ? loads.filter((name) => name === tool)
+          : []
+    )
+  )
+  return names.size ? { scriptLoads: [...names] } : {}
+}
+
+const strings = (raw: unknown) => (Array.isArray(raw) ? raw.filter((n): n is string => typeof n === "string") : [])
+
 /**
  * What one call loaded, from its result (session.ts writes `details.loaded`): a successful
  * loading call's names, or a deferred tool called before it was loaded, which loads itself
  * (its own name only, also when its arguments didn't fit, so the model gets the definition).
+ * A script's result has what its calls loaded (`scriptLoadDetails`), also when the script failed.
  */
 export const loadedBy = (message: AgentMessage | Message): ReadonlyArray<string> => {
   if (message.role !== "toolResult") return []
-  const raw = (message.details as { loaded?: unknown } | null | undefined)?.loaded
-  const loaded = Array.isArray(raw) ? raw.filter((n): n is string => typeof n === "string") : []
+  const details = message.details as { loaded?: unknown; scriptLoads?: unknown } | null | undefined
+  if (message.toolName === RUN_JS && details?.scriptLoads !== undefined) return strings(details.scriptLoads)
+  const loaded = strings(details?.loaded)
   if (LOADERS.has(message.toolName)) return message.isError ? [] : loaded
   return loaded.filter((n) => n === message.toolName)
 }
@@ -361,7 +400,7 @@ export const pairedLoads = (
   }))
 }
 
-/** The load points of the transcript's own loading calls. */
+/** The load points of the transcript, without their loaders. */
 export const loadPoints = (
   messages: ReadonlyArray<AgentMessage | Message>,
   deferred: ReadonlySet<string>
@@ -369,7 +408,7 @@ export const loadPoints = (
 
 /**
  * The loaded set is derived from the transcript, never stored beside it: the deferred tools some
- * successful loading result names, and those that loaded themselves when first called. Resume, step edits and carried turns
+ * successful loading result or script names, and those that loaded themselves when first called. Resume, step edits and carried turns
  * recompute it from what they keep, so a replay loads the same tools at the same points.
  */
 export const loadedSet = (messages: ReadonlyArray<AgentMessage | Message>, deferred: ReadonlySet<string>) =>

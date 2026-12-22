@@ -178,8 +178,10 @@ export const directRefusal = (offer: Pick<WireOffer, "native">, name: string): s
 
 /**
  * What scripts loaded, from the host's record of the loading calls inside them, never from what a
- * script returned. `occurrence` says which call with that id it was, counting from 0 through the
- * messages it's used with, since turns carried from an earlier run can have the same ids.
+ * script returned. A finished script's result carries it itself (`scriptLoadDetails`,
+ * toolLoading.ts), so this is only for a caller whose record isn't in the transcript yet.
+ * `occurrence` says which call with that id it was, counting from 0 through the messages it's used
+ * with, since turns carried from an earlier run can have the same ids.
  */
 export type ScriptLoads = ReadonlyArray<{
   readonly toolCallId: string
@@ -212,16 +214,22 @@ export const scriptLoads = (
   )
 }
 
-/** Load points of direct calls and scripts, in transcript order, each tool at its first one. */
+/**
+ * Load points of direct calls and scripts, in transcript order, each tool at its first one. A
+ * script in `scripts` loaded what that says; any other, what its own result carries.
+ */
 const allLoadPoints = (
   messages: ReadonlyArray<AgentMessage | Message>,
   deferred: ReadonlySet<string>,
   scripts: ScriptLoads = []
 ) =>
-  pairedLoads(messages, deferred, (result, occurrence) =>
-    result.toolName === RUN_JS
-      ? (scripts.find((s) => s.toolCallId === result.toolCallId && s.occurrence === occurrence)?.names ?? [])
-      : loadedBy(result)
+  pairedLoads(
+    messages,
+    deferred,
+    (result, occurrence) =>
+      (result.toolName === RUN_JS
+        ? scripts.find((s) => s.toolCallId === result.toolCallId && s.occurrence === occurrence)?.names
+        : undefined) ?? loadedBy(result)
   )
 
 /**

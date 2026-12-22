@@ -32,7 +32,7 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { placedSteps, stepsOf } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
-import { loadPoints } from "../agent/toolLoading.ts"
+import { pairedLoads } from "../agent/toolLoading.ts"
 import { type ImageGenerationMeta, NotFound, type ReadOps } from "./ops.ts"
 import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { pathPieces, positionOf, rearranges } from "./displayPath.ts"
@@ -1316,8 +1316,8 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           row.model ? (JSON.parse(row.model) as ModelInput) : null
         )
         const loadedBy = new Map(
-          loadPoints(messages, new Set(tools.filter((t) => t.deferred).map((t) => t.name))).flatMap((p) =>
-            p.names.map((name) => [name, p.toolCallId] as const)
+          pairedLoads(messages, new Set(tools.filter((t) => t.deferred).map((t) => t.name))).flatMap((p) =>
+            p.names.map((name) => [name, { loadedBy: p.toolCallId, loader: p.loader }] as const)
           )
         )
         // The ledger's rows for the run's server calls (spec/MCP.md §10), every attempt, from this
@@ -1360,7 +1360,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             effect: t.effect,
             tokens: count(JSON.stringify({ name: t.name, description: t.description, parameters: t.parameters })),
             ...(t.deferred ? { deferred: true } : {}),
-            ...(loadedBy.has(t.name) ? { loadedBy: loadedBy.get(t.name)! } : {}),
+            ...loadedBy.get(t.name),
             ...(t.mcp
               ? {
                   mcp: {
