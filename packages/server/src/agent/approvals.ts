@@ -39,7 +39,7 @@ export const argsDigest = (args: unknown) =>
 
 const DECLINED = "The user declined this."
 /** "Don't run it" on an interrupted MCP call (spec/MCP.md §8.3). */
-const NOT_RERUN = "This was interrupted and may already have happened; it wasn't run again."
+export const NOT_RERUN = "This was interrupted and may already have happened; it wasn't run again."
 const storyOffText = (label: string) =>
   `“${label}” is turned off for this chat, so this wasn't done. Don't try it again unless the user turns it on.`
 const offText = (label: string) =>

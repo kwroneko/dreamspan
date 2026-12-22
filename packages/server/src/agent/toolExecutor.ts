@@ -184,6 +184,17 @@ export interface ToolExecutorDeps {
   readonly over: () => string | undefined
   /** Whether the run itself may still act (a detached task's). */
   readonly authorize?: Effect.Effect<boolean> | undefined
+  /**
+   * Why an action isn't made again: the same one may already have happened. Asked before a call that
+   * may act is permitted, and never where its receipt answers it. Absent: nothing is compared.
+   */
+  readonly repeated?:
+    | ((call: {
+        readonly tool: RolloutTool<never>
+        readonly args: unknown
+        readonly nested: boolean
+      }) => Effect.Effect<string | undefined>)
+    | undefined
   /** Something a refusal's redo must not repeat is about to happen, or did; `parent`: inside that call. */
   readonly irreversible: (parent?: string) => void
   readonly onState?: (() => void) | undefined
@@ -272,6 +283,13 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
           if (outsideEffect(tool.effect) && dangling) return Effect.succeed(refuse({ text: UNCERTAIN_EFFECT }))
           return perform()
         })
+    const { repeated } = deps
+    const admitted =
+      repeated && mayAct(tool) && !tool[nestedCaller]
+        ? Effect.flatMap(repeated({ tool, args, nested: parent !== undefined }), (text) =>
+            text === undefined ? permitted : Effect.succeed(refuse({ text }))
+          )
+        : permitted
     // A committed call's receipt takes precedence over validation against its own
     // changed state (a note may now exist, or its old passage may already be gone).
     const execute =
@@ -280,10 +298,10 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
             .RolloutToolReceipt({ userId, rolloutId, toolCallId: deps.scoped(id) })
             .pipe(
               Effect.flatMap((receipt) =>
-                receipt !== null ? Effect.succeed<ToolOutput>({ ...receipt, replayed: true }) : permitted
+                receipt !== null ? Effect.succeed<ToolOutput>({ ...receipt, replayed: true }) : admitted
               )
             )
-        : permitted
+        : admitted
     const run = prepare(tool, id, parent).pipe(preparation.withPermits(1), Effect.andThen(execute))
     // A tool that makes calls never holds the lock itself: each of its calls takes it in turn.
     return tool.effect === "chat_state" && deps.chatStateMutex && !tool[nestedCaller]
@@ -599,5 +617,5 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
     }
   }
 
-  return { attempt, settle }
+  return { attempt, settle, mcpUncertain }
 }
