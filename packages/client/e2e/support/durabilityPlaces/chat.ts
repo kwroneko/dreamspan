@@ -136,7 +136,6 @@ const newFunction = async (page: Page, button: Locator) => {
 }
 
 export const chatPlaces = [
-  // Both need JAVASCRIPT_TOOLS=on, which the spec's server has.
   place({
     name: "Workflow stage: a new function's code",
     source: "features/functions/StageFunctions.tsx:47",

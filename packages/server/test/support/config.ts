@@ -72,6 +72,8 @@ export const testConfig = (overrides: Partial<AppConfigShape> = {}): AppConfigSh
   secretKey: Option.none(),
   secretKeyFile: Option.none(),
   mcpLocalPrograms: false,
+  // As before the release: the tests check direct calls, and start no script process. The ones of
+  // JavaScript turn it on; javaScriptRelease.test.ts takes what the environment gives.
   javaScriptTools: false,
   javaScriptDisabled: false,
   ...overrides

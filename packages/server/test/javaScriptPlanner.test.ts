@@ -30,6 +30,7 @@ import {
   account,
   type Answer,
   type Api,
+  ask,
   type Auxiliary,
   type Body,
   breakAssembly,
@@ -835,19 +836,6 @@ describe("a rerun that ends before its stages are planned", () => {
 })
 
 describe("a Workshop's JavaScript mode", () => {
-  const ask = (api: Api, chatId: Parameters<Api["GetChat"]>[0]["chatId"]) =>
-    Effect.gen(function* () {
-      const events: Array<ChatEvent> = []
-      yield* api.SubscribeChat({ chatId }).pipe(
-        Stream.runForEach((batch) => Effect.sync(() => events.push(...batch))),
-        Effect.forkScoped
-      )
-      yield* eventually(() => events.length > 0)
-      const versionId = yield* task(api, yield* api.GetChat({ chatId }), "Say hello.")
-      yield* eventually(() => finished(events, versionId) !== undefined)
-      return finished(events, versionId)!
-    })
-
   it.live("is the branch's own, else what the chat inherits, and is refused before anything is sent", () => {
     const dataDir = tempDir("javascript-planner")
     const counts: Auxiliary = { summaries: 0, decisions: 0 }

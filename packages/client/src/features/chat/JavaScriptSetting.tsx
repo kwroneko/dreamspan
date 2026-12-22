@@ -1,6 +1,6 @@
 // How agents call their tools (spec/JAVASCRIPT.md §3): the account default, and under This chat →
 // Model access a chat's choice to follow it, with a workshop's own mode. A story's stages choose
-// theirs in the workflow editor. Hidden until the server turns the settings on, but for a mode that
+// theirs in the workflow editor. Hidden on a server without the settings, but for a mode that
 // was chosen before and can't run now.
 import type { Cast, CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import type { WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"

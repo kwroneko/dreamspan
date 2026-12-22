@@ -8,8 +8,8 @@ const defaultClientDist = fileURLToPath(new URL("../../client/dist", import.meta
 
 /**
  * What `JAVASCRIPT_TOOLS` says. `offered`: the JavaScript tool-call settings show and new chats
- * follow the account default, before the release only with `on`. `disabled`: the operator turned
- * JavaScript off, which holds after the release too. A value that isn't `on` counts as off.
+ * follow the account default, on every server since the release. `disabled`: the operator turned
+ * JavaScript off, which leaves the settings and the mark. A value that isn't `on` counts as off.
  */
 export const javaScriptSwitch = (value: string | undefined, released = JAVASCRIPT_RELEASED) => ({
   offered: released || value === "on",
