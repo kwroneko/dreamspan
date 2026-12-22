@@ -919,8 +919,9 @@ export const makeAgentHandlers = Effect.gen(function* () {
         const found = yield* reader.StepScriptScratch({ userId: user.id, versionId, scriptId })
         if (found === null) return null
         const owner = { userId: user.id, ...found }
+        const before = key === undefined ? null : yield* scratch.inspect(owner)
         const value = key === undefined ? null : yield* scratch.inspectValue(owner, key)
-        // Read last: a value whose key has gone meanwhile isn't shown.
+        // Read last: a value from before a reset isn't shown, even where its key is back since.
         const kept = yield* scratch.inspect(owner)
         if (kept === null) return null
         return {
@@ -928,7 +929,10 @@ export const makeAgentHandlers = Effect.gen(function* () {
           maxBytes: kept.maxBytes,
           entries: kept.entries,
           value:
-            key !== undefined && value !== null && kept.entries.some((entry) => entry.key === key)
+            key !== undefined &&
+            value !== null &&
+            before?.reset === kept.reset &&
+            kept.entries.some((entry) => entry.key === key)
               ? { key, ...value }
               : null,
           reset: kept.reset ?? null

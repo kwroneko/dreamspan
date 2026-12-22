@@ -3325,6 +3325,14 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
     probe: (actor, owner) =>
       refused(actor.api.GetStepScript({ versionId: owner.chat.generatingId, scriptId: "any" }), "NotFound")
   },
+  GetStepScratch: {
+    probe: (actor, owner) =>
+      refused(actor.api.GetStepScratch({ versionId: owner.chat.generatingId, scriptId: "any", key: "any" }), "NotFound")
+  },
+  GetStepFunction: {
+    probe: (actor, owner) =>
+      refused(actor.api.GetStepFunction({ versionId: owner.chat.generatingId, scriptId: "any", frame: 0 }), "NotFound")
+  },
   // Resuming another user's reply is refused as if it weren't there; the owner's, which
   // isn't an agent reply, as not resumable.
   ResumeVersion: {

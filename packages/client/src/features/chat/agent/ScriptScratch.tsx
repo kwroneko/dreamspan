@@ -6,7 +6,7 @@
 // gone at once when the connection drops, the page is hidden, a read fails or no answer comes.
 import type { ScratchReport, ScratchReset, ScriptDetails } from "@dreamspan/shared/scriptDetails.ts"
 import type { ScriptDetail, StepScratch } from "@dreamspan/shared/scriptSteps.ts"
-import { useEffect, useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { Button } from "../../../ui/Button.tsx"
 import { Tooltip } from "../../../ui/Tooltip.tsx"
 import { bytesLabel } from "../../mcp/data.ts"
@@ -144,12 +144,14 @@ type Now = StepScratch | "gone" | "failed" | null
 
 function useKeptNow({ script, version, session }: Omit<ScriptSectionProps, "step">, key: string | null): Now {
   const [now, setNow] = useState<Now>(null)
+  const freshUntil = useRef(0)
   const scriptId = script.id
   useEffect(() => {
     let turn = 0
     let next: ReturnType<typeof setTimeout> | undefined
-    // What another key's read left showing has the same limit.
-    let stale: ReturnType<typeof setTimeout> | undefined = setTimeout(() => setNow(null), SCRATCH_STALE_MS)
+    const expire = () => setTimeout(() => setNow(null), Math.max(0, freshUntil.current - Date.now()))
+    // The keys another key's read left showing keep their own limit.
+    let stale: ReturnType<typeof setTimeout> | undefined = expire()
     const pause = () => {
       // An answer still on its way is from before, and shows nothing.
       turn++
@@ -172,7 +174,10 @@ function useKeptNow({ script, version, session }: Omit<ScriptSectionProps, "step
           clearTimeout(stale)
           setNow(result.ok ? (result.value ?? "gone") : "failed")
           if (result.ok && result.value === null) return
-          if (result.ok) stale = setTimeout(() => setNow(null), SCRATCH_STALE_MS)
+          if (result.ok) {
+            freshUntil.current = Date.now() + SCRATCH_STALE_MS
+            stale = expire()
+          }
           next = setTimeout(read, result.ok ? SCRIPT_POLL_MS : 3 * SCRIPT_POLL_MS)
         })
     }
@@ -186,6 +191,8 @@ function useKeptNow({ script, version, session }: Omit<ScriptSectionProps, "step
       window.removeEventListener("rp:disconnected", hide)
       window.removeEventListener("rp:connected", seen)
       document.removeEventListener("visibilitychange", seen)
+      // Chosen again later, a key shows only what is read then.
+      setNow((last) => (last !== null && typeof last === "object" ? { ...last, value: null } : last))
     }
   }, [session, version.id, scriptId, key])
   return now
