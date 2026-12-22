@@ -39,7 +39,7 @@ Open **This chat** in the side panel to switch personas, choose the next reply o
 
 - **Who sees what** controls whether characters share the whole conversation or only see scenes they were in. Merged chats also have a layout choice here.
 - **Thinking across turns** controls how much prior reasoning goes back to the model. Open it to review any warnings.
-- **Model access** appears for workflows with applicable tools. Check what the model can edit, restore individual permissions with **Reset**, or choose a read-only reference folder when supported.
+- **Model access** appears for workflows with applicable tools. Check what the model can edit, restore individual permissions with **Reset**, or choose a read-only reference folder when supported. It also has the chat's setting for [JavaScript](#javascript-for-tool-calls).
 - **Prompt details** controls card swap, HTML in older messages, names in prompts and message roles.
 - **Decision models** lets you turn configured decisions off for this branch. Set up new ones in **Settings → Connections**.
 
@@ -75,6 +75,96 @@ In the preset editor, expand any item under **Workshop instructions** to read it
 Choose **Make a variant** on the built-in Workshop preset to start with a dedicated assistant. For story replies, **Replies → Tool guidance** controls the default advice for RP agents. Workshop sections only apply in workshops.
 
 For folder-specific instructions, open the working folder menu and choose **Project instructions…**. Read each `AGENTS.md` before choosing **Trust this version**. Trust applies to the exact contents at that path in this workshop, including other branches that use the same folder. Changes need fresh approval. Choose **Revoke trust** to stop including a file in future requests. These instructions cannot grant tool permissions.
+
+## JavaScript for tool calls
+
+An assistant or workflow agent can write a short script that calls several tools and works with their results before it answers. This helps when one result decides the next call, or when a search returns far more than the model needs. Without it, each such step takes another model request.
+
+### Choose how agents call tools
+
+**Tool calls** has three modes.
+
+| Mode | What the model can do |
+| --- | --- |
+| **Off** | Call each tool directly. |
+| **Direct + JavaScript** | Call tools directly or from a script, whichever suits the step. |
+| **JavaScript only** | Reach its tools only through scripts. Posting a reply, finishing a stage and asking you a question stay direct. |
+
+New workshops and chats, including ones you import, follow your account default. It starts as **Direct + JavaScript**. Chats and workshops from before this setting stay off until you change them.
+
+- **For your account**, open **Settings → Assistant tools → JavaScript**. New replies use a change in every chat that follows the default.
+- **For an older chat or workshop**, open **This chat → Model access** and turn on **Follow account default for JavaScript**. The switch works in newer chats too, if you want one to stay off. The choice belongs to the branch you're on and to branches you make from it later.
+- **For one workshop**, set **Tool calls** in the same place. **Reset** goes back to inheriting.
+- **For one workflow stage**, open the workflow, expand the stage and set **Tool calls**. Duplicate a built-in workflow to change it. A stage's own choice applies in every chat that uses the workflow, older chats included. **Inherit** shows the mode the stage gets.
+
+The default only affects agents that already have tools. Plain replies, summaries and decision models stay as they are, so a Game Master can use scripts while the Writer still answers in one request. If you choose JavaScript for a stage without tools, it becomes a tool run that can only compute, and the preset's prefill isn't sent.
+
+An imported workflow can suggest a mode. It has no effect until you choose **Use it** on the stage.
+
+### What a script may do
+
+A script can use only the tools its agent already has. It has no direct access to files, commands or the network.
+
+- **In a workshop**, anything set to ask first still asks, one action at a time, and what you already allowed stays allowed. The question shows the script it comes from. If you decline, the script ends and anything it already did stays.
+- **In a story**, scripts follow the tools you turned on for the workflow and never ask during play. MCP servers still need to be on for that story.
+
+### Save a function for reuse
+
+Agents can save a script as a named function and call it again in later turns. In a story they do this without asking. You can also write one yourself. This example gives a Game Master a skill check.
+
+1. In a new story that uses **TTRPG (GM + Writer)**, or an older one that follows your account default, open the workflow, expand **Game Master** and choose **Functions** under **Tool calls**. In a workshop, **Functions** is beside **Tool calls** in **Model access**.
+2. Choose **New**. Name it `check` and describe it as "Rolls a d20 skill check and reports the margin."
+3. Fill in **Input**:
+
+   ```json
+   {
+     "type": "object",
+     "properties": { "target": { "type": "integer" }, "bonus": { "type": "integer" } },
+     "required": ["target", "bonus"]
+   }
+   ```
+
+4. Fill in **Code**:
+
+   ```js
+   const roll = await tools.roll_dice({ expression: "1d20", reason: "Skill check" })
+   const margin = roll.data.total + args.bonus - args.target
+   return { success: margin >= 0, margin }
+   ```
+
+5. To try it first, open **Test**. Enter `{"target": 14, "bonus": 3}` as the input, add a result for `tools.roll_dice` with `{"total": 12}` as its **Data**, and choose **Run test**. It returns a margin of 1. Tests use only the results you write, never real tools.
+6. Choose **Create**, then mention it in your next message, for example "(OOC: use the check function for skill checks.)" The Game Master can now call `fn.check({ target: 14, bonus: 3 })` without writing the code again.
+
+A function belongs to this branch from that point on. Earlier messages and other branches keep what they had, and a function an agent saves goes away with its swipe if you pick another. **History** has earlier revisions, **Archive** hides a function from agents, and **Remove** can be undone from the **Removed** list. Every agent in the chat can read a function's description and code, so don't put a character's secrets in one.
+
+To use a function elsewhere, choose **Publish to library**. In the other chat, open **Functions → Library**, select it and choose **Attach to this story** or **Attach to this workshop**. The chat keeps that exact revision until you choose **Review update**. Deleting a library function stops it in every chat that attached it. **Settings → Assistant tools → Functions** opens your library without a chat. Chat exports and merges leave functions out.
+
+A workshop's assistant can write library functions too. **Look through your functions** asks first by default, and **Create and edit library items** controls changes.
+
+### What is sent, saved and spent
+
+- **Sent to your model provider:** the script the model wrote, what the script returned, any image it chose to show the model, and a short note of rolls, changes and problems. Results the script used but didn't return stay in Dreamspan. An MCP server receives what a script puts in a call to it, as with a direct call.
+- **Passed between stages:** the next stage gets the brief, along with rolls and saved changes where the workflow includes them. It doesn't get the script or its lookups unless the agent selects them.
+- **Saved with the chat:** the script, its calls and results, its log and the functions it ran. An agent can also keep data between scripts while it works. Dreamspan holds those values in memory, clears them when the agent finishes or stops, and records only their names and sizes.
+- **Cost:** JavaScript adds a short definition to each request from an agent that can use it, and scripts count as model output. It saves requests when several steps depend on each other, and can cost slightly more when one direct call would do. Running a script has no charge of its own. Image generation, subagents and paid services it calls cost what they usually do.
+
+Choose **View request** before you send to see the mode, what scripts can call and the estimated size of the tool definitions. The request page of a finished reply shows what was actually sent.
+
+By default a script can run for 15 seconds, not counting time spent waiting for tools or for you, use up to 256 MB of memory and make 256 tool calls. Your host can change the time and memory.
+
+### When something goes wrong
+
+Open **Steps** and expand the script to see its code, each call under **What it did**, any **Log** and its result.
+
+- **A script failed or ran too long.** Changes and rolls it made before that stay. The model is told what was done and can correct the script. If it keeps failing, set **Tool calls** to **Off** for that stage or workshop and generate a new reply.
+- **A call says "May have happened".** Dreamspan lost the answer, usually from an outside service. Check there before you ask for the action again.
+- **A reply was interrupted.** Choose **Resume**. Once a script has called a tool, Dreamspan doesn't run it again. It keeps the finished calls and the model continues from there. A resumed reply keeps the JavaScript mode it started with, so it can't resume while the server has scripts turned off. Generate a new reply instead.
+- **You want to take changes back.** Use **Undo** or **Revert** on a change where it's offered, or generate a new swipe to start from the story as it was before the reply. Neither reverses what an outside service did.
+- **Inherit shows Off.** Either the chat doesn't follow your account default or the server can't run scripts now. The explanation beside the setting says which. In the second case agents call their tools directly until it's back.
+- **A workshop can't reply, or a stage can't run.** It has a JavaScript mode of its own and the server can't run scripts. Set **Tool calls** to **Off** or **Inherit**, or ask your host.
+- **A function can't be called.** Its row in **Functions** says why, such as an attached function with the same name or a deleted library original.
+
+If you run the server, [JavaScript settings](NETWORKING.md#javascript-tool-calls) has the switch to turn scripts off and the limits.
 
 ## Web research and browsing
 
