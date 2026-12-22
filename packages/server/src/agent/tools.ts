@@ -257,6 +257,27 @@ interface SubagentHost {
    * mailbox for its first request (§8).
    */
   readonly dangled?: Effect.Effect<void>
+  /**
+   * The memory of the script this call is made in, while the call runs: a run the call waits for
+   * goes before other scripts (javascript/admission.ts). Undefined for the model's own calls.
+   */
+  readonly invocation?: () => import("./javascript/runtime.ts").JavaScriptInvocation | undefined
+  /**
+   * What the scripts this run kept did, from their journal: their calls aren't in its transcript.
+   * In order, each with the model's call its script was. Null: the journal couldn't be read.
+   */
+  readonly scriptCalls?: Effect.Effect<ReadonlyArray<KeptScriptCall> | null>
+}
+
+/** A script's call as its journal has it. `text`: what it answered, where it completed. */
+export interface KeptScriptCall {
+  readonly outerCallId: string
+  readonly callId: string
+  readonly tool: string
+  readonly status: string
+  /** Undefined where they were too large to keep. */
+  readonly args: unknown
+  readonly text: string | null
 }
 
 /** What the app knows of a result's image besides its bytes. */
@@ -419,8 +440,9 @@ export interface RolloutTool<A = never> {
   /**
    * A call of this tool whose work went on in the background (`ToolOutput.background`) and hadn't
    * reported when its run stopped: the resumed run carries it on (spec/SUBAGENTS.md §8).
+   * `args` is undefined for a script's call whose arguments its journal had no room for.
    */
-  readonly resumeBackground?: (ctx: ToolContext, args: A) => Effect.Effect<void>
+  readonly resumeBackground?: (ctx: ToolContext, args: A | undefined) => Effect.Effect<void>
   /** The step's one-line title from its arguments: “lighthouse”. */
   readonly summarize?: (args: A) => string
   /** Optional state frozen before a result is returned; shared keys prepare once per run.

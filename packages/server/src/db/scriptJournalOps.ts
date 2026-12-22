@@ -295,9 +295,10 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
             ? { status, ...said }
             : {
                 ...evidence,
-                // What the tool said is the best account of an action nobody can settle.
+                // What the tool said is the best account of an action nobody can settle, unless it
+                // started a subagent: only its own run has the handle that a follow-up takes.
                 ...(evidence.status === "unknown"
-                  ? said
+                  ? { ...said, ...(call.recovery === "external" && evidence.output ? { output: evidence.output } : {}) }
                   : evidence.status === "cancelled" && error !== undefined
                     ? { error }
                     : {})

@@ -5,6 +5,7 @@ import { detachedReports } from "./detachedWork.ts"
 import { workshopBlocks } from "./workshopBlocks.ts"
 import { claimCall, DUPLICATE_CALL, nameOfCall, registerCalls, sharedCallId } from "./callIdentity.ts"
 import { type JavaScriptHost, javaScriptTool } from "./javascript/runTool.ts"
+import type { JavaScriptInvocation } from "./javascript/runtime.ts"
 import {
   actionDigest,
   countedOffer,
@@ -99,6 +100,7 @@ import {
   finishSidecarDefinition,
   type FrozenTool,
   frozenTool,
+  type KeptScriptCall,
   nestedCaller,
   sendMessageDefinition,
   sendPresenceOf,
@@ -1218,21 +1220,37 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           journal,
           context: (toolCallId) => context(toolCallId)
         })
+      /**
+       * The memory of the scripts running now, by the calls they wait for: a subagent such a call
+       * waits for has its scripts go first. Kept until the call is recorded, or its script ends.
+       */
+      const invocations = new Map<string, JavaScriptInvocation>()
       const scriptTool =
         javaScript && scriptConfig
           ? (javaScriptTool({
               ...run.scriptHost,
               ...(functions ? { prepare: functions.prepare } : {}),
+              onInvocation: (callId, invocation) => {
+                invocations.set(callId, invocation)
+                run.scriptHost?.onInvocation?.(callId, invocation)
+              },
               onCall: (call) =>
-                Effect.andThen(
-                  functions?.onCall(call) ?? Effect.void,
-                  Effect.suspend(() => run.scriptHost?.onCall?.(call) ?? Effect.void)
-                ),
+                Effect.suspend(() => {
+                  invocations.delete(call.callId)
+                  return Effect.andThen(
+                    functions?.onCall(call) ?? Effect.void,
+                    Effect.suspend(() => run.scriptHost?.onCall?.(call) ?? Effect.void)
+                  )
+                }),
               onEnd: (end) =>
-                Effect.andThen(
-                  functions?.onEnd(end) ?? Effect.void,
-                  Effect.suspend(() => run.scriptHost?.onEnd?.(end) ?? Effect.void)
-                ),
+                Effect.suspend(() => {
+                  // One script at a time: a call whose record failed is still here.
+                  invocations.clear()
+                  return Effect.andThen(
+                    functions?.onEnd(end) ?? Effect.void,
+                    Effect.suspend(() => run.scriptHost?.onEnd?.(end) ?? Effect.void)
+                  )
+                }),
               config: scriptConfig,
               catalog: javaScript.catalog,
               redact,
@@ -1790,6 +1808,33 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         !javaScript || pages
           ? storyMcpResultPage(text, callId, frame)
           : toolDataPage(text, { frame, more: () => SHORTENED_SCRIPT }).text || SHORTENED_SCRIPT
+      /**
+       * This run's scripts and their calls, as the journal has them. Their calls aren't in the
+       * transcript. Null: the journal couldn't be read.
+       */
+      const scriptCalls: Effect.Effect<ReadonlyArray<KeptScriptCall> | null> = javaScript
+        ? journal.scripts({ detail: true }).pipe(
+            Effect.map((scripts) =>
+              scripts
+                .filter((s) => s.scope === (receiptScope ?? null))
+                .flatMap((s) =>
+                  s.calls.map(({ callId, tool, status, args, output }) => ({
+                    outerCallId: s.outerCallId,
+                    callId,
+                    tool,
+                    status,
+                    args,
+                    text: status === "completed" ? (output?.text ?? null) : null
+                  }))
+                )
+            ),
+            Effect.catchCause((cause) =>
+              Effect.logWarning(`reading what the scripts of run ${rolloutId} did failed (${failureKind(cause)})`).pipe(
+                Effect.as(null)
+              )
+            )
+          )
+        : Effect.succeed([])
       /** What a script's calls loaded, where its receipt answers for it: read from the journal, as its host does. */
       const recordedScriptLoads = (callId: string) =>
         journal.scripts().pipe(
@@ -1934,6 +1979,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 offered: frozen,
                 children,
                 wireTools: offer.tools,
+                scriptCalls,
+                ...(parent === undefined ? {} : { invocation: () => invocations.get(toolCallId) }),
                 show: (row: SubagentRow | null) => {
                   if (row) children.set(toolCallId, row)
                   else children.delete(toolCallId)
@@ -3126,6 +3173,22 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           if (tool?.resumeBackground && call?.type === "toolCall")
             yield* tool.resumeBackground(context(message.toolCallId), call.arguments as never)
         }
+        // The same for what its scripts started, also in one the stop cut off: nothing of it is made
+        // again. One whose answer was lost counts too, if its subagent was in fact started.
+        const outer = new Set(
+          own.flatMap((m) =>
+            m.role === "assistant" ? m.content.flatMap((p) => (p.type === "toolCall" ? [p.id] : [])) : []
+          )
+        )
+        if (background && outer.size > 0)
+          for (const call of (yield* scriptCalls) ?? []) {
+            if (!outer.has(call.outerCallId) || reported.has(call.callId)) continue
+            if (call.status !== "completed" && call.status !== "unknown") continue
+            const tool = runTools.find((t) => t.id === call.tool)
+            if (tool?.resumeBackground)
+              // Undefined where the journal had no room for them: the tool must not take that for none.
+              yield* tool.resumeBackground(context(call.callId, call.outerCallId), call.args as never)
+          }
       }
       const dangling = sent === undefined && !passed ? danglingCalls(agent.state.messages) : []
       if (dangling.length > 0) {

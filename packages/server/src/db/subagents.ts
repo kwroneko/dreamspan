@@ -51,6 +51,9 @@ export interface SubagentSnapshot {
   /** The reasoning level its requests asked for (§5.1); absent: none, the model's default. */
   readonly effort?: string
   readonly instructions: string
+  /** The installed skills and the references it was given with its task, as its call named them. */
+  readonly inherit_skills?: ReadonlyArray<string>
+  readonly references?: ReadonlyArray<string>
   /** What it sees (spec/SUBAGENTS.md §2.3): its task alone, or its parent's conversation and then its task. */
   readonly context: "task" | "fork"
   /**
