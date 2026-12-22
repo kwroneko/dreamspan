@@ -5237,6 +5237,14 @@ The records of functions, output and scratch, and the live stores, wait for the 
 - **The inspector.** `GetRunTranscript` lists `run_js` with the actor's tools. Turns of several stages in one list (a phase that joins them, or a turn whose stages or Reply weren't recorded as sent) have none, since each stage may have another; turns of exactly one stage have that stage's. `GetSubagentRun` lists a subagent's own, and its turns count as offered tools even when it had no other. What a subagent may call (`recordedJavaScript`) is worked out from its own and its fork's tools without it.
 - **Tests:** `packages/server/test/runJavaScriptStepEdits.test.ts`.
 
+### The size check of a Resume with JavaScript (`spec/JAVASCRIPT.md` §§3, 7)
+
+A run resumed on another model is counted against that model's window before a new version is made (`checkBudget` in `api/agent.ts`, for `ResumeVersion` and `ResumeFromStep`). With JavaScript the count has the definitions its next request sends, not its direct offer.
+
+- **What is counted.** `countedOffer` of the plan that `replannedJavaScript` made for the new model and the tools the chat has now. Mixed is the direct tools and `run_js`. Only is `run_js` and the native controls, so a run fits where its direct definitions wouldn't. A tool loaded on the old model's wire is counted as the new one carries it.
+- **What isn't checked.** The same model and a saved request sent again aren't, nor is the Resume of a turn with several stages. A Workshop's run is counted but never refused, since it can be summarized. A run that is Off, or from before the feature, is counted by its frozen direct tools.
+- **Tests:** `packages/server/test/javaScriptResumeBudget.test.ts` compares the count with the provider's request in each mode, at the exact limit for a story, and for a Workshop on a wire that defers and on the dispatcher.
+
 ### JavaScript availability and setup (`spec/JAVASCRIPT.md` §§3, 5)
 
 `javaScriptAvailability(config)` (`packages/server/src/agent/javascript/availability.ts`) answers whether agents can use JavaScript on this server now: `{ available: true }`, or `{ available: false, reason }` with a sentence for users, without its period. It's an Effect that never fails and needs no service. `GetJavaScriptSettings` reads it, and every planner for each run ("JavaScript mode in agent runs").
