@@ -98,6 +98,8 @@ const SLICE_MS = 8
 const SLICE_VALUES = 1000
 /** How long a failed readiness check holds. */
 const RECHECK_MS = 30_000
+/** The most a readiness check takes, and so the longest a run waits for the first. */
+const CHECK_MS = 10_000
 
 const residentBytes = async (child: ChildProcess): Promise<number> => {
   const status = await readFile(`/proc/${child.pid}/status`, "utf8")
@@ -149,42 +151,87 @@ export type JavaScriptReadiness =
   | { readonly available: true; readonly protection: JavaScriptProtection }
   | { readonly available: false; readonly reason: string }
 
-let readiness: { readonly result: Promise<JavaScriptReadiness>; until: number } | undefined
+interface Known {
+  /** Undefined until the first check ends. */
+  answer: JavaScriptReadiness | undefined
+  /** From when a failed answer is checked again, once somebody asks. */
+  recheckAt: number
+  check: { readonly stop: AbortController; readonly result: Promise<JavaScriptReadiness> } | undefined
+  /** Its server is closing: no check starts any more. */
+  stopped: boolean
+}
+/** By `AppConfig.javaScript`, so each server in a process has its own. */
+const readiness = new WeakMap<JavaScriptConfig, Known>()
+const FAILED: JavaScriptReadiness = { available: false, reason: UNAVAILABLE }
 
-const checkReadiness = async (config: JavaScriptConfig): Promise<JavaScriptReadiness> => {
+const knownFor = (config: JavaScriptConfig): Known => {
+  const known = readiness.get(config) ?? { answer: undefined, recheckAt: 0, check: undefined, stopped: false }
+  readiness.set(config, known)
+  return known
+}
+
+const tryOne = async (config: JavaScriptConfig, signal: AbortSignal): Promise<JavaScriptReadiness> => {
   try {
-    const protection = await findProtection()
-    const { value, error } = await runJavaScript({
+    const protection = await untilStopped(findProtection(), signal)
+    if (protection === undefined) return FAILED
+    const script = runJavaScript({
       config,
       code: "return 1",
       names: [],
       call: () => Promise.reject(new Error("No tools")),
-      signal: new AbortController().signal,
+      signal,
       limits: { memoryBytes: 16 * 2 ** 20, queueMs: 1000 }
     })
+    // Without waiting for the process to end: a stop has killed it.
+    const ran = await untilStopped(script, signal)
     // Without room to try, there are scripts running.
-    if (value === 1 || error === REFUSALS.busy) return { available: true, protection }
+    if (ran?.value === 1 || ran?.error === REFUSALS.busy) return { available: true, protection }
   } catch (error) {
-    startFailed(errorCode(error))
+    startFailed(config, errorCode(error))
   }
-  return { available: false, reason: UNAVAILABLE }
+  return FAILED
+}
+
+const startCheck = (config: JavaScriptConfig, known: Known): Promise<JavaScriptReadiness> => {
+  const stop = new AbortController()
+  const timer = setTimeout(() => {
+    report("warning", `Agent JavaScript didn't finish its check within ${CHECK_MS / 1000} s`)
+    stop.abort()
+  }, CHECK_MS)
+  const result = tryOne(config, stop.signal).then((answer) => {
+    clearTimeout(timer)
+    known.check = undefined
+    // Ended with its server, it says nothing about the runtime.
+    if (known.stopped) return known.answer ?? answer
+    known.recheckAt = performance.now() + RECHECK_MS
+    return (known.answer = answer)
+  })
+  known.check = { stop, result }
+  return result
 }
 
 /**
- * Whether scripts can run here, to decide what a model is offered. Runs one the first time, then
- * answers from memory: until a process fails to start, or for a while after a failed check. Never
- * rejects.
+ * Whether scripts can run here, to decide what a model is offered. Runs one the first time, which
+ * callers wait for, `CHECK_MS` at most. Then it answers from memory: a failure stands until a check
+ * in the background or a script that ran says otherwise, and a process that fails to start makes
+ * one. Never rejects.
  */
 export const javaScriptReadiness = async (config: JavaScriptConfig): Promise<JavaScriptReadiness> => {
   const { memoryBytes, totalMemoryBytes } = resolveLimits(config)
   if (memoryBytes + HELPER_OVERHEAD_BYTES > totalMemoryBytes) return { available: false, reason: REFUSALS.too_large }
-  if (!readiness || performance.now() > readiness.until) {
-    const check = { result: checkReadiness(config), until: Infinity }
-    readiness = check
-    const { available } = await check.result
-    if (!available) check.until = performance.now() + RECHECK_MS
-  }
-  return readiness.result
+  const known = knownFor(config)
+  const { answer } = known
+  if (known.stopped) return answer ?? FAILED
+  if (answer === undefined) return known.check?.result ?? startCheck(config, known)
+  if (!answer.available && !known.check && performance.now() > known.recheckAt) void startCheck(config, known)
+  return answer
+}
+
+/** When its server closes: ends a check that's running, its process included, and lets no other start. */
+export const stopJavaScriptReadiness = (config: JavaScriptConfig): void => {
+  const known = knownFor(config)
+  known.stopped = true
+  known.check?.stop.abort()
 }
 
 /**
@@ -198,9 +245,16 @@ export const retainJavaScriptMemory = (config: JavaScriptConfig): Retained => {
   return retain(totalMemoryBytes, memoryBytes + HELPER_OVERHEAD_BYTES)
 }
 
-const startFailed = (cause: string) => {
-  if (readiness) readiness.until = -Infinity
+const startFailed = (config: JavaScriptConfig, cause: string) => {
+  const known = readiness.get(config)
+  if (known?.answer) Object.assign(known, { answer: FAILED, recheckAt: -Infinity })
   report("warning", `The agent JavaScript process couldn't start: ${cause}`)
+}
+
+/** A script ran to its end, so whatever kept processes from starting has passed. */
+const startWorked = (config: JavaScriptConfig, protection: JavaScriptProtection) => {
+  const known = readiness.get(config)
+  if (known?.answer?.available === false) known.answer = { available: true, protection }
 }
 
 /** Never rejects: a stop, a limit or a failed script is an `error`, beside what was logged by then. */
@@ -226,10 +280,12 @@ const attempt = async (options: JavaScriptOptions): Promise<JavaScriptResult> =>
     return refused(`The tool catalog is larger than ${limits.bootstrapBytes} bytes; turn off some tools or servers`)
   if (new Set(names).size !== names.length) return refused("Two tools have the same name")
   if (signal.aborted) return refused(STOPPED)
+  let protection: JavaScriptProtection | undefined
   try {
-    if ((await untilStopped(findProtection(), signal)) === undefined) return refused(STOPPED)
+    protection = await untilStopped(findProtection(), signal)
+    if (protection === undefined) return refused(STOPPED)
   } catch (error) {
-    startFailed(errorCode(error))
+    startFailed(options.config, errorCode(error))
     return refused(UNAVAILABLE)
   }
   const admission = await admit({
@@ -248,10 +304,12 @@ const attempt = async (options: JavaScriptOptions): Promise<JavaScriptResult> =>
     try {
       child = await launchHelper()
     } catch (error) {
-      startFailed(errorCode(error))
+      startFailed(options.config, errorCode(error))
       return refused(UNAVAILABLE)
     }
-    return await converse(child, start, options, limits, admission.holding, stale())
+    const result = await converse(child, start, options, limits, admission.holding, stale())
+    if (result.error === undefined) startWorked(options.config, protection)
+    return result
   } finally {
     admission.release()
   }
@@ -312,7 +370,7 @@ const converse = (
       fail(CRASHED)
     }
     const notStarted = (cause: string) => {
-      startFailed(cause)
+      startFailed(options.config, cause)
       fail(UNAVAILABLE)
     }
 

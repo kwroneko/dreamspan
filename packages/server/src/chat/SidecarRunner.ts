@@ -1058,7 +1058,7 @@ export class SidecarRunner extends Context.Service<
                   mainModelChoice: mainModel
                 })
                 const javaScript = planStageJavaScript({
-                  available: javaScriptAvailable(config),
+                  ...(yield* javaScriptAvailable(config)),
                   chat: state,
                   defaults,
                   stage: bg.stage,

@@ -129,7 +129,7 @@ const forModel = (
 }
 
 const agentVersionResumer = Effect.gen(function* () {
-  const scripts = javaScriptAvailable(yield* AppConfig)
+  const config = yield* AppConfig
   const reader = yield* Reader
   const writer = yield* Writer
   const hub = yield* ChatHub
@@ -376,6 +376,7 @@ const agentVersionResumer = Effect.gen(function* () {
         })
       // A stage goes on as it was frozen, or not at all, before a new version is made for it. One a
       // rerun never got to plan is a new run: the generator plans it, and only its own choice is known here.
+      const scripts = yield* javaScriptAvailable(config)
       const checkJavaScript = (id: string, own: unknown) => {
         const stage = graph.byId[id]?.stage
         const planned = own === null ? stage && refusedStageChoice(stage, scripts) : resumedJavaScript(own, scripts)
@@ -648,7 +649,7 @@ const agentVersionResumer = Effect.gen(function* () {
       const chat = yield* reader.GetChat({ userId, chatId })
       const frozen = JSON.parse(material.snapshot) as ContextSnapshot
       const frozenAgent = (frozen as Frozen).agent
-      const javaScript = resumedJavaScript(frozenAgent?.javaScript, scripts)
+      const javaScript = resumedJavaScript(frozenAgent?.javaScript, yield* javaScriptAvailable(config))
       if (javaScript?._tag === "Refused") return yield* refuse(javaScript.message)
       const rolloutId = uuidv7()
       const workshopRolloutId = execution.chatKinds.get(chat.kind)?.allowsOutside ? rolloutId : undefined

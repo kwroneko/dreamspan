@@ -163,6 +163,7 @@ import { SidecarRunner } from "./chat/SidecarRunner.ts"
 import * as ContextGenerator from "./chat/ContextGenerator.ts"
 import { Generator } from "./chat/Generator.ts"
 import { AppConfig } from "./config.ts"
+import { checkJavaScriptAtStartup } from "./agent/javascript/availability.ts"
 import * as Database from "./db/Database.ts"
 import { rolloutMaintenanceLayer } from "./db/rolloutMaintenance.ts"
 import { Forbidden, ServerError } from "@dreamspan/shared/errors.ts"
@@ -804,6 +805,11 @@ const InterruptedRequests = Layer.effectDiscard(
   })
 )
 
+/** In the background: the server doesn't wait to learn whether agents can use JavaScript. */
+const JavaScriptCheck = Layer.effectDiscard(
+  Effect.flatMap(AppConfig, (config) => Effect.forkScoped(checkJavaScriptAtStartup(config)))
+)
+
 /** A server-to-client WebSocket close frame (unmasked) with code 1001, "going away". */
 const WEBSOCKET_GOING_AWAY = Buffer.from([0x88, 0x02, 0x03, 0xe9])
 /** How long RPCs in flight get to reply once the server stops, before WebSockets are closed. */
@@ -919,6 +925,7 @@ export const serverWith = <E>(
       SourceNewerFileRoute,
       StaticRoutes,
       InterruptedRequests,
+      JavaScriptCheck,
       RequestGuard
     ),
     {

@@ -15,6 +15,7 @@ export const JAVASCRIPT_MODE_LABELS: Readonly<Record<JavaScriptMode, string>> = 
 /**
  * The release switch. False until the runtime is wired: the settings are hidden, and new chats
  * aren't marked as following the account default, unless the server sets `JAVASCRIPT_TOOLS=on`.
+ * Whether scripts can run on a server is another matter (`JavaScriptInputs.available`).
  */
 export const JAVASCRIPT_RELEASED = false as boolean
 
@@ -54,45 +55,49 @@ export type JavaScriptResolution =
 export interface JavaScriptInputs {
   /** Whether the runtime can run now: the feature is on, and the runtime is present and enabled. */
   readonly available: boolean
+  /** Why it can't, for `Unavailable`'s message: a sentence without its period. */
+  readonly unavailable?: string | undefined
   readonly chat: JavaScriptChatChoice
   /** `GenerationDefaults.javaScript`; null or absent is the release default. Never pass a failed read as null. */
   readonly account: JavaScriptMode | null | undefined
 }
 
-/** What a run with tools inherits: the chat's compatibility Off, else the account default. */
-export const inheritedJavaScript = (
-  chat: JavaScriptChatChoice,
-  account: JavaScriptMode | null | undefined
-): { readonly mode: JavaScriptMode; readonly source: "chat" | "account" | "release" } =>
-  chat.javaScriptFollowsAccount !== true
-    ? { mode: "off", source: "chat" }
-    : account
-      ? { mode: account, source: "account" }
-      : { mode: JAVASCRIPT_RELEASE_DEFAULT, source: "release" }
+/** What a run with tools gets by inheriting. */
+export interface InheritedJavaScript {
+  readonly mode: JavaScriptMode
+  readonly source: "chat" | "account" | "release"
+  /** The mode it would have if this server could run it. */
+  readonly withheld?: JavaScriptMode
+}
+
+/** The chat's compatibility Off, else the account default, else the release's. Off where scripts can't run. */
+export const inheritedJavaScript = ({ available, chat, account }: JavaScriptInputs): InheritedJavaScript => {
+  if (chat.javaScriptFollowsAccount !== true) return { mode: "off", source: "chat" }
+  const mode = account ?? JAVASCRIPT_RELEASE_DEFAULT
+  const source = account ? "account" : "release"
+  return available || mode === "off" ? { mode, source } : { mode: "off", source, withheld: mode }
+}
 
 const resolve = (
-  { available, chat, account }: JavaScriptInputs,
+  inputs: JavaScriptInputs,
   own: JavaScriptMode | undefined,
   ownSource: "stage" | "workshop",
   hasTools: boolean
 ): JavaScriptResolution => {
   if (own !== undefined) {
     if (own === "off") return { _tag: "Resolved", mode: own, source: ownSource }
-    if (!available)
+    if (!inputs.available)
       return {
         _tag: "Unavailable",
         requested: own,
         source: ownSource,
-        message: `JavaScript tool calls aren't available on this server. Set Tool calls to Off or Inherit for this ${ownSource === "stage" ? "stage" : "workshop"}, or ask an administrator to turn them on.`
+        message: `${inputs.unavailable ?? "JavaScript tool calls aren't available on this server"}. Set Tool calls to Off or Inherit for this ${ownSource}, or ask an administrator to make JavaScript available.`
       }
     return { _tag: "Resolved", mode: own, source: ownSource, ...(hasTools ? {} : { addsToolRun: true }) }
   }
   // A default never turns prose, a summary or a decision into a tool run.
   if (!hasTools) return { _tag: "Resolved", mode: "off", source: "no_tools" }
-  const { mode, source } = inheritedJavaScript(chat, account)
-  return !available && mode !== "off"
-    ? { _tag: "Resolved", mode: "off", source, withheld: mode }
-    : { _tag: "Resolved", mode, source }
+  return { _tag: "Resolved", ...inheritedJavaScript(inputs) }
 }
 
 /**

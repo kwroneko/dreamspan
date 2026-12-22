@@ -37,6 +37,7 @@ const ISOLATED_SERVER_FILES = [
   "test/filesRaces.test.ts",
   "test/globalSetup.test.ts",
   "test/imageSmoke.test.ts",
+  "test/javaScriptAvailability.test.ts",
   "test/javascriptHelperFaults.test.ts",
   "test/launcher.test.ts",
   "test/lcmBackfillFormula.test.ts",

@@ -10,6 +10,7 @@ import { InvalidDocument } from "@dreamspan/shared/editorApi.ts"
 import { NotFound } from "@dreamspan/shared/errors.ts"
 import type { WorkflowApi } from "@dreamspan/shared/workflowApi.ts"
 import { Effect } from "effect"
+import { javaScriptAvailability } from "../agent/javascript/availability.ts"
 import { CacheWarmth } from "../chat/CacheWarmth.ts"
 import { Notices } from "../chat/Notices.ts"
 import { AppConfig } from "../config.ts"
@@ -21,7 +22,7 @@ export const makeWorkflowHandlers = Effect.gen(function* () {
   const writer = yield* Writer
   const notices = yield* Notices
   const warmth = yield* CacheWarmth
-  const { javaScriptTools } = yield* AppConfig
+  const config = yield* AppConfig
   const userId = Effect.map(CurrentUser, (user) => user.id)
 
   return {
@@ -103,7 +104,11 @@ export const makeWorkflowHandlers = Effect.gen(function* () {
         return ref
       }).pipe(internal("DuplicateBuiltinPreset")),
 
-    GetJavaScriptSettings: () => Effect.succeed({ enabled: javaScriptTools }),
+    GetJavaScriptSettings: () =>
+      Effect.map(javaScriptAvailability(config), (now) => ({
+        enabled: config.javaScriptTools,
+        ...(now.available ? {} : { unavailable: now.reason })
+      })),
 
     GetSlotBindings: () =>
       Effect.flatMap(userId, (id) => reader.GetSlotBindings({ userId: id })).pipe(internal("GetSlotBindings")),

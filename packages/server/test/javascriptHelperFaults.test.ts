@@ -1,14 +1,20 @@
 // What the server makes of a helper process that fails or lies (agent/javascript/runtime.ts). The
 // real one can't be made to, so launch.ts hands over a process that writes what a test says.
-import { spawn } from "node:child_process"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { type ChildProcess, spawn } from "node:child_process"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { encodeFrame, type FromHelper } from "../src/agent/javascript/protocol.ts"
-import { type JavaScriptOptions, runJavaScript } from "../src/agent/javascript/runtime.ts"
+import {
+  javaScriptReadiness,
+  type JavaScriptOptions,
+  runJavaScript,
+  stopJavaScriptReadiness
+} from "../src/agent/javascript/runtime.ts"
 
 /** What the process does, in order. `result`: waits for the server's next frame after the first. */
 type Step =
   { readonly send: string } | { readonly stderr: string } | { readonly exit: number } | "result" | "kill" | "hang"
 let steps: ReadonlyArray<Step> = []
+let launched: Array<ChildProcess> = []
 
 const HELPER = `
   const steps = JSON.parse(process.argv[1])
@@ -34,10 +40,13 @@ const HELPER = `
 
 vi.mock("../src/agent/javascript/launch.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/agent/javascript/launch.ts")>()),
-  launchHelper: async () =>
-    spawn(process.execPath, ["--input-type=module", "-e", HELPER, JSON.stringify(steps)], {
+  launchHelper: async () => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", HELPER, JSON.stringify(steps)], {
       stdio: ["pipe", "pipe", "pipe"]
     })
+    launched.push(child)
+    return child
+  }
 }))
 
 const send = (header: FromHelper, payload?: string): Step => ({
@@ -111,4 +120,100 @@ it("stops the clock only for a call it still owes a result", async () => {
     call: second(1500)
   })
   expect(waited).toEqual({ logs: [], images: [] })
+})
+
+describe("readiness", () => {
+  const config = () => ({ memoryMb: 64, totalMemoryMb: 1024, activeSeconds: 15 })
+  const works: ReadonlyArray<Step> = [ready, send({ type: "done", outcome: "value" }, "1")]
+  const broken: ReadonlyArray<Step> = [{ stderr: "Error: Cannot find module ERR MODULE_NOT_FOUND" }, { exit: 1 }]
+  const failed = { available: false, reason: UNAVAILABLE }
+  /** Answers at once: long before a hung helper could be given up on. */
+  const atOnce = async (from: ReturnType<typeof config>) => {
+    const began = process.hrtime.bigint()
+    const answer = await javaScriptReadiness(from)
+    expect(Number(process.hrtime.bigint() - began) / 1e6).toBeLessThan(100)
+    return answer
+  }
+  const later = (ms: number) => vi.spyOn(performance, "now").mockReturnValue(performance.now() + ms)
+  const ended = () =>
+    vi.waitFor(() => expect(launched.every((child) => child.signalCode !== null || child.exitCode !== null)).toBe(true))
+  beforeEach(() => void (launched = []))
+
+  it("keeps a failed answer while it checks again in the background", async () => {
+    const server = config()
+    steps = broken
+    expect(await javaScriptReadiness(server)).toEqual(failed)
+    expect(logged).toContain("a file or package is missing")
+    steps = works
+    // Held for a while, so a broken install isn't tried for every reply.
+    expect(await atOnce(server)).toEqual(failed)
+    expect(launched).toHaveLength(1)
+    const clock = later(60_000)
+    // However many runs ask, one check, and nobody waits for it.
+    for (const answer of await Promise.all([atOnce(server), atOnce(server), atOnce(server)]))
+      expect(answer).toEqual(failed)
+    clock.mockRestore()
+    await vi.waitFor(async () => expect(await javaScriptReadiness(server)).toMatchObject({ available: true }))
+    expect(launched).toHaveLength(2)
+  })
+
+  it("gives up on a helper that hangs, and never makes a later run wait for it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      // One that never starts, and one that starts and never ends its script.
+      for (const hung of [["hang"], [ready, "hang"]] as const) {
+        launched = []
+        const server = config()
+        steps = hung
+        const first = [javaScriptReadiness(server), javaScriptReadiness(server)]
+        await vi.waitFor(() => expect(launched).toHaveLength(1))
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(await Promise.all(first)).toEqual([failed, failed])
+        expect(logged).toContain("didn't finish its check within 10 s")
+        await ended()
+
+        const clock = later(60_000)
+        expect(await atOnce(server)).toEqual(failed)
+        await vi.waitFor(() => expect(launched).toHaveLength(2))
+        expect(await atOnce(server)).toEqual(failed)
+        clock.mockRestore()
+        await vi.advanceTimersByTimeAsync(10_000)
+        await ended()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("follows the scripts themselves: one that can't start, and one that ran", async () => {
+    const server = config()
+    steps = works
+    expect(await javaScriptReadiness(server)).toMatchObject({ available: true })
+    expect((await run(broken, { config: server })).error).toBe(UNAVAILABLE)
+    expect((await run(works, { config: server })).value).toBe(1)
+    expect(await atOnce(server)).toMatchObject({ available: true })
+    expect(launched).toHaveLength(3)
+    // A failure is checked at the next question, not after the wait.
+    expect((await run(broken, { config: server })).error).toBe(UNAVAILABLE)
+    steps = works
+    expect(await atOnce(server)).toEqual(failed)
+    await vi.waitFor(async () => expect(await javaScriptReadiness(server)).toMatchObject({ available: true }))
+    // Another server's config has its own answer.
+    steps = broken
+    expect(await javaScriptReadiness(config())).toEqual(failed)
+    expect(await atOnce(server)).toMatchObject({ available: true })
+  })
+
+  it("ends its helper with the server and starts no other", async () => {
+    const server = config()
+    steps = ["hang"]
+    const first = javaScriptReadiness(server)
+    await vi.waitFor(() => expect(launched).toHaveLength(1))
+    stopJavaScriptReadiness(server)
+    expect(await first).toEqual(failed)
+    await ended()
+    expect(await atOnce(server)).toEqual(failed)
+    expect(launched).toHaveLength(1)
+    expect(logged).not.toContain("didn't finish")
+  })
 })

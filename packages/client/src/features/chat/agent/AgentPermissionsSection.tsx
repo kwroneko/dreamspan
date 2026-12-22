@@ -5,6 +5,7 @@
 // once the chat has its own choice for a box, Reset beside it goes back to that setting. Shown
 // with the Tools list, for a mode that uses tools.
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
+import { asksForJavaScript } from "../../pickers/javaScript.ts"
 import { useActiveWorkflowSlots } from "../../pickers/workflowSelection.ts"
 import type { AgentPermissions } from "@dreamspan/shared/agentApi.ts"
 import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
@@ -18,7 +19,7 @@ import { Fieldset } from "../../../ui/Field.tsx"
 import { CARD_FIELD_LABELS } from "../../editor/noteTargets.ts"
 import type { ChatSession } from "../session.ts"
 import { ChatSettingRow } from "../ChatSettingRow.tsx"
-import { JavaScriptSetting } from "../JavaScriptSetting.tsx"
+import { JavaScriptSetting, useToolCallsWarning } from "../JavaScriptSetting.tsx"
 import type { ChatSettingProps } from "../presentation.tsx"
 import { ReferenceFolder } from "./ReferenceFolder.tsx"
 import { useReplyTools } from "./replyTools.ts"
@@ -65,6 +66,7 @@ export function AgentPermissionsSection({ session, openDetail }: ChatSettingProp
   const view = useSyncExternalStore(session.subscribe, session.snapshot)
   const { tools: available, error } = useReplyTools(session)
   const { workflow, resolved, usesReferences, ready } = useActiveWorkflowSlots(session)
+  const toolCallsWarning = useToolCallsWarning(session)
   const tools =
     workflow.doc?.stages
       .filter((s) => s.enabled)
@@ -76,8 +78,11 @@ export function AgentPermissionsSection({ session, openDetail }: ChatSettingProp
       ]) ?? []
   if (!tools.length && !usesReferences)
     return openDetail ? (
-      // Its tools may all be MCP tools: Model access still holds how they're called.
-      ready && workflow.doc?.stages.some((s) => s.enabled && stageHasTools(s, resolved.tools)) ? (
+      // Its tools may all be MCP tools, or a stage may only compute: Model access still holds how they're called.
+      ready &&
+      workflow.doc?.stages.some(
+        (s) => s.enabled && (stageHasTools(s, resolved.tools) || asksForJavaScript(s.javaScript))
+      ) ? (
         <JavaScriptSetting session={session} openDetail={openDetail} />
       ) : null
     ) : !ready ? null : (
@@ -97,7 +102,11 @@ export function AgentPermissionsSection({ session, openDetail }: ChatSettingProp
     <>
       {!openDetail && usesReferences && <ReferenceFolder session={session} />}
       <Permissions
-        overview={openDetail ? { open: openDetail, folder: usesReferences ? (path ?? null) : undefined } : undefined}
+        overview={
+          openDetail
+            ? { open: openDetail, folder: usesReferences ? (path ?? null) : undefined, warning: toolCallsWarning }
+            : undefined
+        }
         session={session}
         forkId={view.forkId}
         leafSlotId={view.leafSlotId}
@@ -122,7 +131,8 @@ function Permissions({
   notesOff,
   cardsOff
 }: {
-  overview: { open: () => void; folder: string | null | undefined } | undefined
+  /** `warning`: what can't run, said before anything of the permissions' own. */
+  overview: { open: () => void; folder: string | null | undefined; warning: string | undefined } | undefined
   session: ChatSession
   forkId: ReturnType<ChatSession["snapshot"]>["forkId"]
   leafSlotId: ReturnType<ChatSession["snapshot"]>["leafSlotId"]
@@ -177,7 +187,9 @@ function Permissions({
         detail="access"
         open={overview.open}
         summary={summary}
-        warning={overrides ? "Extra edits allowed on this branch" : undefined}
+        warning={
+          [overview.warning, overrides && "Extra edits allowed on this branch"].filter(Boolean).join(" · ") || undefined
+        }
       />
     )
   }

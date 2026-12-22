@@ -13,10 +13,12 @@ import { Alert } from "../../ui/Surface.tsx"
 import type { ChatSession } from "../chat/session.ts"
 import { noSnapshot, noSubscribe, useRefreshOnContext } from "../pickers/defaults.ts"
 import {
+  asksForJavaScript,
   inheritedModes,
   stageJavaScript,
   stageTools,
   TOOL_CALLS_ABOUT,
+  useJavaScriptControl,
   useJavaScriptSettings
 } from "../pickers/javaScript.ts"
 import { slotBindingsAtom } from "../pickers/workflowSelection.ts"
@@ -33,12 +35,22 @@ type Props = {
 }
 
 export function StageJavaScript(props: Props) {
-  const { enabled, account } = useJavaScriptSettings()
-  return enabled && account !== undefined ? <BoundStageJavaScript {...props} account={account} /> : null
+  const { enabled, account, unavailable } = useJavaScriptSettings()
+  const { id, javaScript } = props.stage
+  const asks = unavailable !== undefined && asksForJavaScript(javaScript)
+  const shows = useJavaScriptControl(enabled, asks, `${props.workflowKey}:${id}`)
+  return shows && account !== undefined ? (
+    <BoundStageJavaScript {...props} enabled={enabled} account={account} unavailable={unavailable} />
+  ) : null
 }
 
 /** Reads what the stage's slots hold: the story's choices, else the account's as a new chat would. */
-function BoundStageJavaScript({ doc, workflowKey, session, ...props }: Props & { account: JavaScriptMode | null }) {
+function BoundStageJavaScript({
+  doc,
+  workflowKey,
+  session,
+  ...props
+}: Props & { enabled: boolean } & Pick<Parameters<typeof stageJavaScript>[0], "account" | "unavailable">) {
   const view = useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.snapshot ?? noSnapshot)
   const bindings = useAtomValue(slotBindingsAtom)
   useRefreshOnContext(session ?? null, slotBindingsAtom)
@@ -63,16 +75,20 @@ function BoundStageJavaScript({ doc, workflowKey, session, ...props }: Props & {
 }
 
 export function StageJavaScriptField({
+  enabled,
   stage,
   tools,
   disabled,
   change,
   account,
-  chat
-}: Pick<Props, "stage" | "disabled" | "change"> &
-  Pick<Parameters<typeof stageJavaScript>[0], "account" | "chat" | "tools">) {
+  chat,
+  unavailable
+}: Pick<Props, "stage" | "disabled" | "change"> & {
+  /** Whether this server has the settings. Without them only the stage's own choice shows, to reset it. */
+  enabled: boolean
+} & Pick<Parameters<typeof stageJavaScript>[0], "account" | "chat" | "tools" | "unavailable">) {
   const { javaScript: mode, importedJavaScript: suggested } = stage
-  const shown = stageJavaScript({ mode, reply: stage.kind === "reply", tools, chat, account })
+  const shown = stageJavaScript({ mode, reply: stage.kind === "reply", tools, chat, account, unavailable })
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Field
@@ -87,7 +103,7 @@ export function StageJavaScriptField({
           onValueChange={(value) => change(value === "inherit" ? undefined : value)}
         />
       </Field>
-      {suggested !== undefined && (
+      {enabled && suggested !== undefined && (
         <Alert
           title={`The imported file asked for ${JAVASCRIPT_MODE_LABELS[suggested]}`}
           actions={

@@ -4783,7 +4783,10 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
   GetJavaScriptSettings: {
     probe: (actor) =>
       Effect.gen(function* () {
-        assert.deepStrictEqual(Object.keys(yield* actor.api.GetJavaScriptSettings({})), ["enabled"])
+        assert.deepStrictEqual(yield* actor.api.GetJavaScriptSettings({}), {
+          enabled: false,
+          unavailable: "JavaScript tool calls are turned off on this server"
+        })
       })
   },
   GetSlotBindings: {

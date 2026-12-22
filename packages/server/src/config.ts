@@ -6,6 +6,21 @@ import { JAVASCRIPT_RELEASED } from "@dreamspan/shared/javaScriptMode.ts"
 
 const defaultClientDist = fileURLToPath(new URL("../../client/dist", import.meta.url))
 
+/**
+ * What `JAVASCRIPT_TOOLS` says. `offered`: the JavaScript tool-call settings show and new chats
+ * follow the account default, before the release only with `on`. `disabled`: the operator turned
+ * JavaScript off, which holds after the release too. A value that isn't `on` counts as off.
+ */
+export const javaScriptSwitch = (value: string | undefined, released = JAVASCRIPT_RELEASED) => ({
+  offered: released || value === "on",
+  disabled: value !== undefined && value !== "on"
+})
+
+const javaScriptTools = Config.String(serverEnvironment.JAVASCRIPT_TOOLS).pipe(
+  Config.withDefault(undefined),
+  Config.map((value) => javaScriptSwitch(value))
+)
+
 const AppConfigFromEnv = Config.all({
   plugins: Config.String(serverEnvironment.PLUGINS).pipe(
     Config.withDefault("on"),
@@ -149,13 +164,12 @@ const AppConfigFromEnv = Config.all({
   /** What agent scripts may use (agent/javascript/limits.ts). */
   javaScript: javaScriptConfig,
   /**
-   * `on` shows the JavaScript tool-call settings before their release (spec/JAVASCRIPT.md §3) and
-   * marks new chats as following the account default. On for everyone once `JAVASCRIPT_RELEASED`.
+   * Whether this server has the JavaScript tool-call settings (spec/JAVASCRIPT.md §3) and marks new
+   * chats as following the account default. Whether scripts can run: agent/javascript/availability.ts.
    */
-  javaScriptTools: Config.String(serverEnvironment.JAVASCRIPT_TOOLS).pipe(
-    Config.withDefault("off"),
-    Config.map((value) => JAVASCRIPT_RELEASED || value === "on")
-  )
+  javaScriptTools: Config.map(javaScriptTools, ({ offered }) => offered),
+  /** The operator turned JavaScript off. The settings stay, and say so. */
+  javaScriptDisabled: Config.map(javaScriptTools, ({ disabled }) => disabled)
 })
 
 export type AppConfigShape = Config.Success<typeof AppConfigFromEnv>

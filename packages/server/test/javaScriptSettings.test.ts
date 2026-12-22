@@ -19,6 +19,7 @@ import { draftSources } from "../src/db/draftSources.ts"
 import { JavaScriptTools } from "../src/db/javaScriptDefault.ts"
 import { Migrations } from "../src/db/migrations.ts"
 import { Writer } from "../src/db/Database.ts"
+import type { AppConfigShape } from "../src/config.ts"
 import { exportFile } from "../src/importer/exporters.ts"
 import { layer as ImportersLayer, parseFile } from "../src/importer/importers.ts"
 import { client, outcome, serverLayer, testConfig } from "./support/config.ts"
@@ -57,7 +58,7 @@ describe("JavaScript tool-call settings", () => {
     return Effect.gen(function* () {
       const old = yield* Effect.gen(function* () {
         const api = yield* client()
-        assert.deepStrictEqual(yield* api.GetJavaScriptSettings({}), { enabled: false })
+        assert.isFalse((yield* api.GetJavaScriptSettings({})).enabled)
         const story = yield* api.CreateChat({ title: "Older story" })
         const workshop = yield* api.CreateWorkshop({ title: "Older workshop" })
         for (const chat of [story, workshop])
@@ -104,6 +105,39 @@ describe("JavaScript tool-call settings", () => {
       }).pipe(Effect.provide(server(dataDir, true)), Effect.scoped)
     })
   })
+
+  it.live("says why scripts can't run here, while new chats still follow the account", () =>
+    Effect.gen(function* () {
+      const seen = (config: Partial<AppConfigShape>) =>
+        Effect.gen(function* () {
+          const api = yield* client()
+          const chat = yield* api.CreateChat({ title: "Synthetic" })
+          const follows = (yield* castOf(chat.id)).javaScriptFollowsAccount === true
+          return { ...(yield* api.GetJavaScriptSettings({})), follows }
+        }).pipe(
+          Effect.provide(serverLayer(testConfig({ dataDir: tempDir("javascript-unavailable"), ...config }))),
+          Effect.scoped
+        )
+      // As after the release, with JAVASCRIPT_TOOLS=off.
+      assert.deepStrictEqual(yield* seen({ javaScriptTools: true, javaScriptDisabled: true }), {
+        enabled: true,
+        unavailable: "JavaScript tool calls are turned off on this server",
+        follows: true
+      })
+      const cramped = { memoryMb: 256, totalMemoryMb: 300, activeSeconds: 15 }
+      assert.deepStrictEqual(yield* seen({ javaScriptTools: true, javaScript: cramped }), {
+        enabled: true,
+        unavailable: "JavaScript isn't available on this server: its memory limit has no room for one script",
+        follows: true
+      })
+      // Without the settings the runtime isn't asked: a mode chosen before is refused for this reason.
+      assert.deepStrictEqual(yield* seen({ javaScriptTools: false, javaScript: cramped }), {
+        enabled: false,
+        unavailable: "JavaScript tool calls are turned off on this server",
+        follows: false
+      })
+    })
+  )
 
   it.live("keeps a branch's choice through forks and swipes, and marks imported chats", () =>
     Effect.gen(function* () {
