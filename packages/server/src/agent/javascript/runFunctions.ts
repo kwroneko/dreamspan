@@ -1,7 +1,7 @@
 // The saved functions each `run_js` call of one run has (spec/JAVASCRIPT.md §9): the table frozen with
 // the run, moved on by the run's own saves and removals between two scripts and by nothing else.
 //
-//   const functions = runFunctions({ initial, scope, journal, context })   // one per actor of the run
+//   const functions = runFunctions({ initial, applied, scope, journal, context }) // one per actor of the run
 //   javaScriptTool({ ...host,
 //     prepare: (script) => functions.prepare(script).pipe(
 //       Effect.map((table) => ({ catalog: catalogWith(table), functions: { table, load } })),
@@ -71,6 +71,8 @@ export const runFunctions = (run: {
    * that run froze: the scripts brought along are applied to it.
    */
   readonly initial: Table
+  /** The same record's `appliedScripts`: scripts that came with the run and `initial` already counts. */
+  readonly applied: ReadonlyArray<string> | undefined
   /** The receipt scope: the workflow stage where several share the rollout, else null. */
   readonly scope: string | null
   /** Of this user, rollout and scope. */
@@ -79,12 +81,15 @@ export const runFunctions = (run: {
   readonly context: ToolContext
 }) => {
   const { initial, scope, journal, context } = run
+  const applied = new Set(run.applied)
   let latest: Latest | undefined
 
   const read = (scriptIds?: ReadonlyArray<string>) =>
     journal.scripts(scriptIds ? { scriptIds } : {}).pipe(
       Effect.mapError(() => unreadable("the script journal couldn't be read")),
-      Effect.map((scripts) => scripts.filter((script) => script.scope === scope))
+      Effect.map((scripts) =>
+        scripts.filter(({ scope: its, calls: [first] }) => its === scope && !(first && applied.has(first.callId)))
+      )
     )
 
   /** `table` after everything `scripts` changed, from the receipts. */
@@ -122,7 +127,7 @@ export const runFunctions = (run: {
     })
 
   /** What `one` leaves to the script after it. */
-  const left = (one: Latest) =>
+  const leftBy = (one: Latest) =>
     Effect.gen(function* () {
       if (!one.doubt && one.calls === one.reported.size) return functionTableFrom(one.table, one.changes)
       const scripts = yield* read([one.scriptId])
@@ -131,6 +136,9 @@ export const runFunctions = (run: {
     })
 
   return {
+    /** What all its scripts left: the `functions` of a follow-up that keeps this run's plan, once it ended. */
+    left: () => Effect.flatMap(read(), (scripts) => after(initial, scripts)),
+
     /**
      * The table of one invocation, which nothing changes afterwards: asked again for the same script, or
      * for one started once more after a restart, it is the one it had. One script at a time, as the run
@@ -149,7 +157,7 @@ export const runFunctions = (run: {
           // One started again has its place in the journal already, maybe not at the end.
           latest === undefined || !latest.last || restarted
             ? yield* rebuilt(scriptId)
-            : { table: yield* left(latest), last: true }
+            : { table: yield* leftBy(latest), last: true }
         latest = { scriptId, table, last, reported: new Set(), changes: [], doubt: false, calls: undefined }
         return table
       }),

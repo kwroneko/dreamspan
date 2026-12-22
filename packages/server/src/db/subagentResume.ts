@@ -186,6 +186,24 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
           SELECT ${rolloutId}, chat_id, ${parent.fork_id}, kind, 'running', NULL, ${parent.leaf_slot_id}, id, role, mode, connection_id,
             model_id, request_class, ${steps}, ${now}, ${now}, ${now}, ${parentRolloutId}, ${callId}, agent_handle
           FROM rollouts WHERE id = ${sourceRolloutId}`
+        for (const id of keptCalls)
+          yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
+            SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
+            WHERE rollout_id = ${sourceRolloutId} AND tool_call_id = ${id}`
+        const kept = new Set(keptCalls)
+        yield* cloneScripts(sql, {
+          sourceRolloutId,
+          targetRolloutId: rolloutId,
+          keep: (id) => kept.has(id),
+          receipts: true
+        })
+        // The new plan's functions have what these changed. A script that made a call never starts
+        // again, so its first call tells it from what this run does, in every later copy too. One that
+        // made none has changed nothing yet: started once more here, it is this run's own.
+        const applied = (yield* sql<{ id: string }>`SELECT c.call_id AS id FROM script_runs s
+          JOIN script_calls c ON c.script_id = s.id AND c.ordinal = 0
+          WHERE s.rollout_id = ${rolloutId} ORDER BY s.id`).map((call) => call.id)
+        const appliedScripts = applied.length > 0 ? { appliedScripts: applied } : {}
         yield* cloneRolloutPayload(sql, {
           sourceRolloutId,
           targetRolloutId: rolloutId,
@@ -201,7 +219,12 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
                     // Undefined isn't stored: a follow-up that uses none keeps no record of its source's.
                     ...(javaScript === undefined
                       ? {}
-                      : { javaScript: javaScript === null ? undefined : (JSON.parse(javaScript) as unknown) })
+                      : {
+                          javaScript:
+                            javaScript === null
+                              ? undefined
+                              : { ...(JSON.parse(javaScript) as Record<string, unknown>), ...appliedScripts }
+                        })
                   },
                   inputs: { ...(snap.inputs as Record<string, unknown>), leafSlotId: parent.leaf_slot_id },
                   subagent: {
@@ -217,18 +240,7 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
                 }
               : snap
         })
-        for (const id of keptCalls)
-          yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
-            SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
-            WHERE rollout_id = ${sourceRolloutId} AND tool_call_id = ${id}`
-        const kept = new Set(keptCalls)
-        yield* cloneScripts(sql, {
-          sourceRolloutId,
-          targetRolloutId: rolloutId,
-          keep: (id) => kept.has(id),
-          receipts: true
-        })
-        return { rolloutId, handle: source.agent_handle, existing: false }
+        return { rolloutId, handle: source.agent_handle, existing: false, ...appliedScripts }
       }).pipe(transaction(sql, "ContinueSubagent"))
   } satisfies Partial<Parameters<typeof WriteOps.of>[0]>
 })

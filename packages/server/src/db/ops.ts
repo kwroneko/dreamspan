@@ -1173,7 +1173,8 @@ const FunctionReadOps = RpcGroup.make(
   /**
    * What an earlier call of the rollout changed on its branch, from the call's receipt: null without
    * one, for a refused call's and for another tool's. For a call of a script the rollout got as a
-   * copy, the receipt may be that of the record it was copied from. Reads only.
+   * copy, the receipt may be that of the record it was copied from. Its `binding` is null where the
+   * revision was erased since, with the messages that gave it. Reads only.
    */
   Rpc.make("RecoverFunctionChange", {
     payload: { userId: UserId, rolloutId: Schema.String, toolCallId: Schema.String },
@@ -5425,13 +5426,22 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       target: Schema.optionalKey(Schema.String),
       perRun: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 }))),
       runCost: Schema.optionalKey(Schema.Number),
-      /** How the follow-up calls its tools (JSON, agent/javaScript.ts), in place of its source's; null: none. */
+      /**
+       * How the follow-up calls its tools (JSON, agent/javaScript.ts), in place of its source's; null: none.
+       * Its functions must have what the source's scripts changed: they're kept as `appliedScripts`.
+       */
       javaScript: Schema.optionalKey(Schema.NullOr(Schema.String)),
       /** The parent's message that holds the `message_agent` call: where the child's chat state goes. */
       versionId: Schema.optionalKey(Schema.String)
     },
     success: Schema.Union([
-      Schema.Struct({ rolloutId: Schema.String, handle: Schema.String, existing: Schema.Boolean }),
+      Schema.Struct({
+        rolloutId: Schema.String,
+        handle: Schema.String,
+        existing: Schema.Boolean,
+        /** As its record keeps it (`RunJavaScript.appliedScripts`); absent: it came with none. */
+        appliedScripts: Schema.optionalKey(Schema.Array(Schema.String))
+      }),
       Schema.Struct({ refused: Schema.Literals(["not_running", "not_found", "running", "limit", "spent"]) })
     ]),
     error: Schema.Union([NotFound, StorageError])

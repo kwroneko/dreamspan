@@ -18,7 +18,7 @@ import {
 } from "./functions.ts"
 import { labelVisibleSql } from "./forkState.ts"
 import { listedSql } from "./listedChats.ts"
-import { receiptedChange, receiptHolder } from "./functionReceipts.ts"
+import { receiptHolder, recoveredChange } from "./functionReceipts.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { query } from "./tx.ts"
 
@@ -96,7 +96,7 @@ export const makeFunctionReadHandlers = Effect.gen(function* () {
     RecoverFunctionChange: (key) =>
       Effect.gen(function* () {
         const rolloutId = yield* receiptHolder(sql, key.rolloutId, key.toolCallId)
-        return (yield* receiptedChange(sql, { ...key, rolloutId }))?.changed ?? null
+        return yield* recoveredChange(sql, { ...key, rolloutId })
       }).pipe(query("RecoverFunctionChange")),
 
     ReadFunctionTable: ({ userId, agent, ...at }) =>

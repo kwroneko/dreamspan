@@ -57,6 +57,8 @@ import { codeType, generalType, researchType } from "./subagentTypesPart.ts"
 import { detachedFileRead, FILE_TOOLS, type ApproveCopy, type SubagentWorkspaces } from "./tools/files.ts"
 import { forkStart } from "./messages.ts"
 import { danglingCalls, planResume } from "./resume.ts"
+import { runFunctions } from "./javascript/runFunctions.ts"
+import { scriptJournal } from "./scriptJournal.ts"
 import { runAgent, type AgentRun } from "./session.ts"
 import {
   childJavaScript,
@@ -2764,6 +2766,24 @@ const continueChild = (
     if (!type) return refuse(`${prior.handle}'s type is no longer available in this chat.`)
     const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at, entry, type)
     if (!prepared.ok) return refuse(`${prior.handle} can't be carried on. ${prepared.error}`)
+    let javaScript = prepared.scriptRun.javaScript
+    // A fork keeps the functions it was frozen with, and what its own scripts changed since: those that
+    // finished don't come along. Any other follow-up's were read from the branch just now.
+    if (prepared.fork && javaScript?.functions) {
+      const { appliedScripts, ...plan } = javaScript
+      const functions = yield* runFunctions({
+        initial: javaScript.functions,
+        applied: appliedScripts,
+        scope: null,
+        journal: scriptJournal({ reader: ctx.reader, writer, userId, rolloutId: prior.rolloutId, scope: null }),
+        context: { ...ctx, rolloutId: prior.rolloutId }
+      })
+        .left()
+        .pipe(Effect.option)
+      if (Option.isNone(functions))
+        return refuse(`${prior.handle} can't be carried on. Its saved functions couldn't be read. Try again.`)
+      javaScript = { ...plan, functions: functions.value }
+    }
     const rolloutId = uuidv7()
     const pending = danglingCalls(transcript)
     const receiptStart = pending.length ? transcript.findLastIndex((m) => m.role === "assistant") : transcript.length
@@ -2785,7 +2805,7 @@ const continueChild = (
         caps: prepared.limits.caps,
         perRun: prepared.now.perRun,
         runCost: prepared.limits.runCost,
-        javaScript: prepared.scriptRun.javaScript ? JSON.stringify(prepared.scriptRun.javaScript) : null,
+        javaScript: javaScript ? JSON.stringify(javaScript) : null,
         versionId: ctx.versionId
       })
       .pipe(Effect.option)
@@ -2806,6 +2826,7 @@ const continueChild = (
                 : selectionChanged(prior.handle)
       )
     if (continued.value.existing) return refuse(REUSED)
+    const { appliedScripts } = continued.value
     const start: ChildStart = {
       rolloutId: continued.value.rolloutId,
       handle: prior.handle,
@@ -2826,6 +2847,7 @@ const continueChild = (
       skills: prepared.skills,
       limits: prepared.limits,
       ...prepared.scriptRun,
+      ...(javaScript ? { javaScript: { ...javaScript, ...(appliedScripts ? { appliedScripts } : {}) } } : {}),
       // Its run so far is the start of this one: its limits count from here.
       resume: { transcript, historical: transcript.length, receiptStart },
       inbox: [fromParent(message)],

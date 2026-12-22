@@ -28,17 +28,16 @@ export const answerText = (changed: FunctionChanged) =>
     callable: changed.binding !== null
   } satisfies typeof Answer.Type)
 
-/**
- * The change an earlier call of the owner's rollout made, from its receipt. Null without one, for a
- * refused call's, and for one that isn't a function change of this chat's.
- */
-export const receiptedChange = Effect.fnUntraced(function* (
+interface ReceiptKey {
+  readonly userId: UserId
+  readonly rolloutId: string
+  readonly toolCallId: string
+}
+
+/** What the receipt says, before the revision it names is looked up. */
+const receiptAnswer = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
-  {
-    userId,
-    rolloutId,
-    toolCallId
-  }: { readonly userId: UserId; readonly rolloutId: string; readonly toolCallId: string }
+  { userId, rolloutId, toolCallId }: ReceiptKey
 ) {
   const [row] = yield* sql<{
     readonly chat_id: string
@@ -54,20 +53,58 @@ export const receiptedChange = Effect.fnUntraced(function* (
   const answer = decodeAnswer(text)
   if (answer._tag === "None") return null
   const { action, name, revision, previousRevision, callable } = answer.value
-  const changed = { action, name, revisionId: revision, previousRevisionId: previousRevision }
-  if (!callable) return { text: text as string, changed: { ...changed, binding: null } satisfies FunctionChanged }
-  if (revision === null) return null
-  const found = (yield* makeFunctionQueries(sql).revisions([revision])).get(revision)
+  return {
+    chatId: row.chat_id,
+    text: text as string,
+    callable,
+    changed: { action, name, revisionId: revision, previousRevisionId: previousRevision }
+  }
+})
+type ReceiptAnswer = NonNullable<Effect.Success<ReturnType<typeof receiptAnswer>>>
+
+/** The binding a receipt names: `erased` without its revision, null for one that isn't this chat's. */
+const bindingOf = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, { chatId, changed }: ReceiptAnswer) {
+  const { name, revisionId } = changed
+  if (revisionId === null) return null
+  const found = (yield* makeFunctionQueries(sql).revisions([revisionId])).get(revisionId)
+  if (found === undefined) return "erased" as const
   const [own] =
-    found?.name === name
-      ? yield* sql`SELECT 1 FROM js_functions WHERE id = ${found.function_id} AND chat_id = ${row.chat_id}`
+    found.name === name
+      ? yield* sql`SELECT 1 FROM js_functions WHERE id = ${found.function_id} AND chat_id = ${chatId}`
       : []
-  return own
-    ? {
-        text: text as string,
-        changed: { ...changed, binding: toFrozen(found!, name, "local") } satisfies FunctionChanged
-      }
-    : null
+  return own ? toFrozen(found, name, "local") : null
+})
+
+/**
+ * The change an earlier call of the owner's rollout made, from its receipt. Null without one, for a
+ * refused call's, and for one that isn't a function change of this chat's.
+ */
+export const receiptedChange = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, key: ReceiptKey) {
+  const answer = yield* receiptAnswer(sql, key)
+  if (answer === null) return null
+  const { text, changed } = answer
+  if (!answer.callable) return { text, changed: { ...changed, binding: null } satisfies FunctionChanged }
+  const binding = yield* bindingOf(sql, answer)
+  return binding === null || binding === "erased"
+    ? null
+    : { text, changed: { ...changed, binding } satisfies FunctionChanged }
+})
+
+/**
+ * The same for a run that rebuilds its table, which goes on where the revision was erased since
+ * (functionPurge.ts): the name can't be called, as on the branch. Erasing leaves the event that gave
+ * the name that revision, so a revision no event of this chat's ever gave it is still no change.
+ */
+export const recoveredChange = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, key: ReceiptKey) {
+  const answer = yield* receiptAnswer(sql, key)
+  if (answer === null) return null
+  const { chatId, changed } = answer
+  if (!answer.callable) return { ...changed, binding: null } satisfies FunctionChanged
+  const binding = yield* bindingOf(sql, answer)
+  if (binding !== "erased") return binding && ({ ...changed, binding } satisfies FunctionChanged)
+  const [given] = yield* sql`SELECT 1 FROM state_events WHERE chat_id = ${chatId} AND key = 'function.bind'
+    AND value_json ->> '$.name' = ${changed.name} AND value_json ->> '$.revision' = ${changed.revisionId} LIMIT 1`
+  return given ? ({ ...changed, binding: null } satisfies FunctionChanged) : null
 })
 
 /**

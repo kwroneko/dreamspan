@@ -6,7 +6,7 @@ import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { FrozenFunction } from "@dreamspan/shared/functions.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit, type Scope } from "effect"
+import { Effect, Exit, Result, type Scope } from "effect"
 import type { HttpServer } from "effect/http"
 import { javaScriptCatalog } from "../src/agent/javascript/catalog.ts"
 import { runFunctions } from "../src/agent/javascript/runFunctions.ts"
@@ -22,6 +22,7 @@ import { agentFunctions, FunctionBodyCheck } from "../src/functions/FunctionStor
 import { client, serverLayer, testConfig } from "./support/config.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { OPEN_LIBRARY } from "./support/libraryGrants.ts"
+import { secondConnection } from "./support/subagentFlow.ts"
 
 type AnyTool = RolloutTool<never>
 type Table = ReadonlyArray<FrozenFunction>
@@ -69,76 +70,81 @@ const setup = (dataDir: string, kind: "workshop" | "generation" = "workshop") =>
         origin,
         ...(source === undefined ? {} : { sourceVersionId: source as VersionId })
       })
-    const said = yield* writer.AppendMessage({
-      userId,
-      chatId: chat.id,
-      forkId: chat.currentForkId,
-      parentSlotId: chat.activeLeafSlotId as SlotId | null,
-      branch: false,
-      commitDraft: null,
-      version: version("generated")
-    })
-    const first = { rolloutId: `run-${said.version.id}`, versionId: said.version.id }
-    yield* sql(
-      {
-        sql: `INSERT INTO rollouts(id,chat_id,fork_id,kind,status,slot_id,role,request_class,mode,created_at,updated_at)
-          VALUES(?,?,?,?,'running',?,'assistant','interactive','default',1,1)`,
-        params: [first.rolloutId, chat.id, said.forkId, kind, said.slotId]
-      },
-      {
-        sql: "INSERT INTO rollout_payloads(rollout_id,context_snapshot_json,transcript_json) VALUES(?,?,'[]')",
-        params: [first.rolloutId, JSON.stringify({ agent: { contract: "final_text" } })]
-      },
-      { sql: "UPDATE versions SET rollout_id=? WHERE id=?", params: [first.rolloutId, first.versionId] }
-    )
-    const at = { userId, slotId: said.slotId, forkId: said.forkId }
-    const rowVersion = Effect.map(reader.GetSlot(at), ({ entry }) => entry.rowVersion)
-    /** The run ends with these messages. */
-    const end = (run: Run, status: "completed" | "stopped", transcript: ReadonlyArray<AgentMessage>) =>
-      sql(
-        { sql: "UPDATE rollouts SET status=? WHERE id=?", params: [status, run.rolloutId] },
-        {
-          sql: "UPDATE rollout_payloads SET transcript_json=? WHERE rollout_id=?",
-          params: [JSON.stringify(transcript), run.rolloutId]
-        },
-        {
-          sql: "UPDATE version_records SET status=? WHERE id=?",
-          params: [status === "completed" ? "complete" : "stopped", run.versionId]
-        }
-      )
-    const resume = (run: Run, keptCalls: ReadonlyArray<string>, rolloutId: string) =>
+    /** A reply with its run, still going, and what a test does with it. */
+    const reply = (parentSlotId: SlotId | null) =>
       Effect.gen(function* () {
-        const added = yield* writer.StartResumedVersion({
+        const said = yield* writer.AppendMessage({
           userId,
-          versionId: run.versionId as VersionId,
-          forkId: said.forkId,
-          expectedRowVersion: yield* rowVersion,
-          rolloutId,
-          version: version("resumed", run.versionId),
-          transcript: JSON.stringify(keptCalls.flatMap((id) => [call(id), answer(id)])),
-          steps: 1,
-          keptCalls,
-          branch: null
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          parentSlotId,
+          branch: false,
+          commitDraft: null,
+          version: version("generated")
         })
-        return { rolloutId, versionId: added.version.id }
+        const first = { rolloutId: `run-${said.version.id}`, versionId: said.version.id }
+        yield* sql(
+          {
+            sql: `INSERT INTO rollouts(id,chat_id,fork_id,kind,status,slot_id,role,request_class,mode,created_at,updated_at)
+          VALUES(?,?,?,?,'running',?,'assistant','interactive','default',1,1)`,
+            params: [first.rolloutId, chat.id, said.forkId, kind, said.slotId]
+          },
+          {
+            sql: "INSERT INTO rollout_payloads(rollout_id,context_snapshot_json,transcript_json) VALUES(?,?,'[]')",
+            params: [first.rolloutId, JSON.stringify({ agent: { contract: "final_text" } })]
+          },
+          { sql: "UPDATE versions SET rollout_id=? WHERE id=?", params: [first.rolloutId, first.versionId] }
+        )
+        const at = { userId, slotId: said.slotId, forkId: said.forkId }
+        const rowVersion = Effect.map(reader.GetSlot(at), ({ entry }) => entry.rowVersion)
+        /** The run ends with these messages. */
+        const end = (run: Run, status: "completed" | "stopped", transcript: ReadonlyArray<AgentMessage>) =>
+          sql(
+            { sql: "UPDATE rollouts SET status=? WHERE id=?", params: [status, run.rolloutId] },
+            {
+              sql: "UPDATE rollout_payloads SET transcript_json=? WHERE rollout_id=?",
+              params: [JSON.stringify(transcript), run.rolloutId]
+            },
+            {
+              sql: "UPDATE version_records SET status=? WHERE id=?",
+              params: [status === "completed" ? "complete" : "stopped", run.versionId]
+            }
+          )
+        const resume = (run: Run, keptCalls: ReadonlyArray<string>, rolloutId: string) =>
+          Effect.gen(function* () {
+            const added = yield* writer.StartResumedVersion({
+              userId,
+              versionId: run.versionId as VersionId,
+              forkId: said.forkId,
+              expectedRowVersion: yield* rowVersion,
+              rolloutId,
+              version: version("resumed", run.versionId),
+              transcript: JSON.stringify(keptCalls.flatMap((id) => [call(id), answer(id)])),
+              steps: 1,
+              keptCalls,
+              branch: null
+            })
+            return { rolloutId, versionId: added.version.id }
+          })
+        /** An edited copy of a finished reply: its scripts come along, their receipts don't. */
+        const edit = (run: Run) =>
+          Effect.gen(function* () {
+            const added = yield* writer.AddSelectedVersion({
+              ...at,
+              version: version("edited", run.versionId),
+              expectedRowVersion: yield* rowVersion
+            })
+            const [rows] = yield* sql({
+              sql: "SELECT rollout_id AS id FROM version_records WHERE id=?",
+              params: [added.version.id]
+            })
+            return { rolloutId: rows![0]!["id"] as string, versionId: added.version.id }
+          })
+        return { api, reader, writer, userId, chatId: chat.id, at, first, sql, version, rowVersion, end, resume, edit }
       })
-    /** An edited copy of a finished reply: its scripts come along, their receipts don't. */
-    const edit = (run: Run) =>
-      Effect.gen(function* () {
-        const added = yield* writer.AddSelectedVersion({
-          ...at,
-          version: version("edited", run.versionId),
-          expectedRowVersion: yield* rowVersion
-        })
-        const [rows] = yield* sql({
-          sql: "SELECT rollout_id AS id FROM version_records WHERE id=?",
-          params: [added.version.id]
-        })
-        return { rolloutId: rows![0]!["id"] as string, versionId: added.version.id }
-      })
-    return { api, reader, writer, userId, chatId: chat.id, at, first, sql, version, rowVersion, end, resume, edit }
+    return { ...(yield* reply(chat.activeLeafSlotId as SlotId | null)), reply }
   })
-type Setup = Effect.Success<ReturnType<typeof setup>>
+type Setup = Omit<Effect.Success<ReturnType<typeof setup>>, "reply">
 interface Run {
   readonly rolloutId: string
   readonly versionId: string
@@ -150,6 +156,7 @@ const actor = (
   run: Run,
   options: {
     readonly initial?: Table
+    readonly applied?: ReadonlyArray<string>
     readonly stage?: string
     readonly writer?: Partial<Writer["Service"]>
     readonly reader?: Partial<Reader["Service"]>
@@ -200,7 +207,7 @@ const actor = (
   } as unknown as ToolContext
   const { userId } = t
   const journal = scriptJournal({ reader, writer, userId, rolloutId: run.rolloutId, scope })
-  const functions = runFunctions({ initial, scope, journal, context })
+  const functions = runFunctions({ initial, applied: options.applied, scope, journal, context })
   const offered = tools.map(frozenTool)
   /** One `run_js` call, and the table its script got; none where it wasn't prepared. */
   const script = (outer: string, code: string) =>
@@ -278,7 +285,9 @@ const written = (t: Setup) =>
 
 const test = (
   name: string,
-  body: (t: Setup) => Effect.Effect<void, unknown, Reader | Writer | HttpServer.HttpServer | Scope.Scope>,
+  body: (
+    t: Effect.Success<ReturnType<typeof setup>>
+  ) => Effect.Effect<void, unknown, Reader | Writer | HttpServer.HttpServer | Scope.Scope>,
   kind?: "generation"
 ) =>
   it.live(name, () => {
@@ -553,6 +562,243 @@ describe("a run carried on", () => {
       }),
     "generation"
   )
+})
+
+describe("a revision erased since", () => {
+  /** A reply saved both; in the next one the same saves change nothing, and one is then replaced. */
+  const erased = (t: Effect.Success<ReturnType<typeof setup>>) =>
+    Effect.gen(function* () {
+      const a = actor(t, t.first)
+      yield* a.script("1", save("lost", "return 1") + save("replaced", "return 1"))
+      const initial = yield* a.branch.table()
+      yield* t.end(t.first, "completed", [call("1"), answer("1")])
+      const later = yield* t.reply(t.at.slotId)
+      const b = actor(later, later.first, { initial })
+      const same = yield* b.script(
+        "1",
+        ["lost", "replaced"].map((name) => save(name, "return 1", revision(initial, name))).join("")
+      )
+      assert.isFalse(same.isError, same.text)
+      yield* b.script("2", save("replaced", "return 2", revision(initial, "replaced")))
+      const [first] = yield* b.journal.scripts()
+      const gone = yield* t.writer.DeleteMessage({ userId: t.userId, slotId: t.at.slotId, forkId: t.at.forkId })
+      const purge = t.writer.PurgeBinItem({ userId: t.userId, itemId: gone.id })
+      return { later, initial, receipts: first!.calls.map((one) => one.receiptId), purge }
+    })
+  const revisions = (t: Setup) =>
+    Effect.map(t.sql({ sql: "SELECT id FROM js_function_revisions" }), ([rows]) => rows!.map((row) => row["id"]))
+
+  test("takes its name out of the table, unless the run replaced it, and Resume goes on", (t) =>
+    Effect.gen(function* () {
+      const { later, initial, receipts, purge } = yield* erased(t)
+      yield* purge
+      assert.lengthOf(yield* revisions(t), 1, "both first revisions are gone")
+      yield* later.end(
+        later.first,
+        "stopped",
+        ["1", "2"].flatMap((id) => [call(id), answer(id)])
+      )
+      const resumed = yield* later.resume(later.first, ["1", "2"], "resumed-run")
+      const c = actor(later, resumed, { initial })
+      const { table, ...ran } = yield* c.script("3", save("lost", "return 3"))
+      assert.isFalse(ran.isError, ran.text)
+      assert.deepStrictEqual(names(table), ["replaced"])
+      assert.notStrictEqual(revision(table, "replaced"), revision(initial, "replaced"))
+      assert.deepStrictEqual(yield* c.next("4"), yield* c.branch.table())
+      // A repeated write is still refused, as before.
+      const again = t.writer.ApplyFunctionEffect({
+        userId: t.userId,
+        rolloutId: resumed.rolloutId,
+        toolCallId: receipts[0]!,
+        change: { _tag: "Remove", name: "lost", expectedRevision: null }
+      } as never)
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(again)))
+    }))
+
+  test("is told from one the chat never had, another chat's and a receipt under another name", (t) =>
+    Effect.gen(function* () {
+      const { later, initial, receipts, purge } = yield* erased(t)
+      const shared = yield* t.writer.ChangeLibraryFunction({
+        userId: t.userId,
+        change: {
+          _tag: "Create",
+          definition: { name: "lost", description: "", parameters: { type: "object" }, body: "return 0" }
+        }
+      })
+      yield* purge
+      const lost = revision(initial, "lost")
+      const says = (name: string, id: string) =>
+        Effect.gen(function* () {
+          const text = JSON.stringify({ action: "unchanged", name, revision: id, previousRevision: id, callable: true })
+          yield* t.sql({
+            sql: "UPDATE rollout_receipts SET result_json=? WHERE rollout_id=? AND tool_call_id=?",
+            params: [JSON.stringify(text), later.first.rolloutId, receipts[0]!]
+          })
+          return yield* Effect.result(actor(later, later.first, { initial }).functions.left())
+        })
+      for (const [name, id] of [
+        ["lost", "00000000-0000-7000-8000-000000000000"],
+        ["lost", shared!.revisionId],
+        ["other", lost]
+      ] as const)
+        assert.isTrue(Result.isFailure(yield* says(name, id)), `${name} at ${id}`)
+      const right = yield* says("lost", lost)
+      assert.deepStrictEqual(Result.isSuccess(right) ? names(right.success) : right.failure, ["replaced"])
+    }))
+})
+
+describe("a follow-up to a subagent", () => {
+  /** A stopped child whose one script was cut off after it saved `shared`, and the user's newer `shared`. */
+  const stopped = (t: Setup) =>
+    Effect.gen(function* () {
+      const { connection, model } = yield* secondConnection(t.api, "http://127.0.0.1:9")
+      const child: Run = { rolloutId: "child", versionId: t.first.versionId }
+      const began = yield* t.writer.StartSubagent({
+        userId: t.userId,
+        parentRolloutId: t.first.rolloutId,
+        callId: "spawn",
+        rolloutId: child.rolloutId,
+        type: "general",
+        connectionId: connection.id,
+        modelId: model.id,
+        snapshot: JSON.stringify({ agent: {}, subagent: { type: "general", versionId: child.versionId } })
+      })
+      assert.property(began, "handle")
+      const a = actor(t, child)
+      yield* a.script("1", save("own", "return 1"))
+      // Its process is lost right after the save: no result, and another call never started.
+      const { scriptId } = yield* a.journal.start("2", "synthetic")
+      const args = { name: "shared", description: "", parameters: { type: "object" }, body: "return 'child'" }
+      const made = yield* a.journal.issue(scriptId!, { tool: "save_function", recovery: "receipted", args })
+      yield* a.journal.dispatch(scriptId!, made.callId)
+      const { changed } = yield* t.writer.ApplyFunctionEffect({
+        userId: t.userId,
+        rolloutId: child.rolloutId,
+        toolCallId: made.callId,
+        change: { _tag: "Save", definition: args, expectedRevision: null }
+      })
+      // And one that made no call yet, which may start once more.
+      yield* a.journal.start("3", save("late", "return 1"))
+      yield* t.sql({ sql: "UPDATE rollouts SET status='stopped' WHERE id=?", params: [child.rolloutId] })
+      const newer = yield* t.writer.ChangeBranchFunction({
+        userId: t.userId,
+        chatId: t.chatId,
+        forkId: t.at.forkId,
+        ...{ slotId: t.at.slotId, versionId: t.first.versionId as VersionId },
+        change: {
+          _tag: "Save",
+          definition: { ...args, body: "return 'user'" },
+          expectedRevision: changed.revisionId
+        }
+      })
+      const follow = (rolloutId: string, functions: Table) =>
+        Effect.gen(function* () {
+          const continued = yield* t.writer.ContinueSubagent({
+            userId: t.userId,
+            parentRolloutId: t.first.rolloutId,
+            callId: `call-${rolloutId}`,
+            sourceRolloutId: child.rolloutId,
+            rolloutId,
+            transcript: JSON.stringify([call("1"), answer("1"), call("2"), call("3")]),
+            steps: 2,
+            keptCalls: ["2", "3"],
+            background: false,
+            caps: { requests: 9, tokens: 9_000, cost: 1, minutes: 1 },
+            javaScript: JSON.stringify({ mode: "mixed", functions }),
+            versionId: t.first.versionId
+          })
+          return { run: { rolloutId, versionId: child.versionId }, continued }
+        })
+      return { child, made, changed, newer, follow }
+    })
+  /** The plan as its snapshot keeps it. */
+  const saved = (t: Setup, rolloutId: string, callId: string) =>
+    Effect.gen(function* () {
+      const prior = yield* t.reader.FindSubagent({ userId: t.userId, rolloutId: t.first.rolloutId, toolCallId: callId })
+      assert.strictEqual(prior!.rolloutId, rolloutId)
+      const { agent } = JSON.parse(prior!.snapshot!) as {
+        agent: { javaScript: { functions: Table; appliedScripts?: ReadonlyArray<string> } }
+      }
+      return agent.javaScript
+    })
+
+  test("never takes a fresh table back to what an inherited script saved, on Resume either", (t) =>
+    Effect.gen(function* () {
+      const { child, made, changed, newer, follow } = yield* stopped(t)
+      const fresh = yield* actor(t, child).branch.table()
+      assert.strictEqual(revision(fresh, "shared"), newer.revisionId)
+      const { run, continued } = yield* follow("follow-up", fresh)
+      assert.deepStrictEqual("appliedScripts" in continued && continued.appliedScripts, [made.callId])
+      const plan = yield* saved(t, run.rolloutId, "call-follow-up")
+      assert.deepStrictEqual(plan.appliedScripts, [made.callId])
+      const live = () => actor(t, run, { initial: plan.functions, applied: plan.appliedScripts! })
+      // Without the boundary the older one would be back.
+      const before = yield* actor(t, run, { initial: plan.functions }).functions.left()
+      assert.strictEqual(revision(before, "shared"), changed.revisionId)
+
+      // The inherited script that never made a call starts here: what it does is this run's own.
+      const b = live()
+      const late = yield* b.script("3", save("late", "return 1"))
+      assert.isFalse(late.isError, late.text)
+      assert.isTrue(late.prepared.restarted)
+      assert.deepStrictEqual(late.table, fresh)
+      const seen = yield* b.script("4", save("shared", "return 'again'", newer.revisionId))
+      assert.isFalse(seen.isError, seen.text)
+      assert.strictEqual(revision(seen.table, "shared"), newer.revisionId)
+      const left = yield* b.next("5")
+      assert.deepStrictEqual(left, yield* b.branch.table())
+      assert.deepStrictEqual(names(left), ["late", "own", "shared"])
+      assert.deepStrictEqual(yield* live().next("6"), left)
+
+      // The reply stops with it and goes on: a copy of the copy, with the plan it has.
+      const ids = ["2", "3", "4", "5", "6"]
+      const transcript = ids.flatMap((id) => [call(id), answer(id)])
+      yield* t.sql({ sql: "UPDATE rollouts SET status='stopped' WHERE id=?", params: [run.rolloutId] })
+      yield* t.end(t.first, "stopped", [call("call-follow-up")])
+      const parent = yield* t.resume(t.first, [], "resumed-parent")
+      const resumed = yield* t.writer.ResumeSubagent({
+        userId: t.userId,
+        parentRolloutId: parent.rolloutId,
+        callId: "call-follow-up",
+        sourceRolloutId: run.rolloutId,
+        rolloutId: "resumed-follow-up",
+        transcript: JSON.stringify(transcript),
+        steps: 5,
+        keptCalls: ids,
+        branch: null,
+        versionId: parent.versionId
+      })
+      assert.property(resumed, "handle")
+      const kept = yield* saved({ ...t, first: parent }, "resumed-follow-up", "call-follow-up")
+      assert.deepStrictEqual(kept, plan)
+      const c = actor(
+        t,
+        { rolloutId: "resumed-follow-up", versionId: parent.versionId },
+        { initial: kept.functions, applied: kept.appliedScripts! }
+      )
+      const count = yield* written(t)
+      assert.deepStrictEqual(yield* c.next("7"), left)
+      const { revisions, events } = yield* written(t)
+      assert.deepStrictEqual([revisions, events], [count["revisions"], count["events"]])
+    }))
+
+  test("that keeps its plan, a fork's, goes on from all its source left and applies none of it twice", (t) =>
+    Effect.gen(function* () {
+      const { child, made, changed, newer, follow } = yield* stopped(t)
+      // What `continueChild` freezes: the finished script's save doesn't come along otherwise.
+      const table = yield* actor(t, child).functions.left()
+      assert.deepStrictEqual(names(table), ["own", "shared"])
+      assert.strictEqual(revision(table, "shared"), changed.revisionId)
+      const { run } = yield* follow("fork-follow-up", table)
+      const plan = yield* saved(t, run.rolloutId, "call-fork-follow-up")
+      assert.deepStrictEqual(plan, { mode: "mixed", functions: table, appliedScripts: [made.callId] } as never)
+      const b = actor(t, run, { initial: plan.functions, applied: plan.appliedScripts! })
+      yield* b.script("4", save("shared", "return 'fork'", newer.revisionId))
+      const left = yield* b.next("5")
+      assert.deepStrictEqual(names(left), ["own", "shared"])
+      assert.strictEqual(revision(left, "shared"), revision(yield* b.branch.table(), "shared"))
+      assert.deepStrictEqual(b.reads, ["journal"], "the inherited script's receipt isn't read")
+    }))
 })
 
 describe("what can't be read", () => {
