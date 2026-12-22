@@ -4,7 +4,7 @@ import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { ContextSnapshot, WireContext } from "../assembler/types.ts"
 import { prefixChange } from "../assembler/warmth.ts"
 import { fallbackDescription } from "../assembler/sourceDescriptors.ts"
-import { hydratePayloadValue, sqlHasSnapshot } from "./rolloutPayloadCodec.ts"
+import { hydratePayloadValue, sentWire, sqlHasSnapshot } from "./rolloutPayloadCodec.ts"
 
 /** A cache hit cannot extend a fixed lifetime established by the original write. */
 export const cacheExpiry = (
@@ -69,7 +69,7 @@ export const cacheExpiry = (
         cursorId = row.id
         const snapObj = yield* hydratePayloadValue<ContextSnapshot>(sql, row.snapshot, row.snapshot_blob)
         if (!snapObj) continue
-        const sentObj = yield* hydratePayloadValue<WireContext>(sql, row.sent, row.sent_blob)
+        const sentObj = sentWire(yield* hydratePayloadValue<WireContext>(sql, row.sent, row.sent_blob))
         const snapshot: ContextSnapshot = {
           ...snapObj,
           ...(sentObj ? { wire: sentObj } : {})
