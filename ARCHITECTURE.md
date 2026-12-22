@@ -5332,7 +5332,7 @@ Tests: `javascriptScratch.test.ts`, including the spec's two-script comparison: 
 
 ### Stored JavaScript functions
 
-The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. The runtime is separate. Its body checker, the agent tools and the editor still need to be connected. A stored function is a definition (`shared/functions.ts`): a name that is a JavaScript identifier, a description, an optional group, an input schema, an optional result schema, the tools and functions it says it needs, and the body.
+The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. The runtime is separate. Its body checker and the agent tools still need to be connected. The editor is "The Functions panel". A stored function is a definition (`shared/functions.ts`): a name that is a JavaScript identifier, a description, an optional group, an input schema, an optional result schema, the tools and functions it says it needs, and the body.
 
 **Two owners.** `js_functions` (migration `0062_stored_functions`) is a function's identity. With a `chat_id` it belongs to that story or workshop. Without one it is an entry of the user's library, whose name and current revision are on the row. `js_function_revisions` holds immutable definitions; triggers refuse a changed revision, a function that moves to another owner or chat, and a current revision of another function. Identical content makes no new revision.
 
@@ -5399,7 +5399,7 @@ After a restart the host rebuilds the table, and never by running a tool again:
 2. For each recorded call, `recoverFunctionChange(tool, ctx)` with that call's own id. It only reads: the successful receipt of this user's run, whose revision must be of this chat and name. A refused call, another tool or a missing receipt gives `null`. No body is parsed.
 3. `functionTableFrom(snapshot, [{ order, changed }])` applies them once each, in the order the calls were made, whatever order they are given in. Applying an old change to a newer table would take a revision back or return a removed name.
 
-**For the integration.** Give every call's context `sight` (`makeLibrarySight`), and its real id. Offer the tools through the JavaScript catalog, and add their `capability` and `gatedBy` to what `capabilitiesFrom` (`api/workshop.ts`) counts as offered: until then the chip has no `library.functions` row. A creation counts as the Workshop's in later replies by the call ids in the transcript, so `attributedEffects` must also take the ids of the calls a script made; until then those functions ask in later replies.
+**For the integration.** Give every call's context `sight` (`makeLibrarySight`), and its real id. Offer the tools through the JavaScript catalog. `capabilitiesFrom` (`api/workshop.ts`) already counts their `capability` and `gatedBy` as offered while a workshop uses JavaScript ("The Functions panel"). A creation counts as the Workshop's in later replies by the call ids in the transcript, so `attributedEffects` must also take the ids of the calls a script made; until then those functions ask in later replies.
 
 **Limits.** A body is only parsed before it is saved once the runtime provides `FunctionBodyCheck`.
 
@@ -5407,7 +5407,7 @@ Tests: `packages/server/test/functionTools.test.ts`.
 
 ### The Functions panel
 
-The client's manager for stored functions (`packages/client/src/features/functions/`). **No page mounts it yet**, and nothing in it runs a function.
+The client's manager for stored functions (`packages/client/src/features/functions/`). It is mounted beside the Tool calls settings and in Settings ("Where it's mounted" below), and shows only while the server has the JavaScript settings on (`JAVASCRIPT_TOOLS`). Nothing in it runs a function.
 
 - `index.tsx` is the way in. `FunctionsButton` opens the panel in a wide dialog: `session` null shows the library alone, and `agent` is the workflow stage it stands beside, which attaching then starts with. `stageAgent(workflowRef, stage)` builds that agent with the id attachments use (`noteAgentId`; the Writer is `main`). `FunctionLibrarySection` is a card for a settings page. The panel's code loads when it is first opened.
 - `FunctionsPanel.tsx` can also be placed directly. Its host keeps `place` (`place.ts`: the list, a new function, a branch's own, an attachment with its agent, or a library entry). The button keeps it in the URL's `open` list, so a reload opens the same function. It changes only its own entry, in the URL as it is by then (`writePlaceValue`), and only while that is there. On a narrow screen, where the function takes the list's place, the focus goes to the function, and back to its row.
@@ -5422,28 +5422,28 @@ Everything is read again after each write, made or refused, after a chat event t
 
 **Fixture tests** plug into `functionTests` (`testing.ts`), a slot rendered under the editor and under read-only definitions. It receives the definition as typed (null while invalid), the saved revision, whether they differ, the branch or library function, the agent, and for an attachment (`attachment`) its alias and library function. It is outside the editor's form, so its buttons don't save. "Fixture tests of stored functions" below has what plugs in.
 
-Call sites:
+**Where it's mounted.** Each place reads `useJavaScriptSettings().enabled`, so with the settings off there is no button, whatever the URL holds.
 
-```tsx
-// Beside a workflow stage's Tool calls setting. `refId` is the workflow's library id.
-<FunctionsButton session={session} agent={stageAgent(refId, stage)} />
-// A workshop, or a story without one stage in view.
-<FunctionsButton session={session} />
-// No chat open.
-<FunctionsButton session={null} />
-// The library's card in Settings → Assistant tools.
-assistantToolsSections.register({ id: "function-library", order: 40, component: FunctionLibrarySection })
-// The fixture runner, once the server has the test RPC.
-registerFunctionFixtures((client, request) => client("RunFunctionTest", request))
-```
+| Place | Opens | Code |
+|---|---|---|
+| Under a workflow stage's Tool calls, in the chat's Workflow tab and the large editor or view | The open story, for that stage's agent | `StageFunctions.tsx` |
+| Beside a workshop's Tool calls (This chat → Model access) | The workshop, without an agent | `WorkshopFunctions`, `JavaScriptControls`' `functions` |
+| Settings → Assistant tools, section `function-library` | The library alone | `FunctionLibrarySection`, `register.ts` |
 
-One button per agent and page: two for the same agent would share the URL value and open together.
+- **A stage's button is the chat's, not the workflow's.** It is there only where the edited workflow is the one the open story uses on the branch shown (`cast.workflowBinding`, else the built-in default). In a workflow opened on its own, beside a workshop, or beside a story that uses another one, the stage is no agent of that chat, so there is none. A read-only built-in workflow has it, since attaching changes the chat.
+- **A reload** loads stages folded, and a stage's button exists only while it is unfolded. `OpenFunctionsStage` finds the stage named in the URL's `open` list and unfolds it, so the panel opens again.
+- One button per agent and page: two for the same agent would share the URL value and open together. Each workbench tab has its own URL.
 
-Tests: `packages/client/test/functionModel.test.ts`, `functionsPanel.test.ts`, and `functionsPanelDrafts.test.ts` over the real draft store and URL with slow calls.
+**The capability chip.** While a workshop's turns use JavaScript (`planWorkshopJavaScript`, the resolver its runs use), `ListWorkshopCapabilities` counts what `functionTools` names as offered. This adds the `library.functions` row, Ask first by default, and a sentence about functions to `library.write`. Neither mode moves the other, no grant is made, and a workshop's own functions have no row because they never ask. With JavaScript off the row is gone and can't be granted. A workshop not made yet lists the same. The chip reads its rows again when the chat's next context or the account's settings change.
+
+
+**Limits.** Runs don't offer the function tools yet, so the chip's row is ahead of what a workshop can do. The server provides no `FunctionBodyCheck` yet, so saving a function's code is refused as unavailable; what was typed stays in its draft.
+
+Tests: `packages/client/test/functionModel.test.ts`, `functionsPanel.test.ts`, and `functionsPanelDrafts.test.ts` over the real draft store and URL with slow calls. The mounts: `functionMounts.test.ts`, `packages/client/e2e/functionMounts.spec.ts`, three places in `textDurability.spec.ts`, and `packages/server/test/functionCapabilities.test.ts` for the chip.
 
 #### Fixture tests of stored functions
 
-The Test section of the function editor, and the contract it calls (`shared/functionTestApi.ts`). **It isn't registered and the server has no handler yet**, so nobody sees it and nothing runs.
+The Test section of the function editor, and the contract it calls (`shared/functionTestApi.ts`). The server has no handler yet. `register.ts` registers the section only if `AppApi` has `RunFunctionTest`, so until then nobody sees it.
 
 **The contract.** `FunctionTestApi` is an RPC group of its own with one call, `RunFunctionTest`, for the user only.
 
@@ -5474,7 +5474,7 @@ The Test section of the function editor, and the contract it calls (`shared/func
 - A whole returned value is laid out for reading up to 128 KiB (`laidOut`), counted before it's built, and shown as it came past that.
 - Ten results of a tool and 50 calls are mounted at first, more on request.
 
-**To mount it:** merge `FunctionTestApi.middleware(Authentication)` into `AppApi`, add its handler layer in `server.ts`, and call `registerFunctionFixtures` (`registerFixtures.tsx`) as above where the features register. The section's code loads when a function is first opened.
+**To turn it on:** merge `FunctionTestApi.middleware(Authentication)` into `AppApi` and add its handler layer in `server.ts`. The client needs no change (`registerFunctionTests`), except that `functionMounts.spec.ts` expects no Run test until then. The section's code loads when a function is first opened.
 
 Tests: `packages/shared/test/functionTestApi.test.ts`, `packages/client/test/functionFixtures.test.ts`, and `functionFixturesDrafts.test.ts` for the move, over the real draft store.
 

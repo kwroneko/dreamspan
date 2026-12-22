@@ -19,6 +19,7 @@ import { Icon } from "../../ui/Icon.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Badge } from "../../ui/Surface.tsx"
 import { NumberField, TextField } from "./controls.tsx"
+import { StageFunctions } from "../functions/StageFunctions.tsx"
 import { StageJavaScript } from "./StageJavaScript.tsx"
 import type { WorkflowView } from "./WorkflowEditor.tsx"
 import { addStage, bypass, descendants, toggled, workflowRows } from "./workflowGraph.ts"
@@ -338,17 +339,20 @@ function StageFields({ doc, stage, store, session, refId }: StageProps) {
           ))}
         </fieldset>
       )}
-      <StageJavaScript
-        stage={stage}
-        doc={doc}
-        workflowKey={store?.snapshot?.ref.entityId ?? refId}
-        disabled={!store}
-        session={session}
-        change={(mode, accepted) => {
-          if (mode !== stage.javaScript) write("javaScript", mode)
-          if (accepted) write("importedJavaScript", undefined)
-        }}
-      />
+      <div className="flex min-w-0 flex-col gap-2 empty:hidden">
+        <StageJavaScript
+          stage={stage}
+          doc={doc}
+          workflowKey={store?.snapshot?.ref.entityId ?? refId}
+          disabled={!store}
+          session={session}
+          change={(mode, accepted) => {
+            if (mode !== stage.javaScript) write("javaScript", mode)
+            if (accepted) write("importedJavaScript", undefined)
+          }}
+        />
+        <StageFunctions stage={stage} refId={refId} session={session} />
+      </div>
       {(builtinTools.includes(STORY_HELPER) || stage.subagentModelSlot || toolSlots.length > 0) && (
         <Field
           label="Subagent model slot"

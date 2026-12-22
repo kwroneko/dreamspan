@@ -11,7 +11,7 @@ export type { WorkshopCapability } from "@dreamspan/shared/workshopApi.ts"
 export const CAPABILITIES_KEY = "workshop-capabilities"
 
 export const capabilitiesAtom = Atom.family((chatId: ChatId) =>
-  AppClient.query("ListWorkshopCapabilities", { chatId }, { reactivityKeys: [CAPABILITIES_KEY, chatId] })
+  AppClient.query("ListWorkshopCapabilities", { chatId }, { reactivityKeys: [CAPABILITIES_KEY, chatId, "settings"] })
 )
 
 /** The account's Allow always grants of library classes (spec/WORKSHOP-CARDS.md §2.5). */

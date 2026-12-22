@@ -44,6 +44,7 @@ import * as threads from "./threads/index.tsx"
 import * as workshop from "./workshop/index.tsx"
 import * as assistantTools from "./assistantTools/index.tsx"
 import * as files from "./files/index.tsx"
+import * as functions from "./functions/register.ts"
 
 export const registerFeatures = () => {
   cardForks.register()
@@ -68,6 +69,7 @@ export const registerFeatures = () => {
   assistantTools.register()
   workshop.register()
   files.register()
+  functions.register()
   noteOverrides.register()
   ownTurnNotes.register()
   pickers.register()

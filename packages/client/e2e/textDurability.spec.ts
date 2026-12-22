@@ -14,7 +14,13 @@ import { ADMIN, serverPerFile, withAdmin } from "./support/server.ts"
 
 // Replies last 100 s, so a queued message stays queued; places that need a finished reply
 // stop theirs (StopGeneration).
-const server = serverPerFile({ ...withAdmin, FAKE_GENERATOR_TPS: "40", FAKE_GENERATOR_TOKENS: "4000" })
+const server = serverPerFile({
+  ...withAdmin,
+  FAKE_GENERATOR_TPS: "40",
+  FAKE_GENERATOR_TOKENS: "4000",
+  // Stored functions are written where the JavaScript settings show.
+  JAVASCRIPT_TOOLS: "on"
+})
 test.describe.configure({ mode: "parallel" })
 
 let cookie = ""

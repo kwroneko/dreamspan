@@ -18,6 +18,7 @@ import { Popover } from "../../ui/Popover.tsx"
 import { Segmented } from "../../ui/Segmented.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { ChipText, chipClass, LoadingChip } from "../chat/nextReplyStrip.tsx"
+import { useRefreshOnContext } from "../pickers/defaults.ts"
 import {
   CAPABILITIES_KEY,
   capabilitiesAtom,
@@ -192,6 +193,8 @@ function CapabilityPopover({
 
 export function CapabilityChip({ session }: ComposerControlContext) {
   const result = useAtomValue(capabilitiesAtom(session.chatId))
+  // Its rows follow the workshop's own settings too: JavaScript adds the function library's.
+  useRefreshOnContext(session, capabilitiesAtom(session.chatId))
   if (!AsyncResult.isSuccess(result)) return <LoadingChip label="What the assistant may do" />
   return (
     <CapabilityPopover
