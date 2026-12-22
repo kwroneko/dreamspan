@@ -1,6 +1,7 @@
 // What a running agent does about its JavaScript mode (spec/JAVASCRIPT.md §§3, 7): the plan its
 // planner froze (javaScript.ts), checked against the run, and the small checks its loop asks for.
-// session.ts wires the results into the loop. Nothing here runs a script or calls a tool.
+// session.ts wires the results into the loop. Nothing here runs a script or calls a tool. The saved
+// functions of its scripts (§9) are bound here too (`liveFunctions`).
 //
 // A run never goes on another way than it was frozen: one without its whole plan, or whose plan
 // doesn't match what it sends, is refused before a request is sent. No part is ever made up here.
@@ -9,13 +10,15 @@ import { SCRIPT_CALL_PREFIX } from "@dreamspan/shared/scriptJournal.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { AssistantMessage, Message, Tool } from "@earendil-works/pi-ai"
 import { Effect } from "effect"
+import { agentFunctions } from "../../functions/FunctionStore.ts"
 import { argsDigest } from "../approvals.ts"
 import { BAD_ARGS } from "../dispatcher.ts"
 import { hasWholePlan, type RunJavaScript, runCatalog, runWire } from "../javaScript.ts"
 import { scrubbedJsonText } from "../structuredData.ts"
 import { loadedSet } from "../toolLoading.ts"
-import type { FrozenTool } from "../tools.ts"
+import type { FrozenTool, ToolContext } from "../tools.ts"
 import { CatalogRefused, type JavaScriptCatalog, RUN_JS } from "./catalog.ts"
+import { runFunctions } from "./runFunctions.ts"
 import type { JavaScriptHost } from "./runTool.ts"
 import { forkOffer, type FrozenJavaScript, type WireOffer, wireOffer } from "./wireOffer.ts"
 
@@ -27,8 +30,6 @@ export interface LiveJavaScript {
   readonly tool: FrozenTool
   /** The frozen offer, byte for byte. */
   readonly offer: WireOffer
-  /** What each script starts with beyond the catalog, where the run's host doesn't say. */
-  readonly prepare?: NonNullable<JavaScriptHost["prepare"]>
 }
 
 /** The run can't go on as it was frozen; the message is for the user. */
@@ -43,9 +44,6 @@ const sameNames = (a: Iterable<string>, b: Iterable<string>) => {
   return left.size === right.size && [...left].every((name) => right.has(name))
 }
 const names = (tools: ReadonlyArray<{ readonly name: string }>) => tools.map((tool) => tool.name)
-
-/** `fn` for a run whose table is empty: there, with nothing in it. */
-const EMPTY_FUNCTIONS = `Object.defineProperty(globalThis, "fn", { value: Object.freeze(Object.create(null)), enumerable: true })`
 
 /**
  * The run's JavaScript as it goes out and as its scripts see it, or undefined when it's off: its
@@ -62,12 +60,10 @@ export const liveJavaScript = (input: {
   readonly dispatch: boolean
   /** For a fork: the definitions it may use itself. */
   readonly forkOwn?: ReadonlyArray<Pick<FrozenTool, "name">> | undefined
-  /** The run's host can bind saved functions (`JavaScriptHost.prepare`). */
-  readonly bindsFunctions: boolean
 }): LiveJavaScript | undefined => {
-  const { javaScript, direct, deferred, dispatch, forkOwn, bindsFunctions } = input
+  const { javaScript, direct, deferred, dispatch, forkOwn } = input
   if (javaScript === undefined || javaScript.mode === "off") return undefined
-  const { mode, wire, functions } = javaScript
+  const { mode, wire } = javaScript
   const offer = runWire(javaScript)
   if (!hasWholePlan(javaScript) || !wire || !offer || wire.mode !== mode || wire.tool.name !== RUN_JS)
     throw refused(UNREADABLE)
@@ -87,27 +83,58 @@ export const liveJavaScript = (input: {
     !sameNames(offer.native ?? [], expected.native ?? [])
   )
     throw refused(MISMATCH)
-  if (functions?.length && !bindsFunctions)
-    throw new LiveJavaScriptRefused(
-      "This reply has saved JavaScript functions, which can't run on this server yet. Set Tool calls to Off, or remove the functions."
-    )
   try {
     const catalog = runCatalog(javaScript)
     if (catalog.libraryVersion !== javaScript.libraryVersion)
       throw refused("This reply started with another version of the JavaScript library, so it can't go on.")
-    return {
-      mode,
-      catalog,
-      tool: wire.tool,
-      offer,
-      // Null is a run whose scripts have no `fn` at all.
-      ...(functions === null ? {} : { prepare: () => Effect.succeed({ bootstrap: EMPTY_FUNCTIONS }) })
-    }
+    return { mode, catalog, tool: wire.tool, offer }
   } catch (error) {
     if (error instanceof LiveJavaScriptRefused) throw error
     if (error instanceof CatalogRefused)
       throw new LiveJavaScriptRefused(`JavaScript can't be offered with this reply's tools. ${error.message}`)
     throw refused(UNREADABLE)
+  }
+}
+
+/**
+ * What gives the scripts of one actor their `fn`, for its host: the table the run froze, moved on by
+ * its own scripts (runFunctions.ts), and documented by the same revisions. An empty table gives an
+ * empty `fn`. Undefined where the run froze none (null): its scripts have no `fn` at all. Make it once
+ * for a live run, and pass it every report.
+ */
+export const liveFunctions = (run: {
+  readonly javaScript: Pick<RunJavaScript, "catalog" | "functions" | "appliedScripts">
+  /** Made from that record. */
+  readonly catalog: JavaScriptCatalog
+  /** The receipt scope, as `journal` has it. */
+  readonly scope: string | null
+  readonly journal: Parameters<typeof runFunctions>[0]["journal"]
+  /** The actor's own, as a call has it now. Its reader adds `scope` to receipt ids. */
+  readonly context: (toolCallId: string) => ToolContext
+}): Required<Pick<JavaScriptHost, "prepare" | "onCall" | "onEnd">> | undefined => {
+  const { javaScript, scope, journal } = run
+  const { functions: initial, appliedScripts: applied } = javaScript
+  if (!initial) return undefined
+  let functions: ReturnType<typeof runFunctions> | undefined
+  let documented = { table: initial, catalog: run.catalog }
+  return {
+    prepare: ({ scriptId, callId, restarted }) =>
+      Effect.suspend(() => {
+        const context = run.context(callId)
+        functions ??= runFunctions({ initial, applied, scope, journal, context })
+        return functions.prepare({ scriptId, restarted }).pipe(
+          Effect.tapError((error) => Effect.logWarning(`run_js: ${error.message}`)),
+          Effect.map((table) => {
+            if (table !== documented.table) documented = { table, catalog: runCatalog(javaScript, table) }
+            // Where the actor is now: each use is checked there.
+            return { catalog: documented.catalog, functions: { table, load: agentFunctions(context).load } }
+          }),
+          // The host records the script as failed, and doesn't run it.
+          Effect.orDie
+        )
+      }),
+    onCall: (call) => Effect.suspend(() => functions?.onCall(call) ?? Effect.void),
+    onEnd: (end) => Effect.suspend(() => functions?.onEnd(end) ?? Effect.void)
   }
 }
 

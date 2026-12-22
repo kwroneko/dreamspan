@@ -10,19 +10,20 @@ import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
 import type { VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
-import { Effect, Stream } from "effect"
+import { Effect, Exit, Stream } from "effect"
 import { BAD_ARGS, DISPATCH_DEFINITIONS, dispatchRefusal } from "../src/agent/dispatcher.ts"
 import { type FrozenWireOffer, freezeJavaScript, type RunJavaScript } from "../src/agent/javaScript.ts"
 import {
   actionDigest,
   countedOffer,
+  liveFunctions,
   liveJavaScript,
   refuseRepairedScripts,
   REPEATED_ACTION,
   uncertainActions
 } from "../src/agent/javascript/liveRun.ts"
 import { TOOL_DATA_NOTICE, toolDataParts } from "../src/agent/toolData.ts"
-import { type FrozenTool, frozenTool, type RolloutTool } from "../src/agent/tools.ts"
+import { type FrozenTool, frozenTool, type RolloutTool, type ToolContext } from "../src/agent/tools.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { client, serverLayer } from "./support/config.ts"
 import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
@@ -771,14 +772,13 @@ const live = (
     direct: [wire(work), wire(ask), wire(callTool)],
     deferred: [wire(later)],
     dispatch: true,
-    bindsFunctions: false,
     ...over
   })!
 const toolNames = (tools: ReadonlyArray<{ readonly name: string }>) => tools.map((t) => t.name)
 
 describe("a run's own JavaScript", () => {
   it("is off without a record or with Off", () => {
-    const over = { direct: [], deferred: [], dispatch: false, bindsFunctions: false }
+    const over = { direct: [], deferred: [], dispatch: false }
     assert.isUndefined(liveJavaScript({ javaScript: undefined, ...over }))
     assert.isUndefined(liveJavaScript({ javaScript: { mode: "off", source: "chat", apiVersion: 1 }, ...over }))
   })
@@ -791,8 +791,9 @@ describe("a run's own JavaScript", () => {
       assert.deepStrictEqual({ ...offer, native: native && [...native] }, frozenPlan.offer)
       assert.deepStrictEqual(made.tool, frozenPlan.wire!.tool)
       assert.deepStrictEqual([...toolNames(made.catalog.tools)].sort(), ["edit_card", "read_card"])
-      assert.isUndefined(made.prepare)
-      assert.isDefined(live(mode, { ...frozenPlan, functions: [] }).prepare)
+      assert.isNull(made.catalog.functions)
+      assert.deepStrictEqual(live(mode, { ...frozenPlan, functions: [] }).catalog.functions, [])
+      assert.deepStrictEqual(live(mode, { ...frozenPlan, functions: [TOTAL] }).catalog.functions, ["total"])
       // Never made up: a mode alone is no plan.
       assert.throws(() => live(mode, { mode, source: "chat", apiVersion: 1 }), /wasn't saved whole/)
       for (const part of ["wire", "offer", "loading", "catalog", "functions", "libraryVersion"] as const) {
@@ -802,8 +803,6 @@ describe("a run's own JavaScript", () => {
       const other = plan(mode === "only" ? "mixed" : "only")
       assert.throws(() => live(mode, { ...frozenPlan, wire: other.wire! }), /wasn't saved whole/)
       assert.throws(() => live(mode, { ...frozenPlan, libraryVersion: "another" }), /another version/)
-      assert.throws(() => live(mode, { ...frozenPlan, functions: [TOTAL] }), /saved JavaScript functions/)
-      assert.doesNotThrow(() => live(mode, { ...frozenPlan, functions: [TOTAL] }, { bindsFunctions: true }))
     }
     const changed = (mode: Mode, change: Partial<FrozenWireOffer>) => {
       const frozenPlan = plan(mode)
@@ -814,6 +813,29 @@ describe("a run's own JavaScript", () => {
     assert.throws(changed("mixed", { tools: [wire(work)] }), /don't match/)
     assert.throws(changed("mixed", { deferred: [] }), /don't match/)
     assert.throws(() => live("mixed", undefined, { direct: [wire(work), wire(callTool)] }), /don't match/)
+  })
+
+  it("binds the functions it froze, and prepares no script while its journal can't be read", () => {
+    const bound = (functions: RunJavaScript["functions"], journal: object) => {
+      const javaScript = { ...plan("only"), functions: functions! }
+      const { catalog } = live("only", javaScript)
+      const context = () => ({ reader: {}, userId: "user", rolloutId: "run" }) as unknown as ToolContext
+      return { catalog, made: liveFunctions({ javaScript, catalog, scope: null, journal: journal as never, context }) }
+    }
+    const asked = { scriptId: "script", callId: "outer", restarted: false }
+    assert.isUndefined(bound(null, {}).made)
+    let readable = false
+    const { catalog, made } = bound([TOTAL], {
+      scripts: () =>
+        readable
+          ? Effect.succeed([{ id: "script", scope: null, calls: [] }])
+          : Effect.fail(new Error("Synthetic fault"))
+    })
+    assert.isTrue(Exit.hasDies(Effect.runSyncExit(made!.prepare(asked))))
+    readable = true
+    const prepared = Effect.runSync(made!.prepare(asked))
+    assert.deepStrictEqual(prepared.functions?.table, [TOTAL])
+    assert.strictEqual(prepared.catalog, catalog)
   })
 
   it("gives a fork its parent's definitions and its own tools", () => {

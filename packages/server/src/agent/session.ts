@@ -8,6 +8,7 @@ import { type JavaScriptHost, javaScriptTool } from "./javascript/runTool.ts"
 import {
   actionDigest,
   countedOffer,
+  liveFunctions,
   liveJavaScript,
   LiveJavaScriptRefused,
   refuseRepairedScripts,
@@ -177,23 +178,13 @@ export interface AgentRun {
   /** Tools that only its scripts may call: never offered, nor taken, as a direct call. */
   readonly scriptTools?: ReadonlyArray<RolloutTool<never>>
   /**
-   * What else its scripts get: quotas, a caller's memory, reports, and saved functions. `prepare`
-   * is where those are bound: without it a run frozen with any is refused, and one with an empty
-   * table gets an empty `fn`. Scratch is the session's own.
+   * What else its scripts get: quotas, a caller's memory and reports. Scratch and saved functions
+   * are the session's own; `onCall` and `onEnd` run after it has taken the same report.
    */
   readonly scriptHost?: Partial<
     Pick<
       JavaScriptHost,
-      | "limits"
-      | "parent"
-      | "onInvocation"
-      | "gate"
-      | "redact"
-      | "scrub"
-      | "imageAllowed"
-      | "prepare"
-      | "onCall"
-      | "onEnd"
+      "limits" | "parent" | "onInvocation" | "gate" | "redact" | "scrub" | "imageAllowed" | "onCall" | "onEnd"
     >
   >
   readonly tools: ReadonlyArray<RolloutTool<never>>
@@ -1155,8 +1146,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             direct: piTools,
             deferred: deferredDefinitions,
             dispatch: dispatcher,
-            forkOwn: run.wireTools ? toolOffer : undefined,
-            bindsFunctions: run.scriptHost?.prepare !== undefined
+            forkOwn: run.wireTools ? toolOffer : undefined
           }),
         catch: (error) =>
           new GenerationFailed({
@@ -1218,11 +1208,31 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       }
       /** What this run's scripts keep between them. Set before the first script can start. */
       let scratch: ScratchActor | undefined
+      /** The saved functions of its scripts (spec/JAVASCRIPT.md §9). */
+      const functions =
+        javaScript &&
+        liveFunctions({
+          javaScript: run.javaScript!,
+          catalog: javaScript.catalog,
+          scope: receiptScope ?? null,
+          journal,
+          context: (toolCallId) => context(toolCallId)
+        })
       const scriptTool =
         javaScript && scriptConfig
           ? (javaScriptTool({
-              ...(javaScript.prepare ? { prepare: javaScript.prepare } : {}),
               ...run.scriptHost,
+              ...(functions ? { prepare: functions.prepare } : {}),
+              onCall: (call) =>
+                Effect.andThen(
+                  functions?.onCall(call) ?? Effect.void,
+                  Effect.suspend(() => run.scriptHost?.onCall?.(call) ?? Effect.void)
+                ),
+              onEnd: (end) =>
+                Effect.andThen(
+                  functions?.onEnd(end) ?? Effect.void,
+                  Effect.suspend(() => run.scriptHost?.onEnd?.(end) ?? Effect.void)
+                ),
               config: scriptConfig,
               catalog: javaScript.catalog,
               redact,
@@ -1242,7 +1252,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   // What it may use is gone, so what its scripts kept goes with it.
                   if (run.subagent?.authorize && !(yield* run.subagent.authorize))
                     return { revoked: true as const, message: "This work is no longer allowed." }
-                  // Before the script starts: nothing of it could be recorded safely.
+                  // Before the script starts or uses a saved function: what comes of it couldn't be recorded safely.
                   if (tool === null && !(yield* readSecrets))
                     return "The app couldn't read which secrets to keep out of its record. Try again."
                   return yield* run.scriptHost?.gate?.(tool) ?? Effect.succeed(undefined)
