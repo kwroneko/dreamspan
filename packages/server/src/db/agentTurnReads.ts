@@ -22,6 +22,7 @@ import type { TurnReminder } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { withRunJs } from "../agent/javascript/frozenTools.ts"
 import { placedSteps } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import {
@@ -33,6 +34,7 @@ import {
 } from "../agent/workflowEngine.ts"
 import type { CapturedRequestTools } from "../providers/requestTools.ts"
 import { inFork, originalSql, shownJoin, thinkingHiddenIn, versionDeletedIn, viewAt } from "./forkState.ts"
+import { runRecords } from "./frozenRunTools.ts"
 import { isStretchView } from "./knowers.ts"
 import { viewerAudience } from "./lcmAudience.ts"
 import { excludedNotes, noteAccess } from "./lcmNotes.ts"
@@ -114,12 +116,15 @@ interface Segment {
   readonly messages: ReadonlyArray<AgentMessage>
   /** Whether another stage's work follows it: it had finished, however the run ended. */
   readonly followed: boolean
+  /** The run's whole transcript, which marks no stages: a background run's, or a reply's alone. */
+  readonly whole?: true
 }
 
 const segmentsOf = (messages: ReadonlyArray<AgentMessage>): ReadonlyArray<Segment> => {
   if (messages.length === 0) return []
   const slices = sliceTranscriptStages(messages)
-  if (slices.length === 0) return [{ stageId: "reply", stageName: "Reply", kind: "reply", messages, followed: false }]
+  if (slices.length === 0)
+    return [{ stageId: "reply", stageName: "Reply", kind: "reply", messages, followed: false, whole: true }]
   return slices.map((s, i) => ({ ...s, followed: i < slices.length - 1 }))
 }
 
@@ -606,7 +611,8 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
             stageName: attempt.sidecar.stageName,
             kind: "stage",
             messages: child.messages,
-            followed: false
+            followed: false,
+            whole: true
           }
           tools = child.tools
           // Its own dependencies say whether it could read the reply; without a record it ran after it.
@@ -661,11 +667,14 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
                 : shown.has_sent === 1 && (stageId === "" || meta !== null)
           }
           if (segment !== null) {
+            // Its own `run_js`, for its label. One event's detail shows no labels, so it needs none.
+            const scripts = detail === undefined ? yield* runRecords(sql, ranAs.rolloutId, segment.messages) : null
+            const javaScript = segment.whole ? scripts?.own : scripts?.stage(segment.stageId)
             const eligible = current && record.continuity === "persistent" && shown.id === slot.visibleVersionId
             work.push(
               ...workOf(
                 segment,
-                tools,
+                withRunJs(tools, javaScript),
                 run.status !== "running",
                 shown.id,
                 reasoningHidden,

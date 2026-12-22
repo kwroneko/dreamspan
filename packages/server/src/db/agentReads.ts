@@ -30,6 +30,7 @@ import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { withRunJs } from "../agent/javascript/frozenTools.ts"
 import { placedSteps, stepsOf } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { pairedLoads } from "../agent/toolLoading.ts"
@@ -37,6 +38,7 @@ import { type ImageGenerationMeta, NotFound, type ReadOps } from "./ops.ts"
 import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { pathPieces, positionOf, rearranges } from "./displayPath.ts"
 import { shownIn, slotDeletedIn } from "./forkState.ts"
+import { runRecords } from "./frozenRunTools.ts"
 import { forkThrough } from "./forks.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
 import { pathSegments } from "./pathSegments.ts"
@@ -307,6 +309,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
 
         const messages = row.transcript ? (JSON.parse(row.transcript) as ReadonlyArray<AgentMessage>) : []
         const tools = row.tools ? (JSON.parse(row.tools) as ReadonlyArray<FrozenTool>) : []
+        const records = yield* runRecords(sql, row.rollout_id, messages)
         const hasStageMarkers = messages.some((m) => {
           const role = (m as { readonly role?: unknown }).role
           return role === "rpStage" || role === "rpSplitPhase"
@@ -319,7 +322,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           return yield* withSubagents(
             sql,
             row.rollout_id,
-            stepsOf(messages, tools, row.running === 0, versionId),
+            stepsOf(messages, withRunJs(tools, records.own), row.running === 0, versionId),
             messages
           )
         }
@@ -363,7 +366,8 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
                 stageBoundaryMessage({ stageId: seg.stageId, stageName: seg.stageName, kind: seg.kind }),
                 ...seg.messages
               ]
-              const segSteps = stepsOf(segMsgs, tools, row.running === 0, versionId)
+              const segTools = withRunJs(tools, records.stage(seg.stageId))
+              const segSteps = stepsOf(segMsgs, segTools, row.running === 0, versionId)
               const stageTag = { id: seg.stageId, name: seg.stageName, kind: seg.kind, position }
               for (const step of segSteps) parentRaw.push({ ...step, stage: stageTag })
             }
@@ -373,7 +377,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             const raw = yield* withSubagents(
               sql,
               row.rollout_id,
-              stepsOf(messages, tools, row.running === 0, versionId),
+              stepsOf(messages, withRunJs(tools, records.own), row.running === 0, versionId),
               messages
             )
             const replyTag = { id: "reply", name: "Reply", kind: "reply" as const, position: "reply" as const }
@@ -417,7 +421,8 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         for (const sc of latestByStage.values()) {
           if (!sc.transcript) continue
           const scMessages = JSON.parse(sc.transcript) as ReadonlyArray<AgentMessage>
-          const scTools = sc.tools ? (JSON.parse(sc.tools) as ReadonlyArray<FrozenTool>) : []
+          const scRecords = yield* runRecords(sql, sc.id, scMessages)
+          const scTools = withRunJs(sc.tools ? (JSON.parse(sc.tools) as ReadonlyArray<FrozenTool>) : [], scRecords.own)
           const scFinal = sc.status !== "running" && sc.status !== "pending" && sc.status !== "created"
           const scSteps = yield* withSubagents(sql, sc.id, stepsOf(scMessages, scTools, scFinal, versionId), scMessages)
           const stageTag = {
@@ -1124,10 +1129,13 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           const matchedSidecar =
             stageId !== undefined ? parsedSidecars.find((sc) => sc.stageId === stageId) : parsedSidecars[0]
           if (matchedSidecar) {
-            const scTools = matchedSidecar.tools ? (JSON.parse(matchedSidecar.tools) as ReadonlyArray<FrozenTool>) : []
             const scMessages = matchedSidecar.transcript
               ? (JSON.parse(matchedSidecar.transcript) as ReadonlyArray<AgentMessage>)
               : []
+            const scTools = withRunJs(
+              matchedSidecar.tools ? (JSON.parse(matchedSidecar.tools) as ReadonlyArray<FrozenTool>) : [],
+              (yield* runRecords(sql, matchedSidecar.id, scMessages)).own
+            )
             const scTurnCap = matchedSidecar.turn_cap ?? Number.MAX_SAFE_INTEGER
             const scCount = yield* prepareTextTokens(
               assembler.textCounters.list(),
@@ -1175,6 +1183,13 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         const sentStages = sentObj?.stages
         const sentStageOrder = sentObj?.stageOrder ?? (sentStages ? Object.keys(sentStages) : [])
         const segments = sliceTranscriptStages(rawMessages)
+        const records = yield* runRecords(sql, row.rollout_id, rawMessages)
+        /** The record these turns share, for the `run_js` they were sent: several stages' share none. */
+        const recordOf = (turns: typeof segments): unknown => {
+          const ids = new Set(turns.map((s) => s.stageId))
+          return ids.size === 1 ? records.stage(turns[0]!.stageId) : undefined
+        }
+        let javaScript: unknown = segments.length === 0 ? records.own : recordOf(segments)
 
         let tools: ReadonlyArray<FrozenTool> = allTools
         let messages: ReadonlyArray<AgentMessage> = rawMessages
@@ -1210,6 +1225,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             }
           }
           tools = filterStageTools(sw, outStageKind)
+          javaScript = records.stage(stageId)
           messages = seg.messages
         } else if (sentStages && sentStageOrder.length > 0) {
           if (phase !== undefined) {
@@ -1234,6 +1250,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
                 }
               }
               tools = filterStageTools(sw, sw.stageKind)
+              javaScript = records.stage(sid)
               messages = seg.messages
             } else if (matchingIds.length > 1) {
               const firstSw = sentStages[matchingIds[0]!]!
@@ -1241,7 +1258,9 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
               outStageName = firstSw.stageName
               outStageKind = firstSw.stageKind
               const idSet = new Set(matchingIds)
-              messages = segments.filter((s) => idSet.has(s.stageId)).flatMap((s) => s.messages)
+              const shown = segments.filter((s) => idSet.has(s.stageId))
+              javaScript = recordOf(shown)
+              messages = shown.flatMap((s) => s.messages)
             } else {
               return { tools: [], entries: [], cut: [] }
             }
@@ -1264,6 +1283,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
                 }
               }
               tools = filterStageTools(sw, "reply")
+              javaScript = records.stage(replyId)
               messages = seg.messages
             }
           } else {
@@ -1275,7 +1295,10 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
               outStageKind = sw.stageKind
             }
             const seg = segments.find((s) => s.stageId === onlyId)
-            if (seg) messages = seg.messages
+            if (seg) {
+              javaScript = records.stage(onlyId)
+              messages = seg.messages
+            }
           }
         } else {
           // Legacy split-model phases fallback: Write is a plain single request with no agentic steps;
@@ -1328,6 +1351,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
                     )
                   : rawMessages
         }
+        tools = withRunJs(tools, javaScript)
         const turnCap = row.turn_cap ?? Number.MAX_SAFE_INTEGER
         const branches = row.transcript
           ? yield* sql<{ readonly reason: string; readonly fork_index: number; readonly messages_json: string }>`

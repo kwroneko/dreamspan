@@ -8,6 +8,7 @@ import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { VersionId } from "@dreamspan/shared/chat.ts"
 import { Effect } from "effect"
 import { SqlClient, type Statement } from "effect/sql"
+import { withRunJs } from "../agent/javascript/frozenTools.ts"
 import { forkStart } from "../agent/messages.ts"
 import { callsFrom, stepsOf } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
@@ -449,11 +450,12 @@ export const detachedReportText = (messages: ReadonlyArray<AgentMessage>, status
 const rowOf = (r: ChildRecord, earlier: ReadonlyArray<ChildRecord> = []): SubagentRow => {
   const snapshot = parse<{
     readonly subagent?: SubagentSnapshot
-    readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool> }
+    readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool>; readonly javaScript?: unknown }
   }>(r.snapshot, {})
   const messages = parse<ReadonlyArray<AgentMessage>>(r.transcript, [])
   const running = r.status === "running" || r.status === "created"
-  const steps = stepsOf(messages, snapshot.agent?.tools ?? [], !running).map((s) => {
+  const tools = withRunJs(snapshot.agent?.tools ?? [], snapshot.agent?.javaScript)
+  const steps = stepsOf(messages, tools, !running).map((s) => {
     if (s.kind !== "tool" || !("subagent" in s)) return s as ChildStep
     const { subagent: _subagent, ...step } = s
     return step
@@ -713,7 +715,11 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
           }
           readonly inputs?: { readonly model?: ModelInput }
         }>(child.snapshot, {})
-        const tools = snapshot.subagent?.fork?.offered ?? snapshot.agent?.tools ?? []
+        // What its requests offered, its own `run_js` included: it may have had nothing else to call.
+        const tools = withRunJs(
+          snapshot.subagent?.fork?.offered ?? snapshot.agent?.tools ?? [],
+          snapshot.agent?.javaScript
+        )
         const model = snapshot.inputs?.model ?? null
         const [sent] = yield* sql<{
           sent_context_json: string | null

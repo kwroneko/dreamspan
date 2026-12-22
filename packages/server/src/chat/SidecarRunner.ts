@@ -24,6 +24,7 @@ import {
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Semaphore, Stream } from "effect"
 import { stageFinished } from "../agent/stageResume.ts"
+import { withRunJs } from "../agent/javascript/frozenTools.ts"
 import { stepsOf } from "../agent/steps.ts"
 import { makePermit } from "../agent/approvals.ts"
 import { dispatcherDefinition } from "../agent/dispatcher.ts"
@@ -675,7 +676,7 @@ export class SidecarRunner extends Context.Service<
               stageResult = {
                 handoff: reconstructStageHandoff(input.plannedStage, seed),
                 messages: seed,
-                steps: stepsOf(seed, sidecarFrozen, true)
+                steps: stepsOf(seed, withRunJs(sidecarFrozen, input.javaScript?.javaScript), true)
               }
             }
             yield* Effect.acquireUseRelease(

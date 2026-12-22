@@ -12,6 +12,7 @@ import {
 } from "../agent/workflowEngine.ts"
 import { planWorkflowStages, type WorkflowStagePlan } from "@dreamspan/shared/workflowResolution.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
+import { stageRecord, withRunJs } from "../agent/javascript/frozenTools.ts"
 import { countSteps, stepsOf } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { CustomCssCopies } from "./customCssCopies.ts"
@@ -1507,6 +1508,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           }
         }
 
+        // Each stage's own `run_js` names its steps, as it does once they're read back.
+        const stageJavaScript = savedStageJavaScript(saved?.javaScript, rawSent)
         const taggedStepsForSegments = (kept: ReadonlyArray<(typeof segments)[number]>) => {
           if (!usesStageBoundaries)
             return stepsOf(
@@ -1528,7 +1531,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
               ...seg.messages
             ]
             const stageTag = { id: seg.stageId, name: seg.stageName, kind: seg.kind, position }
-            for (const step of stepsOf(segMsgs, snapshotTools, true)) out.push({ ...step, stage: stageTag })
+            const segTools = withRunJs(snapshotTools, stageRecord(stageJavaScript, seg.stageId))
+            for (const step of stepsOf(segMsgs, segTools, true)) out.push({ ...step, stage: stageTag })
           }
           return out
         }
