@@ -21,7 +21,8 @@ export interface ScriptFunctions {
   readonly table: ReadonlyArray<FrozenFunction>
   /**
    * `agentFunctions(context).load`, of the agent whose script it is. Asked before every use, with the
-   * one entry of `table`: a failure keeps its code from running, and the script can handle it.
+   * one entry of `table`: a failure keeps its code from running, and the script can handle it. It sees
+   * only removals already saved, so a script must await its own; a use it let through runs to its end.
    */
   readonly load: (functions: ReadonlyArray<FrozenFunction>) => Effect.Effect<
     ReadonlyArray<{
@@ -32,13 +33,28 @@ export interface ScriptFunctions {
   >
 }
 
+/** The error of code a script ran, as it may be kept and told. `otherwise`: when `scrub` fails. */
+export const scrubbedError = (
+  scrub: ((text: string) => string) | undefined,
+  error: ScriptError,
+  otherwise: ScriptError
+): Effect.Effect<ScriptError> =>
+  scrub === undefined
+    ? Effect.succeed(error)
+    : Effect.sync(() => ({ code: scrub(error.code), message: scrub(error.message) })).pipe(
+        // Never as it is: that secrets are out isn't known.
+        Effect.catchCause((cause) =>
+          Effect.as(Effect.logWarning(`run_js: scrub failed (${failureKind(cause)})`), otherwise)
+        )
+      )
+
 const NOT_RECORDED = "The use of a saved function couldn't be recorded, so the script was ended."
 
 export const journaledFunctions = (options: {
   readonly functions: ScriptFunctions
   readonly journal: Pick<ReturnType<typeof scriptJournal>, "functionStart" | "functionEnd">
   readonly scriptId: string
-  /** Takes secrets out of an error a function's code made, for the record alone. */
+  /** Takes secrets out of an error a function's code made, before it is recorded. */
   readonly scrub?: ((text: string) => string) | undefined
   /** Fails, ending the script, once it may not go on. */
   readonly mayGoOn: (signal: AbortSignal) => Effect.Effect<void, JavaScriptCallError>
@@ -59,18 +75,11 @@ export const journaledFunctions = (options: {
       Effect.logWarning(`run_js: ${step} of a function of script ${scriptId} wasn't saved (${failureKind(cause)})`),
       end({ code: "unsaved", message: NOT_RECORDED })
     )
-  const scrubbed = (error: ScriptError): Effect.Effect<ScriptError> =>
-    scrub === undefined
-      ? Effect.succeed(error)
-      : Effect.sync(() => ({ code: scrub(error.code), message: scrub(error.message) })).pipe(
-          // Never as it is: that secrets are out isn't known.
-          Effect.catchCause((cause) =>
-            Effect.as(Effect.logWarning(`run_js: scrub failed (${failureKind(cause)})`), {
-              code: "function_failed",
-              message: "The function failed. Its error couldn't be kept."
-            })
-          )
-        )
+  const scrubbed = (error: ScriptError) =>
+    scrubbedError(scrub, error, {
+      code: "function_failed",
+      message: "The function failed. Its error couldn't be kept."
+    })
 
   return {
     table,

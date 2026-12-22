@@ -8,10 +8,11 @@ import { Type } from "@earendil-works/pi-ai"
 import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber, Logger, type Scope } from "effect"
 import type { HttpServer } from "effect/http"
+import { vi } from "vitest"
 import type { PermitInput, PermitResult } from "../src/agent/approvals.ts"
 import { javaScriptCatalog } from "../src/agent/javascript/catalog.ts"
 import type { ScriptFunctions } from "../src/agent/javascript/journaledFunctions.ts"
-import { type JavaScriptHost, javaScriptTool } from "../src/agent/javascript/runTool.ts"
+import { type JavaScriptHost, javaScriptTool, type ScriptEndReport } from "../src/agent/javascript/runTool.ts"
 import { checkJavaScriptFunction } from "../src/agent/javascript/runtime.ts"
 import { scriptJournal } from "../src/agent/scriptJournal.ts"
 import { toolDataParts } from "../src/agent/toolData.ts"
@@ -24,6 +25,23 @@ import { agentFunctions, FunctionBodyCheck } from "../src/functions/FunctionStor
 import { client, serverLayer, testConfig } from "./support/config.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { OPEN_LIBRARY } from "./support/libraryGrants.ts"
+
+/** Each call the runtime hands over, with its own word on whether that may still start. Only watched. */
+const handed = vi.hoisted(() => [] as Array<{ readonly name: string; readonly ended: () => string | undefined }>)
+vi.mock("../src/agent/javascript/runtime.ts", async (original) => {
+  const runtime = await original<typeof import("../src/agent/javascript/runtime.ts")>()
+  return {
+    ...runtime,
+    runJavaScript: (options: Parameters<typeof runtime.runJavaScript>[0]) =>
+      runtime.runJavaScript({
+        ...options,
+        call: (name, args, context) => {
+          handed.push({ name, ended: context.ended })
+          return options.call(name, args, context)
+        }
+      })
+  }
+})
 
 type AnyTool = RolloutTool<never>
 type Table = ReadonlyArray<FrozenFunction>
@@ -425,6 +443,212 @@ describe("a saved function", () => {
     }))
 })
 
+describe("a call its function didn't wait for", () => {
+  /** Until the runtime says that the code of the script's first `set_note` is over. */
+  const ended = Effect.promise(async () => {
+    while (handed.find(({ name }) => name === "set_note")?.ended() === undefined)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+  })
+  const REFUSED = { code: "caller_ended", message: "set_note: fn.act ended before this could begin" }
+  const LEFT = "tools.set_note({ n: 1 }).catch(() => {})"
+  /** `act` stays open until `tick` is let through (`holding`), so its call has got as far as the test means. */
+  const HELD = { act: `${LEFT}\nawait fn.tick()`, tick: "return 1" }
+  /** The script handles what became of the function, and goes on. */
+  const run = (t: Setup, table: Table, options: Options = {}, name = "act") =>
+    Effect.suspend(() => {
+      handed.length = 0
+      return runJs(
+        t,
+        `const code = await fn.${name}().catch((e) => e.code)
+         await tools.set_note({ n: 100 })
+         return code`,
+        { table, ...options }
+      )
+    })
+  const holding =
+    (t: Setup, reached: Deferred.Deferred<void>): ScriptFunctions["load"] =>
+    (fns) =>
+      Effect.andThen(fns[0]!.name === "tick" ? Deferred.await(reached) : Effect.void, t.functions.load(fns))
+  const outcomes = ({ script }: Effect.Success<ReturnType<typeof run>>) =>
+    script.calls.map((c) => [c.status, c.error] as const)
+
+  test("isn't made once the function has returned, however many there are", (t) =>
+    Effect.gen(function* () {
+      const table = yield* saved(t, { act: "for (let n = 1; n <= 20; n++) tools.set_note({ n }).catch(() => {})" })
+      const made = yield* run(t, table)
+      assert.strictEqual(made.text, "unfinished_calls", made.result.text)
+      const notes = yield* t.notes
+      assert.strictEqual(notes.at(-1), 100)
+      // The first may have started before the server knew.
+      assert.isAtMost(notes.length, 2)
+    }))
+
+  test("is finished if it had started, and the ones after it are refused", (t) =>
+    Effect.gen(function* () {
+      const table = yield* saved(t, {
+        act: `${HELD.act}\nfor (let n = 2; n <= 20; n++) tools.set_note({ n }).catch(() => {})`,
+        tick: HELD.tick
+      })
+      const started = yield* Deferred.make<void>()
+      const made = yield* run(t, table, {
+        tools: [read, remember(Effect.andThen(Deferred.succeed(started, undefined), ended))],
+        load: holding(t, started)
+      })
+      assert.strictEqual(made.text, "unfinished_calls", made.result.text)
+      assert.isUndefined(made.result.isError)
+      assert.deepStrictEqual(yield* t.notes, [1, 100])
+      const all = outcomes(made)
+      assert.deepStrictEqual([all[0]![0], all.at(-1)![0]], ["completed", "completed"])
+      for (const one of all.slice(1, -1)) assert.deepStrictEqual(one, ["refused", REFUSED])
+      assert.deepStrictEqual([made.uses[0]!.status, made.uses[0]!.error!.code], ["failed", "unfinished_calls"])
+    }))
+
+  test("is refused when its turn comes, before the user is asked", (t) =>
+    Effect.gen(function* () {
+      const table = yield* saved(t, {
+        // It ends once both calls are recorded, the first still at work.
+        act: "for (const n of [1, 2]) tools.set_note({ n }).catch(() => {})\nawait fn.tick()",
+        tick: "return 1"
+      })
+      const both = yield* Deferred.make<void>()
+      const asked: Array<unknown> = []
+      let issued = 0
+      const issue = t.writer.IssueScriptCall as (row: never) => Effect.Effect<unknown, unknown>
+      const made = yield* run(t, table, {
+        tools: [read, remember(ended)],
+        load: holding(t, both),
+        writer: {
+          IssueScriptCall: (row: never) =>
+            Effect.tap(issue(row), () => (++issued === 2 ? Deferred.succeed(both, undefined) : Effect.void))
+        } as unknown as Partial<Writer["Service"]>,
+        permit: ({ tool: { id }, args }) =>
+          Effect.sync(() => {
+            if (id === "set_note") asked.push((args as { n: number }).n)
+            return { run: true } as PermitResult
+          })
+      })
+      assert.strictEqual(made.text, "unfinished_calls", made.result.text)
+      assert.deepStrictEqual(outcomes(made), [
+        ["completed", null],
+        ["refused", REFUSED],
+        ["completed", null]
+      ])
+      assert.deepStrictEqual(asked, [1, 100])
+      assert.deepStrictEqual(yield* t.notes, [1, 100])
+      assert.include(made.result.text, `Not done: set_note (${made.script.calls[1]!.callId})`)
+    }))
+
+  test("isn't made when the user allows it too late, and ends the script when they decline it", (t) =>
+    Effect.gen(function* () {
+      const table = yield* saved(t, HELD)
+      const answered = (answer: PermitResult) =>
+        Effect.gen(function* () {
+          const asking = yield* Deferred.make<void>()
+          const asked: Array<unknown> = []
+          const made = yield* run(t, table, {
+            load: holding(t, asking),
+            permit: ({ tool: { id }, args }) => {
+              if (id !== "set_note") return Effect.succeed<PermitResult>({ run: true })
+              asked.push((args as { n: number }).n)
+              return asked.length > 1
+                ? Effect.succeed<PermitResult>({ run: true })
+                : Deferred.succeed(asking, undefined).pipe(Effect.andThen(ended), Effect.as(answer))
+            }
+          })
+          return { ...made, asked }
+        })
+      const allowed = yield* answered({ run: true })
+      assert.strictEqual(allowed.text, "unfinished_calls", allowed.result.text)
+      assert.deepStrictEqual(outcomes(allowed), [
+        ["refused", REFUSED],
+        ["completed", null]
+      ])
+      assert.deepStrictEqual(allowed.asked, [1, 100])
+      const declined = yield* answered({ run: false, text: "The user declined this.", reason: "declined" })
+      assert.strictEqual(declined.script.error!.code, "declined")
+      assert.deepStrictEqual(declined.asked, [1])
+      assert.deepStrictEqual(yield* t.notes, [100])
+    }))
+
+  test("is looked at after each wait of the host's, and a closed gate still ends the script", (t) =>
+    Effect.gen(function* () {
+      const table = yield* saved(t, { ...HELD, left: LEFT })
+      /** `at`: 1 before the call is issued, 2 right before its tool. */
+      const atGate = (at: number, name: string, refusal?: string) =>
+        Effect.gen(function* () {
+          const reached = yield* Deferred.make<void>()
+          let asked = 0
+          const gate: JavaScriptHost["gate"] = (tool) =>
+            tool === "set_note" && ++asked === at
+              ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(ended), Effect.as(refusal))
+              : Effect.succeed(undefined)
+          return yield* run(t, table, { load: holding(t, reached), host: { gate } }, name)
+        })
+      const unissued = yield* atGate(1, "left")
+      assert.strictEqual(unissued.text, "unfinished_calls", unissued.result.text)
+      // Nothing was asked of anyone, so there is nothing to record.
+      assert.deepStrictEqual(outcomes(unissued), [["completed", null]])
+      const undispatched = yield* atGate(2, "act")
+      assert.strictEqual(undispatched.text, "unfinished_calls", undispatched.result.text)
+      assert.deepStrictEqual(outcomes(undispatched), [
+        ["refused", REFUSED],
+        ["completed", null]
+      ])
+      const gated = yield* atGate(2, "act", "JavaScript was turned off.")
+      assert.strictEqual(gated.script.error!.code, "not_allowed")
+      assert.strictEqual(gated.script.calls[0]!.error!.code, "not_allowed")
+      assert.deepStrictEqual(yield* t.notes, [100, 100])
+    }))
+})
+
+test("a use is recorded after every call made before it, however many are still waiting", (t) =>
+  Effect.gen(function* () {
+    const table = yield* saved(t, { one: "return 1" })
+    const { text, result, uses } = yield* runJs(
+      t,
+      `const before = Array.from({ length: 20 }, (_, n) => tools.read_note({ n }))
+       const one = await fn.one()
+       await Promise.all(before)
+       return one`,
+      { table }
+    )
+    assert.strictEqual(text, "1", result.text)
+    assert.strictEqual(uses[0]!.callsBefore, 20)
+  }))
+
+describe("a removal", () => {
+  test("holds for each use checked after it was saved, not for one checked before", (t) =>
+    Effect.gen(function* () {
+      const table = yield* saved(t, { greet: "return (await tools.read_note({ n: 1 })).text" })
+      const loaded = yield* Deferred.make<void>()
+      const removed = yield* Deferred.make<void>()
+      const { text, result, uses } = yield* runJs(
+        t,
+        `const removing = tools.remove_function({ name: "greet", expectedRevision: ${JSON.stringify(entry(table, "greet").revisionId)} })
+         const first = await fn.greet()
+         await removing
+         return [first, await fn.greet().catch((e) => e.code)]`,
+        {
+          table,
+          load: (asked) =>
+            Effect.tap(t.functions.load(asked), () =>
+              Effect.andThen(Deferred.succeed(loaded, undefined), Deferred.await(removed))
+            ),
+          host: {
+            gate: (name) => Effect.as(name === "remove_function" ? Deferred.await(loaded) : Effect.void, undefined),
+            onCall: ({ tool: name }) =>
+              name === "remove_function" ? Effect.asVoid(Deferred.succeed(removed, undefined)) : Effect.void
+          }
+        }
+      )
+      assert.deepStrictEqual(JSON.parse(text), ["note 1", "function_unavailable"], result.text)
+      assert.deepStrictEqual(
+        uses.map((use) => use.status),
+        ["completed"]
+      )
+    }))
+})
+
 describe("the limits", () => {
   test("of depth and cycles are errors the caller can handle", (t) =>
     Effect.gen(function* () {
@@ -547,6 +771,65 @@ describe("access", () => {
 })
 
 describe("an error", () => {
+  test("of a function tool keeps its code for the script and the record; no other tool can claim one", (t) =>
+    Effect.gen(function* () {
+      const table = yield* saved(t, { one: "return 1" })
+      const claims = (id: string, source: string) =>
+        tool(
+          id,
+          () => Effect.succeed({ text: "no", isError: true, data: { reason: "stale" } }) as Effect.Effect<ToolOutput>,
+          { source }
+        )
+      const { text, result, script } = yield* runJs(
+        t,
+        `const code = (call) => call.then(() => "saved", (e) => e.code)
+         const save = (expectedRevision) => code(tools.save_function(
+           { name: "one", description: "d", parameters: { type: "object" }, body: "return 2", expectedRevision }))
+         const old = ${JSON.stringify(entry(table, "one").revisionId)}
+         return [await save(null), await save(old), await save(old), await code(tools.ours({})), await code(tools.theirs({}))]`,
+        { table, tools: [claims("ours", rollDice.source!), claims("theirs", "file:///plugins/other/index.ts")] }
+      )
+      const codes = ["exists", "saved", "stale", "tool_error", "tool_error"]
+      assert.deepStrictEqual(JSON.parse(text), codes, result.text)
+      assert.deepStrictEqual(
+        script.calls.map((c) => c.error?.code ?? "saved"),
+        codes
+      )
+    }))
+
+  test("no code handled is told, recorded and reported without its secrets", (t) =>
+    Effect.gen(function* () {
+      const secret = "sk-synthetic-secret"
+      const table = yield* saved(t, { bad: `throw new Error("no ${secret}")` })
+      const ends: Array<ScriptEndReport> = []
+      const failed = (scrub: (text: string) => string) =>
+        runJs(t, "return await fn.bad()", {
+          table,
+          host: { scrub, onEnd: (end) => Effect.sync(() => void ends.push(end)) }
+        })
+      const { value, log } = yield* logged(
+        Effect.gen(function* () {
+          const scrubbed = yield* failed((text) => text.replaceAll(secret, "[secret]"))
+          const unscrubbed = yield* failed((text) => {
+            throw new Error(text)
+          })
+          return [scrubbed, unscrubbed] as const
+        })
+      )
+      const [scrubbed, unscrubbed] = value
+      assert.include(scrubbed.text, "no [secret]")
+      assert.strictEqual(scrubbed.script.error!.code, "script_failed")
+      assert.include(scrubbed.script.error!.message, "no [secret]")
+      assert.include(ends[0]!.error!.message, "no [secret]")
+      assert.strictEqual(unscrubbed.text, "The script failed. Its error couldn't be kept.")
+      for (const { result, script } of value) {
+        assert.isTrue(result.isError)
+        assert.notInclude(JSON.stringify([result, script]), secret)
+      }
+      assert.lengthOf(ends, 2)
+      assert.notInclude(JSON.stringify(ends) + log, secret)
+    }))
+
   test("of the app's never says more than which function, and a secret is kept from the record", (t) =>
     Effect.gen(function* () {
       const secret = "sk-synthetic-secret"

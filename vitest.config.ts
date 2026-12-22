@@ -49,6 +49,7 @@ const ISOLATED_SERVER_FILES = [
   "test/protocol/messageReplayAck.test.ts",
   "test/protocol/userDraftRootClear.test.ts",
   "test/providerInventory.test.ts",
+  "test/runJavaScriptFunctions.test.ts",
   "test/sandboxEscapes.test.ts",
   "test/stImportReimport.test.ts",
   "test/stReimportParity.test.ts",

@@ -19,11 +19,12 @@ import { Cause, Effect, Exit, Fiber } from "effect"
 import type { Reader, Writer } from "../../db/Database.ts"
 import { scriptJournal, scriptRecovery } from "../scriptJournal.ts"
 import { toolData, toolDataParts } from "../toolData.ts"
-import { failureKind, type NestedCalls, type NestedResult } from "../toolExecutor.ts"
+import { CallerEnded, failureKind, type NestedCalls, type NestedResult } from "../toolExecutor.ts"
 import { LOADERS } from "../toolLoading.ts"
+import { functionErrorCode } from "../tools/functions.ts"
 import { nestedCaller, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
 import type { JavaScriptCatalog } from "./catalog.ts"
-import { journaledFunctions, type ScriptFunctions } from "./journaledFunctions.ts"
+import { journaledFunctions, scrubbedError, type ScriptFunctions } from "./journaledFunctions.ts"
 import { type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./limits.ts"
 import { isRoll, type NoticedCall, rollNumbers, scriptNotice } from "./notice.ts"
 import { runJavaScriptDefinition } from "./offer.ts"
@@ -58,7 +59,7 @@ export interface ScriptEndReport {
   readonly scriptId: string
   readonly callId: string
   readonly status: "completed" | "failed" | "interrupted" | "stopped"
-  /** What the script logged, for its step; never for the model. */
+  /** What the script logged, as it wrote it, for its step; never for the model. Take secrets out before keeping it. */
   readonly logs: ReadonlyArray<string>
   readonly error?: ScriptError
   readonly counters: Readonly<Record<string, number>>
@@ -108,7 +109,11 @@ export interface JavaScriptHost {
   readonly gate?: (tool: string | null) => Effect.Effect<string | undefined>
   /** Takes secrets out of a call's arguments, for the record alone. */
   readonly redact?: (tool: string, args: Readonly<Record<string, unknown>>) => unknown
-  /** Takes secrets out of text a script's code wrote (a saved function's error), for the record alone. */
+  /**
+   * Takes secrets out of the errors a script's code made, a saved function's and the one that ended
+   * the script, before they are recorded, told to the model or given to `onEnd`. The code that
+   * catches a function's error has it as it was.
+   */
   readonly scrub?: (text: string) => string
   /** Whether the user and the model may still see an image, asked when the script chose to show it. */
   readonly imageAllowed?: (image: Omit<HostImage, "data"> & { readonly tool: string }) => Effect.Effect<boolean>
@@ -286,9 +291,12 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
             output,
             // The executor took the app's quoting off already.
             framed: false,
-            ...(outcome === "refused"
-              ? { errorCode: closed === undefined ? (reason ?? "refused") : "not_allowed" }
-              : {}),
+            errorCode:
+              outcome !== "refused"
+                ? (functionErrorCode(output) ?? "tool_error")
+                : closed === undefined
+                  ? (reason ?? "refused")
+                  : "not_allowed",
             registerImage: (image) => {
               if (imageChars + image.data.length > KEPT_IMAGE_CHARS) return undefined
               imageChars += image.data.length
@@ -356,10 +364,13 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       const issue = (
         tool: string,
         args: Readonly<Record<string, unknown>>,
-        { signal, invocation, frame }: Parameters<JavaScriptOptions["call"]>[2]
+        { signal, invocation, frame, ended }: Parameters<JavaScriptOptions["call"]>[2]
       ) =>
         Effect.gen(function* () {
           yield* mayGoOn(tool, signal)
+          // Its code ended while this waited in line. Nothing was asked of anyone, so nothing is recorded.
+          const over = ended()
+          if (over !== undefined) return yield* Effect.fail(new JavaScriptCallError("caller_ended", over))
           const resolved = host.resolve(tool)
           const recovery = resolved ? scriptRecovery(resolved) : "external"
           const recorded = host.redact ? host.redact(tool, args) : args
@@ -394,6 +405,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
               tool,
               args,
               signal,
+              callerEnded: ended,
               // Its intent is recorded already.
               record: () => Effect.succeed(true),
               beforeDispatch: Effect.gen(function* () {
@@ -402,6 +414,9 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
                   delivery.closed = closed
                   return yield* Effect.fail(new Error("The gate closed."))
                 }
+                // The last look: from the next step on, the record says it was about to run.
+                const late = ended()
+                if (late !== undefined) return yield* Effect.fail(new CallerEnded({ message: late }))
                 yield* journal.dispatch(scriptId, callId)
                 child.dispatched = true
               }),
@@ -557,10 +572,14 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       const failure: ScriptError | undefined =
         ran.error === undefined
           ? undefined
-          : {
-              code: ending !== undefined && ran.error === ending.message.slice(0, 2000) ? ending.code : "script_failed",
-              message: ran.error
-            }
+          : ending !== undefined && ran.error === ending.message.slice(0, 2000)
+            ? { code: ending.code, message: ran.error }
+            : // Its code's own words, a saved function's among them: the result and the reports have them too.
+              yield* scrubbedError(
+                host.scrub,
+                { code: "script_failed", message: ran.error },
+                { code: "script_failed", message: "The script failed. Its error couldn't be kept." }
+              )
 
       /** The images the script chose, or why they aren't shown: that never costs it its result. */
       const chosen = yield* Effect.gen(function* () {
