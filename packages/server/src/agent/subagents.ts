@@ -728,7 +728,9 @@ const liveRow = (row: SubagentRow, steps: ReadonlyArray<RolloutStep>): SubagentR
 const already = (
   ctx: ToolContext,
   host: Host,
-  background: boolean
+  background: boolean,
+  /** What a `message_agent` call says, for a follow-up that stopped before it read it. */
+  message?: string
 ): Effect.Effect<ToolOutput | null, never, Scope.Scope> =>
   Effect.gen(function* () {
     const { userId, reader } = ctx
@@ -761,10 +763,10 @@ const already = (
     // A subagent another run started under this id (a cut call's): this call starts its own.
     if (!same) return prior.value.spawnedBy === ctx.rolloutId ? refuse(REUSED) : null
     if (background && host.background) {
-      backgroundCarry(ctx, host, prior.value)
+      backgroundCarry(ctx, host, prior.value, { message })
       return started(prior.value.row, true)
     }
-    const prepared = yield* prepareCarry(ctx, host, prior.value)
+    const prepared = yield* prepareCarry(ctx, host, prior.value, message)
     return "launch" in prepared ? yield* prepared.launch : prepared
   })
 
@@ -1385,6 +1387,7 @@ interface ChildSnapshot {
     | "instructions"
     | "task"
     | "detached"
+    | "continued"
     | "receiptStart"
     | "inherit_skills"
     | "references"
@@ -1395,12 +1398,15 @@ interface ChildSnapshot {
  * The call's subagent from before the reply stopped (§8): a finished one answers with its report;
  * a stopped one carries on where it stopped, its finished calls answered from their receipts and a
  * call that may have happened asking again; one whose run can't be carried on asks the user
- * whether to start its task again, listing what its first attempt changed.
+ * whether to start its task again, listing what its first attempt changed. A follow-up stopped
+ * before it read the message that started it reads it now, after the whole run it goes on from.
  */
 const prepareCarry = (
   ctx: ToolContext,
   host: Host,
   prior: Prior,
+  /** What a `message_agent` call says; undefined for other calls, and where it wasn't kept. */
+  message: string | undefined,
   /**
    * Carried on with its resumed reply in the background (§8): the run's id just before it's saved,
    * when it's in place, and what it waits for.
@@ -1451,7 +1457,14 @@ const prepareCarry = (
     if (at === null) return refuse("The app couldn't read which models subagents may use. Try again.")
     const entry = allowedEntry(at, host, model)
     if (!entry) return refuse(modelGone(prior, host, model))
-    let plan = planResume(prior.transcript, { prefill: model.prefill === "assistant" })
+    // A follow-up's run starts as the one it goes on from: until it has read its own message, the
+    // answer at its end is that run's, and without the message it would do the earlier task again.
+    const followUp = unreadFollowUp(ctx, prior, snapshot, message)
+    if (followUp === "lost") return refuse(leftStopped(prior.handle))
+    let plan = planResume(prior.transcript, {
+      prefill: model.prefill === "assistant",
+      followUp: followUp !== null
+    })
     if (plan.policy === "fresh") {
       // Nothing of its run can be used. Starting over silently could repeat what it did: ask.
       const effects = yield* ctx.reader
@@ -1521,6 +1534,7 @@ const prepareCarry = (
       plan.transcript,
       yield* host.scriptCalls ?? Effect.succeed([])
     )
+    const inbox = [...(followUp === null ? [] : [followUp]), ...unread]
     const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at, entry)
     if (!prepared.ok)
       return yield* answer(
@@ -1581,7 +1595,7 @@ const prepareCarry = (
             receiptStart: snapshot.subagent?.receiptStart ?? forkStart(plan.transcript)
           },
           // The parent's messages the stop kept it from reading reach it first (§4).
-          ...(unread.length > 0 ? { inbox: unread.map(fromParent) } : {}),
+          ...(inbox.length > 0 ? { inbox: inbox.map(fromParent) } : {}),
           ...(missed ? { missed } : {}),
           ...(carry ? { onRunning: carry.onRunning, background: true } : {}),
           ...(carry?.ready ? { ready: carry.ready } : {}),
@@ -2567,7 +2581,11 @@ const resumeBackground = (
       host.background(ctx.toolCallId, Effect.succeed(reportOf(ctx, prior.row, refuse(leftStopped(prior.handle)))))
       return
     }
-    backgroundCarry(ctx, host, prior, call)
+    backgroundCarry(ctx, host, prior, {
+      message: messageIn(call?.args),
+      // One that had finished sends nothing more: its report needs no permission.
+      ...(call !== null && prior.status !== "completed" ? { permit: call } : {})
+    })
   })
 
 // Lookups can observe either rollout during recovery. Keep the mapping local to
@@ -2580,7 +2598,12 @@ const carrying = new WeakMap<Host["children"], Map<string, Carry>>()
 
 /** Register before returning a background result, including a replayed dangling call.
  * The latter already passed its permit in the ordinary tool execution path. */
-const backgroundCarry = (ctx: ToolContext, host: Host, prior: Prior, permit?: CarryCall | null) => {
+const backgroundCarry = (
+  ctx: ToolContext,
+  host: Host,
+  prior: Prior,
+  { message, permit }: { readonly message: string | undefined; readonly permit?: CarryCall }
+) => {
   const calls = carrying.get(host.children) ?? new Map<string, Carry>()
   carrying.set(host.children, calls)
   const ready = Deferred.makeUnsafe<void>()
@@ -2600,7 +2623,7 @@ const backgroundCarry = (ctx: ToolContext, host: Host, prior: Prior, permit?: Ca
       const result = yield* host.run.permit({ ...permit, context: ctx, dangling: true, onWaiting: host.wait })
       if (!result.run) return refuse(result.text)
     }
-    return yield* prepareCarry(ctx, host, prior, {
+    return yield* prepareCarry(ctx, host, prior, message, {
       saving: (id) => {
         saved = id
         calls.set(id, pending)
@@ -2709,6 +2732,44 @@ const savedRun = (transcript: string | null): ReadonlyArray<AgentMessage> => {
   }
 }
 
+/** What a `message_agent` call says, as its subagent reads it; undefined for other calls. */
+const messageIn = (args: unknown) => {
+  const said = (args as { readonly message?: unknown } | null | undefined)?.message
+  return typeof said === "string" ? said.trim() : undefined
+}
+
+/** This call as the message it sends is known by: its id, and the turn it or its script was made in. */
+const messageCall = (ctx: ToolContext): ParentMessage["call"] => {
+  const inTranscript = ctx.parentCallId ?? ctx.toolCallId
+  const turn = ctx
+    .transcript?.()
+    .findLast((m) => m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === inTranscript))
+  return turn?.role === "assistant" ? { id: ctx.toolCallId, turn: turn.timestamp } : undefined
+}
+
+/**
+ * The message that started this follow-up, where its run stopped before reading it (queued for a
+ * place, say). Null: it read it, or it's no follow-up. "lost": it didn't, and nothing says what it was.
+ */
+const unreadFollowUp = (
+  ctx: ToolContext,
+  prior: Prior,
+  snapshot: ChildSnapshot,
+  text: string | undefined
+): ParentMessage | "lost" | null => {
+  if (!snapshot.subagent?.continued) return null
+  const call = messageCall(ctx)
+  // Older saved inboxes have only text. What the run it goes on from had read comes before its own start.
+  const own = savedRun(prior.transcript).slice(snapshot.subagent.receiptStart ?? 0)
+  const read = own.some(
+    (m) =>
+      isFromParent(m) &&
+      (m.parentCall === undefined ? text === undefined || parentText(m) === text : sameParentCall(m.parentCall, call))
+  )
+  if (read) return null
+  return text ? { text, ...(call ? { call } : {}) } : "lost"
+}
+
 /** Whether a subagent's saved run already holds this message of its parent's. */
 const readBy = (transcript: string | null, call: ParentMessage["call"]) =>
   savedRun(transcript).some((m) => isFromParent(m) && sameParentCall(m.parentCall, call))
@@ -2801,21 +2862,15 @@ const messageSubagent = (ctx: ToolContext, args: MessageArgs): Effect.Effect<Too
     if (!host) return refuse("A subagent can't message other subagents.")
     const { userId, reader } = ctx
     const background = args.background === true && host.background !== undefined
+    const text = messageIn(args) ?? ""
     // A call that already carried one on (the reply stopped meanwhile) never does it twice (§8).
-    const before = yield* already(ctx, host, background)
+    const before = yield* already(ctx, host, background, text)
     if (before !== null) return before
     const name = typeof args.agent === "string" ? args.agent.trim() : ""
-    const text = typeof args.message === "string" ? args.message.trim() : ""
     if (name === "") return refuse("Say in `agent` which subagent: its handle (research-2) or its name.")
     if (text === "") return refuse("Say in `message` what to tell it.")
-    const inTranscript = ctx.parentCallId ?? ctx.toolCallId
-    const turn = ctx
-      .transcript?.()
-      .findLast((m) => m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === inTranscript))
-    const message: ParentMessage = {
-      text,
-      ...(turn?.role === "assistant" ? { call: { id: ctx.toolCallId, turn: turn.timestamp } } : {})
-    }
+    const call = messageCall(ctx)
+    const message: ParentMessage = { text, ...(call ? { call } : {}) }
     const find = reader
       .FindSubagentByHandle({
         userId,
