@@ -90,6 +90,9 @@ export const classify = (
   }
   if (message.stopReason === "length" && !allowLength)
     return providerError("length_cutoff", lengthCutoffText(message, cut), extra)
+  if (message.rawStopReason === "schema_enforcement_failed" || /\bschema_enforcement_failed\b/i.test(text)) {
+    return providerError("bad_request", "The model’s output failed strict schema enforcement.", extra)
+  }
   // An ordinary completion is not failed from usage alone. pi-ai can also
   // flag a "silent" overflow from usage alone, but against a guessed context window that
   // fails ordinary long requests, and the output is there either way.

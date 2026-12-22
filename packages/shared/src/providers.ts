@@ -750,13 +750,23 @@ type ModelConnection = {
   readonly provider?: string | null
 }
 
+const normalizeClaudeKey = (key: string) =>
+  key
+    .replace(/^ft:/i, "")
+    .replace(/^(?:~)?(?:uno\.|or-)/i, "")
+    .replace(/\[[^\]]+\]$/, "")
+
 /** Only measured refusals disable the default; dated IDs and cloud namespace prefixes share their family. */
 const claudePrefillRefused = (kind: string, key: string) => {
+  const normalized = normalizeClaudeKey(key)
+  if (/(?:^|[./])claude-(?:sonnet|opus|haiku|fable|mythos)-latest$/i.test(normalized)) return true
   const match = /(?:^|[./])claude-(sonnet|opus|haiku|fable|mythos)-(\d+)(?:[.-](\d{1,2})(?!\d))?(?:$|[-@:])/i.exec(
-    key.replace(/^ft:/i, "")
+    normalized
   )
   if (!match) return false
   const family = `${match[1]!.toLowerCase()}:${Number(match[2])}.${Number(match[3] ?? 0)}`
+  // Claude 5.6 refuses assistant message prefill across direct API, Bedrock, Vertex, and routers.
+  if (family === "opus:5.6" || family === "sonnet:5.6") return true
   return kind === "anthropic"
     ? ["sonnet:4.6", "haiku:5.5", "sonnet:5.0", "fable:5.2"].includes(family)
     : kind === "openrouter" && family === "haiku:5.5"
@@ -816,13 +826,15 @@ export const knownThinkingBinding = (
   key: string,
   catalogKey?: string
 ): { readonly value: ThinkingBindingCapability; readonly source: "catalog" | "provider" } | null => {
-  if (connection?.kind === "deepseek")
-    return { value: "unbound", source: "provider" }
+  if (connection?.kind === "deepseek") return { value: "unbound", source: "provider" }
   if (OPEN_WEIGHT_MODEL.test(key) || (catalogKey !== undefined && OPEN_WEIGHT_MODEL.test(catalogKey)))
     return { value: "unbound", source: "catalog" }
   const claude = claudeBindingForKey(key) ?? (catalogKey !== undefined ? claudeBindingForKey(catalogKey) : null)
   if (claude !== null) return { value: claude, source: "catalog" }
-  if (connection?.api === "openai-completions" && (connection.kind === "openai-chat" || connection.kind === "openai-chat-bedrock"))
+  if (
+    connection?.api === "openai-completions" &&
+    (connection.kind === "openai-chat" || connection.kind === "openai-chat-bedrock")
+  )
     return { value: "unbound", source: "provider" }
   const openai = openAIBindingForKey(key) ?? (catalogKey !== undefined ? openAIBindingForKey(catalogKey) : null)
   if (openai !== null) return { value: openai, source: "catalog" }
@@ -836,9 +848,17 @@ export const knownThinkingBinding = (
   return null
 }
 
-const providerMaxImages = (connection: ModelConnection | undefined): number | undefined => {
+const claudeHighImageLimit = (key: string) => {
+  const normalized = normalizeClaudeKey(key)
+  if (/(?:^|[./:_])claude-(?:sonnet|opus|haiku|fable|mythos)-latest$/i.test(normalized)) return true
+  return /(?:^|[./:_])claude-(?:(?:fable|mythos)-\d+|(?:opus|sonnet)-4[.-][6-9]|(?:opus|sonnet|haiku)-[5-9])(?:$|[-.@:_])/i.test(
+    normalized
+  )
+}
+
+const providerMaxImages = (connection: ModelConnection | undefined, key: string): number | undefined => {
   if (!connection) return undefined
-  if (connection.api === "anthropic-messages") return 100
+  if (connection.api === "anthropic-messages") return claudeHighImageLimit(key) ? 600 : 100
   if (connection.api === "openai-responses") return 500
   if (connection.api === "google-generative-ai") return 500
   return undefined
@@ -961,7 +981,8 @@ export const resolveModel = (
           return rest
         })()
   const pickedMaxImages = pick("maxImages", 4)
-  const defaultMaxImages = pickedMaxImages.source === "unknown" ? providerMaxImages(effectiveConnection) : undefined
+  const defaultMaxImages =
+    pickedMaxImages.source === "unknown" ? providerMaxImages(effectiveConnection, key) : undefined
   const maxImages: Resolved<number> =
     defaultMaxImages === undefined ? pickedMaxImages : { value: defaultMaxImages, source: "provider" }
   const pickedThinkingBinding = pick("thinkingBinding", "unbound" as const)

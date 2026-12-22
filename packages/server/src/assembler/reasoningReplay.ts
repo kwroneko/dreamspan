@@ -23,6 +23,7 @@ import { inferHubUpstreamPrefix } from "@dreamspan/shared/inferhubRouting.ts"
 import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { ModelId } from "@dreamspan/shared/providers.ts"
 import { ANTHROPIC_INLINE_MIN_THRESHOLD, nativeCompactionStrategy } from "../providers/compaction.ts"
+import { claudeAlwaysOnThinking } from "../providers/claudeThinking.ts"
 import { supportsNativeEphemeralTail } from "../providers/ephemeralTail.ts"
 import {
   acceptsUnsignedThinkingTarget,
@@ -354,15 +355,13 @@ const unpinnedRouterMessage = (model: ModelInput): string | null => {
   if (!MULTI_UPSTREAM_ROUTERS.has(model.kind)) return null
   if (model.kind === "openrouter" || model.kind === "openrouter-responses") {
     const routing = model.settings?.routing as
-      | { readonly only?: ReadonlyArray<string>; readonly allow_fallbacks?: boolean }
-      | undefined
+      { readonly only?: ReadonlyArray<string>; readonly allow_fallbacks?: boolean } | undefined
     if (routing?.only?.length === 1 && routing.allow_fallbacks === false) return null
     return "Unpinned OpenRouter routing can hop upstream providers between turns and drop signed thinking blocks. Pin a single upstream provider with fallbacks disabled in Model Settings for consistent preservation."
   }
   if (model.kind === "unorouter" || model.kind === "unorouter-anthropic") {
     const uno = model.settings?.unorouter as
-      | { readonly routingMode?: string; readonly only?: ReadonlyArray<string> }
-      | undefined
+      { readonly routingMode?: string; readonly only?: ReadonlyArray<string> } | undefined
     if (uno?.routingMode !== "auto" && uno?.only?.length === 1) return null
     return "Unpinned UnoRouter routing can hop upstream groups between turns and drop signed thinking blocks. Pin a single group in Model Settings for consistent preservation."
   }
@@ -459,8 +458,18 @@ const buildThinkingHealth = (input: {
   const summariesEnabled = Boolean(assembly.state?.lcm?.enabled)
   const loreBelowHistory = assembly.mode?.loreBelowHistory ?? assembly.state?.loreBelowHistory ?? true
   const depthNotes: Array<DepthNoteRef> = (assembly.notes ?? [])
-    .filter((n): n is typeof n & { readonly doc: typeof n.doc & { readonly placement: { readonly mode: "depth"; readonly depth: number; readonly role?: "system" | "user" | "assistant" } } } =>
-      n.doc.placement.mode === "depth" && n.doc.placement.depth > 0
+    .filter(
+      (
+        n
+      ): n is typeof n & {
+        readonly doc: typeof n.doc & {
+          readonly placement: {
+            readonly mode: "depth"
+            readonly depth: number
+            readonly role?: "system" | "user" | "assistant"
+          }
+        }
+      } => n.doc.placement.mode === "depth" && n.doc.placement.depth > 0
     )
     .map((n) => ({
       entity: n.entity as EntityId,
@@ -473,13 +482,19 @@ const buildThinkingHealth = (input: {
     const presetEffort = assembly.preset?.doc?.samplers?.reasoning_effort?.trim().toLowerCase()
     const modelEffort = model.settings?.samplers?.reasoning_effort?.trim().toLowerCase()
     const effectiveEffort = modelEffort ?? presetEffort
-    if (model.mapping?.reasoning === false || effectiveEffort === "off" || effectiveEffort === "none") {
+    const alwaysOn = model.api === "anthropic-messages" && claudeAlwaysOnThinking(model.key, model.catalogKey)
+    if (
+      model.mapping?.reasoning === false ||
+      (!alwaysOn && (effectiveEffort === "off" || effectiveEffort === "none"))
+    ) {
       blockers.push({
         code: "reasoning_disabled",
         severity: "warning",
         message:
           model.mapping?.reasoning === false
-            ? `Reasoning is disabled or unsupported for ${model.key}, so no thinking blocks will be generated.`
+            ? alwaysOn
+              ? `Reasoning is disabled in settings for ${model.key}, so thinking effort and display controls are skipped.`
+              : `Reasoning is disabled or unsupported for ${model.key}, so no thinking blocks will be generated.`
             : `Reasoning effort is turned off (${effectiveEffort}) on the active preset or model, so no thinking blocks will be generated.`
       })
     }
@@ -568,8 +583,7 @@ const buildThinkingHealth = (input: {
       blockers.push({
         code: "non_lcm_elision",
         severity: "warning",
-        message:
-          "Older tool results were elided in place because Summaries are off, resetting earlier signed thinking."
+        message: "Older tool results were elided in place because Summaries are off, resetting earlier signed thinking."
       })
     }
     if (activeDroppedCount > 0) {
@@ -696,6 +710,21 @@ export const reasoningReplayStage = (
               ((p.type === "text" && typeof p.textSignature === "string" && p.textSignature.trim() !== "") ||
                 (p.type === "toolCall" && typeof p.thoughtSignature === "string" && p.thoughtSignature.trim() !== "")))
         )
+      const hasStoredReasoning = (
+        found: { readonly reasoning: boolean; readonly native: string | null } | undefined
+      ): boolean => {
+        if (!found) return false
+        if (found.reasoning) return true
+        if (found.native === null) return false
+        const decoded = decodeNative(found.native)
+        if (decoded._tag !== "Some") return true
+        return (
+          decoded.value.parts.length > 0 ||
+          (model?.api === "google-generative-ai" &&
+            decoded.value.textSignature !== undefined &&
+            decoded.value.textSignature.trim() !== "")
+        )
+      }
       const traceDecisionsOldestFirst: Array<{ readonly versionId: string; readonly sent: boolean }> = []
       const traceVersions = new Set<string>()
       const sources = yield* AssemblySources
@@ -739,10 +768,7 @@ export const reasoningReplayStage = (
           const otherSpeaker = isolateSpeaker && isOtherSpeakerEntry(assembly, entry)
           const rankFromEnd = rankFromEndByVersion.get(versionId)
           const omittedByLastN =
-            !otherSpeaker &&
-            resolved.mode === "last_n" &&
-            rankFromEnd !== undefined &&
-            rankFromEnd >= resolved.lastN
+            !otherSpeaker && resolved.mode === "last_n" && rankFromEnd !== undefined && rankFromEnd >= resolved.lastN
           if (omittedByLastN) continue
           const hidden = Boolean(entry.thinkingHidden?.includes("reasoning"))
           const isAssistantPlaced = assistantPlacedVersionIds.has(versionId)
@@ -760,7 +786,9 @@ export const reasoningReplayStage = (
               // Verify signed thinkingRecord belongs to the active model & connection so model/connection
               // switches accurately report dropped thinking in Thinking Health & thinkingStatus.
               const rec = (
-                m.workshopMessage as { readonly thinkingRecord?: { readonly connectionId?: string; readonly modelId?: string } }
+                m.workshopMessage as {
+                  readonly thinkingRecord?: { readonly connectionId?: string; readonly modelId?: string }
+                }
               ).thinkingRecord
               if (rec && model && (rec.connectionId !== model.connectionId || rec.modelId !== model.modelId)) {
                 return false
@@ -768,10 +796,20 @@ export const reasoningReplayStage = (
               return true
             })
           if (hidden) {
-            items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason: "hidden" })
+            items.push({
+              versionId: versionId as ThinkingSend["versionId"],
+              part: "reasoning",
+              sent: false,
+              reason: "hidden"
+            })
           } else if (keptThinking && n > 0) {
             traceDecisionsOldestFirst.push({ versionId, sent: true })
-            items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: true, reason: "sent" })
+            items.push({
+              versionId: versionId as ThinkingSend["versionId"],
+              part: "reasoning",
+              sent: true,
+              reason: "sent"
+            })
           } else if (n > 0) {
             const reason: ThinkingSendReason = !isAssistantPlaced
               ? "user_role"
@@ -780,7 +818,8 @@ export const reasoningReplayStage = (
                 : entry.workshopEdited && assembly.request.agent?.stageKind !== "stage"
                   ? "unrecorded"
                   : "model"
-            if (reason !== "user_role" && reason !== "speaker") traceDecisionsOldestFirst.push({ versionId, sent: false })
+            if (reason !== "user_role" && reason !== "speaker")
+              traceDecisionsOldestFirst.push({ versionId, sent: false })
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason })
           }
         }
@@ -803,7 +842,7 @@ export const reasoningReplayStage = (
               )
               for (const entry of batch) {
                 const found = read.get(entry.versionId)
-                if (!found?.reasoning) continue
+                if (!hasStoredReasoning(found)) continue
                 const rankFromEnd = rankFromEndByVersion.get(entry.versionId)
                 if (resolved.mode === "last_n" && rankFromEnd !== undefined && rankFromEnd >= resolved.lastN) continue
                 if (entry.thinkingHidden?.includes("reasoning")) {
@@ -847,9 +886,7 @@ export const reasoningReplayStage = (
       }
 
       const explicitThinking = Boolean(assembly.state?.thinkingSettings) || Boolean(assembly.providerCompaction)
-      const finish = (
-        plainNewestFirst: ReadonlyArray<{ readonly versionId: string; readonly sent: boolean }> = []
-      ) => {
+      const finish = (plainNewestFirst: ReadonlyArray<{ readonly versionId: string; readonly sent: boolean }> = []) => {
         // Combine plain RP and persistent trace decisions ordered newest-first by path depth.
         const combined = [...plainNewestFirst, ...[...traceDecisionsOldestFirst].reverse()].sort(
           (a, b) => (msgNumberByVersion.get(b.versionId) ?? 0) - (msgNumberByVersion.get(a.versionId) ?? 0)
@@ -878,13 +915,7 @@ export const reasoningReplayStage = (
       // Every request of a chat that sends reasoning back is built so a later one can repeat it.
       if (n > 0 && !toolRun) assembly.result = { ...need(assembly, "result"), replayReasoning: true }
       // Non-reply workflow stages never read `version_texts.native_reasoning` (which belongs to Writer).
-      if (
-        n === 0 ||
-        toolRun ||
-        !model ||
-        !sources.nativeReasoning ||
-        assembly.request.agent?.stageKind === "stage"
-      )
+      if (n === 0 || toolRun || !model || !sources.nativeReasoning || assembly.request.agent?.stageKind === "stage")
         return (finish(), assembly)
       const at = messageOf(assembly)
       const placedPlain = need(assembly, "resolved")
@@ -892,9 +923,7 @@ export const reasoningReplayStage = (
         .filter((entry) => !traceVersions.has(entry.versionId) && at.has(entry.versionId))
       const userRoleEntries = placedPlain.filter((entry) => at.get(entry.versionId) === "user_role")
       const otherSpeakerEntries = isolateSpeaker
-        ? placedPlain.filter(
-            (entry) => at.get(entry.versionId) !== "user_role" && isOtherSpeakerEntry(assembly, entry)
-          )
+        ? placedPlain.filter((entry) => at.get(entry.versionId) !== "user_role" && isOtherSpeakerEntry(assembly, entry))
         : []
       const otherSpeakerIds = new Set(otherSpeakerEntries.map((entry) => entry.versionId))
       // Newest first across eligible assistant-role messages: in shared contexts, all speakers share
@@ -942,7 +971,7 @@ export const reasoningReplayStage = (
         )
         for (const entry of batch) {
           const found = read.get(entry.versionId)
-          if (!found?.reasoning) continue
+          if (!hasStoredReasoning(found)) continue
           items.push({
             versionId: entry.versionId as ThinkingSend["versionId"],
             part: "reasoning",
@@ -960,7 +989,7 @@ export const reasoningReplayStage = (
         )
         for (const entry of batch) {
           const found = read.get(entry.versionId)
-          if (!found?.reasoning) continue
+          if (!hasStoredReasoning(found)) continue
           items.push({
             versionId: entry.versionId as ThinkingSend["versionId"],
             part: "reasoning",
@@ -1015,8 +1044,7 @@ export const reasoningReplayStage = (
         d.reason = reason
         delete d.replay
       }
-      const activeNativeCompaction =
-        assembly.providerCompaction !== undefined && !assembly.providerCompaction.degraded
+      const activeNativeCompaction = assembly.providerCompaction !== undefined && !assembly.providerCompaction.degraded
       for (const d of boundReplays) {
         const before = digests.get(d.replay!.message)
         // Written with pi-ai's effort messages (before the chat sent reasoning back), which this

@@ -26,6 +26,10 @@ export const DEFAULT_SAMPLERS: PresetSamplers = {
   verbosity: "auto"
 }
 
+/** Anthropic Messages `thinking.display`: readable summaries (default, no extra cost) or omitted (lower latency). */
+export const ThinkingDisplay = Schema.Literals(["summarized", "omitted"])
+export type ThinkingDisplay = typeof ThinkingDisplay.Type
+
 export const ModelSettings = Schema.Struct({
   samplers: Schema.optionalKey(
     LegacyPresetDoc.fields.samplers.mapFields(
@@ -44,6 +48,8 @@ export const ModelSettings = Schema.Struct({
   logit_bias: Schema.optionalKey(Schema.Record(Schema.String, Schema.Finite)),
   stream: Schema.optionalKey(Schema.Boolean),
   cacheRetention: Schema.optionalKey(Schema.Literals(["none", "short", "long"])),
+  /** Per-model Anthropic Messages `thinking.display` override (absent = Summarized). */
+  thinkingDisplay: Schema.optionalKey(ThinkingDisplay),
   routing: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   unorouter: Schema.optionalKey(ModelUnoRouterRouting),
   inferhub: Schema.optionalKey(ModelInferHubRouting),

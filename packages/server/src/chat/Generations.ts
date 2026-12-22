@@ -93,6 +93,7 @@ interface Running {
   closed: boolean
   waitingCache: boolean
   thinking: boolean
+  thinkingTokens: number
   savedAt: number
   /** Text, reasoning or sections changed since the last save. */
   unsaved: boolean
@@ -119,6 +120,7 @@ export class Generations extends Context.Service<
       readonly sequence: number
       readonly waitingCache?: boolean
       readonly thinking?: boolean
+      readonly thinkingTokens?: number
       readonly reasoning?: string
       readonly sections?: string
       readonly blocks?: ReadonlyArray<VersionBlock>
@@ -790,6 +792,20 @@ export class Generations extends Context.Service<
                   }
                   return Effect.void
                 }
+                if (typeof chunk === "object" && "thinkingTokens" in chunk) {
+                  if (chunk.thinkingTokens >= 0 && chunk.thinkingTokens !== entry.thinkingTokens) {
+                    entry.thinkingTokens = chunk.thinkingTokens
+                    hub.publish(entry.request.chatId, {
+                      _tag: "Reasoning",
+                      versionId: entry.request.versionId,
+                      offset: entry.shown.reasoning.length,
+                      text: "",
+                      sequence: ++entry.sequence,
+                      thinkingTokens: chunk.thinkingTokens
+                    })
+                  }
+                  return Effect.void
+                }
                 if (typeof chunk === "object" && "native" in chunk) {
                   entry.native = chunk.native
                   return Effect.void
@@ -833,6 +849,8 @@ export class Generations extends Context.Service<
                     entry.steps = null
                     entry.shown = { text: "", reasoning: "", sections: "" }
                     entry.sequence = 0
+                    entry.thinking = false
+                    entry.thinkingTokens = 0
                     entry.mode = liveRewrites.list().length > 0 ? "pending" : "direct"
                     entry.dirty = false
                     entry.savedAt = Date.now()
@@ -906,7 +924,21 @@ export class Generations extends Context.Service<
                   entry.sections = initial?.sections ?? null
                   entry.sectionsText = sectionsDisplay(initial?.sections)
                   entry.held = null
+                  if (entry.thinking || entry.thinkingTokens > 0) {
+                    entry.thinking = false
+                    entry.thinkingTokens = 0
+                    hub.publish(entry.request.chatId, {
+                      _tag: "Reasoning",
+                      versionId: entry.request.versionId,
+                      offset: entry.shown.reasoning.length,
+                      text: "",
+                      sequence: ++entry.sequence,
+                      thinking: false,
+                      thinkingTokens: 0
+                    })
+                  }
                 } else {
+                  if (chunk.reasoning.length === 0) return Effect.void
                   // A continuation's own reasoning goes after its source's, a paragraph apart.
                   const text =
                     !entry.reasoned && entry.reasoning.length > 0 ? `\n\n${chunk.reasoning}` : chunk.reasoning
@@ -1029,6 +1061,7 @@ export class Generations extends Context.Service<
             closed: false,
             waitingCache: false,
             thinking: false,
+            thinkingTokens: 0,
             savedAt: Date.now(),
             unsaved: false,
             stopped: false,
@@ -1071,6 +1104,7 @@ export class Generations extends Context.Service<
               sequence: entry.sequence,
               waitingCache: entry.waitingCache,
               ...(entry.thinking ? { thinking: true } : {}),
+              ...(entry.thinkingTokens > 0 ? { thinkingTokens: entry.thinkingTokens } : {}),
               ...(entry.shown.reasoning ? { reasoning: entry.shown.reasoning } : {}),
               ...(entry.shown.sections ? { sections: entry.shown.sections } : {}),
               ...(entry.steps ? { steps: entry.steps } : {}),

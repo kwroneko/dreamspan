@@ -196,10 +196,19 @@ export const finalCounts = (
   const finished = message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse"
   if (capture.rawUsage !== null) {
     let counts = countsFromUsage(message.usage)
+    // If pi-ai threw on an unhandled stop reason (e.g. schema_enforcement_failed) before
+    // copying message_delta's final output_tokens, preserve the raw reported output count.
+    const raw = capture.rawUsage
+    const rawOutput =
+      Predicate.isNumber(raw.output_tokens) && Number.isSafeInteger(raw.output_tokens) && raw.output_tokens >= 0
+        ? raw.output_tokens
+        : undefined
+    if (rawOutput !== undefined && rawOutput > (counts.output ?? 0)) {
+      counts = { ...counts, output: rawOutput }
+    }
     // pi's compatible Chat adapter does not preserve every upstream's hit spelling.
     // PROVIDER-CACHE-TTLS.md: Anthropic/Bedrock, Chat/Responses, Gemini, Together,
     // and Vercel AI Gateway. A discount alone never proves a token cache hit.
-    const raw = capture.rawUsage
     const hit = [
       raw.cache_read_input_tokens,
       raw.cacheReadInputTokens,

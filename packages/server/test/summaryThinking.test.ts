@@ -29,11 +29,16 @@ const model = (
   }) as unknown as Model
 
 describe("thinking estimates for backfill", () => {
-  it("Anthropic adaptive models: the effort level's tokens, high when none is set", () => {
-    for (const key of ["claude-opus-5-5", "claude-opus-4-7", "claude-fable-5-2", "claude-mythos-5-1"]) {
+  it("Anthropic adaptive models: the effort level's tokens, and each model's documented default on auto", () => {
+    for (const key of ["claude-sonnet-5-5", "claude-opus-4-7", "claude-fable-5-2", "claude-mythos-5-1"]) {
       assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "max")), THINKING_TOKENS.max)
       assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "high")), 16384)
       assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "auto")), 16384)
+    }
+    for (const key of ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-haiku-5-5"]) {
+      assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "max")), THINKING_TOKENS.max)
+      assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "high")), 16384)
+      assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "auto")), 8192)
     }
   })
 

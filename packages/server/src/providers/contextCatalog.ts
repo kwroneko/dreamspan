@@ -5,6 +5,7 @@
 import type { Api, Model } from "@earendil-works/pi-ai"
 import type { CatalogMatch, ModelUpstream } from "@dreamspan/shared/providers.ts"
 import { Effect } from "effect"
+import { piCatalogs } from "./catalog.ts"
 import type { ListedModel } from "./modelLists.ts"
 
 /** What a catalog knows of a model: the id of the entry it matched, and its limits. */
@@ -34,7 +35,12 @@ export const baseModelId = (key: string) =>
     .toLowerCase()
     .replace(/^.*\//, "")
     .replace(/^~/, "")
-    .replace(/^(?:(?:us|eu|apac|global|au|jp)\.)?(?:anthropic|meta|mistral|amazon|cohere|deepseek|openai|google)\./, "")
+    .replace(/^(?:uno\.|or-)/, "")
+    .replace(
+      /^(?:(?:us-gov|us|eu|apac|global|au|jp|in|ca)\.)?(?:anthropic|meta|mistral|amazon|cohere|deepseek|openai|google)\./,
+      ""
+    )
+    .replace(/\[[^\]]+\]$/, "")
     .replace(/[:@].*$/, "")
     .replace(/(\d)\.(?=\d)/g, "$1-")
     .replace(/-v\d+$/, "")
@@ -63,7 +69,7 @@ type Catalog = Readonly<Record<string, Model<Api>>>
 
 /** pi-ai's catalogs consulted by id, first-party providers before routers. */
 const piSources: ReadonlyArray<() => Promise<Catalog>> = [
-  () => import("@earendil-works/pi-ai/providers/anthropic.models").then((m) => m.ANTHROPIC_MODELS),
+  () => piCatalogs.anthropic!(),
   () => import("@earendil-works/pi-ai/providers/openai.models").then((m) => m.OPENAI_MODELS),
   () => import("@earendil-works/pi-ai/providers/google.models").then((m) => m.GOOGLE_MODELS),
   () => import("@earendil-works/pi-ai/providers/deepseek.models").then((m) => m.DEEPSEEK_MODELS),

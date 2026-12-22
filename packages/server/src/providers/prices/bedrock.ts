@@ -11,7 +11,7 @@ import { scalePrice } from "./scale.ts"
 import type { PriceEntry } from "./types.ts"
 
 const source = "https://aws.amazon.com/bedrock/pricing/"
-const checked = "2026-11-16"
+const checked = "2026-12-21"
 const ids = "https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.md"
 
 /** A Bedrock model's two prices: on a `global.` profile and on a geo profile or in-region. */
@@ -42,6 +42,8 @@ const haiku55: Price = {
 
 /** By model ID without its inference profile prefix. */
 export const bedrockPrices: Readonly<Record<string, BedrockEntry>> = {
+  "anthropic.claude-opus-5-6": both(claude(4, 5, 8, 0.2, 20)),
+  "anthropic.claude-sonnet-5-6": both(claude(2, 2.5, 4, 0.1, 10)),
   "anthropic.claude-fable-5-2": both(claude(8, 10, 16, 0.2, 40)),
   "anthropic.claude-mythos-5-2": both(claude(8, 10, 16, 0.2, 40)),
   "anthropic.claude-haiku-5-5": both(haiku55),

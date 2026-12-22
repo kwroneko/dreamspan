@@ -723,7 +723,11 @@ describe("thinkingBinding capability, B5/B9, compactionPrefixes, and catalog max
   it("B9: bindThinking honors terms.prefix === false on tool runs (unbound models keep thinking across prefix edits)", () => {
     const c = run(2)
     c.wire[0] = { role: "user", content: "Edited earlier user turn." }
-    const unboundTerms = replayTerms({ api: "anthropic-messages", key: "claude-sonnet-4-6", thinkingBinding: "unbound" })
+    const unboundTerms = replayTerms({
+      api: "anthropic-messages",
+      key: "claude-sonnet-4-6",
+      thinkingBinding: "unbound"
+    })
     expect(unboundTerms.prefix).toBe(false)
     const bound = bindThinking(anthropicBinding, payloadOf(c), {
       context: c.pi,
@@ -798,10 +802,7 @@ describe("thinkingBinding capability, B5/B9, compactionPrefixes, and catalog max
       providerDroppedThinking({
         type: "response.completed",
         response: {
-          input_transformations: [
-            { type: "reasoning_dropped", reason: "prefix_mismatch" },
-            { type: "other" }
-          ]
+          input_transformations: [{ type: "reasoning_dropped", reason: "prefix_mismatch" }, { type: "other" }]
         }
       })
     ).toBe(1)
@@ -834,5 +835,29 @@ describe("thinkingBinding capability, B5/B9, compactionPrefixes, and catalog max
     expect(fallbackAnt.maxImages.value).toBe(100)
     const fallbackOai = resolveModel("gpt-6.2", {}, {}, {}, {}, { kind: "openai-responses", api: "openai-responses" })
     expect(fallbackOai.maxImages.value).toBe(500)
+  })
+
+  it("matches bound-thinking 400 refusals with or without backticks and recognizes Claude 5.6 prefix binding", () => {
+    expect(
+      refusesSigned({
+        status: 400,
+        message: "Invalid `signature` in `thinking` block. The block is bound to a different conversation."
+      })
+    ).toBe(true)
+    expect(
+      refusesSigned({
+        status: 400,
+        message: "Invalid signature in thinking block. The block is bound to a different conversation."
+      })
+    ).toBe(true)
+    expect(
+      refusesSigned({
+        status: 400,
+        message: "Invalid signature in redacted_thinking block. The block is bound to a different conversation."
+      })
+    ).toBe(true)
+    const ant = { kind: "anthropic", api: "anthropic-messages" }
+    expect(knownThinkingBinding(ant, "claude-opus-5-6")).toEqual({ value: "prefix_bound", source: "catalog" })
+    expect(knownThinkingBinding(ant, "claude-sonnet-5-6")).toEqual({ value: "prefix_bound", source: "catalog" })
   })
 })

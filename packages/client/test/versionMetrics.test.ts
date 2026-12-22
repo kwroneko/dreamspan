@@ -328,16 +328,25 @@ describe("version metrics display", () => {
 
   it("shows live word count while streaming, then API tokens for native reasoning and tokenizer tokens for extracted sections", () => {
     const sample = "Mira weighs the ledger against the rain."
-    // While streaming, always shows words without tokenizing.
+    // While streaming, uses live provider-estimated thinking tokens when available, else words without tokenizing.
+    expect(reasoningLengthLabel("reasoning", sample, true, { reasoning: 1288, reasoningEstimated: false }, 640)).toBe(
+      "~640 tokens"
+    )
     expect(reasoningLengthLabel("reasoning", sample, true, { reasoning: 1288, reasoningEstimated: false })).toBe(
       "7 words"
     )
     expect(
-      reasoningLengthLabel("sections", sample, true, {
-        reasoning: 0,
-        reasoningEstimated: false,
-        replySectionsTokens: 42
-      })
+      reasoningLengthLabel(
+        "sections",
+        sample,
+        true,
+        {
+          reasoning: 0,
+          reasoningEstimated: false,
+          replySectionsTokens: 42
+        },
+        640
+      )
     ).toBe("7 words")
     // Finished native reasoning: exact API tokens (no tilde) or server-estimated tokens (tilde).
     expect(reasoningLengthLabel("reasoning", sample, false, { reasoning: 1288, reasoningEstimated: false })).toBe(

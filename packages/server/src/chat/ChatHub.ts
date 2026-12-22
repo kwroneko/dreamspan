@@ -54,6 +54,9 @@ const coalesce = (events: ReadonlyArray<ChatEvent>): Array<ChatEvent> => {
         ...previous,
         text: previous.text + event.text,
         ...(event._tag === "Reasoning" && event.thinking !== undefined ? { thinking: event.thinking } : {}),
+        ...(event._tag === "Reasoning" && event.thinkingTokens !== undefined
+          ? { thinkingTokens: event.thinkingTokens }
+          : {}),
         ...(event.sequence === undefined ? {} : { sequence: event.sequence })
       }
     } else {

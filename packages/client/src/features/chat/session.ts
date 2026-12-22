@@ -119,6 +119,8 @@ export const liveText = Atom.family((_id: VersionId) => Atom.make<string | null>
 
 /** A provider thinking block is open, even if its summary hasn't arrived yet. */
 export const liveThinking = Atom.family((_id: VersionId) => Atom.make(false))
+/** Estimated thinking tokens streamed so far by the provider; null when unavailable. */
+export const liveThinkingTokens = Atom.family((_id: VersionId) => Atom.make<number | null>(null))
 /** The reasoning streamed so far by a version that's generating (DESIGN §7.4); null when it isn't. */
 export const liveReasoning = Atom.family((_id: VersionId) => Atom.make<string | null>(null))
 /** A generating version's reply-section panel text so far (spec/REPLY-SECTIONS.md); null when not streaming. */
@@ -246,6 +248,7 @@ type LiveDelta = {
   readonly text: string
   readonly replace?: boolean
   readonly thinking?: boolean
+  readonly thinkingTokens?: number
   readonly sequence?: number
 }
 
@@ -1403,13 +1406,15 @@ export class ChatSession {
           const current = this.registry.get(atom)
           let text = current ?? stored(id)
           let sequence = this.sequences.get(atom) ?? -1
-          for (const { offset, text: added, replace, thinking, sequence: next } of deltas) {
+          for (const { offset, text: added, replace, thinking, thinkingTokens, sequence: next } of deltas) {
             if (next !== undefined && next <= sequence) continue
             if (offset > text.length) {
               if (PERF && stream === liveText) perf.gaps++
               continue
             }
             if (thinking !== undefined) this.registry.set(liveThinking(id), thinking)
+            if (thinkingTokens !== undefined)
+              this.registry.set(liveThinkingTokens(id), thinkingTokens > 0 ? thinkingTokens : null)
             if (replace || offset + added.length > text.length) text = text.slice(0, offset) + added
             if (next !== undefined) sequence = next
           }
@@ -1447,6 +1452,7 @@ export class ChatSession {
           sequence,
           waitingCache: waiting,
           thinking,
+          thinkingTokens,
           reasoning,
           sections,
           steps,
@@ -1457,8 +1463,13 @@ export class ChatSession {
           this.keepLive(versionId)
           this.registry.set(waitingCache(versionId), waiting ?? false)
           this.liveSnapshot(liveText(versionId), text, sequence)
-          if (this.liveSnapshot(liveReasoning(versionId), reasoning, sequence))
+          if (this.liveSnapshot(liveReasoning(versionId), reasoning, sequence)) {
             this.registry.set(liveThinking(versionId), thinking ?? false)
+            this.registry.set(
+              liveThinkingTokens(versionId),
+              thinkingTokens !== undefined && thinkingTokens > 0 ? thinkingTokens : null
+            )
+          }
           this.liveSnapshot(liveSections(versionId), sections, sequence)
           if (steps) this.setLiveSteps(versionId, steps)
           if (stages) this.registry.set(liveStages(versionId), stages)
@@ -1543,6 +1554,8 @@ export class ChatSession {
         if (event.blockBoundary) {
           this.registry.set(liveText(event.versionId), "")
           this.registry.set(liveReasoning(event.versionId), "")
+          this.registry.set(liveThinking(event.versionId), false)
+          this.registry.set(liveThinkingTokens(event.versionId), null)
         }
         this.registry.set(liveWaitingFor(event.versionId), event.waitingFor ?? 0)
         return
@@ -1873,6 +1886,7 @@ export class ChatSession {
     owners.set(id, (owners.get(id) ?? 0) + 1)
     const text = this.registry.mount(liveText(id))
     const thinking = this.registry.mount(liveThinking(id))
+    const thinkingTokens = this.registry.mount(liveThinkingTokens(id))
     const reasoning = this.registry.mount(liveReasoning(id))
     const sections = this.registry.mount(liveSections(id))
     const steps = this.registry.mount(liveSteps(id))
@@ -1887,6 +1901,7 @@ export class ChatSession {
         this.registry.set(waitingCache(id), false)
         this.registry.set(liveText(id), null)
         this.registry.set(liveThinking(id), false)
+        this.registry.set(liveThinkingTokens(id), null)
         this.registry.set(liveReasoning(id), null)
         this.registry.set(liveSections(id), null)
         this.registry.set(liveSteps(id), null)
@@ -1895,6 +1910,7 @@ export class ChatSession {
       }
       text()
       thinking()
+      thinkingTokens()
       reasoning()
       sections()
       steps()
@@ -1939,6 +1955,7 @@ export class ChatSession {
   private endLive(id: VersionId) {
     this.pending.delete(id)
     this.registry.set(liveThinking(id), false)
+    this.registry.set(liveThinkingTokens(id), null)
     this.pendingReasoning.delete(id)
     this.pendingSections.delete(id)
     this.registry.set(waitingCache(id), false)

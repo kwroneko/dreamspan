@@ -76,6 +76,7 @@ import {
   liveReasoning,
   liveSections,
   liveThinking,
+  liveThinkingTokens,
   liveSteps,
   liveWaitingFor,
   liveText,
@@ -304,12 +305,27 @@ const hasText = (text: string | null) => !!text
 function Writing({ version }: { version: Version }) {
   const waiting = useAtomValue(waitingCache(version.id))
   const thinking = useAtomValue(liveThinking(version.id))
+  const thinkingTokens = useAtomValue(liveThinkingTokens(version.id))
   const reasoning = useAtomValue(liveReasoning(version.id), hasText)
   const sections = useAtomValue(liveSections(version.id), hasText)
   if (!waiting && (reasoning || sections)) return null
   return (
     <p className="text-sm text-muted" aria-live="polite">
-      {waiting ? "Waiting for the cache…" : thinking ? "Thinking…" : "Writing…"}
+      {waiting ? (
+        "Waiting for the cache…"
+      ) : thinking ? (
+        <>
+          Thinking…
+          {thinkingTokens !== null && thinkingTokens > 0 ? (
+            <span aria-hidden="true">
+              {" "}
+              (~{thinkingTokens.toLocaleString()} {thinkingTokens === 1 ? "token" : "tokens"})
+            </span>
+          ) : null}
+        </>
+      ) : (
+        "Writing…"
+      )}
     </p>
   )
 }
@@ -342,6 +358,7 @@ function VersionBody({
   onResume?: (() => void) | undefined
 }) {
   const live = useAtomValue(liveText(version.id))
+  const thinking = useAtomValue(liveThinking(version.id))
   const liveLayout = useAtomValue(liveBlocks(version.id))
   const steps = useAtomValue(liveSteps(version.id))
   const waitingFor = useAtomValue(liveWaitingFor(version.id))
@@ -434,7 +451,7 @@ function VersionBody({
           {generating && (text !== "" || !active) && (
             <>
               {!active && reasoning}
-              {text !== "" ? layer(text, true) : blocks.length === 0 ? <Writing version={version} /> : null}
+              {text !== "" ? layer(text, true) : blocks.length === 0 || thinking ? <Writing version={version} /> : null}
             </>
           )}
         </>

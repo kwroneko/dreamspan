@@ -131,7 +131,17 @@ import { makeExternalFetcher } from "../net/externalMedia.ts"
 import { AddressRefused, Network, type ProxyOverride, type RequestNetwork, RedirectRefused } from "../net/Network.ts"
 import { describeRoute, proxyUrlProblem, requestRoute, type Route } from "../net/route.ts"
 import { Secrets } from "../secrets.ts"
+import { isReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
 import { catalogEntry, withCatalog } from "./catalog.ts"
+import {
+  applyClaudeThinkingPayload,
+  claudeAlwaysOnThinking,
+  claudeCompactionMaxTokens,
+  claudeThinkingDefaults,
+  claudeThinkingForm,
+  isThinkingTokenCountBetaRejection,
+  mapClaudeThinkingLevelToEffort
+} from "./claudeThinking.ts"
 import { type ConnectionLimits, ConnectionPausedError, makeConnectionLimiter } from "./connectionLimiter.ts"
 import { withCatalogs } from "./contextCatalog.ts"
 import type { ListedModel } from "./modelLists.ts"
@@ -347,6 +357,7 @@ export type ProviderEvent =
   | { readonly type: "paused"; readonly delayMs: number }
   | { readonly type: "text"; readonly delta: string }
   | { readonly type: "thinking-block"; readonly active: boolean }
+  | { readonly type: "thinking-tokens"; readonly tokens: number }
   | { readonly type: "thinking"; readonly delta: string }
   | { readonly type: "toolcall"; readonly id: string; readonly name: string; readonly arguments: unknown }
   | {
@@ -1242,6 +1253,8 @@ export const layer = (options: ProvidersOptions = {}) =>
       const registry = yield* ProviderRegistry
       const fallbackRetry = yield* ProviderRetryPolicy
       const policy = options.retry ?? fallbackRetry
+      /** Connection+model pairs that rejected `thinking-token-count-2026-05-13`, remembered in memory. */
+      const rejectedTokenCountBetas = new Set<string>()
       /**
        * A context-length error with the limit it states, for the user to save on the model. A
        * request refused for its size under another status (a proxy's 400) is the same error.
@@ -2527,6 +2540,8 @@ export const layer = (options: ProvidersOptions = {}) =>
             /** Whether the request still sent signed thinking, and whether it left some out (thinkingBinding.ts). */
             readonly signed?: { readonly sent: boolean; readonly dropped: boolean }
             readonly consent?: ConsentRequiredInfo | null
+            /** Whether this attempt attached Anthropic's streamed thinking-token-count beta header. */
+            readonly sentThinkingTokenCountBeta?: boolean
           }
 
       const emptyUsage = () => ({
@@ -2562,7 +2577,9 @@ export const layer = (options: ProvidersOptions = {}) =>
           readonly excludePrefixes: ReadonlyArray<string>
         },
         /** Effective NagaAI routing preferences for this request, if a NagaAI connection. */
-        naga?: { readonly routing: EffectiveNagaRouting }
+        naga?: { readonly routing: EffectiveNagaRouting },
+        /** Retry fallback when an endpoint rejects `thinking-token-count-2026-05-13`. */
+        dropThinkingTokenCountBeta = false
       ) => {
         // A plain chat's earlier replies sending their reasoning back are this model's turns
         // (thinkingBinding.ts HISTORY_REPLAY); the binding below decides whether they may go.
@@ -2670,6 +2687,10 @@ export const layer = (options: ProvidersOptions = {}) =>
           nagaDroppedTools: [] as ReadonlyArray<string>,
           /** Whether this request's cache prefix was already known warm before sending. */
           prefixWasWarm: false,
+          /** Cumulative streamed `thinking_delta.estimated_tokens` seen on this attempt. */
+          estimatedThinkingTokens: 0,
+          /** Whether this attempt sent `thinking-token-count-2026-05-13`. */
+          sentThinkingTokenCountBeta: false,
           /** Last computed local text token estimate (for RouteGuard passive billing checks). */
           textEstimateForGuard: null as { readonly tokens: number; readonly exact: boolean } | null,
           /** Collector for provider-native inline threshold compaction blocks returned mid-turn. */
@@ -2801,8 +2822,26 @@ export const layer = (options: ProvidersOptions = {}) =>
               plan === null || plan.kind === "reported" || plan.kind === "none"
                 ? null
                 : yield* countText(plan.kind === "thinking" ? plan.text : plan.reply)
-            const thought = resolveReasoning(plan, final.counts.output, counted)
-            const counts = { ...final.counts, reasoning: thought.reasoning }
+            const resolvedThought = resolveReasoning(plan, final.counts.output, counted)
+            const finished =
+              message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse"
+            let thought = resolvedThought
+            let counts = { ...final.counts, reasoning: thought.reasoning }
+            let usageSource = source
+            if (!finished && plan?.kind !== "reported" && state.estimatedThinkingTokens > 0) {
+              const reasoning = Math.max(resolvedThought.reasoning ?? 0, state.estimatedThinkingTokens)
+              thought = { reasoning, estimated: true }
+              const raisedOutput = Math.max(counts.output ?? 0, reasoning)
+              if (raisedOutput > (counts.output ?? 0)) usageSource = "estimated"
+              counts = { ...counts, output: raisedOutput, reasoning }
+            } else if (finished && resolvedThought.reasoning === null && state.estimatedThinkingTokens > 0) {
+              const reasoning =
+                final.counts.output !== null && final.counts.output > 0 && source === "reported"
+                  ? Math.min(state.estimatedThinkingTokens, final.counts.output)
+                  : state.estimatedThinkingTokens
+              thought = { reasoning, estimated: true }
+              counts = { ...counts, reasoning }
+            }
             // A request with images calibrates its model's image cost (ARCHITECTURE §6).
             const sample =
               error === null && source === "reported" && state.sentImages
@@ -2868,7 +2907,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                       : null,
                   counts,
                   ...(textEstimate ? { textEstimate } : {}),
-                  usageSource: source,
+                  usageSource,
                   rawUsage: state.capture.rawUsage,
                   ...(request.attribution.purpose === "summarize" || request.attribution.purpose === "condense"
                     ? {
@@ -3227,6 +3266,18 @@ export const layer = (options: ProvidersOptions = {}) =>
                 onProviderStreamEvent: (data) => {
                   toolArguments.observe(data)
                   state.inlineCompactionCollector.observe(data)
+                  if (prepared.api === "anthropic-messages" && isPlain(data) && data.type === "content_block_delta") {
+                    const delta = isPlain(data.delta) ? data.delta : null
+                    if (
+                      delta?.type === "thinking_delta" &&
+                      typeof delta.estimated_tokens === "number" &&
+                      Number.isFinite(delta.estimated_tokens) &&
+                      delta.estimated_tokens > 0
+                    ) {
+                      state.estimatedThinkingTokens += Math.round(delta.estimated_tokens)
+                      offer({ type: "thinking-tokens", tokens: state.estimatedThinkingTokens })
+                    }
+                  }
                   // Sent thinking the provider says it left out (Anthropic binding beta or OpenAI Responses input_transformations — B5).
                   state.providerDropped = providerDroppedThinking(data) ?? state.providerDropped
                   state.effectiveReasoningContext =
@@ -3341,16 +3392,26 @@ export const layer = (options: ProvidersOptions = {}) =>
                       }),
                     initial
                   )
-                  // Then what the provider refuses or needs for this model (compatibility shims).
-                  const shimmed = applyShims(registry.shims.list(), transformed, target, retryError)
-                  const limited = limitImages(shimmed.payload, effective.maxImages.value)
-                  // Inject active native compaction block (Anthropic signed / OpenAI encrypted)
-                  // before `bindThinking` so kept turns `k+1..N` verify against `coveredPrefixHash`.
                   const isOpenRouter = isOpenRouterTarget({
                     provider: prepared.provider,
                     kind: prepared.kind.id,
                     baseUrl: prepared.baseUrl
                   })
+                  const withThinkingDisplay =
+                    prepared.api === "anthropic-messages"
+                      ? applyClaudeThinkingPayload(transformed, {
+                          key: model.key,
+                          catalogKey: model.upstream.catalog?.match,
+                          thinkingDisplay: effective.settings.thinkingDisplay,
+                          includeTokenCountBeta: !dropThinkingTokenCountBeta && !isOpenRouter
+                        })
+                      : { payload: transformed, sentTokenCountBeta: false }
+                  state.sentThinkingTokenCountBeta = withThinkingDisplay.sentTokenCountBeta
+                  // Then what the provider refuses or needs for this model (compatibility shims).
+                  const shimmed = applyShims(registry.shims.list(), withThinkingDisplay.payload, target, retryError)
+                  const limited = limitImages(shimmed.payload, effective.maxImages.value)
+                  // Inject active native compaction block (Anthropic signed / OpenAI encrypted)
+                  // before `bindThinking` so kept turns `k+1..N` verify against `coveredPrefixHash`.
                   const streamScopeKey = compactionScopeKey({
                     kind: prepared.kind.id,
                     provider: prepared.provider,
@@ -3619,11 +3680,13 @@ export const layer = (options: ProvidersOptions = {}) =>
                     event.type === "thinking_delta" ||
                     event.type === "toolcall_delta"
                   ) {
+                    // Claude 5.6 emits empty 1 Hz `thinking_delta` keepalives during thinking;
+                    // `heard()` already reset the idle timer, so don't treat them as output.
+                    if (event.type === "thinking_delta" && event.delta.length === 0) continue
                     const now = Date.now()
                     state.firstTokenAt ??= now
-                    if (event.type === "thinking_delta") {
-                      if (event.delta.length > 0) state.firstReasoningAt ??= now
-                    } else state.firstReplyAt ??= now
+                    if (event.type === "thinking_delta") state.firstReasoningAt ??= now
+                    else state.firstReplyAt ??= now
                     if (event.type === "text_delta") offer({ type: "text", delta: event.delta })
                     if (event.type === "thinking_delta") offer({ type: "thinking", delta: event.delta })
                     if (event.type === "toolcall_delta") {
@@ -3728,6 +3791,7 @@ export const layer = (options: ProvidersOptions = {}) =>
               Effect.succeed(partialMessage("error", thrown instanceof Error ? thrown.message : String(thrown)))
             )
           )
+          const hasBilledOutput = state.firstTokenAt !== null || state.estimatedThinkingTokens > 0
           const inferHubErrorToProvider = (
             err: InferHubClassifiedError,
             baseClassified: ProviderError | null
@@ -3751,42 +3815,42 @@ export const layer = (options: ProvidersOptions = {}) =>
             ) {
               return providerError("context_overflow", msg, {
                 status: err.status,
-                afterTokens: state.firstTokenAt !== null
+                afterTokens: hasBilledOutput
               })
             }
             if (err.errorClass === "price_cap_unmet" || err.code === "no_provider_under_bid" || err.status === 422) {
-              return providerError("unusable", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+              return providerError("unusable", msg, { status: err.status, afterTokens: hasBilledOutput })
             }
             if (
               err.errorClass === "insufficient_balance" ||
               err.code === "insufficient_balance" ||
               err.status === 402
             ) {
-              return providerError("unusable", msg, { status: 402, afterTokens: state.firstTokenAt !== null })
+              return providerError("unusable", msg, { status: 402, afterTokens: hasBilledOutput })
             }
             if (err.errorClass === "content_refused") {
-              return providerError("refused", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+              return providerError("refused", msg, { status: err.status, afterTokens: hasBilledOutput })
             }
             if (err.errorClass === "unauthorized" || err.status === 401 || err.status === 403) {
-              return providerError("auth", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+              return providerError("auth", msg, { status: err.status, afterTokens: hasBilledOutput })
             }
             if (err.errorClass === "rate_limit" || err.code === "capacity_saturated" || err.status === 429) {
               return providerError("rate_limited", msg, {
                 status: 429,
                 retryAfterMs: state.retryAfterMs,
-                afterTokens: state.firstTokenAt !== null
+                afterTokens: hasBilledOutput
               })
             }
             if (err.errorClass === "upstream_timeout") {
-              return providerError("no_response", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+              return providerError("no_response", msg, { status: err.status, afterTokens: hasBilledOutput })
             }
             if (err.errorClass === "invalid_request" || err.status === 400 || err.status === 404) {
-              return providerError("bad_request", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+              return providerError("bad_request", msg, { status: err.status, afterTokens: hasBilledOutput })
             }
             if (err.status >= 400 && err.status < 500) {
-              return providerError("bad_request", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+              return providerError("bad_request", msg, { status: err.status, afterTokens: hasBilledOutput })
             }
-            return providerError("overloaded", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+            return providerError("overloaded", msg, { status: err.status, afterTokens: hasBilledOutput })
           }
           const baseClassified = classify(
             message,
@@ -3796,7 +3860,7 @@ export const layer = (options: ProvidersOptions = {}) =>
               category: state.capture.refusalCategory
             },
             knownContext,
-            state.firstTokenAt !== null,
+            hasBilledOutput,
             attribution.purpose !== "generation",
             state.budgetCut ? "budget" : state.roomCut ? "room" : null
           )
@@ -3804,7 +3868,7 @@ export const layer = (options: ProvidersOptions = {}) =>
             ? providerError("budget_held", "The backfill is held at its approved limit.")
             : state.silentFor !== null
               ? providerError("no_response", `The provider sent nothing for ${state.silentFor} s.`, {
-                  afterTokens: state.firstTokenAt !== null
+                  afterTokens: hasBilledOutput
                 })
               : state.refused !== null
                 ? providerError("unusable", state.refused)
@@ -3812,7 +3876,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                   ? baseClassified?.reason === "aborted"
                     ? baseClassified
                     : providerError(state.unoRouterSseError.reason, state.unoRouterSseError.message, {
-                        afterTokens: state.firstTokenAt !== null
+                        afterTokens: hasBilledOutput
                       })
                   : state.inferHubError !== null
                     ? inferHubErrorToProvider(state.inferHubError, baseClassified)
@@ -3847,7 +3911,13 @@ export const layer = (options: ProvidersOptions = {}) =>
             Effect.gen(function* () {
               const { counts, cost, outputReported } = yield* writeClose(message, error, request.context.messages)
               if (error) {
-                return { ok: false, error, signed: state.signed, consent: state.consent } as AttemptOutcome
+                return {
+                  ok: false,
+                  error,
+                  signed: state.signed,
+                  consent: state.consent,
+                  sentThinkingTokenCountBeta: state.sentThinkingTokenCountBeta
+                } as AttemptOutcome
               }
               const capturedInline = state.inlineCompactionCollector.finish()
               if (capturedInline && request.options?.inlineCompaction && request.attribution.chatId) {
@@ -4085,9 +4155,12 @@ export const layer = (options: ProvidersOptions = {}) =>
               unoStickyGroup = selection.serving?.sticky ? selection.serving.info.group : null
             }
 
+            const tokenCountBetaKey = `${prepared.connection.id}:${model.key}`
             let unoCandidateIdx = 0
             let compatibilityError: ProviderError | undefined
             let bindingMode: "check" | "strip" | "keep" = "check"
+            let dropThinkingTokenCountBeta = rejectedTokenCountBetas.has(tokenCountBetaKey)
+            let transientRetries = 0
             for (let n = 0; ; n++) {
               const unoCandidate = unoCandidates[unoCandidateIdx] ?? null
               const unoArg = unoActive
@@ -4113,7 +4186,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                       bindingMode,
                       unoArg,
                       inferHubArg,
-                      nagaArg
+                      nagaArg,
+                      dropThinkingTokenCountBeta
                     ),
                   {
                     kind: "inference",
@@ -4248,6 +4322,21 @@ export const layer = (options: ProvidersOptions = {}) =>
                 return
               }
               const error = outcome.error
+              // Pre-flight 400 rejecting the optional thinking-token-count beta generates no tokens
+              // and must retry without the beta before Auto-budget cutoff or router failover.
+              if (
+                !dropThinkingTokenCountBeta &&
+                outcome.sentThinkingTokenCountBeta &&
+                isThinkingTokenCountBetaRejection(error)
+              ) {
+                dropThinkingTokenCountBeta = true
+                if (rejectedTokenCountBetas.size >= 1024) {
+                  const oldest = rejectedTokenCountBetas.values().next().value
+                  if (oldest !== undefined) rejectedTokenCountBetas.delete(oldest)
+                }
+                rejectedTokenCountBetas.add(tokenCountBetaKey)
+                continue
+              }
               // Bounded Auto requests must never retry automatically.
               if (request.options?.outputBudget) return yield* error
               // UnoRouter managed-mode pre-first-token client-side failover across backup supplier groups.
@@ -4362,14 +4451,16 @@ export const layer = (options: ProvidersOptions = {}) =>
               if (error.reason === "rate_limited" && error.retryAfterMs !== null) {
                 limiter.pause(prepared.connection.id, error.retryAfterMs)
               }
-              const delayMs = error.retryAfterMs ?? Math.min(policy.baseDelayMs * 2 ** n, policy.maxDelayMs)
+              const delayMs =
+                error.retryAfterMs ?? Math.min(policy.baseDelayMs * 2 ** transientRetries, policy.maxDelayMs)
               const retry =
                 RETRYABLE.has(error.reason) &&
                 !error.afterTokens &&
-                n < policy.maxRetries &&
+                transientRetries < policy.maxRetries &&
                 delayMs <= policy.maxDelayMs
               if (!retry) return yield* error
-              offer({ type: "retrying", attempt: n + 1, maxRetries: policy.maxRetries, delayMs, error })
+              transientRetries++
+              offer({ type: "retrying", attempt: transientRetries, maxRetries: policy.maxRetries, delayMs, error })
               // A pause set by this error is waited out (and announced) before the next attempt.
               if (!limiter.isPaused(prepared.connection.id) || error.retryAfterMs === null) {
                 yield* Effect.sleep(delayMs)
@@ -5512,27 +5603,62 @@ export const layer = (options: ProvidersOptions = {}) =>
               limitsOf(prepared),
               () =>
                 Effect.gen(function* () {
+                  const compactRawEffort =
+                    effective.reasoning.value === false ? undefined : effective.settings.samplers?.reasoning_effort
+                  const compactReasoningLevel = isReasoningEffort(compactRawEffort) ? compactRawEffort : undefined
+                  const compactTerms =
+                    format === "anthropic_compaction"
+                      ? replayTerms({
+                          api: prepared.api,
+                          kind: prepared.kind.id,
+                          key: model.key,
+                          ...(model.upstream.catalog ? { catalogKey: model.upstream.catalog.match } : {}),
+                          thinkingBinding: effective.thinkingBinding.value
+                        })
+                      : null
+                  const piModel =
+                    req.context || format === "anthropic_compaction"
+                      ? yield* Effect.tryPromise({
+                          try: () =>
+                            buildPiModel(
+                              prepared,
+                              model,
+                              effective,
+                              registry.thinkingBindings.list(),
+                              compactReasoningLevel !== undefined
+                            ),
+                          catch: (error) =>
+                            providerError("unknown", `could not prepare compaction model: ${String(error)}`)
+                        })
+                      : undefined
                   let serializedPayload: Record<string, unknown> = { ...(req.payload ?? {}) }
-                  if (req.context) {
-                    const piModel = yield* Effect.tryPromise({
-                      try: () => buildPiModel(prepared, model, effective, registry.thinkingBindings.list(), false),
-                      catch: (error) => providerError("unknown", `could not prepare compaction model: ${String(error)}`)
-                    })
+                  if (req.context && piModel) {
+                    const captureModel =
+                      format === "anthropic_compaction" &&
+                      compactTerms?.prefix &&
+                      (piModel.compat as { readonly supportsMidConvoEffort?: boolean } | undefined)
+                        ?.supportsMidConvoEffort === true
+                        ? ({ ...piModel, compat: { ...piModel.compat, supportsMidConvoEffort: false } } as PiModel<Api>)
+                        : piModel
                     const CAPTURE_SENTINEL = Symbol("compact-payload-capture")
                     let captured: Record<string, unknown> | undefined
                     yield* Effect.tryPromise({
                       try: async () => {
-                        const events = prepared.kind.streams.streamSimple(piModel, normalizeContext(req.context!), {
-                          apiKey: TRANSPORT_AUTH,
-                          env: {},
-                          maxRetries: 0,
-                          headers: prepared.headers,
-                          onPayload: (payload: unknown) => {
-                            captured = structuredClone(payload) as Record<string, unknown>
-                            throw CAPTURE_SENTINEL
-                          },
-                          fetch: () => Promise.reject(CAPTURE_SENTINEL)
-                        })
+                        const events = prepared.kind.streams.streamSimple(
+                          captureModel,
+                          normalizeContext(req.context!),
+                          {
+                            apiKey: TRANSPORT_AUTH,
+                            env: {},
+                            maxRetries: 0,
+                            headers: prepared.headers,
+                            onPayload: (payload: unknown) => {
+                              captured = structuredClone(payload) as Record<string, unknown>
+                              throw CAPTURE_SENTINEL
+                            },
+                            fetch: () => Promise.reject(CAPTURE_SENTINEL)
+                          }
+                        )
                         await events.result().catch((err: unknown) => {
                           if (err !== CAPTURE_SENTINEL && !captured) throw err
                         })
@@ -5585,113 +5711,189 @@ export const layer = (options: ProvidersOptions = {}) =>
                       })
                     : rawFetch
                   const base = prepared.baseUrl.replace(/\/+$/, "")
-                  let url: string
-                  let body: Record<string, unknown>
-                  let coveredPrefixHash: string | null = null
-                  const headers: Record<string, string> = {
-                    ...prepared.headers,
-                    "content-type": "application/json"
+                  const binding =
+                    format === "anthropic_compaction"
+                      ? registry.thinkingBindings.list().find((b) => b.appliesTo(target))
+                      : undefined
+
+                  const buildCompactionRequest = (compactBindingMode: "check" | "strip") => {
+                    let url: string
+                    let body: Record<string, unknown>
+                    let coveredPrefixHash: string | null = null
+                    let sentSignedThinking = false
+                    const headers: Record<string, string> = {
+                      ...prepared.headers,
+                      "content-type": "application/json"
+                    }
+                    if (format === "anthropic_compaction") {
+                      url = base.endsWith("/v1") ? `${base}/messages` : `${base}/v1/messages`
+                      const piForceAdaptive = (
+                        piModel?.compat as { readonly forceAdaptiveThinking?: boolean } | undefined
+                      )?.forceAdaptiveThinking
+                      const isAdaptive =
+                        piForceAdaptive === true ||
+                        (piForceAdaptive !== false &&
+                          (claudeThinkingForm(model.key) !== null ||
+                            (model.upstream.catalog?.match !== undefined &&
+                              claudeThinkingForm(model.upstream.catalog.match) !== null)))
+                      const compactThinkingLevels =
+                        piModel?.thinkingLevelMap ??
+                        (model.upstream.catalog?.match !== undefined
+                          ? claudeThinkingDefaults("anthropic-messages", model.upstream.catalog.match)?.thinkingLevelMap
+                          : undefined)
+                      // Match normal requests' effort mapping so KV cache stays warm and unsupported
+                      // raw levels (`minimal`, `xhigh` on 4.6) map identically to pi-ai.
+                      const compactEffort =
+                        compactReasoningLevel !== undefined && isAdaptive
+                          ? mapClaudeThinkingLevelToEffort(compactReasoningLevel, compactThinkingLevels)
+                          : undefined
+                      const initialThinking =
+                        effective.reasoning.value !== false &&
+                        isAdaptive &&
+                        (compactEffort !== undefined ||
+                          claudeAlwaysOnThinking(model.key, model.upstream.catalog?.match))
+                          ? { type: "adaptive", display: effective.settings.thinkingDisplay ?? "summarized" }
+                          : undefined
+                      // Explicit supported-field allowlist: never forward generation-only fields
+                      // (`stop_sequences`, `temperature`, `top_p`, `top_k`, `output_config.format`).
+                      let candidatePayload: Record<string, unknown> = {
+                        model: model.key,
+                        ...(wirePayload.system !== undefined ? { system: wirePayload.system } : {}),
+                        ...(Array.isArray(wirePayload.tools) && wirePayload.tools.length > 0
+                          ? { tools: wirePayload.tools }
+                          : {}),
+                        ...(wirePayload.tool_choice !== undefined &&
+                        Array.isArray(wirePayload.tools) &&
+                        wirePayload.tools.length > 0
+                          ? { tool_choice: wirePayload.tool_choice }
+                          : {}),
+                        messages: Array.isArray(wirePayload.messages) ? wirePayload.messages : [],
+                        ...(initialThinking !== undefined ? { thinking: initialThinking } : {}),
+                        ...(Array.isArray(wirePayload.betas) ? { betas: wirePayload.betas } : {})
+                      }
+                      if (binding && req.context) {
+                        const bound = bindThinking(binding, candidatePayload, {
+                          context: req.context.messages,
+                          connectionId: prepared.connection.id,
+                          modelId: model.id,
+                          connectionStamp,
+                          mode: compactBindingMode,
+                          terms: compactTerms!,
+                          ...(withPrior.compactionPrefixes ? { compactionPrefixes: withPrior.compactionPrefixes } : {}),
+                          ...(compactTerms!.prefix ? { run: true } : {})
+                        })
+                        candidatePayload = bound.payload
+                        if (
+                          compactTerms!.prefix &&
+                          binding.dropOnMismatch &&
+                          carriesSigned(binding, candidatePayload)
+                        ) {
+                          candidatePayload = binding.dropOnMismatch(candidatePayload)
+                        }
+                        sentSignedThinking = carriesSigned(binding, candidatePayload)
+                      }
+                      const { betas: candidateBetas, thinking: candidateThinking, ...preCompPayload } = candidatePayload
+                      coveredPrefixHash = computeAnthropicCoveredPrefixHash(
+                        preCompPayload,
+                        {
+                          connectionId: prepared.connection.id,
+                          modelId: model.id,
+                          connectionStamp
+                        },
+                        withPrior.compactionPrefixes
+                      )
+                      // Reserve room for thinking + compaction summary; Anthropic returns no
+                      // compaction block if `max_tokens` is exhausted.
+                      const explicitCompactMax =
+                        typeof req.payload?.max_tokens === "number" && req.payload.max_tokens > 0
+                          ? req.payload.max_tokens
+                          : undefined
+                      const compactMaxTokens = claudeCompactionMaxTokens({
+                        key: model.key,
+                        catalogKey: model.upstream.catalog?.match,
+                        maxOutput: effective.maxOutput.value,
+                        effort: compactEffort,
+                        explicitMaxTokens: explicitCompactMax
+                      })
+                      body = {
+                        ...preCompPayload,
+                        ...(candidateThinking !== undefined ? { thinking: candidateThinking } : {}),
+                        ...(compactEffort !== undefined ? { output_config: { effort: compactEffort } } : {}),
+                        max_tokens: compactMaxTokens,
+                        stream: false,
+                        compaction: {
+                          type: "summarize",
+                          instructions: req.instructions
+                        }
+                      }
+                      headers["anthropic-version"] = "2023-06-01"
+                      const betaSet = new Set<string>()
+                      const existingBeta = headers["anthropic-beta"]
+                      if (existingBeta) {
+                        for (const b of existingBeta.split(",")) {
+                          const trimmed = b.trim()
+                          if (trimmed) betaSet.add(trimmed)
+                        }
+                      }
+                      if (Array.isArray(candidateBetas)) {
+                        for (const b of candidateBetas) {
+                          if (typeof b === "string" && b.trim()) betaSet.add(b.trim())
+                        }
+                      }
+                      betaSet.add(ANTHROPIC_COMPACT_BETA)
+                      headers["anthropic-beta"] = [...betaSet].join(",")
+                      if (!prepared.kind.transport && prepared.apiKey) {
+                        if (prepared.settings.auth === "bearer") headers["authorization"] = `Bearer ${prepared.apiKey}`
+                        else headers["x-api-key"] = prepared.apiKey
+                      }
+                    } else {
+                      url = base.endsWith("/responses") ? `${base}/compact` : `${base}/responses/compact`
+                      const input = Array.isArray(wirePayload.input) ? wirePayload.input : []
+                      // Per OpenAI's keep-prefix-unchanged guide, GPT-6.2+ carries static system
+                      // instructions in `input[0]` and must omit top-level `instructions` on `/compact`.
+                      const omitInstructions = supportsOpenAIEphemeralInstructions({
+                        api: prepared.api,
+                        key: model.key,
+                        thinkingBinding: effective.thinkingBinding.value
+                      })
+                      const combinedInstructions = omitInstructions
+                        ? ""
+                        : [
+                            typeof wirePayload.instructions === "string" ? wirePayload.instructions.trim() : "",
+                            req.instructions.trim()
+                          ]
+                            .filter(Boolean)
+                            .join("\n\n")
+                      coveredPrefixHash = computeCoveredPrefixHash(
+                        responsesBinding,
+                        wirePayload,
+                        {
+                          connectionId: prepared.connection.id,
+                          modelId: model.id,
+                          connectionStamp
+                        },
+                        withPrior.compactionPrefixes
+                      )
+                      body = {
+                        model: model.key,
+                        input,
+                        ...(combinedInstructions ? { instructions: combinedInstructions } : {})
+                      }
+                      if (!prepared.kind.transport && prepared.apiKey) {
+                        headers["authorization"] = `Bearer ${prepared.apiKey}`
+                      }
+                    }
+                    return { url, body, headers, coveredPrefixHash, sentSignedThinking }
                   }
-                  if (format === "anthropic_compaction") {
-                    url = base.endsWith("/v1") ? `${base}/messages` : `${base}/v1/messages`
-                    // Explicit supported-field allowlist: never forward generation-only fields
-                    // (e.g. `stop_sequences`, `temperature`, `top_p`, `top_k`, `thinking`, `betas`).
-                    const preCompPayload: Record<string, unknown> = {
-                      model: model.key,
-                      ...(wirePayload.system !== undefined ? { system: wirePayload.system } : {}),
-                      ...(Array.isArray(wirePayload.tools) && wirePayload.tools.length > 0
-                        ? { tools: wirePayload.tools }
-                        : {}),
-                      ...(wirePayload.tool_choice !== undefined &&
-                      Array.isArray(wirePayload.tools) &&
-                      wirePayload.tools.length > 0
-                        ? { tool_choice: wirePayload.tool_choice }
-                        : {}),
-                      messages: Array.isArray(wirePayload.messages) ? wirePayload.messages : []
-                    }
-                    coveredPrefixHash = computeAnthropicCoveredPrefixHash(
-                      preCompPayload,
-                      {
-                        connectionId: prepared.connection.id,
-                        modelId: model.id,
-                        connectionStamp
-                      },
-                      withPrior.compactionPrefixes
-                    )
-                    body = {
-                      ...preCompPayload,
-                      max_tokens:
-                        typeof wirePayload.max_tokens === "number" && wirePayload.max_tokens > 0
-                          ? wirePayload.max_tokens
-                          : 4096,
-                      stream: false,
-                      compaction: {
-                        type: "summarize",
-                        instructions: req.instructions
-                      }
-                    }
-                    headers["anthropic-version"] = "2023-06-01"
-                    const betaSet = new Set<string>()
-                    const existingBeta = headers["anthropic-beta"]
-                    if (existingBeta) {
-                      for (const b of existingBeta.split(",")) {
-                        const trimmed = b.trim()
-                        if (trimmed) betaSet.add(trimmed)
-                      }
-                    }
-                    if (Array.isArray(wirePayload.betas)) {
-                      for (const b of wirePayload.betas) {
-                        if (typeof b === "string" && b.trim()) betaSet.add(b.trim())
-                      }
-                    }
-                    betaSet.add(ANTHROPIC_COMPACT_BETA)
-                    headers["anthropic-beta"] = [...betaSet].join(",")
-                    if (!prepared.kind.transport && prepared.apiKey) {
-                      if (prepared.settings.auth === "bearer") headers["authorization"] = `Bearer ${prepared.apiKey}`
-                      else headers["x-api-key"] = prepared.apiKey
-                    }
-                  } else {
-                    url = base.endsWith("/responses") ? `${base}/compact` : `${base}/responses/compact`
-                    const input = Array.isArray(wirePayload.input) ? wirePayload.input : []
-                    // Per OpenAI's keep-prefix-unchanged guide, GPT-6.2+ carries static system
-                    // instructions in `input[0]` and must omit top-level `instructions` on `/compact`.
-                    const omitInstructions = supportsOpenAIEphemeralInstructions({
-                      api: prepared.api,
-                      key: model.key,
-                      thinkingBinding: effective.thinkingBinding.value
-                    })
-                    const combinedInstructions = omitInstructions
-                      ? ""
-                      : [
-                          typeof wirePayload.instructions === "string" ? wirePayload.instructions.trim() : "",
-                          req.instructions.trim()
-                        ]
-                          .filter(Boolean)
-                          .join("\n\n")
-                    coveredPrefixHash = computeCoveredPrefixHash(
-                      responsesBinding,
-                      wirePayload,
-                      {
-                        connectionId: prepared.connection.id,
-                        modelId: model.id,
-                        connectionStamp
-                      },
-                      withPrior.compactionPrefixes
-                    )
-                    body = {
-                      model: model.key,
-                      input,
-                      ...(combinedInstructions ? { instructions: combinedInstructions } : {})
-                    }
-                    if (!prepared.kind.transport && prepared.apiKey) {
-                      headers["authorization"] = `Bearer ${prepared.apiKey}`
-                    }
-                  }
-                  const bodyJson = JSON.stringify(body)
+
+                  let builtCompact = buildCompactionRequest("check")
+                  const bodyJson = JSON.stringify(builtCompact.body)
                   const inputTokensEst = Math.min(Number.MAX_SAFE_INTEGER, Buffer.byteLength(bodyJson, "utf8") + 256)
                   const outputTokensEst =
-                    typeof body.max_tokens === "number" && Number.isFinite(body.max_tokens) && body.max_tokens > 0
-                      ? body.max_tokens
+                    typeof builtCompact.body.max_tokens === "number" &&
+                    Number.isFinite(builtCompact.body.max_tokens) &&
+                    builtCompact.body.max_tokens > 0
+                      ? builtCompact.body.max_tokens
                       : 4096
                   const costSources = sourcesOf(prepared, model)
                   const bounding = admissionBound(
@@ -5730,8 +5932,20 @@ export const layer = (options: ProvidersOptions = {}) =>
                   )
                   if (!allowed)
                     return yield* providerError("budget_held", "The compaction request is held at its limit.")
-                  const closeFailed = (err: ProviderError) =>
-                    fromStorage(
+                  const closeFailed = (
+                    err: ProviderError,
+                    billed?: { readonly counts: TokenCounts; readonly rawUsage: Record<string, unknown> }
+                  ) => {
+                    const failedCost = billed
+                      ? costOf(registry.costs.list(), target, {
+                          counts: billed.counts,
+                          pricing,
+                          capture: { ...emptyCapture(), rawUsage: billed.rawUsage },
+                          price: firstPrice(costSources),
+                          sources: costSources
+                        })
+                      : null
+                    return fromStorage(
                       writer.CloseLlmRequest({
                         userId: req.userId,
                         request: {
@@ -5741,7 +5955,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                           endedAt: Date.now(),
                           responseModel: null,
                           upstream: null,
-                          counts: {
+                          counts: billed?.counts ?? {
                             inputUncached: null,
                             cacheRead: null,
                             cacheWrite: null,
@@ -5749,25 +5963,53 @@ export const layer = (options: ProvidersOptions = {}) =>
                             output: null,
                             reasoning: null
                           },
-                          usageSource: "none",
-                          rawUsage: null,
+                          usageSource: billed ? "reported" : "none",
+                          rawUsage: billed?.rawUsage ?? null,
                           reportedCost: null,
-                          cost: null,
+                          cost: failedCost,
                           error: { class: err.reason, message: err.message }
                         }
                       })
                     ).pipe(Effect.ignore, Effect.andThen(Effect.fail(err)))
+                  }
 
-                  const response = yield* Effect.tryPromise({
-                    try: () => transportFetch(url, { method: "POST", headers, body: bodyJson }),
-                    catch: (error) =>
-                      providerError("network", prepared.scrub(error instanceof Error ? error.message : String(error)))
-                  }).pipe(Effect.catch((err) => closeFailed(err)))
-                  const rawText = yield* Effect.tryPromise({
-                    try: () => response.text(),
-                    catch: (error) =>
-                      providerError("network", prepared.scrub(error instanceof Error ? error.message : String(error)))
-                  }).pipe(Effect.catch((err) => closeFailed(err)))
+                  const sendCompaction = (built: typeof builtCompact) =>
+                    Effect.gen(function* () {
+                      const response = yield* Effect.tryPromise({
+                        try: () =>
+                          transportFetch(built.url, {
+                            method: "POST",
+                            headers: built.headers,
+                            body: JSON.stringify(built.body)
+                          }),
+                        catch: (error) =>
+                          providerError(
+                            "network",
+                            prepared.scrub(error instanceof Error ? error.message : String(error))
+                          )
+                      })
+                      const rawText = yield* Effect.tryPromise({
+                        try: () => response.text(),
+                        catch: (error) =>
+                          providerError(
+                            "network",
+                            prepared.scrub(error instanceof Error ? error.message : String(error))
+                          )
+                      })
+                      return { response, rawText }
+                    })
+
+                  let sent = yield* sendCompaction(builtCompact).pipe(Effect.catch((err) => closeFailed(err)))
+                  if (
+                    !sent.response.ok &&
+                    builtCompact.sentSignedThinking &&
+                    refusesSigned({ status: sent.response.status, message: sent.rawText })
+                  ) {
+                    builtCompact = buildCompactionRequest("strip")
+                    sent = yield* sendCompaction(builtCompact).pipe(Effect.catch((err) => closeFailed(err)))
+                  }
+                  const { response, rawText } = sent
+                  const coveredPrefixHash = builtCompact.coveredPrefixHash
                   if (!response.ok) {
                     const err = providerError(
                       response.status === 401 || response.status === 403
@@ -5791,8 +6033,31 @@ export const layer = (options: ProvidersOptions = {}) =>
                       ? parseAnthropicCompactionResponse(parsedJson)
                       : parseOpenAICompactionResponse(parsedJson)
                   if (!parsed) {
+                    const obj = isPlain(parsedJson) ? parsedJson : null
+                    const stopReason = typeof obj?.stop_reason === "string" ? obj.stop_reason : null
+                    const rawUsage = isPlain(obj?.usage) ? obj.usage : null
+                    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null)
+                    const billed = rawUsage
+                      ? {
+                          counts: {
+                            inputUncached: num(rawUsage.input_tokens),
+                            cacheRead: num(rawUsage.cache_read_input_tokens),
+                            cacheWrite: num(rawUsage.cache_creation_input_tokens),
+                            cacheWriteLong: null,
+                            output: num(rawUsage.output_tokens),
+                            reasoning: null
+                          } satisfies TokenCounts,
+                          rawUsage
+                        }
+                      : undefined
                     return yield* closeFailed(
-                      providerError("bad_request", `Provider response did not include a valid ${format} block.`)
+                      providerError(
+                        "bad_request",
+                        stopReason
+                          ? `Provider compaction stopped with "${stopReason}" and did not include a valid ${format} block.`
+                          : `Provider response did not include a valid ${format} block.`
+                      ),
+                      billed
                     )
                   }
                   const settledCost = costOf(registry.costs.list(), target, {

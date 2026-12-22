@@ -5,7 +5,7 @@ import type { Price } from "@dreamspan/shared/providers.ts"
 import type { PriceEntry, PriceTable } from "./types.ts"
 
 const source = "https://platform.claude.com/docs/en/about-claude/pricing"
-const checked = "2026-11-16"
+const checked = "2026-12-21"
 const geo =
   "US-only inference (`inference_geo`) costs 1.1x on Claude 4.6 and later; the app doesn't send it, so it isn't priced."
 
@@ -34,6 +34,7 @@ export const anthropicPrices: PriceTable = {
   "claude-mythos-5-1": entry(claude(10, 12.5, 20, 0.25, 50), "Limited availability."),
   "claude-fable-5": entry(claude(10, 12.5, 20, 1, 50), geo),
   "claude-mythos-5": entry(claude(10, 12.5, 20, 1, 50), "Limited availability."),
+  "claude-opus-5-6": entry(claude(4, 5, 8, 0.2, 20), geo),
   "claude-opus-5-5": entry(claude(4, 5, 8, 0.2, 20), geo),
   "claude-opus-5": entry(claude(5, 6.25, 10, 0.5, 25), geo),
   "claude-opus-4-8": entry(claude(5, 6.25, 10, 0.5, 25), geo),
@@ -41,6 +42,7 @@ export const anthropicPrices: PriceTable = {
   "claude-opus-4-6": entry(claude(5, 6.25, 10, 0.5, 25), geo),
   "claude-opus-4-5-20251101": entry(claude(5, 6.25, 10, 0.5, 25)),
   "claude-opus-4-5": entry(claude(5, 6.25, 10, 0.5, 25), "The undated alias of claude-opus-4-5-20251101."),
+  "claude-sonnet-5-6": entry(claude(2, 2.5, 4, 0.1, 10), geo),
   "claude-sonnet-5-5": entry(claude(2, 2.5, 4, 0.1, 10), geo),
   "claude-sonnet-5": entry(claude(2, 2.5, 4, 0.2, 10), geo),
   "claude-sonnet-4-6": entry(claude(3, 3.75, 6, 0.3, 15), geo),

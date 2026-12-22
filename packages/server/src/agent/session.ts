@@ -1299,8 +1299,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 Effect.gen(function* () {
                   if (event.type === "retrying" && event.notice) request.onNotice?.(event.notice)
                   else if (event.type === "waiting-cache") request.onWaitingCache?.(event.waiting)
-                  else if (event.type === "attempt") requestId = event.requestId
-                  else if (event.type === "done") {
+                  else if (event.type === "attempt") {
+                    requestId = event.requestId
+                    if (!isNonWriteSplit && !called) emit({ thinkingTokens: 0 })
+                  } else if (event.type === "done") {
                     if (event.upstream) request.onUpstream?.(event.upstream)
                     done = { ...event.message, inspectionRequestId: event.requestId } as AssistantMessage
                     rawArguments = event.toolArguments
@@ -1330,7 +1332,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     }
                   } else if (event.type === "thinking-block") {
                     if (!isNonWriteSplit && !called) emit({ thinking: event.active })
+                  } else if (event.type === "thinking-tokens") {
+                    if (!isNonWriteSplit && !called) emit({ thinkingTokens: event.tokens })
                   } else if (event.type === "text" || event.type === "thinking") {
+                    if (event.type === "thinking" && event.delta.length === 0) return
                     // Preserve the failed/aborted turn too; a stop must not replace its
                     // already visible text with an empty assistant in the transcript.
                     const previous = partial.content.at(-1)

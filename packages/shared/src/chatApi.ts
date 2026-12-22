@@ -394,6 +394,8 @@ export const ChatEvent = Schema.Union([
         sequence: LiveSequence,
         waitingCache: Schema.optionalKey(Schema.Boolean),
         thinking: Schema.optionalKey(Schema.Boolean),
+        /** Estimated thinking tokens streamed so far, when reported by the provider. */
+        thinkingTokens: Schema.optionalKey(Schema.Int),
         /** The reasoning streamed so far, when there is any. */
         reasoning: Schema.optionalKey(Schema.String),
         /** The reply sections' panel text streamed so far, when there is any (spec/REPLY-SECTIONS.md). */
@@ -457,6 +459,8 @@ export const ChatEvent = Schema.Union([
     versionId: VersionId,
     /** A provider block can start before its first text. An empty delta changes only this state. */
     thinking: Schema.optionalKey(Schema.Boolean),
+    /** Estimated thinking tokens generated so far (0 clears the live counter). */
+    thinkingTokens: Schema.optionalKey(Schema.Int),
     offset: Schema.Int,
     text: Schema.String,
     replace: LiveReplace,

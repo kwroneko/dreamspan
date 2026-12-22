@@ -27,6 +27,8 @@ const now = Date.parse("2026-11-16T12:00:00Z")
  */
 const MAIN_MODELS: Readonly<Record<string, ReadonlyArray<string>>> = {
   anthropic: [
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
     "claude-fable-5-2",
     "claude-mythos-5-2",
     "claude-fable-5-1",
@@ -50,6 +52,8 @@ const MAIN_MODELS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "claude-haiku-4-5"
   ],
   "amazon-bedrock": [
+    ...["global", "us"].map((p) => `${p}.anthropic.claude-opus-5-6`),
+    ...["global", "us", "in"].map((p) => `${p}.anthropic.claude-sonnet-5-6`),
     "global.anthropic.claude-fable-5-2",
     "us.anthropic.claude-fable-5-2",
     "global.anthropic.claude-mythos-5-2",
@@ -78,6 +82,8 @@ const MAIN_MODELS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "us.anthropic.claude-3-haiku-20240307-v1:0"
   ],
   "google-vertex": [
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
     "claude-fable-5-2",
     "claude-haiku-5-5",
     "claude-sonnet-5-5",

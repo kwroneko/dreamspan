@@ -48,9 +48,48 @@ describe("prefill without an unmeasured model exclusion", () => {
   })
 
   it("keeps the recorded direct and routed Claude refusals, and explicit None", () => {
-    for (const key of ["claude-sonnet-4-6", "claude-haiku-5-5", "claude-sonnet-5", "claude-fable-5-2"])
+    for (const key of [
+      "claude-sonnet-4-6",
+      "claude-haiku-5-5",
+      "claude-sonnet-5",
+      "claude-fable-5-2",
+      "claude-opus-5-6",
+      "claude-sonnet-5-6"
+    ])
       expect(dialect("anthropic", "anthropic-messages", key, "anthropic"), key).toBe("none")
+    expect(
+      dialect("anthropic-bedrock", "anthropic-messages", "global.anthropic.claude-opus-5-6", "anthropic-bedrock")
+    ).toBe("none")
+    expect(dialect("anthropic-vertex", "anthropic-messages", "claude-sonnet-5-6", "anthropic-vertex")).toBe("none")
     expect(dialect("openrouter", "openai-completions", "anthropic/claude-haiku-5.5", "openrouter")).toBe("none")
+    expect(dialect("openrouter", "openai-completions", "anthropic/claude-opus-5.6", "openrouter")).toBe("none")
+    expect(dialect("openrouter", "openai-completions", "anthropic/claude-sonnet-5.6", "openrouter")).toBe("none")
+    expect(dialect("openrouter", "anthropic-messages", "~anthropic/claude-opus-latest", "openrouter")).toBe("none")
+    expect(dialect("openrouter", "anthropic-messages", "~anthropic/claude-sonnet-latest", "openrouter")).toBe("none")
+    expect(dialect("unorouter-anthropic", "anthropic-messages", "uno.claude-opus-5-6[1m]", "unorouter")).toBe("none")
+    expect(dialect("unorouter-anthropic", "anthropic-messages", "claude-opus-5.6[1m]", "unorouter")).toBe("none")
+    expect(dialect("unorouter-anthropic", "anthropic-messages", "or-claude-opus-5.6", "unorouter")).toBe("none")
+    expect(
+      resolveModel("claude-opus-5-6", {}, {}, {}, {}, { kind: "anthropic", api: "anthropic-messages" }).maxImages.value
+    ).toBe(600)
+    expect(
+      resolveModel("~anthropic/claude-opus-latest", {}, {}, {}, {}, { kind: "openrouter", api: "anthropic-messages" })
+        .maxImages.value
+    ).toBe(600)
+    expect(
+      resolveModel(
+        "or-claude-opus-5.6",
+        {},
+        { settings: { wireApi: "anthropic-messages" } },
+        {},
+        {},
+        { kind: "unorouter", api: "openai-completions", provider: "unorouter" }
+      ).maxImages.value
+    ).toBe(600)
+    expect(
+      resolveModel("claude-haiku-4-5-20251001", {}, {}, {}, {}, { kind: "anthropic", api: "anthropic-messages" })
+        .maxImages.value
+    ).toBe(100)
     expect(
       resolveModel(
         "museum-gpt",

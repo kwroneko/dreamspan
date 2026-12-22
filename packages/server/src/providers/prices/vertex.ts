@@ -8,7 +8,7 @@ import { claude } from "./anthropic.ts"
 import type { PriceEntry, PriceTable } from "./types.ts"
 
 const source = "https://cloud.google.com/model-garden/partner-models/pricing"
-const checked = "2026-11-16"
+const checked = "2026-12-21"
 
 const entry = (price: Price, note?: string): PriceEntry => ({ price, source, checked, ...(note ? { note } : {}) })
 
@@ -16,6 +16,8 @@ const entry = (price: Price, note?: string): PriceEntry => ({ price, source, che
 export const VERTEX_REGIONAL_MULTIPLIER = 1.1
 
 export const vertexPrices: PriceTable = {
+  "claude-opus-5-6": entry(claude(4, 5, 8, 0.2, 20)),
+  "claude-sonnet-5-6": entry(claude(2, 2.5, 4, 0.1, 10)),
   "claude-fable-5-2": entry(claude(8, 10, 16, 0.2, 40)),
   // "If a query input context is longer than or equal to 100k tokens, all tokens are charged at
   // long context rates."

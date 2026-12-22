@@ -6,6 +6,7 @@ import { effectiveProviderCompaction } from "@dreamspan/shared/lcmSettings.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect, Option, Stream } from "effect"
 import { SummaryChecks } from "../lcm/OutputChecks.ts"
+import { thinkingAllowance } from "../lcm/request.ts"
 import type { AssembledRequest, ModelInput } from "../assembler/types.ts"
 import { providerRequest, rolloutPrefix } from "../assembler/wire.ts"
 import { GenerationFailed, type GenerationRequest } from "../chat/Generator.ts"
@@ -289,7 +290,14 @@ export const workshopCompactor: RunCompactor = {
         base + (settings.tail && settings.tail !== base ? `\nUser's summary preference: ${settings.tail}` : "")
       ).replaceAll("{{words}}", String(Math.floor(target * 0.75)))
       const checks = yield* Effect.serviceOption(SummaryChecks)
-      const allowance = (summaryModel.context ?? 128_000) - target * 3 - (yield* countText(instruction)) - 128
+      const thinkRoom = thinkingAllowance(summaryModel)
+      const summaryMaxTokens = Math.min(summaryModel.maxOutput ?? Number.POSITIVE_INFINITY, target * 2 + thinkRoom)
+      const reservedOutput = Math.min(summaryMaxTokens, Math.floor((summaryModel.context ?? 128_000) / 2))
+      const allowance =
+        (summaryModel.context ?? 128_000) -
+        Math.max(target * 3, target + reservedOutput) -
+        (yield* countText(instruction)) -
+        128
       if (allowance < (yield* countText(JSON.stringify({ workshop_transcript: "x" }))))
         return yield* new GenerationFailed({
           class: "budget",
@@ -439,7 +447,7 @@ export const workshopCompactor: RunCompactor = {
         const targetInfo = { api: summaryModel.api, key: summaryModel.key, kind: summaryModel.kind }
         const suffix = forTarget(liveSuffix(slice), targetInfo)
         const baseWire = rolloutPrefix(
-          { ...prefix, prefill: null, samplers: { ...prefix.samplers, max_tokens: target * 2 } },
+          { ...prefix, prefill: null, samplers: { ...prefix.samplers, max_tokens: summaryMaxTokens } },
           summaryModel
         )
         const wire = rolloutRequest(
@@ -513,7 +521,7 @@ export const workshopCompactor: RunCompactor = {
               { role: "system", content: instruction },
               { role: "user", content: JSON.stringify({ workshop_transcript: part }) }
             ],
-            samplers: { ...prefix.samplers, max_tokens: target * 2 }
+            samplers: { ...prefix.samplers, max_tokens: summaryMaxTokens }
           }
           if (input.beforeSummary && !(yield* input.beforeSummary())) return null
           const wire = providerRequest(assembled, summaryModel)

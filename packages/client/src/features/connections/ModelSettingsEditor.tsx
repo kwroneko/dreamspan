@@ -9,7 +9,8 @@ import {
   defaultReplyLength,
   effectiveContextBudget,
   ModelSettings,
-  supportedEfforts
+  supportedEfforts,
+  type ThinkingDisplay
 } from "@dreamspan/shared/modelSettings.ts"
 import { isOpenRouterTarget, mergeOpenRouterRouting } from "@dreamspan/shared/openrouterRouting.ts"
 import {
@@ -48,6 +49,7 @@ import { Tabs } from "../../ui/Tabs.tsx"
 import { THINKING_BINDING_HELP } from "@dreamspan/shared/thinkingPreservation.ts"
 import {
   defaultRouterWireApi,
+  resolveEffectiveWireApi,
   routerWireOptions,
   WIRE_API_LABELS,
   type RouterWireApi
@@ -224,10 +226,7 @@ function ThinkingBindingHelpPopover() {
 }
 
 const thinkingBindingItems = (
-  resolved:
-    | { readonly value: "prefix_bound" | "unbound"; readonly source: FieldSource }
-    | "each"
-    | undefined
+  resolved: { readonly value: "prefix_bound" | "unbound"; readonly source: FieldSource } | "each" | undefined
 ) => [
   resolved === "each"
     ? { value: "auto" as const, ...EACH }
@@ -980,6 +979,30 @@ export function ModelFields({
     knownWires.some((wire) => wire.api === "openai-completions") ||
     Object.keys(rowsOf(settings.logit_bias)).length > 0
   const effort = sampler("reasoning_effort")
+  const thinkingDisplay = getAt(settings, ["thinkingDisplay"])
+  const wireApiSetting = getAt(settings, ["wireApi"])
+  const showThinkingDisplay =
+    !known ||
+    knownWires.some((wire, idx) => {
+      const m = models[idx]
+      const ownWire = (m?.overrides.settings?.wireApi ?? m?.upstream.settings?.wireApi) as RouterWireApi | undefined
+      const effectiveWire = typeof wireApiSetting === "string" ? (wireApiSetting as RouterWireApi) : ownWire
+      return (
+        resolveEffectiveWireApi({
+          provider: wire.provider,
+          kind: wire.kind,
+          api: wire.api,
+          key: wire.key,
+          wireApi: effectiveWire
+        }) === "anthropic-messages"
+      )
+    }) ||
+    thinkingDisplay !== undefined
+  const anyAlwaysOnClaude = models.some((m) =>
+    /claude-(?:(?:fable|mythos)-|(?:opus|sonnet|haiku)-5[.-][5-9]|(?:opus|sonnet|haiku)-(?:[6-9]|[1-9]\d)(?!\d))/i.test(
+      m.key
+    )
+  )
   const cacheLayout = (values.overrides.cacheLayout ?? {}) as Record<string, unknown>
   const summarySplit = cacheLayout.summarySplit
   const summaryWire = one ? wires[0] : null
@@ -1038,6 +1061,40 @@ export function ModelFields({
               </div>
             </Field>
           )}
+          {showThinkingDisplay &&
+            wrap(
+              "thinkingDisplay",
+              <Field
+                label="Thinking display"
+                about="Whether Claude returns readable thinking summaries or omits them. Both cost the same tokens; Omitted lowers latency while keeping preserved thinking and streamed token progress."
+              >
+                <Select
+                  items={[
+                    {
+                      value: "auto" as const,
+                      label: "Default (Summarized)",
+                      description: "Requests readable thinking summaries at no extra token cost."
+                    },
+                    {
+                      value: "summarized" as const,
+                      label: "Summarized",
+                      description: "Returns readable thinking summaries (same token cost as Omitted)."
+                    },
+                    {
+                      value: "omitted" as const,
+                      label: "Omitted",
+                      description:
+                        "Skips summary generation for lower latency; keeps signed thinking and streamed token progress where supported."
+                    }
+                  ]}
+                  value={thinkingDisplay === "summarized" || thinkingDisplay === "omitted" ? thinkingDisplay : "auto"}
+                  disabled={!edited.reasoning.value && !anyAlwaysOnClaude}
+                  onValueChange={(next: "auto" | ThinkingDisplay) =>
+                    set("settings", ["thinkingDisplay"], next === "auto" ? undefined : next)
+                  }
+                />
+              </Field>
+            )}
         </div>
       </Group>
 

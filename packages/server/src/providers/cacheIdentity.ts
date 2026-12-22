@@ -5,6 +5,7 @@ import { Predicate } from "effect"
 import { canonicalJson } from "@dreamspan/shared/editing.ts"
 import type { WireContext } from "../assembler/types.ts"
 import { sentWire } from "../assembler/wire.ts"
+import { THINKING_TOKEN_COUNT_BETA } from "./claudeThinking.ts"
 
 const outputFields = new Set([
   "temperature",
@@ -25,8 +26,25 @@ const outputFields = new Set([
   "stream",
   "stream_options"
 ])
+const normalizeCacheField = (key: string, value: unknown): unknown => {
+  // Anthropic documents that `thinking.display` and the streamed token-count beta do not affect prompt caching.
+  if (key === "thinking" && Predicate.isObject(value)) {
+    const { display: _display, ...rest } = value as Record<string, unknown>
+    return rest
+  }
+  if (key === "betas" && Array.isArray(value)) {
+    const filtered = value.filter((b) => b !== THINKING_TOKEN_COUNT_BETA)
+    return filtered.length > 0 ? filtered : undefined
+  }
+  return value
+}
 const fieldsExcept = (record: Record<string, unknown>, keys: ReadonlyArray<string>) =>
-  Object.fromEntries(Object.entries(record).filter(([key]) => !keys.includes(key) && !outputFields.has(key)))
+  Object.fromEntries(
+    Object.entries(record)
+      .filter(([key]) => !keys.includes(key) && !outputFields.has(key))
+      .map(([key, value]) => [key, normalizeCacheField(key, value)] as const)
+      .filter(([, value]) => value !== undefined)
+  )
 
 interface Identity {
   readonly requested: string | null

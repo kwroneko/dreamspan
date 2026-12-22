@@ -23,8 +23,17 @@ import type { AppClient } from "../src/rpc.ts"
 
 // rpc.ts reads the page's location when imported.
 vi.stubGlobal("location", { protocol: "http:", host: "127.0.0.1" })
-const { ChatSession, executedStages, liveSidecar, liveReasoning, liveSections, liveSteps, liveText, liveThinking } =
-  await import("../src/features/chat/session.ts")
+const {
+  ChatSession,
+  executedStages,
+  liveSidecar,
+  liveReasoning,
+  liveSections,
+  liveSteps,
+  liveText,
+  liveThinking,
+  liveThinkingTokens
+} = await import("../src/features/chat/session.ts")
 
 const chatId = "chat-1" as ChatId
 const chat = {
@@ -681,20 +690,29 @@ describe("ChatSession", () => {
     const versionId = reply.id
     const block = { _tag: "Reasoning", versionId, offset: 0, text: "" } as const
     try {
-      receive({ ...block, thinking: true, sequence: 1 })
+      receive({ ...block, thinking: true, thinkingTokens: 256, sequence: 1 })
       flush()
       expect(registry.get(liveThinking(versionId))).toBe(true)
+      expect(registry.get(liveThinkingTokens(versionId))).toBe(256)
       expect(registry.get(liveReasoning(versionId))).toBe("")
-      receive({ ...block, thinking: false, sequence: 2 })
+      receive({ ...block, thinking: false, thinkingTokens: 0, sequence: 2 })
       flush()
       expect(registry.get(liveThinking(versionId))).toBe(false)
-      receive({ ...block, thinking: true, text: "Summary", sequence: 4 })
+      expect(registry.get(liveThinkingTokens(versionId))).toBeNull()
+      receive({ ...block, thinking: true, thinkingTokens: 512, text: "Summary", sequence: 4 })
       flush()
-      receive({ _tag: "Hello", live: [{ versionId, text: "", sequence: 3 }] })
+      receive({ _tag: "Hello", live: [{ versionId, text: "", thinkingTokens: 128, sequence: 3 }] })
       expect(registry.get(liveThinking(versionId))).toBe(true)
+      expect(registry.get(liveThinkingTokens(versionId))).toBe(512)
       expect(registry.get(liveReasoning(versionId))).toBe("Summary")
+      receive({ _tag: "Hello", live: [{ versionId, text: "", thinking: true, thinkingTokens: 768, sequence: 5 }] })
+      expect(registry.get(liveThinkingTokens(versionId))).toBe(768)
+      receive({ _tag: "Steps", versionId, steps: [], blockBoundary: true })
+      expect(registry.get(liveThinking(versionId))).toBe(false)
+      expect(registry.get(liveThinkingTokens(versionId))).toBeNull()
       receive({ _tag: "Version", version: { ...reply, status: "complete", reasoning: "Summary" } as Version })
       expect(registry.get(liveThinking(versionId))).toBe(false)
+      expect(registry.get(liveThinkingTokens(versionId))).toBeNull()
       expect(registry.get(liveReasoning(versionId))).toBeNull()
     } finally {
       s.dispose()

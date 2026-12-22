@@ -30,10 +30,12 @@ describe("ChatHub", () => {
       const queue = yield* hub.subscribe(chatId, () => ({ _tag: "Hello", live: [] }))
       yield* Queue.take(queue)
       const block = { _tag: "Reasoning", versionId, offset: 0, text: "" } as const
-      hub.publish(chatId, { ...block, thinking: true, sequence: 1 })
-      hub.publish(chatId, { ...block, text: "Tide", sequence: 2 })
+      hub.publish(chatId, { ...block, thinking: true, thinkingTokens: 128, sequence: 1 })
+      hub.publish(chatId, { ...block, text: "Tide", thinkingTokens: 256, sequence: 2 })
       hub.publish(chatId, { ...block, offset: 4, thinking: false, sequence: 3 })
-      assert.deepStrictEqual(yield* Queue.take(queue), [{ ...block, text: "Tide", thinking: false, sequence: 3 }])
+      assert.deepStrictEqual(yield* Queue.take(queue), [
+        { ...block, text: "Tide", thinking: false, thinkingTokens: 256, sequence: 3 }
+      ])
     }).pipe(Effect.scoped, Effect.provide(ChatHub.layer))
   )
 

@@ -97,11 +97,7 @@ export const replayTerms = (target: {
 }): ReplayTerms => {
   if (target.thinkingBinding !== undefined) return { prefix: target.thinkingBinding === "prefix_bound" }
   if (target.api === "anthropic-messages") return { prefix: claudeBoundThinking(target.key, target.catalogKey) }
-  const known = knownThinkingBinding(
-    { kind: target.kind ?? "", api: target.api },
-    target.key,
-    target.catalogKey
-  )
+  const known = knownThinkingBinding({ kind: target.kind ?? "", api: target.api }, target.key, target.catalogKey)
   if (known !== null) return { prefix: known.value === "prefix_bound" }
   return { prefix: false }
 }
@@ -195,7 +191,9 @@ const stepHash = (prev: string, chunk: string) =>
 
 /** SHA-256 digest of a payload's canonical head (model, system, tools, etc.). */
 export const headDigestOf = (binding: ThinkingBinding, payload: Record<string, unknown>) =>
-  createHash("sha256").update(stable(binding.head(payload))).digest("hex")
+  createHash("sha256")
+    .update(stable(binding.head(payload)))
+    .digest("hex")
 
 /** Encodes a compaction's covered prefix hash together with the request head digest. */
 export const encodeCoveredPrefixHash = (headDigest: string, chainDigest: string) => `${headDigest}:${chainDigest}`
@@ -531,7 +529,7 @@ export const providerDroppedThinking = (event: unknown): number | undefined => {
       ? object(data.message)?.input_transformations
       : data?.type === "message_delta"
         ? (data.input_transformations ?? object(data.delta)?.input_transformations)
-        : response?.input_transformations ?? data?.input_transformations
+        : (response?.input_transformations ?? data?.input_transformations)
   if (!Array.isArray(list)) return undefined
   return list.filter((entry) => {
     const rec = object(entry)
@@ -851,6 +849,6 @@ export const refusesSigned = (error: {
 }) =>
   error.status === 400 &&
   !error.afterTokens &&
-  /Invalid `signature` in `(?:redacted_)?thinking` block\. The block is bound to a different conversation\./.test(
+  /Invalid `?signature`? in `?(?:redacted_)?thinking`? block\. The block is bound to a different conversation\./.test(
     error.message
   )

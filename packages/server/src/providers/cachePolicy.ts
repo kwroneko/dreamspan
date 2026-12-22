@@ -207,8 +207,13 @@ export const documentedCacheMinimum = (target: Target): number | null => {
       "vercel-ai-gateway"
     ].includes(provider)
   ) {
-    // claudeSource, "Cache limitations" (read 2026-11-07).
-    if (/^(fable|mythos-5|opus-5|sonnet-5-5|haiku-5)/.test(claude)) return 512
+    // claudeSource, "Cache limitations" (read 2026-11-07; updated 2026-12-21 for Claude 5.6).
+    if (
+      /^(fable|mythos-5|opus-5|sonnet-5-(?:[5-9]|[1-9]\d(?!\d))|haiku-5|(?:opus|sonnet|haiku|fable|mythos)-(?:[6-9]|[1-9]\d)(?!\d))/.test(
+        claude
+      )
+    )
+      return 512
     if (/^(mythos-preview|opus-4-7)/.test(claude)) return 2048
     if (/^(opus-4-6|opus-4-5|haiku-4-5)/.test(claude)) return 4096
     if (/^(opus-4-8|sonnet-5|sonnet-4|opus-4)/.test(claude)) return 1024

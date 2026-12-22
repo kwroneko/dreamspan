@@ -144,6 +144,7 @@ export type GenerationChunk =
       }
     }
   | { readonly thinking: boolean }
+  | { readonly thinkingTokens: number }
   | { readonly reasoning: string }
   /**
    * A plain reply's reasoning as the provider sent it (`NativeReasoning` JSON, assembler/

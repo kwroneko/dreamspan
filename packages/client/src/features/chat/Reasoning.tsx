@@ -25,7 +25,7 @@ import { SlotOutlet } from "../../slots.tsx"
 import { reasoningActions, reasoningPanels } from "./presentation.tsx"
 import { collapseCount, subscribeCollapses } from "./reasoningActions.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
-import { liveReasoning, liveSections, liveText, liveThinking, type ChatSession } from "./session.ts"
+import { liveReasoning, liveSections, liveText, liveThinking, liveThinkingTokens, type ChatSession } from "./session.ts"
 import { ThinkingEditor, thinkingPanel, useThinkingEditor } from "./editThinking.tsx"
 import { useAutoOpen } from "./autoOpen.ts"
 import type { MessageDraft } from "./messageDraft.ts"
@@ -41,16 +41,21 @@ const tokenCount = (count: number, approximate: boolean) =>
   `${approximate ? "~" : ""}${count.toLocaleString()} ${count === 1 ? "token" : "tokens"}`
 
 /**
- * Header length for a reasoning block: live word count while streaming (avoids client-side BPE
- * tokenization overhead), then API-reported tokens for native reasoning (or tokenizer estimate if
- * the provider gave none) and server-tokenized tokens for extracted `<think>` sections.
+ * Header length for a reasoning block: live provider-estimated thinking tokens when available
+ * while streaming (else live word count, avoiding client-side BPE overhead), then API-reported
+ * tokens for native reasoning (or tokenizer estimate if the provider gave none) and
+ * server-tokenized tokens for extracted `<think>` sections.
  */
 export const reasoningLengthLabel = (
   kind: "reasoning" | "sections",
   text: string,
   streaming: boolean,
-  metrics: Pick<VersionMetrics, "reasoning" | "reasoningEstimated" | "replySectionsTokens"> | null
+  metrics: Pick<VersionMetrics, "reasoning" | "reasoningEstimated" | "replySectionsTokens"> | null,
+  liveTokens: number | null = null
 ): string => {
+  if (streaming && kind === "reasoning" && liveTokens !== null && liveTokens > 0) {
+    return tokenCount(liveTokens, true)
+  }
   if (!streaming && metrics !== null) {
     if (kind === "reasoning" && metrics.reasoning !== null && metrics.reasoning > 0) {
       return tokenCount(metrics.reasoning, metrics.reasoningEstimated)
@@ -190,7 +195,9 @@ function ReasoningBlock({
   const hintId = useId()
   const viewer = useViewPrefs()
   const metrics = useVersionMetrics(session, version, !streaming)
-  const lengthLabel = reasoningLengthLabel(kind, text, streaming, metrics)
+  const liveTokens = useAtomValue(liveThinkingTokens(version.id))
+  const isContinuedReasoning = version.sourceVersionId !== null && (version.reasoning ?? "").length > 0
+  const lengthLabel = reasoningLengthLabel(kind, text, streaming, metrics, isContinuedReasoning ? null : liveTokens)
   // Both panels display through the reasoning placement's display scripts, as ST's do.
   const shown = useDisplayed({ version, session, parentSlotId, depth }, text, 6, streaming)
   const preferred: ReasoningDisplay = viewer.prefs.reasoning

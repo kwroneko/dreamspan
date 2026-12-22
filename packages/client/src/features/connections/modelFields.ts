@@ -94,6 +94,7 @@ const settingsPath = (...path: ReadonlyArray<string>): Path => ["settings", ...p
 export const MODEL_FIELDS = {
   reasoning: { label: "Reasoning", paths: [["reasoning"]] },
   reasoning_effort: { label: "Reasoning effort", paths: [settingsPath("samplers", "reasoning_effort")] },
+  thinkingDisplay: { label: "Thinking display", paths: [settingsPath("thinkingDisplay")] },
   openai_max_context: { label: "Context", paths: [settingsPath("samplers", "openai_max_context")] },
   context: { label: "Context window", paths: [["context"]] },
   openai_max_tokens: { label: "Reply length", paths: [settingsPath("samplers", "openai_max_tokens")] },

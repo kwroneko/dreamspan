@@ -9,10 +9,13 @@ const model = (id: string, overrides: Model["overrides"]) => ({ id: id as ModelI
 
 it("an edit ticks the fields it touched, typed text included", () => {
   const before = draftOf({}, 0)
-  expect(fieldsChanged(before, { ...before, settings: { samplers: { temperature: 0.5 } }, reasoning: "no" })).toEqual([
-    "reasoning",
-    "temperature"
-  ])
+  expect(
+    fieldsChanged(before, {
+      ...before,
+      settings: { samplers: { temperature: 0.5 }, thinkingDisplay: "omitted" },
+      reasoning: "no"
+    })
+  ).toEqual(["reasoning", "thinkingDisplay", "temperature"])
   expect(fieldsChanged(before, { ...before, drafts: { "overrides.maxImages": "x" } })).toEqual(["maxImages"])
   expect(fieldsChanged(before, { ...before, context: "abc" })).toEqual(["context"])
   expect(fieldsChanged(before, { ...before, rows: { "settings.routing": [{ name: "sort", value: "" }] } })).toEqual([

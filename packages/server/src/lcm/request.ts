@@ -4,7 +4,7 @@ import { AssemblyFailed } from "../assembler/types.ts"
 import { Effect } from "effect"
 import { summaryWords } from "@dreamspan/shared/lcmSettings.ts"
 import { isReasoningEffort, type ReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
-import { claudeThinkingForm } from "../providers/claudeThinking.ts"
+import { claudeDefaultEffort, claudeThinkingForm } from "../providers/claudeThinking.ts"
 import { googleBudget } from "../providers/googleThinking.ts"
 import type { AssemblyTransform } from "../assembler/pipeline.ts"
 import type { ContextSnapshot, Piece, RequestMessage } from "../assembler/types.ts"
@@ -231,23 +231,28 @@ export const THINKING_TOKENS: Readonly<Record<ReasoningEffort, number>> = {
  *   thinking: effort, max_tokens untouched; OpenAI Chat and Responses: reasoning tokens count in
  *   `max_completion_tokens`/`max_output_tokens`; Gemini level models: `maxOutputTokens` includes
  *   thought tokens): the level's tokens, and with no level set the provider's default level
- *   (Anthropic and Gemini high, OpenAI and others medium).
+ *   (Gemini high, Anthropic per `claudeDefaultEffort`, OpenAI and others medium).
  */
 export const thinkingAllowance = (model: ContextSnapshot["inputs"]["model"]): number => {
   if (!model) return 0
   const level = model.settings?.samplers?.reasoning_effort
   const set = isReasoningEffort(level) ? level : null
   if (model.mapping ? !model.mapping.reasoning : set === null) return 0
-  const key = model.catalogKey ?? model.key
+  const key = model.key
+  const catalogKey = model.catalogKey
   // Account for Gemini 4 reasoning on native and routed requests.
-  if ([model.key, key].some((id) => /(?:^|[-./:_])gemini-4-/i.test(id)))
+  if ([key, catalogKey].some((id) => id !== undefined && /(?:^|[-./:_])gemini-4-/i.test(id)))
     return Math.max(THINKING_TOKENS.medium, THINKING_TOKENS[set ?? "high"])
   // pi-ai sends Anthropic Messages adaptive thinking only where the model takes it (the forms
   // claudeThinking.ts knows), otherwise a budget it adds itself; on Bedrock, budgets are Claude's.
-  const adaptive = claudeThinkingForm(key) !== null
-  if (model.api === "anthropic-messages") return adaptive ? THINKING_TOKENS[set ?? "high"] : 0
+  const adaptive =
+    claudeThinkingForm(key) !== null || (catalogKey !== undefined && claudeThinkingForm(catalogKey) !== null)
+  const defaultEffort = claudeDefaultEffort(key, catalogKey)
+  if (model.api === "anthropic-messages") return adaptive ? THINKING_TOKENS[set ?? defaultEffort] : 0
   if (model.api === "bedrock-converse-stream")
-    return /claude/i.test(key) && !adaptive ? 0 : THINKING_TOKENS[set ?? "high"]
+    return (/claude/i.test(key) || (catalogKey !== undefined && /claude/i.test(catalogKey))) && !adaptive
+      ? 0
+      : THINKING_TOKENS[set ?? defaultEffort]
   if (model.api === "google-generative-ai") {
     // Gemini 2.5 takes budgets for minimal to high (higher levels clamp to high).
     const budgeted = googleBudget(key, "high") > 0
