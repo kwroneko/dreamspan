@@ -355,7 +355,8 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
               script_id: scriptId,
               position,
               call_ordinal: call.ordinal,
-              media_id: held?.id ?? null
+              media_id: held?.id ?? null,
+              source_json: image.source === undefined ? null : JSON.stringify(image.source)
             })}`
           }
         return { ...stands, replayed }
@@ -584,19 +585,22 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
     ScriptImages: ({ userId, rolloutId, scope, outerCallId }) =>
       Effect.gen(function* () {
         yield* ownedRun(sql, userId, rolloutId)
-        return yield* sql<{
+        const rows = yield* sql<{
           callId: string
           tool: string
           mediaId: string | null
           mimeType: string | null
           width: number | null
           height: number | null
-        }>`SELECT c.call_id AS callId, c.tool, m.id AS mediaId, m.mime AS mimeType, m.width, m.height
+          source: string | null
+        }>`SELECT c.call_id AS callId, c.tool, m.id AS mediaId, m.mime AS mimeType, m.width, m.height,
+            i.source_json AS source
           FROM script_runs s JOIN script_images i ON i.script_id = s.id
           JOIN script_calls c ON c.script_id = i.script_id AND c.ordinal = i.call_ordinal
           LEFT JOIN media_assets m ON m.id = i.media_id
           WHERE s.rollout_id = ${rolloutId} AND s.receipt_id = ${scopedId(scope, outerCallId)} AND s.status = 'completed'
           ORDER BY i.position`
+        return rows.map((row) => ({ ...row, source: row.source === null ? null : (JSON.parse(row.source) as unknown) }))
       }).pipe(query("ScriptImages")),
 
     UncertainDirectCalls: ({ userId, rolloutId }) =>

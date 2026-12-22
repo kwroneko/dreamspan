@@ -588,8 +588,8 @@ export const cloneScripts = Effect.fnUntraced(function* (
     // The images of its result stay with it. The run's own hold on one is copied with its age and
     // kind, so the copy keeps it no longer and shows it no wider than the hold it came from; nothing
     // else's is made one.
-    yield* sql`INSERT INTO script_images (script_id, position, call_ordinal, media_id)
-      SELECT ${id}, position, call_ordinal, media_id FROM script_images WHERE script_id = ${script.id}`
+    yield* sql`INSERT INTO script_images (script_id, position, call_ordinal, media_id, source_json)
+      SELECT ${id}, position, call_ordinal, media_id, source_json FROM script_images WHERE script_id = ${script.id}`
     yield* sql`INSERT OR IGNORE INTO rollout_media (rollout_id, media_id, owner_user_id, created_at, replay_only)
       SELECT ${input.targetRolloutId}, media_id, owner_user_id, created_at, replay_only FROM rollout_media
       WHERE rollout_id = ${input.sourceRolloutId}

@@ -3,7 +3,7 @@
 // `run_js` called again (runTool.ts) and for a receipt answered without running the tool:
 //
 //   const output = yield* recoverScriptResult({ reader, media, userId, rolloutId, scope, outerCallId,
-//     recorded: receipt, vision, allowed })
+//     recorded: receipt, vision, allowed, resolve, context })
 //   content = [{ type: "text", text: toolData(output.text, output.frame) }, ...output.images]
 //
 // What was chosen is read from the journal by the outer call alone. No media id, handle or text from a
@@ -11,12 +11,20 @@
 // the host records with a new result.
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { SCRIPT_LIMITS, type ScriptResult } from "@dreamspan/shared/scriptJournal.ts"
-import { Effect } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { createHash } from "node:crypto"
 import type { Reader } from "../../db/Database.ts"
+import { ImageSource } from "../../db/imageSource.ts"
 import { toolData, toolDataParts } from "../toolData.ts"
 import { failureKind } from "../toolExecutor.ts"
-import type { ToolContext, ToolImageInfo, ToolOutput } from "../tools.ts"
+import {
+  imageSourceCheck,
+  type ImageSourceContext,
+  type RolloutTool,
+  type ToolContext,
+  type ToolImageInfo,
+  type ToolOutput
+} from "../tools.ts"
 import type { HostImage } from "./results.ts"
 
 /** The images one result shows together. */
@@ -25,7 +33,27 @@ export const SHOWN_IMAGE_BYTES = 20 * 2 ** 20
 type Media = ToolContext["media"]
 
 /** What decides whether an image may still be seen: where it is saved, and the tool that gave it. */
-export type ScriptImageAccess = Omit<HostImage, "data"> & { readonly tool: string }
+export type ScriptImageAccess = Omit<HostImage, "data" | "source"> & { readonly tool: string }
+
+const sourceOf = Schema.decodeUnknownOption(ImageSource)
+
+/**
+ * Whether the file an image was read from is still the same and still open to this run, by the tool
+ * that read it (`imageSourceCheck`). True for an image of a tool that reads none. False for a file
+ * tool's image that doesn't say where it came from, a source this app can't read, and one whose tool
+ * was replaced by another that can't answer for it. Fails where the tool can't tell.
+ */
+export const imageSourceStands = (
+  tool: RolloutTool<never> | undefined,
+  context: ImageSourceContext,
+  source: unknown
+): Effect.Effect<boolean, unknown> => {
+  if (tool === undefined) return Effect.succeed(false)
+  const check = tool[imageSourceCheck]
+  if (source === undefined || source === null) return Effect.succeed(check === undefined)
+  const known = sourceOf(source)
+  return check === undefined || Option.isNone(known) ? Effect.succeed(false) : check(context, known.value)
+}
 
 /** One chosen image as it is recorded, by the call that gave it. */
 export interface KeptScriptImage {
@@ -34,6 +62,8 @@ export interface KeptScriptImage {
   readonly mediaId: string | null
   /** Of the bytes that were shown: storage keeps `mediaId` only if it names exactly these. */
   readonly sha256: string
+  /** The file its tool read it from, for `imageSourceStands`. */
+  readonly source?: ImageSource
 }
 
 /**
@@ -51,8 +81,12 @@ export const keepScriptImages = (
   Effect.forEach(chosen, ({ image, callId }) =>
     Effect.gen(function* () {
       const bytes = Buffer.from(image.data, "base64")
-      const sha256 = createHash("sha256").update(bytes).digest("hex")
-      if (image.mediaId !== undefined) return { callId, mediaId: image.mediaId, sha256 }
+      const from = {
+        callId,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        ...(image.source === undefined ? {} : { source: image.source })
+      }
+      if (image.mediaId !== undefined) return { ...from, mediaId: image.mediaId }
       const mediaId = media
         ? yield* media.scriptImages
             .keep(rolloutId, bytes)
@@ -62,7 +96,7 @@ export const keepScriptImages = (
               )
             )
         : null
-      return { callId, mediaId, sha256 }
+      return { ...from, mediaId }
     })
   )
 
@@ -130,9 +164,15 @@ export const recoverScriptResult = (input: {
    * Where it fails, nobody knows: the image is left out as one that couldn't be loaded.
    */
   readonly allowed: (image: ScriptImageAccess) => Effect.Effect<boolean, unknown>
+  /**
+   * The tool a name runs here now, and where the run stands: they check the file an image came from
+   * (`imageSourceStands`). Where that fails, the image is one that couldn't be loaded, too.
+   */
+  readonly resolve: (name: string) => RolloutTool<never> | undefined
+  readonly context: ImageSourceContext
 }): Effect.Effect<ToolOutput> =>
   Effect.gen(function* () {
-    const { reader, media, userId, rolloutId, scope, outerCallId, recorded, vision, allowed } = input
+    const { reader, media, userId, rolloutId, scope, outerCallId, recorded, vision, allowed, resolve, context } = input
     const { text, frame } = recordedText(recorded.text)
     const output = (note?: string, shown: Pick<ToolOutput, "images" | "imageInfo"> = {}): ToolOutput => ({
       text,
@@ -156,7 +196,7 @@ export const recoverScriptResult = (input: {
     const imageInfo: Array<ToolImageInfo> = []
     const missing = new Map<number, Reason>()
     let room = SHOWN_IMAGE_BYTES
-    for (const [index, { tool, mediaId, mimeType, width, height }] of chosen.entries()) {
+    for (const [index, { tool, mediaId, mimeType, width, height, source }] of chosen.entries()) {
       const info =
         mediaId === null ? null : { mediaId, ...(width === null || height === null ? {} : { width, height }) }
       const read =
@@ -164,6 +204,7 @@ export const recoverScriptResult = (input: {
           ? null
           : yield* Effect.gen(function* () {
               if (!(yield* allowed({ ...info, mimeType: mimeType ?? "", tool }))) return null
+              if (!(yield* imageSourceStands(resolve(tool), context, source))) return null
               if (!media) return undefined
               return yield* media.scriptImages.read({ rolloutId, scope, outerCallId }, info.mediaId, room)
             }).pipe(

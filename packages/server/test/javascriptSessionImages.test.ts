@@ -9,6 +9,8 @@ import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { Effect, Exit, Fiber } from "effect"
 import { createHash } from "node:crypto"
+import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import sharp from "sharp"
 import { stillAllowed } from "../src/agent/approvals.ts"
 import { capabilityDefaults, workshopCapabilities } from "../src/agent/capabilities.ts"
@@ -290,6 +292,83 @@ describe("the images a script chose, in a workshop", () => {
       }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
     },
     120_000
+  )
+
+  it.live(
+    "come from a shared file a saved function read, while that share still gives it",
+    () => {
+      const settings = config()
+      return Effect.gen(function* () {
+        const cave = yield* picture("red")
+        const held = gate()
+        const saved = {
+          name: "chart",
+          description: "Synthetic.",
+          parameters: { type: "object" },
+          body: `return (await tools.read_file({ path: "/files/Shared/wren/Maps/cave.png" })).images[0].handle`,
+          expectedRevision: null
+        }
+        const { api, chat, events, mock } = yield* workshop(
+          turns(
+            run(`await tools.save_function(${JSON.stringify(saved)}); return "saved"`, "save"),
+            run(`showImage(await fn.chart({})); return "one"`),
+            () => held.promise.then(() => "Done.")
+          )
+        )
+        const folder = join(settings.dataDir, "files", "wren", "Maps")
+        const file = join(folder, "cave.png")
+        mkdirSync(folder, { recursive: true })
+        writeFileSync(file, cave)
+        const { ino, dev, birthtimeMs } = statSync(folder)
+        yield* fixtureSql(settings.dataDir, [
+          { sql: "INSERT INTO users(id,handle,display_name,role,created_at) VALUES('wren','wren','Wren','user',1)" },
+          {
+            sql: `INSERT INTO file_shares(id,owner_user_id,path,inode,device,birth_ms,grantee_user_id,mode,created_at)
+              VALUES('share','wren','/files/Maps',?,?,?,?,'view',1)`,
+            params: [ino, dev, birthtimeMs > 0 ? birthtimeMs : null, (yield* api.Whoami()).id]
+          }
+        ])
+        const suspended = (at: number | null) =>
+          fixtureSql(settings.dataDir, [{ sql: "UPDATE file_shares SET suspended_at=?", params: [at] }])
+        yield* chosen(api, "only")
+
+        let last = yield* task(api, chat, "look")
+        yield* eventually(() => parents(mock.requests()).length === 3)
+        const live = parents(mock.requests()).at(-1)!
+        assert.strictEqual(toolDataParts(scriptResult(live)).text, "one", scriptResult(live))
+        assert.deepStrictEqual(sentImages(live), [base64(cave)], scriptResult(live))
+        const again = Effect.gen(function* () {
+          yield* api.StopGeneration({ versionId: last })
+          yield* outcome(events, last)
+          yield* cutAfterCall(settings.dataDir, last, "outer")
+          const sent = parents(mock.requests()).length
+          last = yield* resume(api, chat, last)
+          yield* eventually(() => parents(mock.requests()).length === sent + 1)
+          return parents(mock.requests()).at(-1)!
+        })
+        const back = (body: Body, when: string) => {
+          assert.strictEqual(scriptResult(body), scriptResult(live), when)
+          assert.deepStrictEqual(sentImages(body), [base64(cave)], when)
+        }
+        const missing = (body: Body, why: string) => {
+          assert.isEmpty(sentImages(body), why)
+          const { text, frame } = toolDataParts(scriptResult(body))
+          assert.strictEqual(text, "one", why)
+          assert.include(frame, `The image this script chose isn't shown now: ${why}.`)
+        }
+        back(yield* again, "from its receipt")
+        yield* suspended(1)
+        missing(yield* again, "it is no longer available")
+        yield* suspended(null)
+        // The file is there, but nobody can say what it holds.
+        chmodSync(file, 0)
+        missing(yield* again, "it couldn't be loaded")
+        chmodSync(file, 0o600)
+        back(yield* again, "readable again")
+        held.open()
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+    },
+    60_000
   )
 
   it.live(
