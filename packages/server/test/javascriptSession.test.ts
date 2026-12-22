@@ -873,8 +873,11 @@ describe("a run's own JavaScript", () => {
         role: "assistant",
         content: [{ type: "toolCall", id: "a", name: "run_js", arguments: args }]
       }) as unknown as AssistantMessage
-    const refusal = (args: object, raw?: string) =>
-      dispatchRefusal(refuseRepairedScripts(message(args), raw === undefined ? undefined : { a: raw }).content[0]!)
+    const refusal = (args: object, raw?: string) => {
+      const part = refuseRepairedScripts(message(args), raw === undefined ? undefined : { a: raw }).content[0]
+      if (part?.type !== "toolCall") throw new Error("Expected the script call")
+      return dispatchRefusal(part)
+    }
     assert.isUndefined(refusal({ code: "return 1" }, '{"code":"return 1"}'))
     assert.isUndefined(refusal({ code: "return 1" }))
     assert.strictEqual(refusal({ code: "return" }, '{"code":"return'), BAD_ARGS)

@@ -39,7 +39,7 @@ describe("a run's scripts", () => {
   it.live("has fn only as its table was frozen, and saved functions only where its host binds them", () => {
     const settings = config()
     return Effect.gen(function* () {
-      let functions: RunJavaScript["functions"] = []
+      let functions: Required<RunJavaScript>["functions"] = []
       let binds = false
       yield* changeRuns((agent) => ({
         javaScript: { ...agent.javaScript!, functions },

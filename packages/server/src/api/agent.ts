@@ -210,6 +210,7 @@ const agentVersionResumer = Effect.gen(function* () {
     readonly expectedRowVersion: number
     readonly frozen: Frozen
     readonly completed: boolean
+    readonly restarted: boolean
     readonly step?: number | undefined
     readonly edit?: StepEdit | undefined
     readonly stageId?: string | undefined
@@ -585,7 +586,7 @@ const agentVersionResumer = Effect.gen(function* () {
             messages: messagesOf(s.transcript)
           })),
           unfinished,
-          ...(material.status === "interrupted" ? { restarted: true } : {})
+          ...(at.restarted ? { restarted: true } : {})
         }
       })
       return entry
@@ -654,6 +655,7 @@ const agentVersionResumer = Effect.gen(function* () {
           expectedRowVersion,
           frozen: several,
           completed: material.status === "completed",
+          restarted: material.status === "interrupted",
           step: options?.step,
           edit: options?.edit,
           stageId: options?.stageId,
