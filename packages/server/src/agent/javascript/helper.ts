@@ -7,6 +7,7 @@ import variant from "@jitl/quickjs-wasmfile-release-sync"
 import { newQuickJSWASMModuleFromVariant, newVariant, type QuickJSHandle } from "quickjs-emscripten-core"
 import { DATA_SHAPE, makeEncoder } from "./data.ts"
 import { guestPrelude, type GuestConfig, type GuestHost } from "./guest.ts"
+import { SCRATCH_KEY_LENGTH, ScratchDraft } from "./scratchData.ts"
 import {
   encodeFrame,
   FrameReader,
@@ -42,7 +43,7 @@ const send = (header: FromHelper, payload?: string) => {
   }
 }
 
-const start = async ({ code, bootstrap, names, limits }: Start) => {
+const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, kept: Map<string, string>) => {
   const memory = new WebAssembly.Memory({
     initial: 256,
     maximum: Math.ceil((limits.memoryBytes + WASM_HEADROOM_BYTES) / PAGE)
@@ -52,6 +53,12 @@ const start = async ({ code, bootstrap, names, limits }: Start) => {
   runtime.setMemoryLimit(limits.memoryBytes)
   runtime.setMaxStackSize(GUEST_STACK_BYTES)
   const context = runtime.newContext()
+
+  const scratch = new ScratchDraft(kept, scratchBytes ?? 0)
+  const sendActivity = (final: boolean) => {
+    if (scratchBytes !== undefined && (final || scratch.news))
+      send({ type: "scratchActivity", final }, JSON.stringify(scratch.activity()))
+  }
 
   let done = false
   let issued = 0
@@ -70,6 +77,10 @@ const start = async ({ code, bootstrap, names, limits }: Start) => {
   const finish = (outcome: "value" | "empty" | "error", text?: string) => {
     if (done) return
     done = true
+    sendActivity(true)
+    if (outcome !== "error")
+      for (const [key, value] of scratch.changes())
+        send({ type: "scratchWrite", key, deleted: value === undefined }, value)
     send({ type: "done", outcome }, text)
   }
   const scriptLines = code.split("\n").length
@@ -113,7 +124,9 @@ const start = async ({ code, bootstrap, names, limits }: Start) => {
   const text = (handle: QuickJSHandle) => context.getString(handle)
   let logged = 0
   let logs = 0
-  const host: { [Name in keyof GuestHost]: (...args: Array<QuickJSHandle>) => void } = {
+  const keyOf = (handle: QuickJSHandle | undefined) => JSON.parse(text(handle!)) as string
+  const textOrNone = (value: string | undefined) => (value === undefined ? context.undefined : context.newString(value))
+  const host: { [Name in keyof GuestHost]: (...args: Array<QuickJSHandle>) => QuickJSHandle | void } = {
     call: (id, name, args) => {
       const payload = text(args!)
       if (Buffer.byteLength(payload) > limits.argumentBytes)
@@ -132,6 +145,10 @@ const start = async ({ code, bootstrap, names, limits }: Start) => {
       send({ type: "log" }, payload.toString())
     },
     image: (handle) => send({ type: "image" }, text(handle!)),
+    scratchGet: (key) => textOrNone(scratch.get(keyOf(key))),
+    scratchSet: (key, value) => textOrNone(scratch.set(keyOf(key), text(value!))),
+    scratchDelete: (key) => (scratch.delete(keyOf(key)) ? context.true : context.false),
+    scratchKeys: () => context.newString(JSON.stringify(scratch.keys())),
     value: (value) => {
       if (context.typeof(value!) === "undefined") return finish("empty")
       const payload = text(value!)
@@ -147,14 +164,17 @@ const start = async ({ code, bootstrap, names, limits }: Start) => {
     context.setProp(
       hostObject,
       name,
-      context.newFunction(name, (...args) => void implementation(...args))
+      context.newFunction(name, (...args) => implementation(...args))
     )
   const config: GuestConfig = {
     names,
     images: limits.images,
     argumentLimits: { length: limits.argumentBytes, ...DATA_SHAPE },
     returnLimits: { length: limits.returnBytes, ...DATA_SHAPE },
-    logLimits: { length: limits.logBytes, ...DATA_SHAPE }
+    logLimits: { length: limits.logBytes, ...DATA_SHAPE },
+    ...(scratchBytes !== undefined && {
+      scratch: { value: { length: scratchBytes, ...DATA_SHAPE }, keyLength: SCRATCH_KEY_LENGTH }
+    })
   }
 
   /** The value of fixed or already checked source, or undefined when it failed. */
@@ -175,6 +195,7 @@ const start = async ({ code, bootstrap, names, limits }: Start) => {
     while (!done && runtime.hasPendingJob()) enter(() => runtime.executePendingJobs(1))
     if (done) return
     if (issued === settled) return finish("error", "The script is waiting for a promise that nothing will settle")
+    sendActivity(false)
     send({ type: "idle", results: settled, memoryBytes: memory.buffer.byteLength })
   }
 
@@ -217,11 +238,13 @@ const start = async ({ code, bootstrap, names, limits }: Start) => {
 }
 
 const reader = new FrameReader(Number.MAX_SAFE_INTEGER)
+const kept = new Map<string, string>()
 let settle: Promise<Awaited<ReturnType<typeof start>>> | undefined
 process.stdin.on("data", (chunk: Buffer) => {
   for (const { header, payload } of reader.push(chunk)) {
     const message = header as ToHelper
-    if (message.type === "start") settle = start(JSON.parse(payload) as Start)
+    if (message.type === "start") settle = start(JSON.parse(payload) as Start, kept)
+    else if (message.type === "scratch") kept.set(message.key, payload)
     else void settle!.then((run) => run(message.id, message.ok, payload))
   }
 })

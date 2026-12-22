@@ -7,6 +7,8 @@ import { DATA_SHAPE, makeEncoder, withinShape } from "./data.ts"
 import { launchHelper } from "./launch.ts"
 import { type JavaScriptLimits, resolveLimits } from "./limits.ts"
 import { encodeFrame, FrameReader, fromHelper, type Start, WASM_HEADROOM_BYTES } from "./protocol.ts"
+import type { ScratchReport, ScratchStore } from "./scratch.ts"
+import { SCRATCH_ACTIVITY_BYTES } from "./scratchData.ts"
 
 export interface JavaScriptOptions {
   /** The body of a strict async function. */
@@ -26,6 +28,8 @@ export interface JavaScriptOptions {
    * what it defines.
    */
   readonly bootstrap?: string
+  /** The running actor's own store: gives the script `scratch`. */
+  readonly scratch?: ScratchStore
   readonly limits?: Partial<JavaScriptLimits>
 }
 
@@ -35,6 +39,11 @@ export interface JavaScriptResult {
   logs: Array<string>
   /** Handles the script chose with `showImage`, in order, each from a result of this invocation. */
   images: Array<string>
+  /**
+   * With `scratch`, unless the script never started. Pass it to the store's `publish` once the
+   * script's step is done and recorded: until then nothing it changed is kept.
+   */
+  scratch?: ScratchReport
   error?: string
 }
 
@@ -59,6 +68,8 @@ const encode = makeEncoder()
 
 /** A helper with an empty guest: measured at about 82 MiB resident, WebAssembly's first 16 included. */
 const PROCESS_BYTES = 80 * 2 ** 20
+/** What a script's helper counts for beside the guest: `scratch` is held there, two bytes to a character at most. */
+const helperBytes = ({ scratch }: JavaScriptOptions) => PROCESS_BYTES + (scratch ? 2 * scratch.maxBytes : 0)
 /** A helper's resident memory above its guest's limit before it's ended (Linux). */
 const RESIDENT_HEADROOM_BYTES = 320 * 2 ** 20
 const TICK_MS = 250
@@ -82,9 +93,9 @@ const admitWaiters = () => {
 }
 
 /** Waits, first come first served, until the helper's largest size fits the server's budget. */
-const admission = (limits: JavaScriptLimits, signal: AbortSignal): Promise<Permit | string> =>
+const admission = (limits: JavaScriptLimits, size: number, signal: AbortSignal): Promise<Permit | string> =>
   new Promise((resolve) => {
-    let bytes = limits.memoryBytes + PROCESS_BYTES
+    let bytes = size
     const settle = (result: Permit | string) => {
       clearTimeout(timer)
       signal.removeEventListener("abort", stop)
@@ -132,7 +143,7 @@ export const runJavaScript = async (options: JavaScriptOptions): Promise<JavaScr
     return refused(`The tool catalog is larger than ${limits.bootstrapBytes} bytes; turn off some tools or servers`)
   if (new Set(options.names).size !== options.names.length) return refused("Two tools have the same name")
   if (options.signal.aborted) return refused(STOPPED)
-  const permit = await admission(limits, options.signal)
+  const permit = await admission(limits, limits.memoryBytes + helperBytes(options), options.signal)
   if (typeof permit === "string") return refused(permit)
   try {
     const child = await launchHelper()
@@ -152,6 +163,7 @@ const converse = (
 ): Promise<JavaScriptResult> =>
   new Promise((resolve) => {
     const result: JavaScriptResult = { logs: [], images: [] }
+    const scratch = options.scratch?.begin()
     const names = new Set(options.names)
     const handles = new Set<string>()
     const calls = new AbortController()
@@ -203,7 +215,7 @@ const converse = (
       sent++
       if (since === undefined) {
         since = performance.now()
-        permit.resize(limits.memoryBytes + PROCESS_BYTES)
+        permit.resize(limits.memoryBytes + helperBytes(options))
       }
       child.stdin!.write(encodeFrame({ type: "result", id, ok }, payload))
     }
@@ -273,8 +285,15 @@ const converse = (
           if (message.results < sent || since === undefined) return
           elapsedMs += performance.now() - since
           since = undefined
-          return permit.resize(Math.min(message.memoryBytes, limits.memoryBytes + WASM_HEADROOM_BYTES) + PROCESS_BYTES)
+          return permit.resize(
+            Math.min(message.memoryBytes, limits.memoryBytes + WASM_HEADROOM_BYTES) + helperBytes(options)
+          )
+        case "scratchActivity":
+          return scratch?.observe(payload, message.final) ? undefined : distrust()
+        case "scratchWrite":
+          return scratch?.write(message.key, message.deleted ? undefined : payload) ? undefined : distrust()
         case "done":
+          if (scratch && message.outcome !== "error" && !scratch.settled()) return distrust()
           if (message.outcome === "empty") return finish({})
           if (message.outcome === "error") return fail(payload.slice(0, 4000))
           if (Buffer.byteLength(payload) > limits.returnBytes || !withinShape(payload, DATA_SHAPE)) return distrust()
@@ -282,7 +301,15 @@ const converse = (
       }
     }
 
-    const reader = new FrameReader(Math.max(limits.argumentBytes, limits.returnBytes, limits.logBytes + 100, 16_384))
+    const reader = new FrameReader(
+      Math.max(
+        limits.argumentBytes,
+        limits.returnBytes,
+        limits.logBytes + 100,
+        16_384,
+        scratch ? Math.max(scratch.maxBytes, SCRATCH_ACTIVITY_BYTES) : 0
+      )
+    )
     child.stdout!.on("data", (chunk: Buffer) => {
       if (over) return
       heard = true
@@ -301,14 +328,21 @@ const converse = (
       fail(heard ? CRASHED : "JavaScript isn't available on this server: its process couldn't start")
       clearInterval(timer)
       options.signal.removeEventListener("abort", stop)
+      if (scratch && !result.scratch) result.scratch = scratch.finish(result.error === undefined)
       resolve(result)
     }
     child.once("error", end)
     child.once("close", end)
     options.signal.addEventListener("abort", stop, { once: true })
     if (options.signal.aborted) return stop()
+    for (const [key, text] of scratch?.entries ?? []) child.stdin!.write(encodeFrame({ type: "scratch", key }, text))
     const { code, bootstrap = "" } = options
-    child.stdin!.write(
-      encodeFrame({ type: "start" }, JSON.stringify({ code, bootstrap, names: options.names, limits } satisfies Start))
-    )
+    const start: Start = {
+      code,
+      bootstrap,
+      names: options.names,
+      limits,
+      ...(scratch && { scratchBytes: scratch.maxBytes })
+    }
+    child.stdin!.write(encodeFrame({ type: "start" }, JSON.stringify(start)))
   })

@@ -9,6 +9,7 @@ export interface GuestConfig {
   readonly argumentLimits: DataLimits
   readonly returnLimits: DataLimits
   readonly logLimits: DataLimits
+  readonly scratch?: { readonly value: DataLimits; readonly keyLength: number }
 }
 
 /** The helper's side of the guest. Each takes strings and numbers only. */
@@ -17,6 +18,12 @@ export interface GuestHost {
   readonly call: (id: number, name: string, args: string) => void
   readonly log: (text: string) => void
   readonly image: (handle: string) => void
+  /** Keys and values cross as JSON text. */
+  readonly scratchGet: (key: string) => string | undefined
+  /** The problem, when it doesn't fit. */
+  readonly scratchSet: (key: string, value: string) => string | undefined
+  readonly scratchDelete: (key: string) => boolean
+  readonly scratchKeys: () => string
   readonly value: (text: string | undefined) => void
   readonly error: (name: string, message: string, stack: string) => void
 }
@@ -39,6 +46,7 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
   const PromiseOf = Promise
   const ErrorOf = Error
   const TypeErrorOf = TypeError
+  const RangeErrorOf = RangeError
   const StringOf = String
   const encode = encoderFactory()
   const config = parse(configText) as GuestConfig
@@ -120,6 +128,39 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
   define(globalThis, "tools", freeze(tools), true)
   define(globalThis, "console", freeze(console))
   define(globalThis, "showImage", freeze(showImage))
+
+  if (config.scratch) {
+    const { value: valueLimits, keyLength } = config.scratch
+    const checkOpen = () => {
+      if (!open) throw new ErrorOf("scratch can only be used while the script runs")
+    }
+    const keyText = (key: unknown): string => {
+      checkOpen()
+      if (typeof key !== "string" || key === "" || key.length > keyLength)
+        throw new TypeErrorOf(`A scratch key is a string of 1 to ${keyLength} characters`)
+      return stringify(key)
+    }
+    const scratch = create(null) as Record<string, unknown>
+    const method = (name: string, run: (...args: Array<unknown>) => unknown) => {
+      define(run, "name", name)
+      define(scratch, name, freeze(run), true)
+    }
+    method("set", (key, value) => {
+      const name = keyText(key)
+      const problem = host.scratchSet(name, encode(value, `scratch[${name}]`, valueLimits))
+      if (problem !== undefined) throw new RangeErrorOf(problem)
+    })
+    method("get", (key) => {
+      const text = host.scratchGet(keyText(key))
+      return text === undefined ? undefined : parse(text)
+    })
+    method("keys", () => {
+      checkOpen()
+      return parse(host.scratchKeys())
+    })
+    method("delete", (key) => host.scratchDelete(keyText(key)))
+    define(globalThis, "scratch", freeze(scratch))
+  }
 
   const fail = (error: unknown) => {
     open = false
