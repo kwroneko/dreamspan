@@ -175,7 +175,7 @@ export interface ToolExecutorDeps {
   readonly quotesAll: boolean
   /** Outside effects are the run's to make, so each non-read call keeps a receipt. */
   readonly allowsOutside: boolean
-  /** The id receipts are kept under; applied here once, and once by the context's own storage. */
+  /** The id receipts and the MCP ledger are kept under; applied here once, and once by the context's own storage. */
   readonly scoped: (id: string) => string
   readonly context: (id: string, parent?: string) => ToolContext
   readonly cache: Map<string, unknown>
@@ -406,7 +406,7 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
 
   /** Whether the ledger leaves open what a server's failed call did there. */
   const mcpUncertain = (id: string) =>
-    reader.McpCallsFor({ userId, rolloutId, toolCallId: id }).pipe(
+    reader.McpCallsFor({ userId, rolloutId, toolCallId: deps.scoped(id), bareCallId: id }).pipe(
       Effect.map((calls) => {
         const last = calls.at(-1)
         return last !== undefined && last.status !== "complete" && last.status !== "error"

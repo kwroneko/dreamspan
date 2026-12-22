@@ -1543,10 +1543,17 @@ const McpReadOps = RpcGroup.make(
   }),
   /**
    * The `tools/call` requests the app sent for one tool call, in this run and the runs it was
-   * resumed from (spec/MCP.md §8.3), oldest first.
+   * resumed from (spec/MCP.md §8.3), oldest first. `toolCallId` is the id the ledger keeps, with
+   * its workflow stage. `bareCallId`: the id without the stage, as older runs kept it. Those rows
+   * can be another stage's, so they come first, and one without an answer comes last of them.
    */
   Rpc.make("McpCallsFor", {
-    payload: { userId: UserId, rolloutId: Schema.String, toolCallId: Schema.String },
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      toolCallId: Schema.String,
+      bareCallId: Schema.optionalKey(Schema.String)
+    },
     success: Schema.Array(McpCall),
     error: StorageError
   })
@@ -9417,15 +9424,18 @@ const ScriptJournalReadOps = RpcGroup.make(
     error: Schema.Union([NotFound, StorageError])
   }),
   /**
-   * The direct calls of the runs this one carries on that may have acted, though its own transcript
-   * needn't have them any more: those marked so (`digest`), and those nothing answered. For the
-   * latter the caller knows the tool, and whether it acts at all. One that a later run, or this one,
-   * settled is left out.
+   * The direct calls of this run and the runs it carries on, of every workflow stage, that may have
+   * acted, though its own transcript needn't have them any more: those marked so (`digest`), and
+   * those nothing answered. For the latter the caller knows the tool, and whether it acts at all.
+   * One that a later run, or this one, settled is left out. `args` are the model's own, before its
+   * tool's schema converted them.
    */
   Rpc.make("UncertainDirectCalls", {
     payload: { userId: UserId, rolloutId: Schema.String },
     success: Schema.Array(
       Schema.Struct({
+        /** The workflow stage that made it; null in a run without stages. Provider ids repeat across stages. */
+        stage: Schema.NullOr(Schema.String),
         toolCallId: Schema.String,
         tool: Schema.String,
         args: Schema.Unknown,

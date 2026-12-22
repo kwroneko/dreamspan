@@ -62,6 +62,7 @@ import {
   type RunOffer,
   usesJavaScript
 } from "../agent/javaScript.ts"
+import { makeUncertainDirect } from "../agent/javascript/liveRun.ts"
 import { mcpOutputs } from "../agent/javascript/toolDocs.ts"
 import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
@@ -2368,6 +2369,8 @@ export const layer = Layer.effect(
           }
           const snapshotLiveStages = (): ReadonlyArray<VersionStage> => [...liveStages.values()]
           const chatStateMutex = yield* Semaphore.make(1)
+          /** What a stage's direct calls may have done, for the scripts of every other stage of the turn. */
+          const uncertainDirect = makeUncertainDirect()
           const keptMessages = (request.splitSwipe?.keptMessages ?? []) as ReadonlyArray<AgentMessage>
           const keptSegments = sliceTranscriptStages(keptMessages)
           let accumulatedSteps: Array<RolloutStep> = []
@@ -2835,6 +2838,7 @@ export const layer = Layer.effect(
                   },
                   receiptScope: stage.id,
                   chatStateMutex,
+                  uncertainDirect,
                   reader,
                   writer,
                   media: makeMediaFor(rolloutId, stageImageModels),
@@ -3350,6 +3354,7 @@ export const layer = Layer.effect(
                       },
                       receiptScope: replyStage.id,
                       chatStateMutex,
+                      uncertainDirect,
                       reader,
                       writer,
                       media: makeMediaFor(rolloutId, replyImageModels),
