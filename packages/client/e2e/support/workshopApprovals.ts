@@ -221,7 +221,7 @@ export function workshopApprovalTests() {
           const edited = rows.nth(2)
           await edited.getByRole("button", { name: "Undo", exact: true }).click()
           const binIt = page.getByRole("alertdialog", { name: "Move it to the bin?" })
-          await expect(binIt).toContainText("It was changed since, or a chat uses it.")
+          await expect(binIt).toContainText("It was changed since.")
           await expect(binIt.getByRole("button", { name: "Move to the bin", exact: true })).toBeVisible()
           await binIt.getByRole("button", { name: "Cancel", exact: true }).click()
           await expect(binIt).toHaveCount(0)

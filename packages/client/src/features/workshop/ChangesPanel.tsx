@@ -10,6 +10,7 @@ import { AsyncResult, Atom } from "effect/reactivity"
 import { useEffect, useRef, useState } from "react"
 import { useAction } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
+import { Badge } from "../../ui/Surface.tsx"
 import { AppClient } from "../../rpc.ts"
 import type { PanelProps } from "../chat/panels.tsx"
 import { EffectRow } from "./EffectRow.tsx"
@@ -17,6 +18,7 @@ import {
   binnedTargets,
   EFFECTS_KEY,
   effectId,
+  effectState,
   groupByReply,
   keptByReason,
   type ReplyChanges,
@@ -127,21 +129,29 @@ function ReplyGroup({ chatId, group, binned }: { chatId: ChatId; group: ReplyCha
     <li
       data-reply-changes={group.rolloutId}
       aria-label={`Reply of ${when}`}
-      className="flex flex-col gap-2 rounded-md border border-border bg-surface px-3 py-2"
+      className="@container flex flex-col gap-2 rounded-md border border-border bg-surface px-4 py-2"
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-        <span className="font-medium">Reply of {when}</span>
-        <span className="text-muted">{count === 1 ? "1 change" : `${count} changes`}</span>
+      <div className="flex flex-col gap-x-3 gap-y-1 text-xs @md:min-h-9 @md:flex-row @md:items-center">
+        <span className="flex flex-wrap items-center gap-x-2 @md:flex-1">
+          <span className="font-medium">Reply of {when}</span>
+          <span className="text-muted">{count === 1 ? "1 change" : `${count} changes`}</span>
+        </span>
         {undoAllOffered(group) && (
           <Button
             variant="ghost"
-            className="ml-auto h-7 px-2 text-xs"
+            className="self-start px-2! text-xs @max-md:-ml-2 @md:self-center"
             pending={action.pending}
             hint="Takes back everything this reply changed, newest first: edits are reverted, keeping later edits, and new items go to the bin. A change that can’t be taken back stays."
             onClick={() => void undoAll()}
           >
             Revert all of this reply
           </Button>
+        )}
+        {/* In the button's place, so nothing moves up into it. */}
+        {group.effects.every((effect) => effectState(effect) !== null) && (
+          <span className="flex h-9 items-center">
+            <Badge>All undone</Badge>
+          </span>
         )}
       </div>
       <ul className="flex flex-col gap-2" aria-label="Changes of this reply">

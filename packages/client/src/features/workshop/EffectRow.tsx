@@ -4,6 +4,7 @@
 import { syncClientPlugins } from "../../pluginLifecycle.ts"
 import { type StoryScope as Scope } from "@dreamspan/shared/branchNaming.ts"
 import { StoryScope } from "./StoryScope.tsx"
+import { askText } from "./ItemChangeAction.tsx"
 import { fullyReverted } from "./changeRows.ts"
 import { Link, useLocation } from "@tanstack/react-router"
 import { useState } from "react"
@@ -47,7 +48,7 @@ export function EffectRow({
   const opens = target !== null && opensNow(current) && !(inBin && current.kind !== "library.delete")
   const state = effectState(current)
   const [note, setNote] = useState<string | null>(null)
-  const [ask, setAsk] = useState(false)
+  const [ask, setAsk] = useState<string | null>(null)
   const keys = [EFFECTS_KEY, "library", "chats", "chat-lists", "bin"]
   const undo = async (binAnyway = false) => {
     setNote(null)
@@ -57,9 +58,12 @@ export function EffectRow({
     )
     if (result.ok) {
       setShown(result.value)
-      setAsk(false)
+      setAsk(null)
       if (current.kind.startsWith("plugin.")) await syncClientPlugins()
-    } else if (current.kind === "library.create" && !binAnyway) setAsk(true)
+    } else if (current.kind === "library.create" && !binAnyway) {
+      const { changed = true, uses = [] } = result.error.binConfirmation ?? {}
+      setAsk(askText("It", changed, uses))
+    }
   }
   // An edit is reverted, keeping later edits (spec/WORKSHOP-CARDS.md §8.1); one that conflicts
   // writes nothing and says where to choose.
@@ -86,9 +90,15 @@ export function EffectRow({
     }
   }
   return (
-    <div data-effect={effectId(current)} data-effect-kind={current.kind} className="flex flex-col gap-1 text-xs">
-      <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
+    <div
+      data-effect={effectId(current)}
+      data-effect-kind={current.kind}
+      className="@container flex flex-col gap-1 text-xs"
+    >
+      {/* Its state takes the place of its button, in a line or column that is always there: a row
+          taken back keeps its height, and its title its lines. */}
+      <div className="flex min-h-9 flex-col justify-center gap-x-3 gap-y-1 @md:flex-row @md:items-center">
+        <span className="min-w-0 font-medium [overflow-wrap:anywhere] @md:flex-1">
           {current.subagent && <span className="font-normal text-muted">{current.subagent.handle}: </span>}
           {current.undo?.storyScope ? (
             <>
@@ -98,10 +108,14 @@ export function EffectRow({
           ) : (
             current.title
           )}
+          {when && <span className="font-normal text-muted"> {new Date(current.createdAt).toLocaleString()}</span>}
         </span>
-        {state && <Badge>{state}</Badge>}
-        {when && <span className="text-muted">{new Date(current.createdAt).toLocaleString()}</span>}
-        <span className="ml-auto flex shrink-0 flex-wrap gap-1">
+        <span className="flex min-h-9 flex-wrap items-center gap-1 @max-md:-ml-2 @md:min-w-44 @md:shrink-0 @md:justify-end">
+          {state && (
+            <span className="flex @max-md:ml-2">
+              <Badge>{state}</Badge>
+            </span>
+          )}
           {current.targetKind === "command.unsandboxed" && (
             <Tooltip label="This command ran directly on the server, without a sandbox.">
               <span tabIndex={0} data-effect-unsandboxed>
@@ -133,7 +147,7 @@ export function EffectRow({
           {undoable(current) && (
             <Button
               variant="ghost"
-              className="h-7 px-2 text-xs"
+              className="px-2! text-xs"
               pending={action.pending}
               hint={undoHint(current)}
               onClick={() => void (revertable(current) ? revert() : undo())}
@@ -144,7 +158,7 @@ export function EffectRow({
           {fullyReverted(current) && current.undoneAt === null && (current.reversion?.reversals.length ?? 0) > 0 && (
             <Button
               variant="ghost"
-              className="h-7 px-2 text-xs"
+              className="px-2! text-xs"
               pending={action.pending}
               hint="Puts this change back, keeping edits made since, as a new revision."
               onClick={() => void redo()}
@@ -158,7 +172,7 @@ export function EffectRow({
                 to={target.to}
                 params={target.params as never}
                 {...("search" in target ? { search: target.search as never } : {})}
-                className={`${buttonClass("ghost")} h-7 px-2 text-xs`}
+                className={`${buttonClass("ghost")} px-2! text-xs`}
               >
                 Open
               </Link>
@@ -192,10 +206,12 @@ export function EffectRow({
         </p>
       )}
       <ConfirmDialog
-        open={ask}
-        onOpenChange={setAsk}
+        open={ask !== null}
+        onOpenChange={(open) => {
+          if (!open) setAsk(null)
+        }}
         title="Move it to the bin?"
-        description="It was changed since, or a chat uses it. Move it to the bin anyway? You can restore it from the bin."
+        description={`${ask ?? ""} Move it to the bin anyway? You can restore it from the bin.`}
         confirmLabel="Move to the bin"
         confirmHint="Moves it to the bin as it is now."
         pending={action.pending}

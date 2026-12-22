@@ -420,13 +420,13 @@ export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDe
 
   return (
     <Card>
-      <CardHeader title="Thinking preservation" />
+      <CardHeader title="Thinking preservation" description="A chat with its own setting keeps it." />
       <div className="flex flex-col gap-6">
         <section aria-label="Roleplay thinking defaults" className="flex flex-col gap-3">
-          <h3 className="text-sm font-medium text-text">New roleplay chats</h3>
+          <h3 className="text-sm font-medium text-text">Roleplay chats</h3>
           <Fieldset legend="Preserve thinking across turns">
             <Segmented
-              label="New roleplay thinking mode"
+              label="Roleplay thinking mode"
               value={rpMode}
               onValueChange={(mode) => {
                 if (defaults && !pending) {
@@ -460,10 +460,10 @@ export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDe
         </section>
 
         <section aria-label="Workshop thinking defaults" className="flex flex-col gap-3 border-t border-border pt-4">
-          <h3 className="text-sm font-medium text-text">New workshops</h3>
+          <h3 className="text-sm font-medium text-text">Workshops</h3>
           <Fieldset legend="Preserve thinking across turns">
             <Segmented
-              label="New workshop thinking mode"
+              label="Workshop thinking mode"
               value={wsMode}
               onValueChange={(mode) => {
                 if (defaults && !pending) {

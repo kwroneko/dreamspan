@@ -6,7 +6,9 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile(withAdmin)
 const mode = (page: Page, kind: "roleplay" | "workshop", name: string) =>
-  page.getByRole("group", { name: `New ${kind} thinking mode` }).getByRole("button", { name, exact: true })
+  page
+    .getByRole("group", { name: `${kind === "roleplay" ? "Roleplay" : "Workshop"} thinking mode` })
+    .getByRole("button", { name, exact: true })
 const saved = async (page: Page) =>
   (await asPage(page, server(), (api) => api.GetGenerationDefaults())).thinkingDefaults ?? null
 
