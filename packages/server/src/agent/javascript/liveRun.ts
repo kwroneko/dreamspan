@@ -70,7 +70,7 @@ const isNames = (value: unknown): value is ReadonlyArray<string> =>
   Array.isArray(value) && value.every((name) => typeof name === "string")
 const sameNames = (a: Iterable<string>, b: Iterable<string>) => {
   const [left, right] = [new Set(a), new Set(b)]
-  return left.size === right.size && left.isSubsetOf(right)
+  return left.size === right.size && [...left].every((name) => right.has(name))
 }
 const names = (tools: ReadonlyArray<{ readonly name: string }>) => tools.map((tool) => tool.name)
 
@@ -117,8 +117,6 @@ export const liveJavaScript = (input: {
   readonly parentTools: ReadonlyArray<Tool> | undefined
   readonly skills: ReadonlyArray<Skill>
   readonly vision: boolean
-  /** It already made a request of its own, so it can only go on with what was saved. */
-  readonly started: boolean
   /** The host can bind saved functions and scratch (`JavaScriptHost.prepare`). */
   readonly prepares: boolean
 }): LiveJavaScript | undefined => {
@@ -127,8 +125,9 @@ export const liveJavaScript = (input: {
   const { mode } = record
   try {
     const saved = savedFields(record)
-    // Only a server with the feature off has records a planner didn't finish.
-    if (!saved && (JAVASCRIPT_RELEASED || input.started))
+    // Only a server with the feature still off has records a planner didn't finish. They're made
+    // from the run's own frozen offer in the same mode, so it never goes on with direct calls.
+    if (!saved && JAVASCRIPT_RELEASED)
       throw refused("How this reply runs JavaScript wasn't saved, so it can't go on.")
     if (!input.prepares && (saved?.functions?.length || saved?.catalog.scratch === true))
       throw refused("This reply uses saved functions or kept values, which can't run here yet.")

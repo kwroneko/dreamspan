@@ -1100,10 +1100,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         scriptConfig = config!.javaScript
       }
       const live = yield* Effect.try({
-        try: () => {
-          const kept = (run.resume?.transcript ?? []) as ReadonlyArray<AgentMessage>
-          const own = run.resume?.receiptStart ?? (run.subagent ? forkStart(kept) : historical)
-          return liveJavaScript({
+        try: () =>
+          liveJavaScript({
             javaScript: run.javaScript,
             callable: toolOffer,
             scriptOnly: (run.scriptTools ?? []).map(frozenTool),
@@ -1113,10 +1111,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             parentTools: run.wireTools,
             skills: run.cardSkills ?? [],
             vision: model.vision !== false,
-            started: kept.slice(own).some((m) => m.role === "assistant"),
             prepares: run.scriptHost?.prepare !== undefined
-          })
-        },
+          }),
         catch: (error) =>
           new GenerationFailed({
             class: "unavailable",
