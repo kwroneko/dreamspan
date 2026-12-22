@@ -17,7 +17,8 @@ import {
   RESERVED_CALL,
   scrubbedArgs,
   uncertainActions,
-  uncertainDirect
+  uncertainDirect,
+  uncheckedAction
 } from "./javascript/liveRun.ts"
 import { type ScratchActor, ScratchActors } from "./javascript/scratchActors.ts"
 import { directRefusal, requestLoading, wireMessages, wireOffer } from "./javascript/wireOffer.ts"
@@ -1189,31 +1190,43 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           tool.secrets && callable.has(tool.id) ? [[tool.mcp?.connection ?? tool.id, tool.secrets] as const] : []
         )
       )
-      /** Takes the secrets of the servers its scripts can call out of a text that is recorded. */
-      let scrubServers: ((text: string) => string) | undefined
-      /** Read again for each script: a key or a sign-in can change meanwhile. False when it can't be. */
+      /**
+       * What takes the secrets of the servers its scripts can call out of a text that is recorded, by
+       * server and version. One replaced during the run stays: what was written before may have it.
+       */
+      const scrubbers = new Map<string, (text: string) => string>()
+      /** The last read knew every secret. Until one does, nothing is recorded or compared. */
+      let secretsKnown = guarded.size === 0
+      /**
+       * Read again for each script and each direct action, since a key or a sign-in can change
+       * meanwhile. False when one can't be read.
+       */
       const readSecrets =
         guarded.size > 0
-          ? Effect.forEach([...guarded.values()], (secrets) => secrets(request.userId)).pipe(
-              Effect.map((scrubs) => {
-                scrubServers = (text) => scrubs.reduce((out, scrub) => scrub(out), text)
+          ? Effect.forEach([...guarded], ([server, secrets]) =>
+              Effect.map(secrets(request.userId), (read) => ({ ...read, key: `${server}\n${read.version}` }))
+            ).pipe(
+              Effect.map((read) => {
+                for (const { key, scrub } of read) if (!scrubbers.has(key)) scrubbers.set(key, scrub)
+                secretsKnown = true
                 return true
               }),
-              Effect.catchCause((cause) =>
-                Effect.as(
+              Effect.catchCause((cause) => {
+                secretsKnown = false
+                return Effect.as(
                   Effect.logWarning(`reading the secrets to keep out of scripts failed (${failureKind(cause)})`),
                   false
                 )
-              )
+              })
             )
           : Effect.succeed(true)
       if (javaScript) yield* readSecrets
       const scrub = (text: string) => {
-        const clean = scrubServers?.(text) ?? text
+        const clean = [...scrubbers.values()].reduce((out, scrubServer) => scrubServer(out), text)
         return run.scriptHost?.scrub?.(clean) ?? clean
       }
       const redact = (tool: string, args: Readonly<Record<string, unknown>>): unknown => {
-        const clean = scrubServers || run.scriptHost?.scrub ? scrubbedArgs(args, scrub) : args
+        const clean = scrubbers.size > 0 || run.scriptHost?.scrub ? scrubbedArgs(args, scrub) : args
         return run.scriptHost?.redact?.(tool, clean as Readonly<Record<string, unknown>>) ?? clean
       }
       /** What this run's scripts keep between them. Set before the first script can start. */
@@ -1299,6 +1312,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       /** One action as the journal compares it: with its secrets taken out. */
       const recordedArgs = (tool: string, args: unknown) =>
         redact(tool, (args ?? {}) as Readonly<Record<string, unknown>>)
+      const recordedDigest = (tool: string, args: unknown) => actionDigest(tool, recordedArgs(tool, args))
       // What earlier runs of this one left open: a Resume from an earlier step drops the call and
       // its mark from the transcript, and an interrupted call never had a result.
       const leftOpen =
@@ -1310,7 +1324,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   // A chat-state change is one write with its receipt: without one it wasn't made.
                   return !tool || !mayAct(tool) || tool.effect === "chat_state" || (tool.mcp && server !== "open")
                     ? []
-                    : [{ toolCallId, digest: digest ?? actionDigest(name, recordedArgs(name, args)) }]
+                    : [{ toolCallId, digest: digest ?? recordedDigest(name, args), call: { tool: name, args } }]
                 })
               ),
               Effect.catchCause((cause) =>
@@ -1321,10 +1335,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             )
           : []
       /** Direct actions that may have happened, so no script makes them again (`actionDigest`). */
-      const uncertain = uncertainDirect([
-        ...(javaScript && seed ? uncertainActions(seed.slice(receiptStart)) : []),
-        ...(leftOpen ?? [])
-      ])
+      const uncertain = uncertainDirect(
+        [...(javaScript && seed ? uncertainActions(seed.slice(receiptStart)) : []), ...(leftOpen ?? [])],
+        recordedDigest
+      )
       const room = effectiveContextBudget({
         contextSetting: model.settings?.samplers?.openai_max_context,
         modelWindow: model.context,
@@ -2048,14 +2062,24 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               repeated: ({ tool, args, nested }) =>
                 nested
                   ? Effect.sync(() =>
-                      uncertain.has(actionDigest(tool.id, recordedArgs(tool.id, args)))
-                        ? REPEATED_ACTION
-                        : leftOpen === null
-                          ? REPEAT_UNCHECKED
-                          : undefined
+                      !secretsKnown
+                        ? REPEAT_UNCHECKED
+                        : uncertain.has(recordedDigest(tool.id, args))
+                          ? REPEATED_ACTION
+                          : leftOpen === null || uncertain.unchecked(tool.id)
+                            ? REPEAT_UNCHECKED
+                            : undefined
                     )
-                  : Effect.suspend(() => journal.uncertain(tool.id, recordedArgs(tool.id, args))).pipe(
-                      Effect.map((found) => (found === null ? undefined : REPEATED_ACTION)),
+                  : readSecrets.pipe(
+                      // The journal has its calls without their secrets: one that may still have one
+                      // in it would look like another action.
+                      Effect.flatMap((known) =>
+                        known
+                          ? Effect.map(journal.uncertain(tool.id, recordedArgs(tool.id, args)), (found) =>
+                              found === null ? undefined : REPEATED_ACTION
+                            )
+                          : Effect.succeed(REPEAT_UNCHECKED)
+                      ),
                       Effect.catchCause(() => Effect.succeed(REPEAT_UNCHECKED))
                     )
             }
@@ -2094,13 +2118,15 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               own.isError === true && tool.mcp !== undefined && (await runPromise(executor.mcpUncertain(id)))
             : // A chat-state change is one write with its receipt: without a result it wasn't made.
               (state?.dispatched === true || again === true) && tool.effect !== "chat_state"
-        const action = { toolCallId: id, digest: actionDigest(tool.id, recordedArgs(tool.id, args)) }
+        const call = { tool: tool.id, args }
         if (!open) {
-          uncertain.settle(action)
+          uncertain.settle({ toolCallId: id, digest: recordedDigest(tool.id, args), call })
           return null
         }
-        uncertain.add(action)
-        return { uncertain: action.digest }
+        // The digest is stored, so it is never taken of arguments that may still have a secret.
+        const digest = (await runPromise(readSecrets)) ? recordedDigest(tool.id, args) : uncheckedAction(tool.id)
+        uncertain.add({ toolCallId: id, digest, call })
+        return { uncertain: digest }
       }
       // In Only the work tools aren't here at all: only scripts call them.
       const directTools = (scriptTool ? [...tools, scriptTool] : tools).filter(

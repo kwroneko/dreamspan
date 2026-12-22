@@ -2,13 +2,15 @@
 // and card, and runs changed as another planner would freeze them. Synthetic data only.
 import type { VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Effect } from "effect"
 import type { RunJavaScript } from "../../src/agent/javaScript.ts"
 import type { AgentRun } from "../../src/agent/session.ts"
-import type { FrozenTool } from "../../src/agent/tools.ts"
+import type { FrozenTool, RolloutTool } from "../../src/agent/tools.ts"
 import { ExecutionRegistry } from "../../src/execution.ts"
 import { testConfig } from "./config.ts"
 import { eventually, finished } from "./generation.ts"
+import { fixtureSql } from "./lcmFixtures.ts"
 import { type Api, type Body, type Reply, scripted, toolsDone } from "./subagentFlow.ts"
 
 export type Mode = "mixed" | "only"
@@ -35,6 +37,36 @@ export const description = (api: Api) =>
   })
 export const edit = (text: string) => ({ card: "Assistant", changes: [{ field: "description", text }] })
 export const editCode = (text: string) => `return (await tools.edit_card(${JSON.stringify(edit(text))})).text`
+
+/** Offers a synthetic tool in workshops. */
+export const offerTool = (tool: RolloutTool) =>
+  Effect.gen(function* () {
+    const registry = yield* ExecutionRegistry
+    yield* registry.rolloutTools.register(tool)
+    const planner = registry.orchestrationModes.get("workshop")!
+    yield* registry.orchestrationModes.register({
+      ...planner,
+      plan: (input) => {
+        const plan = planner.plan(input)
+        return { ...plan, tools: [...plan.tools, tool.id] }
+      }
+    })
+  })
+/** A reply's stored transcript. */
+export const transcriptOf = (dataDir: string, versionId: VersionId) =>
+  Effect.map(
+    fixtureSql(
+      dataDir,
+      [
+        {
+          sql: "SELECT p.transcript_json FROM rollout_payloads p JOIN versions v ON v.rollout_id = p.rollout_id WHERE v.id = ?",
+          params: [versionId]
+        }
+      ],
+      { readOnly: true }
+    ),
+    ([rows]) => JSON.parse(String(rows![0]!["transcript_json"])) as Array<AgentMessage>
+  )
 
 /** Changes every agent run a planner starts, as a later planner would, and keeps them. */
 export const changeRuns = (change: (agent: AgentRun) => Partial<AgentRun>) =>

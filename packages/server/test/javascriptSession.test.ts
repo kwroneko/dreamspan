@@ -7,7 +7,6 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { type AssistantMessage, type Tool, Type } from "@earendil-works/pi-ai"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
 import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
-import type { VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { Effect, Stream } from "effect"
@@ -23,7 +22,6 @@ import {
 } from "../src/agent/javascript/liveRun.ts"
 import { TOOL_DATA_NOTICE, toolDataParts } from "../src/agent/toolData.ts"
 import { type FrozenTool, frozenTool, type RolloutTool } from "../src/agent/tools.ts"
-import { ExecutionRegistry } from "../src/execution.ts"
 import { client, serverLayer } from "./support/config.ts"
 import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
 import { eventually, generateReply } from "./support/generation.ts"
@@ -40,8 +38,10 @@ import {
   edit,
   editCode,
   changeRuns,
+  offerTool,
   scriptsMay,
-  TOTAL
+  TOTAL,
+  transcriptOf
 } from "./support/javascriptSession.ts"
 import { OPEN_LIBRARY } from "./support/libraryGrants.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
@@ -64,34 +64,6 @@ import {
   workshop
 } from "./support/subagentFlow.ts"
 
-/** Offers a synthetic tool in workshops. */
-const offerTool = (tool: RolloutTool) =>
-  Effect.gen(function* () {
-    const registry = yield* ExecutionRegistry
-    yield* registry.rolloutTools.register(tool)
-    const planner = registry.orchestrationModes.get("workshop")!
-    yield* registry.orchestrationModes.register({
-      ...planner,
-      plan: (input) => {
-        const plan = planner.plan(input)
-        return { ...plan, tools: [...plan.tools, tool.id] }
-      }
-    })
-  })
-const transcriptOf = (dataDir: string, versionId: VersionId) =>
-  Effect.map(
-    fixtureSql(
-      dataDir,
-      [
-        {
-          sql: "SELECT p.transcript_json FROM rollout_payloads p JOIN versions v ON v.rollout_id = p.rollout_id WHERE v.id = ?",
-          params: [versionId]
-        }
-      ],
-      { readOnly: true }
-    ),
-    ([rows]) => JSON.parse(String(rows![0]!["transcript_json"])) as Array<AgentMessage>
-  )
 const promptOn = (
   events: ReadonlyArray<ChatEvent>,
   versionId: string,

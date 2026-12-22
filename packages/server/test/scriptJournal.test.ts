@@ -636,6 +636,36 @@ describe("actions that may have happened", () => {
       assert.strictEqual(yield* reason(third.issue(outer.scriptId!, action)), "uncertain")
     }))
 
+  test("an action recorded before its secret changed is still found, by what it doesn't hide", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const scriptId = yield* began(t)
+      const lost = (tool: string, args: unknown) =>
+        Effect.gen(function* () {
+          const sent = yield* dispatched(t, scriptId, tool, "external", args)
+          yield* t.journal.settle(scriptId, sent.callId, { status: "unknown" })
+          return sent.callId
+        })
+      const hidden = yield* lost("send", { to: "Mira", key: "[redacted]" })
+      const plain = yield* lost("post", { to: "Mira", key: "synthetic-new" })
+      const { uncertain, issue } = t.journal
+      // Its secret isn't one any more.
+      assert.strictEqual(yield* uncertain("send", { to: "Mira", key: "synthetic-old" }), hidden)
+      assert.isNull(yield* uncertain("send", { to: "Tobin", key: "synthetic-old" }))
+      assert.isNull(yield* uncertain("other", { to: "Mira", key: "synthetic-old" }))
+      const again = { tool: "send", recovery: "external" as const, args: { to: "Mira", key: "synthetic-old" } }
+      assert.strictEqual(yield* reason(issue(scriptId, again)), "uncertain")
+      // What it has became one since.
+      assert.strictEqual(yield* uncertain("post", { to: "Mira", key: "[redacted]" }), plain)
+      assert.isNull(yield* uncertain("post", { to: "Mira", key: "synthetic-old" }))
+
+      // Too large to be kept, so only its size can tell another call apart.
+      const body = "b".repeat(SCRIPT_LIMITS.argsBytes)
+      const large = yield* lost("write", { body, key: "[redacted]" })
+      assert.strictEqual(yield* uncertain("write", { body, key: "synthetic-old" }), large)
+      assert.isNull(yield* uncertain("write", { body: "short", key: "synthetic-old" }))
+    }))
+
   test("a subagent carried on finds them too", (dataDir) =>
     Effect.gen(function* () {
       const t = yield* setup(dataDir)

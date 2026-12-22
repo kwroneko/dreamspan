@@ -22,7 +22,7 @@ import {
   ResultSchema,
   ToolListChangedNotificationSchema
 } from "@modelcontextprotocol/sdk/types.js"
-import { createHash } from "node:crypto"
+import { createHash, createHmac, randomBytes } from "node:crypto"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { NotFound, type StaleWrite } from "@dreamspan/shared/errors.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
@@ -52,6 +52,7 @@ import { parsePublicOrigins } from "../net/exposure.ts"
 import { Network, type ProxyOverride, type RequestNetwork } from "../net/Network.ts"
 import { describeRoute, proxyUrlProblem } from "../net/route.ts"
 import { credentialBinding, requestSecrets } from "../providers/Providers.ts"
+import type { SecretScrubber } from "../redacted.ts"
 import { Secrets } from "../secrets.ts"
 import { buildCatalog, serverInfoOf } from "./catalog.ts"
 import {
@@ -164,11 +165,15 @@ export interface McpConnectionsShape {
   ) => Effect.Effect<{ readonly connection: McpConnection; readonly check: McpCheck }, McpFailure>
   /** The decrypted secrets and network for one piece of work on a connection. */
   readonly prepare: (userId: UserId, connectionId: McpConnectionId) => Effect.Effect<McpPrepared, McpFailure>
-  /** `McpPrepared.scrub` alone, for text recorded outside a call. Sends nothing, and refreshes no sign-in. */
+  /**
+   * Takes a connection's stored secrets out of text recorded outside a call. Sends nothing, refreshes
+   * no sign-in, and works where a call would be refused. `McpRefused`: one of them can't be read, so
+   * what to take out isn't known.
+   */
   readonly scrubber: (
     userId: UserId,
     connectionId: McpConnectionId
-  ) => Effect.Effect<(text: string) => string, McpFailure>
+  ) => Effect.Effect<SecretScrubber, McpRefused | NotFound | StorageFailure>
   /**
    * Opens a client, recording `initialize` in the ledger, and closes it when the scope ends.
    * `transport` overrides the connection's (Check's probe of the other one).
@@ -607,6 +612,9 @@ export const layer = Layer.effect(
         Effect.orElseSucceed(() => null)
       )
 
+    /** Of this process alone, so a scrubber's version tells nothing about the secrets behind it. */
+    const versionKey = randomBytes(32)
+
     const signInLocks = keyedLocks()
 
     /**
@@ -736,14 +744,49 @@ export const layer = Layer.effect(
 
     const scrubber: McpConnectionsShape["scrubber"] = (userId, connectionId) =>
       Effect.gen(function* () {
-        const { scrub } = yield* prepareWith(userId, connectionId, false)
-        const { oauthEnc } = yield* reader.ResolveMcpConnection({ userId, connectionId })
-        const signIn = oauthEnc === null ? null : yield* readSignIn(connectionId, userId, oauthEnc)
-        if (signIn === null) return scrub
+        const resolved: typeof McpResolved.Type = yield* reader.ResolveMcpConnection({ userId, connectionId })
+        const { connection, credential } = resolved
         const inventory = requestSecrets()
-        inventory.add(signIn.tokens.access_token)
-        if (signIn.tokens.refresh_token) inventory.add(signIn.tokens.refresh_token)
-        return (text) => inventory.scrub(scrub(text))
+        const read: Array<string> = []
+        const unreadable = () =>
+          new McpRefused({ message: `${connection.name}'s stored secrets can't be read. Enter them again.` })
+        const decrypted = (blob: Uint8Array | null, binding: string) =>
+          blob === null
+            ? Effect.succeed(null)
+            : secrets.decrypt(blob, binding).pipe(
+                Effect.tap((value) => Effect.sync(() => read.push(value))),
+                Effect.mapError(unreadable)
+              )
+        const parsed = <A>(json: string) => Effect.try({ try: () => JSON.parse(json) as A, catch: unreadable })
+        if (connection.transport === "stdio" || connection.url === null) {
+          const env = yield* decrypted(resolved.envEnc, envBinding(connectionId))
+          if (env !== null) inventory.variables(yield* parsed<Record<string, string>>(env))
+        } else {
+          read.push(connection.url)
+          inventory.route(connection.url)
+          const apiKey = yield* decrypted(credential?.keyEnc ?? null, credentialBinding(credential?.id ?? ""))
+          if (apiKey !== null) inventory.headers({ Authorization: `Bearer ${inventory.add(apiKey)}` })
+          const headers = yield* decrypted(resolved.headersEnc, headersBinding(connectionId))
+          if (headers !== null) inventory.headers(yield* parsed<Record<string, string>>(inventory.add(headers)))
+          const proxyUrl = yield* decrypted(resolved.proxyUrlEnc, proxyBinding(connectionId))
+          if (proxyUrl !== null) inventory.add(proxyUrl)
+          const signIn = yield* decrypted(resolved.oauthEnc, oauthBinding(connectionId, userId))
+          if (signIn !== null) {
+            const { tokens, client } = yield* parsed<StoredSignIn>(signIn)
+            inventory.headers({ Authorization: `Bearer ${inventory.add(tokens.access_token)}` })
+            if (tokens.refresh_token) inventory.add(tokens.refresh_token)
+            if (client.client_secret) inventory.add(client.client_secret)
+          }
+        }
+        // The instance's own proxy, whichever route a call would take. Nothing is sent through it.
+        network.prepare({ mode: "inherit" }, (value) => {
+          read.push(value)
+          inventory.add(value)
+        })
+        return {
+          scrub: inventory.scrub,
+          version: createHmac("sha256", versionKey).update(JSON.stringify(read)).digest("base64url")
+        }
       })
 
     // Local programs (spec/MCP.md §2.2): run in the command sandbox, only where the instance

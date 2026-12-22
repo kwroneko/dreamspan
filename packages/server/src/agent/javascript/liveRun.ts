@@ -190,10 +190,18 @@ export const REPEAT_UNCHECKED =
 /** One action, for comparing a script's with a direct one. `args` as they are recorded. */
 export const actionDigest = (tool: string, args: unknown) => argsDigest({ tool, args: args ?? {} })
 
+/**
+ * In place of a digest, for an uncertain action whose secrets couldn't be read when it ended: one
+ * taken anyway would be stored with a secret in it. No script calls its tool in that turn.
+ */
+export const uncheckedAction = (tool: string) => `unchecked:${tool}`
+
 /** One direct call that may have acted, by `actionDigest`. */
 export interface UncertainAction {
   readonly toolCallId: string
   readonly digest: string
+  /** The call as it was made, secrets included: only in memory, never stored with the digest. */
+  readonly call?: { readonly tool: string; readonly args: unknown }
 }
 
 /** The direct calls of a kept transcript whose results say so (`details.uncertain`). */
@@ -206,19 +214,32 @@ export const uncertainActions = (messages: ReadonlyArray<AgentMessage>): Array<U
 
 /**
  * The run's direct actions that may have happened. Several calls can have made the same one, so a
- * call that turns out to have a definite end takes only itself away.
+ * call that turns out to have a definite end takes only itself away. `digestOf` takes a digest with
+ * the secrets known now: a stored one may have been taken before a key changed.
  */
-export const uncertainDirect = (known: ReadonlyArray<UncertainAction>) => {
-  const calls = new Map<string, Set<string>>()
-  const add = ({ toolCallId, digest }: UncertainAction) => {
-    calls.set(digest, (calls.get(digest) ?? new Set()).add(toolCallId))
-  }
-  known.forEach(add)
+export const uncertainDirect = (
+  known: ReadonlyArray<UncertainAction>,
+  digestOf: (tool: string, args: unknown) => string
+) => {
+  let open = [...known]
   return {
-    has: (digest: string) => (calls.get(digest)?.size ?? 0) > 0,
-    add,
-    settle: ({ toolCallId, digest }: UncertainAction) => {
-      calls.get(digest)?.delete(toolCallId)
+    has: (digest: string) =>
+      open.some(
+        (action) => action.digest === digest || (action.call && digestOf(action.call.tool, action.call.args) === digest)
+      ),
+    /** One of the tool's actions can't be compared. */
+    unchecked: (tool: string) => open.some((action) => action.digest === uncheckedAction(tool)),
+    add: (action: UncertainAction) => {
+      open.push(action)
+    },
+    settle: ({ toolCallId, digest, call }: UncertainAction) => {
+      const own = open.filter((action) => action.toolCallId === toolCallId)
+      // The same call can be here by an older digest too.
+      const settled = new Set([
+        digest,
+        ...own.flatMap((action) => (call && isDeepStrictEqual(action.call, call) ? [action.digest] : []))
+      ])
+      open = open.filter((action) => action.toolCallId !== toolCallId || !settled.has(action.digest))
     }
   }
 }
