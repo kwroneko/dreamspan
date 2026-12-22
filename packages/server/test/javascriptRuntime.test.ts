@@ -497,7 +497,7 @@ describe("limits", () => {
         `let all = [], n = 0; try { for (;;) { all.push(${item}); n++ } } catch {} all = null; return n`,
         { limits: { memoryBytes: memory * MiB } }
       )
-      return result.value as number
+      return (result.value ?? result.error) as number
     }
     const [small, large, pieces] = await Promise.all([
       kept("new Uint8Array(2 ** 20).fill(1)", 32),
@@ -508,7 +508,10 @@ describe("limits", () => {
     expect(small).toBeLessThanOrEqual(32)
     expect(large).toBeGreaterThan(50)
     expect(large).toBeLessThanOrEqual(64)
-    expect(pieces).toBeLessThanOrEqual(32 * 1024)
+    // Which allocation comes last depends on the heap's layout, and the interpreter can't survive
+    // every one failing: then the script ends, saying why.
+    if (typeof pieces === "number") expect(pieces).toBeLessThanOrEqual(32 * 1024)
+    else expect(pieces).toBe("The script ran out of memory (limit 32 MiB)")
   })
 
   it("never calls or returns with text it had no room to read", async () => {

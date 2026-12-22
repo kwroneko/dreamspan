@@ -27,6 +27,24 @@ export interface BoundImageModel {
   readonly note?: string
 }
 
+/**
+ * The images a script chose that its tool gave without saving them (spec/JAVASCRIPT.md §§4, 7). Kept
+ * for giving that script's recorded result again: no list, tool or user reaches them by their id.
+ */
+interface ScriptImageStore {
+  /** Saves one for the run, a subagent's own and not the one that started it, and answers its media id. */
+  readonly keep: (rolloutId: string, bytes: Uint8Array) => Effect.Effect<string, Error>
+  /**
+   * Reads one that the script behind this call chose, however it is kept. Null where it is gone or
+   * the user may not see it any more; a failure is one that may be there but couldn't be read.
+   */
+  readonly read: (
+    script: { readonly rolloutId: string; readonly scope: string | null; readonly outerCallId: string },
+    mediaId: string,
+    maxBytes: number
+  ) => Effect.Effect<{ readonly bytes: Uint8Array; readonly mime: string } | null, Error>
+}
+
 export interface ToolContext {
   readonly commandSession?: import("./commandSession.ts").CommandSession
   readonly clarify?: (
@@ -115,6 +133,8 @@ export interface ToolContext {
       mediaId: string,
       opts?: { readonly maxBytes?: number }
     ) => Effect.Effect<{ readonly bytes: Uint8Array; readonly mime: string }, Error>
+    /** For `run_js` alone: the images its scripts' recorded results are given again with (javascript/recordedResult.ts). */
+    readonly scriptImages: ScriptImageStore
   }
   /** Values a tool works out once per rollout (the path, the summaries), by key. */
   readonly cache: Map<string, unknown>

@@ -406,6 +406,30 @@ describe("keeping changes", () => {
     expect(seen).toEqual([false, true])
   })
 
+  it("tells what a script did before a stored function that ends it at once", async () => {
+    const fatal = async () => {
+      throw new JavaScriptCallError("stopped", "Refused", { fatal: true })
+    }
+    const entry = { name: "one", functionId: "f1", revisionId: "r1", parameters: { type: "object" } }
+    const functions = {
+      table: [entry],
+      load: async () => ({ function: entry, body: "return typeof scratch" }),
+      begin: async () => ({ frame: 1 }),
+      end: async () => undefined
+    }
+    const code = "scratch.set('a', 1); return await fn.one()"
+    expect((await step(newStore(), code, { functions })).value).toBe("undefined")
+    for (const part of ["load", "begin", "end"] as const) {
+      const { error, scratch } = await step(newStore(), code, { functions: { ...functions, [part]: fatal } })
+      expect(error, part).toBe("Refused")
+      expect(scratch, part).toMatchObject({
+        outcome: "discarded",
+        partial: true,
+        changes: [{ key: "a", action: "added", bytes: 2 }]
+      })
+    }
+  })
+
   it("doesn't claim that a script ended from outside changed nothing", async () => {
     const stop = new AbortController()
     const { scratch } = await step(newStore(), "await tools.echo(); scratch.set('a', 1); while (true) {}", {

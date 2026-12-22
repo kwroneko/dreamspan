@@ -1,4 +1,5 @@
 // What one script may use (spec/JAVASCRIPT.md §5), and the part an operator sets.
+import { SCRIPT_LIMITS } from "@dreamspan/shared/scriptJournal.ts"
 import { totalmem } from "node:os"
 import { Config, ConfigProvider, Effect, Schema } from "effect"
 import { serverEnvironment } from "../../serverEnvironment.ts"
@@ -49,6 +50,12 @@ export interface JavaScriptLimits {
   /** Console output in whole lines, with the marker that says some was dropped. */
   readonly logBytes: number
   readonly images: number
+  /** Uses of saved functions, refused ones included: as many as a script's record holds. */
+  readonly functionCalls: number
+  /** Functions calling functions. */
+  readonly functionDepth: number
+  /** One use's arguments, or its result: they stay in the guest, in UTF-16 units of JSON. */
+  readonly functionBytes: number
 }
 
 /** The memory this server has: its container's limit where that's lower than the machine's. */
@@ -114,7 +121,10 @@ export const resolveLimits = (
     bridgeBytes: 32 * MiB,
     returnBytes: 64 * 1024,
     logBytes: 8 * 1024,
-    images: 16,
+    images: SCRIPT_LIMITS.images,
+    functionCalls: 512,
+    functionDepth: 8,
+    functionBytes: 4 * MiB,
     ...overrides,
     activeMs
   }

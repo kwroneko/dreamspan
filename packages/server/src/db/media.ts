@@ -42,10 +42,29 @@ export const attachedFrom = (sql: SqlClient.SqlClient, column: string, userId: s
   sql`EXISTS (SELECT 1 FROM file_versions f WHERE f.media_id = ${sql.literal(column)}
     AND f.owner_user_id = ${userId} AND f.origin = 'attachment' AND f.path = ${path})`
 
-/** Media produced by an agent tool during a rollout (generated or MCP images, spec/IMAGE-MODELS-AND-SIDECAR.md). */
+/**
+ * Media produced by an agent tool during a rollout (generated or MCP images, spec/IMAGE-MODELS-AND-SIDECAR.md).
+ * A hold kept only to give a script's result again (`replay_only`) counts for nothing here: see `scriptImageHeldBy`.
+ */
 export const rolloutMediaHeldBy = (sql: SqlClient.SqlClient, column: string, userId: string) =>
   sql`EXISTS (SELECT 1 FROM rollout_media rm WHERE rm.media_id = ${sql.literal(column)}
-    AND rm.owner_user_id = ${userId})`
+    AND rm.owner_user_id = ${userId} AND rm.replay_only = 0)`
+
+/**
+ * Whether the completed script behind this very call chose the media in `column` for its result, and
+ * its run holds it. The one way to reach a `replay_only` hold.
+ */
+export const scriptImageHeldBy = (
+  sql: SqlClient.SqlClient,
+  column: string,
+  userId: string,
+  script: { readonly rolloutId: string; readonly scope: string | null; readonly outerCallId: string }
+) =>
+  sql`EXISTS (SELECT 1 FROM script_runs s JOIN script_images i ON i.script_id = s.id
+    JOIN rollout_media rm ON rm.rollout_id = s.rollout_id AND rm.media_id = i.media_id
+    WHERE s.rollout_id = ${script.rolloutId} AND s.outer_call_id = ${script.outerCallId} AND s.scope IS ${script.scope}
+      AND s.status = 'completed'
+      AND i.media_id = ${sql.literal(column)} AND rm.owner_user_id = ${userId})`
 
 /** An upload the account can preview in its composer until it sends or removes it. */
 export const stagedAttachmentHeldBy = (sql: SqlClient.SqlClient, column: string, userId: string) =>
@@ -54,6 +73,14 @@ export const stagedAttachmentHeldBy = (sql: SqlClient.SqlClient, column: string,
     JOIN chats c ON c.id = d.target_id /* chat:includes-pending: the user previews a pending workshop's files too */
     WHERE i.media_id = ${sql.literal(column)} AND i.staged = 1 AND i.status = 'active'
       AND d.user_id = ${userId} AND c.deleted_at IS NULL)`
+
+/**
+ * What an agent's tools may read for the account (`readOwnedMedia`, agent/mediaHost.ts): all it holds,
+ * an upload waiting in its composer, a background, and the images its runs made.
+ */
+export const toolMediaHeldBy = (sql: SqlClient.SqlClient, column: string, userId: string) =>
+  sql`(${mediaHeldBy(sql, column, userId)} OR ${stagedAttachmentHeldBy(sql, column, userId)}
+    OR ${rolloutMediaHeldBy(sql, column, userId)} OR ${backgroundHeldBy(sql, column, userId)})`
 
 /** Drops the row only when the bytes have no other holder, returning the hash for disk cleanup. */
 export const discardUnheldMedia = (sql: SqlClient.SqlClient, mediaId: string) =>

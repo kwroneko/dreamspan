@@ -14,12 +14,13 @@ import {
   type ScriptError,
   type ScriptOutcome,
   type ScriptOutput,
-  type ScriptRecovery
+  type ScriptRecovery,
+  type ScriptResult
 } from "@dreamspan/shared/scriptJournal.ts"
 import { Cause, Effect, Exit, Fiber } from "effect"
 import type { Reader, Writer } from "../../db/Database.ts"
 import { scriptJournal, scriptRecovery } from "../scriptJournal.ts"
-import { toolData, toolDataParts } from "../toolData.ts"
+import { toolData } from "../toolData.ts"
 import { failureKind, type NestedCalls, type NestedResult } from "../toolExecutor.ts"
 import { LOADERS } from "../toolLoading.ts"
 import { nestedCaller, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
@@ -27,6 +28,13 @@ import type { JavaScriptCatalog } from "./catalog.ts"
 import { type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./limits.ts"
 import { isRoll, type NoticedCall, rollNumbers, scriptNotice } from "./notice.ts"
 import { runJavaScriptDefinition } from "./offer.ts"
+import {
+  keepScriptImages,
+  recoverScriptResult,
+  type ScriptImageAccess,
+  SHOWN_IMAGE_BYTES,
+  shownImages
+} from "./recordedResult.ts"
 import { type HostImage, type ProjectedToolOutput, projectToolOutput, selectResultImages } from "./results.ts"
 import { LOGS_DROPPED } from "./protocol.ts"
 import { JavaScriptCallError, type JavaScriptInvocation, runJavaScript } from "./runtime.ts"
@@ -35,8 +43,6 @@ import type { ScratchActor } from "./scratchActors.ts"
 
 /** Image bytes (as base64) kept for one script's handles; later images are left out, marked `truncated`. */
 const KEPT_IMAGE_CHARS = 64 * 2 ** 20
-/** The images one result shows together. */
-const SHOWN_IMAGE_BYTES = 20 * 2 ** 20
 
 /** One of the script's calls, once recorded. For the host only: `output` holds what a script never gets. */
 export interface ScriptCallReport {
@@ -126,8 +132,11 @@ export interface JavaScriptHost {
    * the catalog's `scratch` with it. Its changes are published here, once the result is recorded.
    */
   readonly scratch?: ScratchActor | undefined
-  /** Whether the user and the model may still see an image, asked when the script chose to show it. */
-  readonly imageAllowed?: (image: Omit<HostImage, "data"> & { readonly tool: string }) => Effect.Effect<boolean>
+  /**
+   * Whether the user and the model may still see an image, asked when the script chose to show it and
+   * each time its recorded result is given again.
+   */
+  readonly imageAllowed?: (image: ScriptImageAccess) => Effect.Effect<boolean>
   readonly prepare?: (script: {
     readonly scriptId: string
     readonly callId: string
@@ -232,19 +241,6 @@ const endDetails = (
   )
 
 /**
- * A recorded result, an interrupted script's included. Every one is a frame and one quoted body, so
- * the executor's quoting gives the same bytes and the run pages it as it does a new one. Text in any
- * other form isn't ours, so all of it is quoted.
- */
-const recordedOutput = (recorded: { readonly text: string; readonly isError: boolean }): ToolOutput => {
-  const { text, frame = "" } = toolDataParts(recorded.text)
-  return {
-    ...(toolData(text, frame) === recorded.text ? { text, frame } : { text: recorded.text, frame: "" }),
-    ...(recorded.isError ? { isError: true as const } : {})
-  }
-}
-
-/**
  * Why a call that ended its script did so, in the app's words: what the tool returned may be a whole
  * success, and is never the reason. A refused call's text is the refusal, with the user's own note.
  */
@@ -310,6 +306,23 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       const withLoads = (output: ToolOutput, loads: ToolOutput["scriptCallLoads"]): ToolOutput =>
         loads?.length ? { ...output, scriptCallLoads: loads } : output
 
+      const imageAllowed = (image: ScriptImageAccess) =>
+        (host.imageAllowed?.(image) ?? Effect.succeed(true)).pipe(Effect.catchCause(() => Effect.succeed(false)))
+      /** What the journal has, given again with the images the script chose. */
+      const recordedOutput = (recorded: ScriptResult) =>
+        recoverScriptResult({
+          reader,
+          media: context.media,
+          userId,
+          rolloutId,
+          scope,
+          outerCallId: outer,
+          recorded,
+          vision: context.vision === true,
+          // A tool that isn't there any more shows nothing new to a model either.
+          allowed: (image) => (host.resolve(image.tool) === undefined ? Effect.succeed(false) : imageAllowed(image))
+        })
+
       /** Its process went with an earlier run of this very call, which nothing closed. */
       const closeLost = Effect.gen(function* () {
         const lost = (yield* journal.scripts()).find((s) => s.outerCallId === outer && s.scope === scope)
@@ -327,7 +340,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       if (began.state === "refused") return { text: began.message, isError: true }
       if (began.state === "replay")
         return withLoads(
-          recordedOutput(began.result),
+          yield* recordedOutput(began.result),
           began.scriptId === null ? undefined : yield* recordedLoads(began.scriptId)
         )
 
@@ -337,7 +350,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       const children: Array<Child> = []
       /** All that a loading call can load. */
       const deferred = new Set((context.offer?.tools ?? []).flatMap((t) => (t.deferred === true ? [t.name] : [])))
-      const images = new Map<string, { readonly image: HostImage; readonly tool: string }>()
+      const images = new Map<string, { readonly image: HostImage; readonly tool: string; readonly callId: string }>()
       let imageChars = 0
       /** Set once the script must end: no call is issued after it. */
       let ending: ScriptError | undefined
@@ -383,7 +396,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
               if (imageChars + image.data.length > KEPT_IMAGE_CHARS) return undefined
               imageChars += image.data.length
               const handle = `image_${images.size + 1}`
-              images.set(handle, { image, tool: child.tool })
+              images.set(handle, { image, tool: child.tool, callId: child.callId })
               return handle
             }
           }))
@@ -670,27 +683,24 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
 
       /** The images the script chose, or why they aren't shown: that never costs it its result. */
       const chosen = yield* Effect.gen(function* () {
-        if (failure || ran.images.length === 0) return { output: {}, notes: [] }
+        if (failure || ran.images.length === 0) return { output: {}, notes: [], kept: [] }
         const allowed = new Map<string, HostImage>()
         for (const handle of ran.images) {
           const kept = images.get(handle)
           if (!kept) continue
           const { data: _data, ...info } = kept.image
-          const may = yield* (host.imageAllowed?.({ ...info, tool: kept.tool }) ?? Effect.succeed(true)).pipe(
-            Effect.catchCause(() => Effect.succeed(false))
-          )
-          if (may) allowed.set(handle, kept.image)
+          if (yield* imageAllowed({ ...info, tool: kept.tool })) allowed.set(handle, kept.image)
         }
         const selected = selectResultImages({
           handles: ran.images,
           resolve: (handle) => allowed.get(handle),
           vision: context.vision === true,
-          maxImages: limits.images,
+          maxImages: shownImages(limits.images),
           maxBytes: SHOWN_IMAGE_BYTES
         })
         return selected.ok
-          ? { output: selected.output, notes: [] }
-          : { output: {}, notes: [`No image is shown. ${selected.error.message}`] }
+          ? { output: selected.output, notes: [], kept: ran.images.flatMap((handle) => images.get(handle) ?? []) }
+          : { output: {}, notes: [`No image is shown. ${selected.error.message}`], kept: [] }
       })
       const { value } = ran
       const said =
@@ -705,7 +715,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
         return { text, frame, error, whole: toolData(text, frame) }
       }
       /** Of scratch. Only what is certain by now: its changes are published after this is recorded. */
-      const kept = (of: ScratchReport | undefined): ReadonlyArray<string> => {
+      const scratchNotes = (of: ScratchReport | undefined): ReadonlyArray<string> => {
         const nameable = (key: string) => {
           try {
             return PLAIN_KEY.test(key) && (host.scrub?.(key) ?? key) === key
@@ -716,13 +726,13 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
         const note = of && scratchNote(of, { earlier: scratch && unsaid.get(scratch), nameable })
         return note === undefined ? [] : [note]
       }
-      let result = compose(said, failure, [...chosen.notes, ...kept(report)])
+      let result = compose(said, failure, [...chosen.notes, ...scratchNotes(report)])
       let shown: Pick<ToolOutput, "images" | "imageInfo"> = chosen.output
       // Quoting can make a returned value several times longer. Never a part that looks whole.
       if (Buffer.byteLength(result.whole) > SCRIPT_LIMITS.resultBytes) {
         const message = "The script's result is too large to show. Return less of it."
         if (scratch && report) report = yield* scratch.discard(report)
-        result = compose(message, { code: "result_too_large", message }, kept(report))
+        result = compose(message, { code: "result_too_large", message }, scratchNotes(report))
         shown = {}
       }
       const details = yield* endDetails(host, ran.logs, report)
@@ -732,10 +742,12 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
         own: false
       }))
       const { error } = result
-      const media = (shown.imageInfo ?? []).flatMap((info) => (info.mediaId ? [info.mediaId] : []))
-      const closed = yield* // It can't be called finished while one of its actions may or may not have happened.
-      (
-        children.some((c) => c.status === "unknown" || c.status === undefined)
+      // It can't be called finished while one of its actions may or may not have happened.
+      const uncertain = children.some((c) => c.status === "unknown" || c.status === undefined)
+      const kept = shown.images && !uncertain ? yield* keepScriptImages(context.media, rolloutId, chosen.kept) : []
+      const media = kept.flatMap(({ mediaId }) => (mediaId === null ? [] : [mediaId]))
+      const closed = yield* (
+        uncertain
           ? interrupt
           : journal
               .finish(scriptId, {
@@ -743,6 +755,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
                 result: { text: result.whole, isError: error !== undefined },
                 ...(error ? { error } : {}),
                 ...(media.length ? { media } : {}),
+                ...(kept.length ? { images: kept } : {}),
                 counters,
                 details
               })
@@ -790,7 +803,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       }
       if (!closed.own) {
         yield* finished("interrupted", details, ending ?? error)
-        return withLoads(recordedOutput(closed.recorded), scriptCallLoads)
+        return withLoads(yield* recordedOutput(closed.recorded), scriptCallLoads)
       }
       yield* finished(error ? "failed" : "completed", details, error)
       return withLoads(

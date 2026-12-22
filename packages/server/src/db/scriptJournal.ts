@@ -585,6 +585,15 @@ export const cloneScripts = Effect.fnUntraced(function* (
         args_bytes, output_hash, truncated, error_json, media_json, loads_json, issued_at, dispatched_at, ended_at
       FROM script_calls WHERE script_id = ${script.id}`
     yield* cloneDetails(sql, script.id, id)
+    // The images of its result stay with it. The run's own hold on one is copied with its age and
+    // kind, so the copy keeps it no longer and shows it no wider than the hold it came from; nothing
+    // else's is made one.
+    yield* sql`INSERT INTO script_images (script_id, position, call_ordinal, media_id)
+      SELECT ${id}, position, call_ordinal, media_id FROM script_images WHERE script_id = ${script.id}`
+    yield* sql`INSERT OR IGNORE INTO rollout_media (rollout_id, media_id, owner_user_id, created_at, replay_only)
+      SELECT ${input.targetRolloutId}, media_id, owner_user_id, created_at, replay_only FROM rollout_media
+      WHERE rollout_id = ${input.sourceRolloutId}
+        AND media_id IN (SELECT media_id FROM script_images WHERE script_id = ${script.id})`
     if (input.receipts)
       yield* sql`INSERT OR IGNORE INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
         SELECT ${input.targetRolloutId}, t.tool_call_id, t.result_json, t.is_error, t.created_at FROM rollout_receipts t
@@ -596,6 +605,26 @@ export const cloneScripts = Effect.fnUntraced(function* (
     scripts.map((script) => script.id)
   )
 })
+
+/**
+ * A subagent's tools save images under the run that started it (`ToolContext.media`), so its own run
+ * holds none. One a script of its chose gets that run's hold here too, with its age: a Resume copies
+ * the subagent's holds, and the other run may be over, and its images pruned, while this one goes on.
+ * An image no such run holds (the user's own, say) gets none.
+ */
+export const holdStartersImage = (sql: Sql, userId: string, rolloutId: string, mediaId: string) =>
+  sql`WITH RECURSIVE starter(id, depth) AS (
+      SELECT spawned_by_rollout_id, 1 FROM rollouts WHERE id = ${rolloutId}
+      UNION ALL SELECT r.spawned_by_rollout_id, s.depth + 1 FROM rollouts r JOIN starter s ON r.id = s.id
+    )
+    INSERT INTO rollout_media (rollout_id, media_id, owner_user_id, created_at)
+    SELECT ${rolloutId}, h.media_id, h.owner_user_id, h.created_at
+      FROM starter s JOIN rollout_media h ON h.rollout_id = s.id
+      WHERE h.media_id = ${mediaId} AND h.owner_user_id = ${userId} AND h.replay_only = 0
+      ORDER BY s.depth LIMIT 1
+    ON CONFLICT (rollout_id, media_id) DO UPDATE
+      SET replay_only = 0, created_at = max(rollout_media.created_at, excluded.created_at)
+      WHERE rollout_media.replay_only = 1`
 
 /** The calls the given scripts made, in the order they were issued. */
 const scriptCallsOf = (sql: Sql, scriptIds: ReadonlyArray<string>) =>

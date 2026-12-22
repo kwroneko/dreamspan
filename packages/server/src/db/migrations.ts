@@ -22,6 +22,7 @@ import { summaryReplaceClearedMigration, summarySwipesMigration } from "./migrat
 import { cardTextsMigration } from "./migrationCardTexts.ts"
 import { scriptJournalMigration } from "./migrationScriptJournal.ts"
 import { scriptDetailsMigration } from "./migrationScriptDetails.ts"
+import { scriptImagesMigration } from "./migrationScriptImages.ts"
 import { discountRouterMigration } from "./migrationDiscountRouter.ts"
 import { rebuildTable, type OutsideStep } from "./tableRebuild.ts"
 import { maintainPreMigrationBackups, preMigrationBackup } from "./preMigrationBackup.ts"
@@ -876,7 +877,8 @@ export const migrationDefinitions = {
   // spec/JAVASCRIPT.md §7: a `run_js` call's durable record and the calls its code made.
   "0061_script_journal": { statements: scriptJournalMigration },
   "0062_stored_functions": { statements: storedFunctionsMigration },
-  "0063_script_details": { statements: scriptDetailsMigration }
+  "0063_script_details": { statements: scriptDetailsMigration },
+  "0064_script_images": { statements: scriptImagesMigration }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>

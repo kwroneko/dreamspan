@@ -1741,7 +1741,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           ? (yield* sql<{ media_id: string; mime: string; width: number | null; height: number | null }>`
                 SELECT rm.media_id, m.mime, m.width, m.height
                 FROM rollout_media rm JOIN media_assets m ON m.id = rm.media_id
-                WHERE rm.owner_user_id = ${userId}
+                WHERE rm.owner_user_id = ${userId} AND rm.replay_only = 0
                   AND rm.rollout_id IN (
                     SELECT ${rolloutId}
                     UNION SELECT spawned_by_rollout_id FROM rollouts WHERE id = ${rolloutId} AND spawned_by_rollout_id IS NOT NULL
@@ -1750,7 +1750,8 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
                       JOIN rollouts sibling ON sibling.spawned_by_rollout_id = cur.spawned_by_rollout_id
                       WHERE cur.id = ${rolloutId} AND cur.spawned_by_rollout_id IS NOT NULL
                   )
-                ORDER BY rm.created_at DESC LIMIT 20`).map((r) => ({
+                /* A subagent's run may hold the same image as the run that started it. */
+                GROUP BY rm.media_id ORDER BY max(rm.created_at) DESC LIMIT 20`).map((r) => ({
               mediaId: r.media_id,
               mime: r.mime,
               width: r.width,
