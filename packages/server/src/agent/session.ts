@@ -1261,17 +1261,17 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               writer,
               scope: receiptScope ?? null,
               resolve: (name) => runTools.find((t) => t.id === name),
-              gate: (tool) =>
+              gate: (tool, starting) =>
                 Effect.gen(function* () {
                   const over = runOver()
                   if (over) return over
                   // What it may use is gone, so what its scripts kept goes with it.
                   if (run.subagent?.authorize && !(yield* run.subagent.authorize))
                     return { revoked: true as const, message: "This work is no longer allowed." }
-                  // Before the script starts or uses a saved function: what comes of it couldn't be recorded safely.
-                  if (tool === null && !(yield* readSecrets))
+                  // Only before the script starts: what comes of it couldn't be recorded safely.
+                  if (starting && !(yield* readSecrets))
                     return "The app couldn't read which secrets to keep out of its record. Try again."
-                  return yield* run.scriptHost?.gate?.(tool) ?? Effect.succeed(undefined)
+                  return yield* run.scriptHost?.gate?.(tool, starting) ?? Effect.succeed(undefined)
                 })
             }) as unknown as RolloutTool<never>)
           : undefined

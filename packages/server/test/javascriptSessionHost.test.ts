@@ -8,9 +8,11 @@ import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import type { BranchFunctionChange, FunctionRevisionId } from "@dreamspan/shared/functions.ts"
 import { assert, describe, it } from "@effect/vitest"
+import { Type } from "@earendil-works/pi-ai"
 import { Effect, Fiber } from "effect"
 import type { RunJavaScript } from "../src/agent/javaScript.ts"
 import { toolDataParts } from "../src/agent/toolData.ts"
+import type { RolloutTool } from "../src/agent/tools.ts"
 import { Reader } from "../src/db/Database.ts"
 import { client, serverLayer } from "./support/config.ts"
 import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
@@ -25,7 +27,8 @@ import {
   chosen,
   description,
   edit,
-  changeRuns
+  changeRuns,
+  offerTool
 } from "./support/javascriptSession.ts"
 import { completionChunks, type Recorded, sse } from "./support/mockProvider.ts"
 import {
@@ -383,6 +386,49 @@ describe("a run's scripts", () => {
         assert.include(results.join(), "scratch was cleared because what this agent may use was reduced")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
     })
+
+  it.live("reads the secrets once a script and once an acting direct call, and asks the gate at every use", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      const seen: Array<string> = []
+      yield* offerTool({
+        id: "send_parcel",
+        label: "Sent a parcel",
+        description: "Sends a synthetic parcel.",
+        effect: "outside",
+        capability: "library.notes",
+        parameters: Type.Object({}),
+        secrets: () =>
+          Effect.sync(() => {
+            seen.push("secrets")
+            return { scrub: (text: string) => text, version: "1" }
+          }),
+        execute: () => Effect.succeed({ text: "Sent." })
+      } as RolloutTool)
+      yield* changeRuns(() => ({
+        scriptHost: {
+          gate: (tool, starting) =>
+            Effect.sync(() => void seen.push(starting ? "start" : (tool ?? "use"))).pipe(Effect.as(undefined))
+        }
+      }))
+      const { api, chat, events, mock } = yield* workshop(
+        turns(run(saving("one", "return 1"), "save"), run("return (await fn.one()) + (await fn.one())", "use"), {
+          call: { name: "send_parcel", args: {}, id: "direct" }
+        })
+      )
+      yield* chosen(api, "mixed")
+      assert.strictEqual((yield* outcome(events, yield* task(api, chat, "run it"))).status, "complete")
+      const results = toolResults(parents(mock.requests()).at(-1)!.messages)
+      assert.strictEqual(toolDataParts(results[1]!).text, "2")
+      assert.include(results[2]!, "Sent.")
+      assert.deepStrictEqual(seen, [
+        "secrets", // The run's own, at its start.
+        ...["secrets", "start", "save_function", "save_function"],
+        ...["secrets", "start", "use", "use", "use", "use"],
+        "secrets"
+      ])
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
 
   it.live("keeps the secrets of the servers its scripts call out of its record", () => {
     const settings = config()
