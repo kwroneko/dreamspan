@@ -1003,7 +1003,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
     const model = withReasoning(chosen, fork ? null : effectiveEffort(type.effort, entry.effort, entry.efforts))
     const effort = sentEffort(model, entry.efforts)
     // A fork's conversation: the reply's, as it was when it made this call.
-    const seed = fork ? forkSeed(ctx.transcript?.() ?? [], ctx.toolCallId) : null
+    const seed = fork ? forkSeed(ctx.transcript?.() ?? [], ctx.parentCallId ?? ctx.toolCallId) : null
     if (fork && seed === null) return refuse("This conversation can't be forked here. Use context task.")
     // Its limits (§6.2): the account's, then the model's own row.
     const { limits } = at
@@ -1445,7 +1445,7 @@ const prepareCarry = (
         // Nothing of it was saved (it stopped before its first turn): its request is the reply's
         // own, so its start is rebuilt as it was, the reply's conversation before this call and
         // then its task (§2.3). Never the reply's request alone, which it would answer as the reply.
-        const seed = forkSeed(ctx.transcript?.() ?? [], ctx.toolCallId)
+        const seed = forkSeed(ctx.transcript?.() ?? [], ctx.parentCallId ?? ctx.toolCallId)
         const { task, instructions, workspace: place } = snapshot.subagent
         if (seed === null || !task || !instructions)
           return yield* answer(
@@ -2556,11 +2556,10 @@ const messageSubagent = (ctx: ToolContext, args: MessageArgs): Effect.Effect<Too
     const text = typeof args.message === "string" ? args.message.trim() : ""
     if (name === "") return refuse("Say in `agent` which subagent: its handle (research-2) or its name.")
     if (text === "") return refuse("Say in `message` what to tell it.")
+    const inTranscript = ctx.parentCallId ?? ctx.toolCallId
     const turn = ctx
       .transcript?.()
-      .findLast(
-        (m) => m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === ctx.toolCallId)
-      )
+      .findLast((m) => m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === inTranscript))
     const message: ParentMessage = {
       text,
       ...(turn?.role === "assistant" ? { call: { id: ctx.toolCallId, turn: turn.timestamp } } : {})

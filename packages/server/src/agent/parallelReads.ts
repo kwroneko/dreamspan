@@ -8,6 +8,29 @@ import { validateToolArguments } from "@earendil-works/pi-ai"
 import { dispatchRefusal } from "./dispatcher.ts"
 
 const WIDTH = 4
+
+/**
+ * The same rule for calls that arrive one by one (a nested caller's): each takes its turn as it is
+ * made. A read starts after the last call that isn't one and the read `WIDTH` before it, any other
+ * call after every call before it. A call that gave up waiting still holds back those behind it
+ * until the ones ahead have ended.
+ */
+export const issueOrder = () => {
+  let barrier: Promise<unknown> = Promise.resolve()
+  let reads: Array<Promise<unknown>> = []
+  return (independent: boolean) => {
+    const ready = Promise.all(independent ? [barrier, reads.at(-WIDTH)] : [barrier, ...reads])
+    const { promise, resolve: end } = Promise.withResolvers<void>()
+    const done = Promise.all([ready, promise])
+    if (independent) reads.push(done)
+    else {
+      barrier = done
+      reads = []
+    }
+    return { ready, end }
+  }
+}
+
 type Result = AgentToolResult<unknown>
 type Prepared = Result | (() => Promise<Result>)
 export interface SessionTool extends Omit<AgentTool, "execute"> {

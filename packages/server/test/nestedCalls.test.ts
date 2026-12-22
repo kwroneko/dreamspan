@@ -1,0 +1,265 @@
+// A tool's own calls inside real agent loops (spec/JAVASCRIPT.md §6): approvals, receipts,
+// Changes, subagents and the transcript stay as for the model's calls, with one call and one
+// result in the transcript. The calling tool is synthetic, the provider scripted and local.
+import { assert, describe, it } from "@effect/vitest"
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
+import { Type } from "@earendil-works/pi-ai"
+import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
+import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
+import { Effect } from "effect"
+import type { NestedResult } from "../src/agent/toolExecutor.ts"
+import { nestedCaller, type RolloutTool } from "../src/agent/tools.ts"
+import { Reader } from "../src/db/Database.ts"
+import { ExecutionRegistry } from "../src/execution.ts"
+import { client, serverLayer, testConfig } from "./support/config.ts"
+import { eventually, finished, generateReply } from "./support/generation.ts"
+import { fixtureSql } from "./support/lcmFixtures.ts"
+import { completionChunks, sse } from "./support/mockProvider.ts"
+import {
+  children,
+  mockProvider,
+  parents,
+  scripted,
+  stepsEvents,
+  task,
+  toolCall,
+  toolResults,
+  toolsDone,
+  workshop
+} from "./support/subagentFlow.ts"
+
+interface Made {
+  readonly id: string
+  readonly tool: string
+  readonly args?: unknown
+}
+
+/** Offers `batch`, which makes `calls` in turn until one ends it, and returns nothing of them. */
+const offerBatch = (kind: "workshop" | "default", calls: ReadonlyArray<Made>) =>
+  Effect.gen(function* () {
+    const registry = yield* ExecutionRegistry
+    const journal: Array<string> = []
+    const results: Array<NestedResult> = []
+    const batch: RolloutTool = {
+      id: "batch",
+      label: "Ran a batch",
+      description: "Runs a synthetic batch.",
+      effect: "read",
+      parameters: Type.Object({}),
+      [nestedCaller]: true,
+      execute: (context) =>
+        Effect.gen(function* () {
+          for (const made of calls) {
+            const result = yield* context.nested!.call({
+              ...made,
+              record: () => Effect.sync(() => (journal.push(`start ${made.id}`), true)),
+              settled: (r) => Effect.sync(() => void journal.push(`${r.outcome} ${r.id}`))
+            })
+            results.push(result)
+            if (result.fatal) break
+          }
+          return { text: "Batch over." }
+        })
+    }
+    yield* registry.rolloutTools.register(batch)
+    const planner = registry.orchestrationModes.get(kind)!
+    yield* registry.orchestrationModes.register({
+      ...planner,
+      plan: (input) => {
+        const plan = planner.plan(input)
+        return { ...plan, tools: [...plan.tools, "batch"] }
+      }
+    })
+    return { journal, results }
+  })
+
+const once = scripted({
+  parent: (messages) => (toolsDone(messages) === 0 ? { call: { name: "batch", args: {}, id: "outer" } } : "Done."),
+  child: () => "Synthetic report."
+})
+const promptOn = (events: ReadonlyArray<ChatEvent>, versionId: string, callId: string): ApprovalPrompt | undefined => {
+  const step = stepsEvents(events)
+    .findLast((e) => e.versionId === versionId)
+    ?.steps.find((s) => s.kind === "tool" && s.id === callId)
+  return step?.kind === "tool" && step.status === "waiting" ? step.approval : undefined
+}
+const edit = (text: string) => ({ card: "Assistant", changes: [{ field: "description", text }] })
+
+describe("nested calls in a run", () => {
+  it.live("ask on the caller's step about the real action, and a refusal ends the caller", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const { journal, results } = yield* offerBatch("workshop", [
+        { id: "look", tool: "list_library", args: { kind: "card" } },
+        { id: "first", tool: "edit_card", args: edit("First edit.") },
+        { id: "second", tool: "edit_card", args: edit("Second edit.") },
+        { id: "third", tool: "edit_card", args: edit("Third edit.") }
+      ])
+      const { api, chat, events, mock } = yield* workshop(once.handler)
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "library.write", mode: "ask" })
+      const card = (yield* api.ListLibrary({ kind: "card" })).find((r) => r.label === "Assistant")!
+      const versionId = yield* task(api, chat, "run it")
+      const asked = (id: string) =>
+        Effect.gen(function* () {
+          yield* eventually(() => promptOn(events, versionId, "outer")?.toolCallId === id)
+          return promptOn(events, versionId, "outer")!
+        })
+      const answer = (prompt: ApprovalPrompt, reply: "allow" | "deny") =>
+        api.AnswerToolApproval({
+          rolloutId: prompt.rolloutId,
+          toolCallId: prompt.toolCallId,
+          digest: prompt.digest,
+          answer: reply
+        })
+      const first = yield* asked("first")
+      assert.strictEqual(first.capability, "library.write")
+      assert.include(JSON.stringify(first), "First edit.")
+      // Recorded, but nothing done: one edit's consent isn't the next one's either.
+      assert.deepStrictEqual(journal, ["start look", "completed look", "start first"])
+      yield* answer(first, "allow")
+      yield* answer(yield* asked("second"), "deny")
+      yield* eventually(() => finished(events, versionId) !== undefined)
+      assert.strictEqual(finished(events, versionId)!.status, "complete")
+      assert.deepStrictEqual(
+        results.map((r) => [r.id, r.outcome, r.reason]),
+        [
+          ["look", "completed", undefined],
+          ["first", "completed", undefined],
+          ["second", "refused", "declined"]
+        ]
+      )
+      assert.include(results[0]!.output.text, "Assistant")
+      assert.notInclude(results[0]!.output.text, "<tool_data>")
+      assert.strictEqual((yield* api.OpenEditor({ refId: card.id })).doc["description"], "First edit.")
+
+      // The change is listed, under its own call.
+      const effects = yield* api.ListRolloutEffects({ chatId: chat.id })
+      assert.deepStrictEqual(
+        effects.map((e) => e.toolCallId),
+        ["first"]
+      )
+      // Two requests, one call and one result: nothing of the nested calls reached the model.
+      const bodies = parents(mock.requests()).filter((b) => JSON.stringify(b.messages).includes("run it"))
+      assert.lengthOf(bodies, 2)
+      assert.lengthOf(toolResults(bodies[1]!.messages), 1)
+      assert.include(toolResults(bodies[1]!.messages)[0]!, "Batch over.")
+      assert.notInclude(JSON.stringify(bodies[1]!.messages), "First edit.")
+      const { entries } = yield* api.GetRunTranscript({ versionId })
+      assert.deepStrictEqual(
+        entries.flatMap((e) => (e.role === "toolResult" ? [e.tool] : [])),
+        ["batch"]
+      )
+      // Reads keep no receipt, the caller included.
+      const [rows] = yield* fixtureSql(
+        config.dataDir,
+        [{ sql: "SELECT count(*) AS n FROM rollout_receipts WHERE tool_call_id IN ('outer', 'look')" }],
+        { readOnly: true }
+      )
+      assert.strictEqual(rows![0]!["n"], 0)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("Stop ends a nested approval and the caller with it", () =>
+    Effect.gen(function* () {
+      const { journal } = yield* offerBatch("workshop", [
+        { id: "first", tool: "edit_card", args: edit("Never.") },
+        { id: "second", tool: "edit_card", args: edit("Never either.") }
+      ])
+      const { api, chat, events } = yield* workshop(once.handler)
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "library.write", mode: "ask" })
+      const versionId = yield* task(api, chat, "run it")
+      yield* eventually(() => promptOn(events, versionId, "outer") !== undefined)
+      yield* api.StopGeneration({ versionId })
+      yield* eventually(() => finished(events, versionId) !== undefined)
+      assert.strictEqual(finished(events, versionId)!.status, "stopped")
+      assert.deepStrictEqual(journal, ["start first", "stopped first"])
+      assert.isEmpty(yield* api.ListRolloutEffects({ chatId: chat.id }))
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("a nested fork reads the conversation before the caller's turn", () =>
+    Effect.gen(function* () {
+      const { results } = yield* offerBatch("workshop", [
+        { id: "spawn", tool: "agent", args: { type: "research", task: "Check the synthetic list.", context: "fork" } }
+      ])
+      const { api, chat, events, mock } = yield* workshop((request, res) => {
+        const text = JSON.stringify((request.body as { messages?: unknown }).messages ?? "")
+        // A fork keeps the reply's instructions, so it is told apart by its task.
+        if (text.includes("From here on you are a subagent")) return sse(res, completionChunks(["Fork report."], {}))
+        once.handler(request, res)
+      })
+      const versionId = yield* task(api, chat, "run it")
+      yield* eventually(() => finished(events, versionId) !== undefined, 30_000)
+      assert.strictEqual(results[0]?.outcome, "completed", JSON.stringify(results))
+      assert.include(results[0]!.output.text, "Fork report.")
+      assert.strictEqual(results[0]!.output.subagent?.status, "done")
+      const bodies = [...parents(mock.requests()), ...children(mock.requests())]
+      const fork = bodies.find((b) => JSON.stringify(b.messages).includes("From here on you are a subagent"))!
+      assert.include(JSON.stringify(fork.messages), "run it")
+      assert.lengthOf(toolResults(fork.messages), 0)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("a story's nested note is the reply's own, and its outer result is marked irreversible", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const { results } = yield* offerBatch("default", [
+        { id: "roll", tool: "roll_dice", args: { expression: "1d6" } },
+        { id: "note", tool: "write_note", args: { title: "Lamp", content: "The lamp is lit." } },
+        { id: "same", tool: "write_note", args: { title: "Lamp", content: "Again." } }
+      ])
+      let asked = 0
+      const mock = yield* mockProvider((_request, res) =>
+        sse(
+          res,
+          asked++ === 0
+            ? toolCall({ name: "batch", args: {}, id: "outer" }, {})
+            : toolCall({ name: "send_message", args: { message: "The lamp burns." }, id: "send" }, {})
+        )
+      )
+      const api = yield* client()
+      const { version } = yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1`, providerSettings: { toolLoading: "every" } },
+        model: {},
+        state: [{ key: "agent.enabled", value: { on: true } }]
+      })
+      assert.strictEqual(version.status, "complete", JSON.stringify(version.error))
+      assert.strictEqual(version.content, "The lamp burns.")
+      assert.deepStrictEqual(
+        results.map((r) => [r.id, r.outcome, r.fatal]),
+        [
+          // This chat doesn't offer dice, so its tools can't reach them either.
+          ["roll", "refused", false],
+          ["note", "completed", false],
+          ["same", "failed", false]
+        ],
+        JSON.stringify(results)
+      )
+      // What a refusal's redo reads, so it never runs the caller again (refusalFallback.ts).
+      const material = yield* (yield* Reader).RolloutMaterial({
+        userId: (yield* api.Whoami()).id,
+        versionId: version.id
+      })
+      const outer = (JSON.parse(material.transcript ?? "[]") as ReadonlyArray<AgentMessage>).filter(
+        (m) => m.role === "toolResult" && m.toolName === "batch"
+      )
+      assert.deepStrictEqual(
+        outer.map((m) => (m as { details?: unknown }).details),
+        [{ irreversible: true }]
+      )
+      const [receipts, state] = yield* fixtureSql(
+        config.dataDir,
+        [
+          { sql: "SELECT tool_call_id FROM rollout_receipts" },
+          { sql: "SELECT version_id, origin_ref FROM state_events WHERE origin_ref LIKE '%:note'" }
+        ],
+        { readOnly: true }
+      )
+      assert.deepStrictEqual(
+        receipts!.map((r) => r["tool_call_id"]),
+        ["note"]
+      )
+      assert.isTrue(state!.length > 0 && state!.every((r) => r["version_id"] === version.id))
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+})
