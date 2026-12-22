@@ -87,6 +87,11 @@ export interface RunJavaScript {
    * whose scripts have no `fn` at all. Every plan says which; one that doesn't lost its functions.
    */
   readonly functions?: ReadonlyArray<FrozenFunction> | null
+  /**
+   * A follow-up's: which of the scripts it came with `functions` has the changes of already, each by
+   * its first call. Storage names them as it copies the scripts, and every Resume keeps them.
+   */
+  readonly appliedScripts?: ReadonlyArray<string>
   /** `lib`, as the catalog documents it. */
   readonly libraryVersion?: string
   /** The direct offer and its skills, both in every stage's plan: its turn's snapshot has neither. */
@@ -250,6 +255,7 @@ const Plan = Schema.Struct({
     scratch: Schema.Boolean
   }),
   functions: Schema.NullOr(Schema.Array(FrozenFunction)),
+  appliedScripts: Schema.optionalKey(Names),
   libraryVersion: Schema.String,
   offered: Schema.optionalKey(Schema.Array(Frozen)),
   cardSkills: Schema.optionalKey(Schema.Array(CardSkill))
