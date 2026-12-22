@@ -11,7 +11,10 @@ import { compactionMode, type LcmSettingsChange, summaryPreset } from "@dreamspa
 import type { EntityKind, LibraryRef, RefId } from "@dreamspan/shared/library.ts"
 import { REPLY_ORDERS } from "@dreamspan/shared/naturalOrder.ts"
 import type { ChatState } from "@dreamspan/shared/state.ts"
-import type { ThinkingPreservationSettings } from "@dreamspan/shared/thinkingPreservation.ts"
+import type {
+  ThinkingPreservationDefaults,
+  ThinkingPreservationSettings
+} from "@dreamspan/shared/thinkingPreservation.ts"
 import { type ModelSlotChoice, SLOT_SAME } from "@dreamspan/shared/workflowResolution.ts"
 import { Effect } from "effect"
 import { executionRegistry, replyTools } from "../../execution.ts"
@@ -365,6 +368,13 @@ const kept = (settings: ThinkingPreservationSettings) =>
     ...(settings.continuity === "persistent" ? ["Persistent agent"] : [])
   ].join(", ") || "Default"
 
+const THINKING_KINDS = { rp: "Kept thinking in stories", workshop: "Kept thinking in workshops" } as const
+/** The kinds of chat whose kept thinking differs between the two. */
+export const changedThinking = (was: ThinkingPreservationDefaults, next: ThinkingPreservationDefaults) =>
+  (["rp", "workshop"] as const).filter((kind) =>
+    (["mode", "lastN", "continuity"] as const).some((field) => was[kind]?.[field] !== next[kind]?.[field])
+  )
+
 /** The defaults most chats feel have words of their own in a sentence; the others go by their label. */
 const NOUNS: Readonly<Record<string, string>> = {
   [DEFAULTS.persona[0]]: "the persona for new chats",
@@ -395,9 +405,11 @@ export const sayDefaultsChange = (ctx: ToolContext, change: GenerationDefaultsCh
       ...(yield* rowsOf(DEFAULTS, { ...rest, ...(brought === null ? {} : { preset: brought as RefId }) })),
       ...(lcm ? yield* rowsOf(SUMMARIES, lcm) : []),
       ...(thinkingDefaults === null ? [{ label: "Kept thinking", value: "Default" }] : []),
-      ...(thinkingDefaults?.rp ? [{ label: "Kept thinking in stories", value: kept(thinkingDefaults.rp) }] : []),
-      ...(thinkingDefaults?.workshop
-        ? [{ label: "Kept thinking in workshops", value: kept(thinkingDefaults.workshop) }]
+      ...(thinkingDefaults
+        ? changedThinking(now.thinkingDefaults ?? {}, thinkingDefaults).map((kind) => ({
+            label: THINKING_KINDS[kind],
+            value: kept(thinkingDefaults[kind] ?? {})
+          }))
         : [])
     ]
     // The two every chat without a lock uses at once say what they replace.

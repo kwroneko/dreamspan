@@ -144,7 +144,7 @@ export const besideStory = Effect.gen(function* () {
     })
   /**
    * One workshop reply making these calls. Every question gets `answer` (worked out while it is open,
-   * where it is a function), and is kept in `asked`.
+   * where it is a function), and is kept in `asked`; `titles` is every title its steps showed while it ran.
    */
   const reply = (
     workshop: Chat,
@@ -155,13 +155,15 @@ export const besideStory = Effect.gen(function* () {
       steps = calls
       const events: Array<ChatEvent> = []
       const asked: Array<ApprovalPrompt> = []
+      const titles: Array<readonly [tool: string, title: string]> = []
       yield* api.SubscribeChat({ chatId: workshop.id }).pipe(
         Stream.runForEach((batch) =>
           Effect.gen(function* () {
             events.push(...batch)
             for (const event of batch)
               if (event._tag === "Steps")
-                for (const step of event.steps)
+                for (const step of event.steps) {
+                  if (step.kind === "tool") titles.push([step.tool, step.title])
                   if (step.kind === "tool" && step.approval) {
                     const prompt = step.approval
                     if (asked.some((a) => a.digest === prompt.digest && a.toolCallId === prompt.toolCallId)) continue
@@ -173,6 +175,7 @@ export const besideStory = Effect.gen(function* () {
                       answer: typeof answer === "string" ? answer : yield* Effect.orDie(answer(prompt))
                     })
                   }
+                }
           })
         ),
         Effect.forkScoped
@@ -195,7 +198,7 @@ export const besideStory = Effect.gen(function* () {
         .flatMap((e) => (e.role === "toolResult" ? [{ isError: e.isError, text: e.text }] : []))
         .slice(-calls.length)
       assert.lengthOf(results, calls.length)
-      return { asked, results, versionId }
+      return { asked, results, titles, versionId }
     }).pipe(Effect.scoped)
   const beside = (grants: Grants = [], forkId?: ForkId) =>
     api.CreateWorkshop({ attachTo: story.chat.id, ...(forkId ? { attachFork: forkId } : {}), grants })

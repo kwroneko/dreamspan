@@ -515,6 +515,18 @@ export interface RolloutTool<A = never> {
   readonly execute: (context: ToolContext, args: A) => Effect.Effect<ToolOutput>
 }
 
+const stepTitleKey = (toolCallId: string) => `step:title:${toolCallId}`
+/** Lets a call's open step and its library questions ask what its tool names (`stepTitle`). */
+export const keepStepTitle = (tool: Pick<RolloutTool<never>, "stepTitle">, context: ToolContext) => {
+  const key = stepTitleKey(context.toolCallId)
+  if (!tool.stepTitle || context.cache.has(key)) return
+  let last: string | undefined
+  // A call checked again knows no name for a moment: the one found before stands.
+  context.cache.set(key, () => (last = tool.stepTitle!(context) ?? last))
+}
+export const knownStepTitle = (cache: ToolContext["cache"], toolCallId: string) =>
+  (cache.get(stepTitleKey(toolCallId)) as (() => string | undefined) | undefined)?.()
+
 /**
  * Prepare registered projections before StartRollout freezes its snapshot: `state` for this
  * run, `frozen` (each hook's `freeze` of it) for the snapshot.

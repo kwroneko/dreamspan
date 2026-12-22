@@ -17,6 +17,10 @@ import { changesRegisteredInstructions, checkTypeList, subagentToolCatalog } fro
 import { type Cast, CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import { type GenerationDefaults, GenerationDefaultsChange } from "@dreamspan/shared/generation.ts"
 import type { EntityKind, LibraryRef } from "@dreamspan/shared/library.ts"
+import type {
+  ThinkingPreservationDefaults,
+  ThinkingPreservationSettings
+} from "@dreamspan/shared/thinkingPreservation.ts"
 import { REPLY_ORDERS } from "@dreamspan/shared/naturalOrder.ts"
 import type { ToolContext, WorkshopStoryRead } from "../tools.ts"
 import type { OperationExposure } from "../operations.ts"
@@ -26,7 +30,7 @@ import { gateListing, peekLibrary, resolveLibrary } from "../tools/library.ts"
 import { classOfKind, LIBRARY_CLASSES, documentClassIds } from "../capabilities.ts"
 import { quotedTitle } from "../steps.ts"
 import { pickerName, setupFacts } from "../setupInUse.ts"
-import { keepLabel, keepNotedTitle, notedTitle, replyToolsNow } from "./setupCards.ts"
+import { changedThinking, keepLabel, keepNotedTitle, notedTitle, replyToolsNow } from "./setupCards.ts"
 import {
   adaptSetupChange,
   bindDefaultsChange,
@@ -367,6 +371,15 @@ const castCheck = (ctx: ToolContext, position: SetupPosition, change: Record<str
         if (!cards.some(({ entityId }) => here.includes(entityId)))
           return yield* fail(`${given} isn't in this chat, so there is nothing to do. get_cast tells who is.`)
       })
+  if (change._tag === "Join")
+    return (cards: ReadonlyArray<LibraryRef>) =>
+      Effect.gen(function* () {
+        const { participants, absent, away } = (yield* setupAt(ctx, position)).state
+        // One who is muted or away is brought back.
+        const here = participants.filter((id) => !absent.includes(id) && !away.includes(id))
+        if (cards.length > 0 && cards.every(({ entityId }) => here.includes(entityId)))
+          return yield* fail(`${given} is already in this chat, so there is nothing to do.`)
+      })
   if (change._tag !== "Swap") return undefined
   return (cards: ReadonlyArray<LibraryRef>) =>
     Effect.gen(function* () {
@@ -459,6 +472,25 @@ const adaptCastChange = (args: Record<string, unknown>, ctx: ToolContext, positi
     }
   })
 export const exposedCastChanges = changeSchemas.map((s) => s.fields._tag.ast.literal)
+
+/**
+ * The account's kept thinking as this change leaves it: what it doesn't name, of the other kind of
+ * chat too, stays as saved. A kind sent empty has no choice left. Nothing where it is so already.
+ */
+const mergedThinking = (ctx: ToolContext, given: ThinkingPreservationDefaults | null) =>
+  Effect.gen(function* () {
+    if (given === null) return { thinkingDefaults: null }
+    const { thinkingDefaults: saved = {} } = yield* ctx.reader.GetGenerationDefaults({ userId: ctx.userId })
+    const next: Record<string, ThinkingPreservationSettings> = { ...saved }
+    for (const kind of ["rp", "workshop"] as const) {
+      const sent = given[kind]
+      if (sent === undefined) continue
+      if (Object.keys(sent).length === 0) delete next[kind]
+      else next[kind] = { ...saved[kind], ...sent }
+    }
+    if (changedThinking(saved, next).length === 0) return {}
+    return { thinkingDefaults: Object.keys(next).length === 0 ? null : (next as ThinkingPreservationDefaults) }
+  })
 
 export const builtinOperationExposures: readonly OperationExposure[] = [
   exposure("rename_chat", "RenameChat", "chats.setup", "setup", "Rename a chat", {
@@ -633,7 +665,8 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
     adapt: (args, ctx) =>
       chatPayload(ctx, args).pipe(Effect.map(({ chatId, slotId }) => ({ chatId, leaf: slotId, pinned: args.pinned }))),
     describe: ({ pinned }, ctx) =>
-      Effect.succeed({ title: `${pinned ? "Pin" : "Unpin"} “${provedChat(ctx)}”`, rows: [] })
+      Effect.succeed({ title: `${pinned ? "Pin" : "Unpin"} “${provedChat(ctx)}”`, rows: [] }),
+    stepTitle: chatStep
   }),
   exposure(
     "change_generation_defaults",
@@ -649,7 +682,11 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
       }),
       adapt: (args, ctx) =>
         Effect.gen(function* () {
-          const given = args.change as GenerationDefaultsChange
+          const { thinkingDefaults: thinking, ...others } = args.change as GenerationDefaultsChange
+          const kept = thinking === undefined ? {} : yield* mergedThinking(ctx, thinking)
+          const given: GenerationDefaultsChange = { ...others, ...kept }
+          if (thinking !== undefined && Object.keys(given).length === 0)
+            return yield* fail("Kept thinking is set that way already, so there is nothing to do.")
           const { persona, preset, workflow, lcm } = given
           // Chosen like any library item: one outside view needs its class first.
           const change = yield* resolvedChange(
@@ -889,6 +926,7 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
       }),
     describe: (_payload, ctx) => Effect.succeed({ title: `Read the notes of “${provedChat(ctx)}”`, rows: [] }),
     summarize: (args) => String(args.chat),
+    stepTitle: chatStep,
     render: (result, args) => {
       const one = args.note === undefined ? null : String(args.note)
       const rows = (result as ReadonlyArray<ChatNote>)
@@ -1240,7 +1278,8 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
             version = yield* ctx.reader.GetVersion({ userId: ctx.userId, versionId: version.id })
           }
           return { text: version.content, ...(version.status === "failed" ? { isError: true } : {}) }
-        })
+        }),
+      stepTitle: chatStep
     }
   )
 ]

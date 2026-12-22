@@ -173,6 +173,9 @@ describe("a side chat's cards", () => {
         [{ _tag: "Swap", entityId: "Older Mira", replaces: mira }, ["already in this chat"]],
         [{ _tag: "Swap", entityId: mira, replaces: "Older Mira" }, ["already in this chat"]],
         [{ _tag: "Swap", entityId: mira, replaces: mira }, ["already in this chat"]],
+        [{ _tag: "Join", entityId: "Ren" }, ["“Ren” is already in this chat", "nothing to do"]],
+        [{ _tag: "Join", entityId: ren.id }, ["already in this chat", "nothing to do"]],
+        [{ _tag: "Join", entityId: mira }, ["already in this chat", "nothing to do"]],
         [{ _tag: "Leave", entityId: sable.id }, ["isn't in this chat"]],
         [{ _tag: "Leave", entityId: "Nobody" }, ["isn't in this chat"]],
         [{ _tag: "ReplyOrder", order: "talkative" }, ["natural", "list", "pooled", "manual"]],
@@ -232,6 +235,7 @@ describe("a side chat's cards", () => {
       const card = (name: string) => f.api.CreateCard({ label: name, name })
       const wren = yield* card("Wren")
       yield* card("Mira")
+      yield* card("Tove")
       yield* f.api.ForkCard({ refId: wren.id, name: "Older Wren", nickname: "", characterVersion: "" })
       const book = yield* f.api.CreateLorebook({ label: "Harbour" })
       yield* f.change({ _tag: "Join", entityId: wren.entityId })
@@ -259,7 +263,7 @@ describe("a side chat's cards", () => {
           change: { order: "list" },
           card: { title: `Change who replies in ${chat}`, rows: [{ label: "Who replies", value: "List order" }] }
         },
-        Join: { change: { entityId: "Mira" }, card: { title: `Add “Mira” to ${chat}`, rows: [] } },
+        Join: { change: { entityId: "Tove" }, card: { title: `Add “Tove” to ${chat}`, rows: [] } },
         Leave: { change: { entityId: "Wren" }, card: { title: `Take “Wren” out of ${chat}`, rows: [] } },
         Swap: {
           change: { entityId: "Older Wren", replaces: "Wren" },
@@ -368,6 +372,95 @@ describe("a side chat's cards", () => {
       assert.deepInclude(shown[3]!.rows, { label: "Refusal judge", value: "Second · Other" })
       assert.deepInclude(shown[3]!.rows, { label: "Recent messages, target", value: "12,000 tokens" })
       assert.deepInclude(shown[3]!.rows, { label: "Kept thinking in stories", value: "Last 3 turns" })
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("kept thinking sent for one kind of chat keeps the other's, and names only what changes", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const kept = Effect.map(f.api.GetGenerationDefaults(), (all) => all.thinkingDefaults)
+      const thinking = (thinkingDefaults: unknown): Step => [
+        "change_generation_defaults",
+        { change: { thinkingDefaults } }
+      ]
+      const own = { rp: { mode: "last_n", lastN: 2 }, workshop: { mode: "off" } } as const
+      const each: ReadonlyArray<
+        readonly [sent: object | null, rows: Shown["rows"], after: object | undefined, done: string]
+      > = [
+        [
+          { rp: { mode: "all" } },
+          [{ label: "Kept thinking in stories", value: "All" }],
+          { rp: { mode: "all", lastN: 2 }, workshop: { mode: "off" } },
+          "Changed the default “Kept thinking in stories” to All"
+        ],
+        [
+          { workshop: { mode: "all" } },
+          [{ label: "Kept thinking in workshops", value: "All" }],
+          { ...own, workshop: { mode: "all" } },
+          "Changed the default “Kept thinking in workshops” to All"
+        ],
+        // Both sent, one as it is already.
+        [
+          { rp: { lastN: 2, mode: "last_n" }, workshop: { mode: "all" } },
+          [{ label: "Kept thinking in workshops", value: "All" }],
+          { ...own, workshop: { mode: "all" } },
+          "Changed the default “Kept thinking in workshops” to All"
+        ],
+        // A part of a kind's choice keeps the rest of it.
+        [
+          { rp: { lastN: 5 } },
+          [{ label: "Kept thinking in stories", value: "Last 5 turns" }],
+          { ...own, rp: { mode: "last_n", lastN: 5 } },
+          "Changed the default “Kept thinking in stories” to Last 5 turns"
+        ],
+        [
+          { rp: {} },
+          [{ label: "Kept thinking in stories", value: "Default" }],
+          { workshop: { mode: "off" } },
+          "Changed the default “Kept thinking in stories” to Default"
+        ],
+        [
+          null,
+          [{ label: "Kept thinking", value: "Default" }],
+          undefined,
+          "Changed the default “Kept thinking” to Default"
+        ]
+      ]
+      for (const [sent, rows, after, done] of each) {
+        yield* f.api.ChangeGenerationDefaults({ change: { thinkingDefaults: own } })
+        const workshop = yield* f.beside(ASK)
+        const run = yield* f.reply(workshop, [thinking(sent)], "allow")
+        assert.isFalse(run.results[0]!.isError, run.results[0]!.text)
+        assert.deepStrictEqual(run.asked[0]!.rows, rows)
+        assert.deepStrictEqual(yield* kept, after as never)
+        const [effect] = yield* f.api.ListRolloutEffects({ chatId: workshop.id })
+        assert.strictEqual(effect!.title, done)
+        yield* f.api.UndoRolloutEffect(effect!)
+        assert.deepStrictEqual(yield* kept, own)
+      }
+      // As it is already: nothing to ask, nothing to undo. Beside another change, only that one is named.
+      const next = yield* f.preset("Next default", "NEXT WORDS")
+      const workshop = yield* f.beside(ASK)
+      const same = yield* f.reply(workshop, [thinking({ rp: { lastN: 2, mode: "last_n" } })], "allow")
+      assert.lengthOf(same.asked, 0)
+      assert.include(same.results[0]!.text, "nothing to do")
+      assert.lengthOf(yield* f.api.ListRolloutEffects({ chatId: workshop.id }), 0)
+      const [other] = yield* cards(f, [
+        ["change_generation_defaults", { change: { preset: next.id, thinkingDefaults: own } }]
+      ])
+      assert.deepStrictEqual(
+        other!.rows.map((row) => row.label),
+        ["Default preset"]
+      )
+      // The other kind's choice made while the card is open is never lost.
+      const late = yield* f.beside(ASK)
+      const overtaken = yield* f.reply(late, [thinking({ rp: { mode: "all" } })], () =>
+        f.api
+          .ChangeGenerationDefaults({ change: { thinkingDefaults: { ...own, workshop: { mode: "all" } } } })
+          .pipe(Effect.as("allow" as const))
+      )
+      assert.isTrue(overtaken.results[0]!.isError)
+      assert.deepStrictEqual(yield* kept, { ...own, workshop: { mode: "all" } })
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 })

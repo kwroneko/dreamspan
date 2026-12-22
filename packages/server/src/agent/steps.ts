@@ -48,6 +48,11 @@ const clipTitle = (text: string) => (text.length > 80 ? `${text.slice(0, 79)}…
 /** A step's title that names something. */
 export const quotedTitle = (text: string) => `“${clipTitle(text)}”`
 
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** An argument as the title; none for a chat or note named by its id, whose name the call finds (`stepTitle`). */
+const argumentTitle = (key: string, value: string) =>
+  (key === "chat" || key === "note") && ID.test(value) ? "" : quotedTitle(value)
+
 const title = (args: unknown, field?: string) => {
   if (args === null || typeof args !== "object") return ""
   const record = args as Record<string, unknown>
@@ -57,14 +62,14 @@ const title = (args: unknown, field?: string) => {
   }
   for (const key of TITLE_STRING_KEYS) {
     const v = record[key]
-    if (typeof v === "string" && v.trim() !== "") return `“${clipTitle(v.trim())}”`
+    if (typeof v === "string" && v.trim() !== "") return argumentTitle(key, v.trim())
     if (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string")) {
       const joined = v.join(", ").trim()
       if (joined) return `“${clipTitle(joined)}”`
     }
   }
-  for (const v of Object.values(record)) {
-    if (typeof v === "string" && v.trim() !== "") return `“${clipTitle(v.trim())}”`
+  for (const [key, v] of Object.entries(record)) {
+    if (typeof v === "string" && v.trim() !== "") return argumentTitle(key, v.trim())
   }
   for (const key of TITLE_NUMBER_KEYS) {
     const v = record[key]

@@ -19,6 +19,8 @@ import { FINISH_STAGE } from "./workflowEngine.ts"
 import { toolData, toolDataParts } from "./toolData.ts"
 import {
   type FrozenTool,
+  keepStepTitle,
+  knownStepTitle,
   nestedCaller,
   parallelRead,
   type RolloutTool,
@@ -272,6 +274,7 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
   }: Attempt) => {
     const context = (): ToolContext => {
       const own = deps.context(id, parent)
+      keepStepTitle(tool, own)
       const sight = own.sight
       if (parent === undefined) return own
       // The tool turns a denial into its own words, so a nested call's is noted where it is made.
@@ -376,7 +379,7 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
         : admitted
     // Refused and failed calls too: the step says what the call was about, never an id.
     const titled = Effect.map(execute, (output): ToolOutput => {
-      const title = output.presentation ? undefined : tool.stepTitle?.(context())
+      const title = output.presentation ? undefined : knownStepTitle(cache, id)
       return title === undefined ? output : { ...output, presentation: { title } }
     })
     const run = prepare(tool, id, parent).pipe(preparation.withPermits(1), Effect.andThen(titled))
