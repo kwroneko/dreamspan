@@ -549,7 +549,8 @@ export const USER_ONLY_WRITES = [
   "RemoveLibraryGrant",
   "SetNoteAudience",
   "ChangeBranchFunction",
-  "ChangeLibraryFunction"
+  "ChangeLibraryFunction",
+  "ChangeBoard"
 ] as const
 export type ToolWriter = Omit<Writer["Service"], (typeof USER_ONLY_WRITES)[number]>
 

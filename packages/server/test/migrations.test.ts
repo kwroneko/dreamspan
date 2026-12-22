@@ -221,7 +221,8 @@ describe("0002_files", () => {
           "stored_functions",
           "script_details",
           "script_images",
-          "script_image_sources"
+          "script_image_sources",
+          "story_boards"
         ]
       )
       // The existing row is kept, an image by default.
@@ -649,7 +650,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0062_stored_functions",
       "0063_script_details",
       "0064_script_images",
-      "0065_script_image_sources"
+      "0065_script_image_sources",
+      "0066_story_boards"
     ])
   }).pipe(Effect.provide(layer()))
 )

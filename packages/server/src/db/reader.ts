@@ -57,6 +57,7 @@ import { makeScriptStepReadHandlers } from "./scriptSteps.ts"
 import { makeAgentTurnReadHandlers } from "./agentTurnReads.ts"
 import { makeThinkingPreservationReadHandlers } from "./thinkingPreservation.ts"
 import { makeMcpReadHandlers } from "./mcpReads.ts"
+import { makeBoardReadHandlers } from "./boardReads.ts"
 import { makeFunctionReadHandlers } from "./functionReads.ts"
 import { makeReadHandlers } from "./reads.ts"
 import { makeStImportReadHandlers } from "./stImportReads.ts"
@@ -121,6 +122,7 @@ const serveReader = (
                 makePluginReadHandlers,
                 makeMcpReadHandlers,
                 makeFunctionReadHandlers,
+                makeBoardReadHandlers,
                 makeFileVersionReadHandlers,
                 makeFileShareReadHandlers,
                 makeWorkingFolderReadHandlers,
@@ -167,6 +169,7 @@ const serveReader = (
                 plugins,
                 mcp,
                 functions,
+                boards,
                 fileVersions,
                 fileShares,
                 workingFolders,
@@ -225,6 +228,7 @@ const serveReader = (
                         ...plugins,
                         ...mcp,
                         ...functions,
+                        ...boards,
                         ...fileVersions,
                         ...fileShares,
                         ...workingFolders,

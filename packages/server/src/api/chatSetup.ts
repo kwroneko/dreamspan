@@ -1,3 +1,4 @@
+import { boardIndicator } from "../db/boardRevision.ts"
 import { snapshotState, libraryView, cardsView, forksView } from "../db/shellViews.ts"
 import type { ShellForksView } from "@dreamspan/shared/chatSetupApi.ts"
 import { OperationCall } from "../agent/operations.ts"
@@ -904,6 +905,7 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
       ...(state.postSync === undefined ? {} : { postSync: state.postSync }),
       ...(state.postSyncModel === undefined ? {} : { postSyncModel: state.postSyncModel }),
       ...(state.imageModel === undefined ? {} : { imageModel: state.imageModel }),
+      ...(state.boards === undefined ? {} : { boards: boardIndicator(state.boards) }),
       ...(state.sidecarModel === undefined ? {} : { sidecarModel: state.sidecarModel }),
       ...(state.sidecarTiming === undefined ? {} : { sidecarTiming: state.sidecarTiming }),
       ...(state.sidecarTools === undefined ? {} : { sidecarTools: state.sidecarTools }),

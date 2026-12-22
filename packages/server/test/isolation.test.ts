@@ -4872,6 +4872,46 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         )
       })
   },
+  // --- Story maps
+  GetBoards: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const { chatId, slotId } = owner.quiet
+        yield* refused(actor.api.GetBoards({ chatId, forkId: null, leafSlotId: slotId }), "NotFound")
+        // Their fork or message, from the actor's own chat.
+        const mine = { chatId: actor.quiet.chatId, leafSlotId: null }
+        yield* refused(actor.api.GetBoards({ ...mine, forkId: owner.chat.forkId }), "NotFound")
+        yield* refused(actor.api.GetBoards({ ...mine, forkId: null, leafSlotId: slotId }), "NotFound")
+      })
+  },
+  ChangeBoard: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const board = {
+          id: "taken",
+          name: "Taken",
+          width: 4,
+          height: 4,
+          grid: true,
+          scale: 5,
+          unit: "ft",
+          theme: "stone",
+          items: []
+        } as const
+        const change = { revision: "", board }
+        const { chatId, slotId } = owner.quiet
+        yield* refused(actor.api.ChangeBoard({ chatId, forkId: null, leafSlotId: slotId, change }), "NotFound")
+        const mine = { chatId: actor.quiet.chatId, forkId: null, leafSlotId: actor.quiet.slotId }
+        yield* refused(actor.api.ChangeBoard({ ...mine, forkId: owner.chat.forkId, change }), "NotFound")
+        yield* refused(actor.api.ChangeBoard({ ...mine, leafSlotId: slotId, change }), "NotFound")
+        // Their image, on the actor's own map.
+        const background = { mediaId: owner.editor.avatarMediaId }
+        yield* refused(
+          actor.api.ChangeBoard({ ...mine, change: { revision: "", board: { ...board, background } } }),
+          "NotFound"
+        )
+      })
+  },
   // --- Stored functions
   ListBranchFunctions: {
     probe: (actor, owner) =>

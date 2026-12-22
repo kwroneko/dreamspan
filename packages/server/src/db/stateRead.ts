@@ -100,36 +100,35 @@ export const stateOfKeys = (
   })
 
 /**
- * The stored-function events (`function.*`) on the fork's display path through `slotId`, in fold
- * order. `versionId`: as the reply of that version sees them, its own included when another swipe
- * is shown by now, and no other swipe's of its message. Each says the message and version it is on.
+ * The events of some keys on the fork's display path through `slotId`, in fold order. `versionId`:
+ * as the reply of that version sees them, its own included when another swipe is shown by now, and
+ * no other swipe's of its message. Each says the message and version it is on.
  */
-export const functionEventsThrough = (
-  sql: SqlClient.SqlClient,
-  chatId: ChatId,
-  slotId: SlotId | null,
-  fork: string,
-  versionId: string | null
-) =>
-  Effect.flatMap(displayIn(sql, chatId, slotId, fork), (shown) =>
-    eventsOnPath<StateEventRow & Pick<ProvenancedEventRow, "slot_id" | "version_id">>(
-      sql,
-      chatId,
-      slotId,
-      fork,
-      "ev.key, ev.scope, ev.value_json, ev.slot_id, ev.version_id",
-      shown,
-      FUNCTION_KEYS,
-      versionId
+const eventsAsReply =
+  (keys: ReadonlyArray<StateEventData["key"]>) =>
+  (sql: SqlClient.SqlClient, chatId: ChatId, slotId: SlotId | null, fork: string, versionId: string | null) =>
+    Effect.flatMap(displayIn(sql, chatId, slotId, fork), (shown) =>
+      eventsOnPath<StateEventRow & Pick<ProvenancedEventRow, "slot_id" | "version_id">>(
+        sql,
+        chatId,
+        slotId,
+        fork,
+        "ev.key, ev.scope, ev.value_json, ev.slot_id, ev.version_id",
+        shown,
+        keys,
+        versionId
+      )
     )
-  )
-const FUNCTION_KEYS = [
+/** The stored-function events. */
+export const functionEventsThrough = eventsAsReply([
   "function.bind",
   "function.remove",
   "function.archive",
   "function.attach",
   "function.detach"
-] satisfies ReadonlyArray<StateEventData["key"]>
+])
+/** The map events. */
+export const boardEventsThrough = eventsAsReply(["board.put", "board.remove", "board.active"])
 
 /** The same branch projection as StateEventsAt, rechecked inside the writer transaction. */
 export const tasksStillMatch = (

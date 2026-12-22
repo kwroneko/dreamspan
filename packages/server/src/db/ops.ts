@@ -69,6 +69,7 @@ import {
   LibraryStatusFilter,
   MAX_FUNCTION_SOURCES
 } from "@dreamspan/shared/functions.ts"
+import { BoardChangeSchema, BoardRefused, BoardSetSchema } from "@dreamspan/shared/boardsApi.ts"
 import { RouteGuardEntry, RouteGuardSpend } from "@dreamspan/shared/routeGuard.ts"
 import { ChatBackgroundChange, ChatBackgroundGallery } from "@dreamspan/shared/chatBackgrounds.ts"
 import { DatabaseStartup } from "@dreamspan/shared/databaseStartup.ts"
@@ -1076,6 +1077,67 @@ const SavedMediaWriteOps = RpcGroup.make(
     },
     success: Schema.Boolean,
     error: StorageError
+  })
+)
+
+/**
+ * A story's maps (ARCHITECTURE.md "Story maps"; db/boardWrites.ts, db/boardReads.ts), merged into
+ * WriteOpsChat and ReadOps. Every change is checked against the revision it names; both writes answer
+ * with the maps as they then stand.
+ */
+const BoardErrors = Schema.Union([NotFound, BoardRefused, StorageError])
+const BoardWriteOps = RpcGroup.make(
+  /** The user's change, at the last message the branch shows, which `leafSlotId` must be. */
+  Rpc.make("ChangeBoard", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
+      leafSlotId: Schema.NullOr(SlotId),
+      change: BoardChangeSchema
+    },
+    success: Schema.Struct({ set: BoardSetSchema, changed: Schema.Boolean }),
+    error: BoardErrors
+  }),
+  /**
+   * A reply's change, attached to the version it writes, with the call's receipt: `result`, or a line
+   * without names. Receipted already, nothing is written.
+   */
+  Rpc.make("ApplyBoardEffect", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      toolCallId: Schema.String,
+      change: BoardChangeSchema,
+      result: Schema.optionalKey(Schema.String)
+    },
+    success: BoardSetSchema,
+    error: BoardErrors
+  })
+)
+const BoardReadOps = RpcGroup.make(
+  /** The maps at a message of a branch; the branch's tip reads as its end. */
+  Rpc.make("GetBoards", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
+      leafSlotId: Schema.NullOr(SlotId)
+    },
+    success: BoardSetSchema,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** The maps as the reply writing `versionId` has them: its own changes, and no other swipe's. */
+  Rpc.make("GetReplyBoards", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
+      slotId: SlotId,
+      versionId: VersionId
+    },
+    success: BoardSetSchema,
+    error: Schema.Union([NotFound, StorageError])
   })
 )
 
@@ -3063,7 +3125,7 @@ const FileVersionWrite = Schema.Struct({
   toolCallId: Schema.optionalKey(Schema.String)
 })
 
-export class WriteOpsChat extends mergeOps(WriteOpsChatOwn, McpWriteOps, FunctionWriteOps) {}
+export class WriteOpsChat extends mergeOps(WriteOpsChatOwn, McpWriteOps, FunctionWriteOps, BoardWriteOps) {}
 
 const TurnReminderInputs = Schema.Array(
   Schema.Struct({
@@ -9553,6 +9615,7 @@ export class ReadOps extends mergeOps(
   ReadOpsOwn,
   McpReadOps,
   FunctionReadOps,
+  BoardReadOps,
   WorkflowReadOps,
   ThinkingPreservationReadOps,
   AgentTurnReadOps,
