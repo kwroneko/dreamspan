@@ -79,6 +79,7 @@ import {
   finishSidecarDefinition,
   type FrozenTool,
   frozenTool,
+  nestedCaller,
   sendMessageDefinition,
   sendPresenceOf,
   severalMessageDefinition,
@@ -1720,6 +1721,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       const insideOf = new Map<string, string>()
       /** Calls something irreversible was done inside: a refusal's redo keeps them. */
       const irreversibleInside = new Set<string>()
+      const insideMark = (callId: string) => (irreversibleInside.has(callId) ? { irreversible: true } : null)
       /** What a step's call shows live: its own, else the newest of the calls made inside it. */
       const liveOf = <A>(
         values: ReadonlyMap<string, A>,
@@ -1853,7 +1855,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           })
           // A stop interrupts the tool; its result says so, and a resume runs the call again.
           const exit = await runPromise(Effect.exit(attempt), { signal }).catch(() => undefined)
-          const inside = irreversibleInside.has(toolCallId) ? { irreversible: true } : null
+          const inside = insideMark(toolCallId)
           if (signal?.aborted || exit === undefined || Exit.isFailure(exit))
             return {
               content: [{ type: "text", text: signal?.aborted ? "Stopped." : "The tool failed." }],
@@ -2729,6 +2731,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     )
                   )
           if (receipt) receipts.set(call.id, receipt)
+          // What it did before the stop isn't in the transcript, and the mark its result had went with
+          // that result. So a refusal's redo keeps it, however it is answered now.
+          if (tools.find((t) => t.id === call.name)?.[nestedCaller]) irreversibleInside.add(call.id)
         }
         for (const call of dangling) {
           const tool = agentTools.find((t) => t.name === call.name)
@@ -2772,7 +2777,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               toolCallId: call.id,
               toolName: call.name,
               content: result.content,
-              details: result.details,
+              details: insideMark(call.id) ? { ...result.details, ...insideMark(call.id) } : result.details,
               isError: result.isError === true,
               timestamp: Date.now()
             }

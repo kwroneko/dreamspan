@@ -38,14 +38,16 @@ export const unwrapOperationResult = (input: unknown): unknown => {
   const pending = pendingOperationReceipt(input)
   return pending ? pending.value : typeof input === "string" ? (JSON.parse(input) as unknown) : input
 }
+const COMMITTED = "This change already committed before its result was saved. Do not repeat it. Saved result:"
+/** Whether a recovered receipt proves only the saved change, and not what its call did afterwards. */
+export const provesOnlyCommit = (recovered: string) => recovered.startsWith(COMMITTED)
 export const recoveredOperationText = (text: unknown) => {
   const pending = pendingOperationReceipt(text)
   if (!pending) return typeof text === "string" ? text : JSON.stringify(text)
-  const notice = "This change already committed before its result was saved. Do not repeat it. Saved result:"
   // Only new pending receipts opt in. Old recovery strings retain their exact bytes.
   return pending.resultFormat === "quoted-data-v1"
-    ? `${notice}\n${toolData(JSON.stringify(pending.value), toolResultFrame(pending.value))}`
-    : `${notice} ${JSON.stringify(pending.value)}`
+    ? `${COMMITTED}\n${toolData(JSON.stringify(pending.value), toolResultFrame(pending.value))}`
+    : `${COMMITTED} ${JSON.stringify(pending.value)}`
 }
 
 /** Called inside the serial writer transaction; provider call ids never order effects. */

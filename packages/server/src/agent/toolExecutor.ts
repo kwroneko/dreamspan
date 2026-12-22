@@ -3,13 +3,15 @@
 // nested call) both run through `attempt` and `settle`: the same receipts, snapshots, live
 // permission, chat-state lock, saved effects and refresh hooks. session.ts keeps what belongs to
 // the provider's transcript: argument repair, load points, paging and the result message.
-import { Effect, Exit, Fiber, Scope, Semaphore } from "effect"
+import { Cause, Effect, Exit, Fiber, Option, Scope, Semaphore } from "effect"
 import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { Reader, Writer } from "../db/Database.ts"
+import { provesOnlyCommit } from "../db/operationReceipts.ts"
 import type { PermitInput, PermitResult } from "./approvals.ts"
+import type { LibrarySight } from "./librarySight.ts"
 import { BAD_ARGS, boundedArguments, CALL_TOOL, fitsTool, missingTool } from "./dispatcher.ts"
-import { outsideEffect, UNCERTAIN_EFFECT } from "./effects.ts"
+import { mayAct, outsideEffect, UNCERTAIN_EFFECT } from "./effects.ts"
 import { issueOrder } from "./parallelReads.ts"
 import { NO_REPLY, SEND_MESSAGE } from "./steps.ts"
 import { FINISH_POST, FINISH_PREP, FINISH_SIDECAR } from "@dreamspan/shared/agentInstructions.ts"
@@ -26,11 +28,40 @@ import {
 
 const NESTED_UNCERTAIN = "This didn't finish. It may already have happened; check before trying it again."
 
-/** A read that may overlap its neighbours: opted in by the host, and never one that asks or bills. */
-export const isIndependent = (tool: RolloutTool<never>) =>
-  tool[parallelRead] === true && tool.effect === "read" && !tool.mcp && !tool.gatedBy && !tool.subagents
+/** What later nested calls are told once one has ended their caller. */
+const ENDED = {
+  declined: "The user declined an earlier action, so nothing more was done.",
+  revoked: "Access was turned off meanwhile, so nothing more was done.",
+  unsaved: "An earlier tool call could not be saved, so nothing more was done.",
+  stopped: "This was stopped, so nothing more was done.",
+  unknown: "An earlier action may or may not have happened, so nothing more was done."
+} as const
 
-/** One tool call a running tool makes (`ToolContext.nested`). */
+/** Effects whose whole work is the saved change a receipt is written with. */
+const STORED: ReadonlySet<string> = new Set(["chat_state", "library", "setup"])
+
+/** A read that may overlap its neighbours: opted in by the host, and never one that asks, bills or makes calls. */
+export const isIndependent = (tool: RolloutTool<never>) =>
+  tool[parallelRead] === true &&
+  tool.effect === "read" &&
+  !tool.mcp &&
+  !tool.gatedBy &&
+  !tool.subagents &&
+  !tool[nestedCaller]
+
+/**
+ * One tool call a running tool makes (`ToolContext.nested`). A recorded call that reaches its tool
+ * goes `record`, the permission check (which may ask), `beforeDispatch`, the tool, `settled`.
+ *
+ * Who settles a call its host already keeps under `id` (an id saved before `call`):
+ * - `settled` has every call `record` returned true for, whether or not the tool then ran: refused
+ *   by the permission check or by `beforeDispatch`, stopped while it waited, or answered from an
+ *   earlier receipt (`output.replayed`) without `beforeDispatch`.
+ * - The host itself, from the result it is given, for a call `record` never ran for, or didn't
+ *   save: unavailable, invalid or a reused id, over before its turn, or no longer allowed.
+ *   `settled` isn't run for these, and nothing was done.
+ * - A host interrupted while it waits has no result. It closes what it left open when it ends.
+ */
 export interface NestedCall {
   /** The host's own id for this call, unused in the run: its receipt, approval and effects are kept under it. */
   readonly id: string
@@ -44,7 +75,16 @@ export interface NestedCall {
    * isn't made. Runs after the calls before it, and before anything is asked or done.
    */
   readonly record: (args: unknown) => Effect.Effect<boolean, unknown>
-  /** How a recorded call ended, also one a stop cut off; runs before the caller has the result. */
+  /**
+   * Saves that the tool is about to run: after any approval was given and used, with nothing of the
+   * tool's own done yet. A failure: it doesn't run, and the caller ends (`unsaved`). A stop waits for
+   * it, then keeps the tool from starting.
+   */
+  readonly beforeDispatch?: Effect.Effect<void, unknown>
+  /**
+   * How a recorded call ended, also one a stop cut off; runs before the caller has the result. A
+   * failure leaves the result as it is, marks it `unsaved` and ends the caller.
+   */
   readonly settled?: (result: NestedResult) => Effect.Effect<void, unknown>
 }
 
@@ -52,14 +92,20 @@ export interface NestedResult {
   readonly id: string
   readonly tool: string
   /**
-   * `refused`: it never ran. `stopped`: cut off with nothing done outside the app's reach.
+   * `refused`: it never ran, or it only read and ended where the user denied it what it asked for.
+   * `stopped`: cut off with nothing done outside the app's reach.
    * `unknown`: it started and may have taken effect, but nothing says how it ended.
    */
   readonly outcome: "completed" | "failed" | "refused" | "stopped" | "unknown"
-  /** Why it was refused. A name that isn't offered, is off or was never there is `unavailable`, alike. */
+  /**
+   * Why it was refused. A name that isn't offered, is off or was never there is `unavailable`, alike.
+   * On another outcome, `declined` or `revoked`: the user denied it part of what it asked for.
+   */
   readonly reason?: "unavailable" | "invalid" | "declined" | "revoked" | "unsaved" | "reused" | "ended" | "other"
   /** The calling tool must end: every later call of it is refused. Otherwise it may go on. */
   readonly fatal: boolean
+  /** `settled` failed: the outcome and output are the call's own, but the caller's record lacks them. */
+  readonly unsaved?: true
   /** What the tool returned, whole: unquoted and unpaged, for the caller's own result to bound and quote. */
   readonly output: ToolOutput
 }
@@ -77,12 +123,19 @@ export interface NestedCalls {
   readonly call: (input: NestedCall) => Effect.Effect<NestedResult>
 }
 
+interface Refusal {
+  readonly text: string
+  readonly reason?: "declined" | "revoked" | "unsaved" | "ended"
+}
+
 interface CallState {
   /** Its body was entered: from here on an outside effect may have happened. */
   dispatched: boolean
-  /** The permission check or the arguments kept it from running. */
-  refused?: PermitResult & { readonly run: false }
+  /** The permission check, the arguments or `enter` kept it from running. */
+  refused?: Refusal
   invalid?: boolean
+  /** A nested call's: the user denied it a look at part of the library (librarySight.ts). */
+  denied?: "declined" | "revoked"
 }
 
 export const callState = (): CallState => ({ dispatched: false })
@@ -97,6 +150,8 @@ interface Attempt {
   readonly parent?: string
   readonly validate?: () => string | undefined
   readonly unavailableText?: string
+  /** The last thing before the body, once it is permitted; a refusal keeps it from running. */
+  readonly enter?: Effect.Effect<Refusal | undefined>
   /** What only this call's body is given beside the run's context. */
   readonly extra?: Partial<ToolContext>
   readonly state: CallState
@@ -149,14 +204,26 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
     })
 
   /** Checks and runs one call: its receipt if it has one, else its permission and then its body. */
-  const attempt = ({ tool, id, args, dangling, parent, validate, unavailableText, extra, state }: Attempt) => {
-    const context = () => deps.context(id, parent)
-    const refuse = (refused: PermitResult & { readonly run: false }): ToolOutput => {
+  const attempt = ({ tool, id, args, dangling, parent, validate, unavailableText, enter, extra, state }: Attempt) => {
+    const context = (): ToolContext => {
+      const own = deps.context(id, parent)
+      const sight = own.sight
+      if (parent === undefined || sight === undefined) return own
+      // The tool turns a denial into its own words, so a nested call's is noted where it is made.
+      const gate: LibrarySight["gate"] = (...asked) =>
+        Effect.tap(sight.gate(...asked), (decision) =>
+          Effect.sync(() => {
+            if (!decision.ok && decision.reason) state.denied ??= decision.reason
+          })
+        )
+      return { ...own, sight: { ...sight, gate } }
+    }
+    const refuse = (refused: Refusal): ToolOutput => {
       state.refused = refused
       return { text: refused.text, isError: true }
     }
-    const perform = (approvalDigest?: string) =>
-      Effect.suspend(() => {
+    const perform = (approvalDigest?: string) => {
+      const body = Effect.suspend(() => {
         state.dispatched = true
         const ctx = { ...context(), ...extra, ...(approvalDigest ? { approvalDigest } : {}) }
         // One level only: a nested call never gets to make calls of its own.
@@ -168,6 +235,10 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
             )
           : tool.execute(ctx, args as never)
       })
+      return enter
+        ? Effect.flatMap(enter, (refused) => (refused ? Effect.succeed<ToolOutput>(refuse(refused)) : body))
+        : body
+    }
     // The capability's standing decides, asking the user first where it says so; without
     // a permit, a dangling call with outside effects may already have happened.
     const permitted: Effect.Effect<ToolOutput> = deps.permit
@@ -197,9 +268,8 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
           )
       : Effect.suspend(() => {
           const invalid = validate?.()
-          if (invalid) return Effect.succeed(refuse({ run: false, text: invalid }))
-          if (outsideEffect(tool.effect) && dangling)
-            return Effect.succeed(refuse({ run: false, text: UNCERTAIN_EFFECT }))
+          if (invalid) return Effect.succeed(refuse({ text: invalid }))
+          if (outsideEffect(tool.effect) && dangling) return Effect.succeed(refuse({ text: UNCERTAIN_EFFECT }))
           return perform()
         })
     // A committed call's receipt takes precedence over validation against its own
@@ -215,7 +285,10 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
             )
         : permitted
     const run = prepare(tool, id, parent).pipe(preparation.withPermits(1), Effect.andThen(execute))
-    return tool.effect === "chat_state" && deps.chatStateMutex ? deps.chatStateMutex.withPermits(1)(run) : run
+    // A tool that makes calls never holds the lock itself: each of its calls takes it in turn.
+    return tool.effect === "chat_state" && deps.chatStateMutex && !tool[nestedCaller]
+      ? deps.chatStateMutex.withPermits(1)(run)
+      : run
   }
 
   /**
@@ -278,8 +351,38 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
         const last = calls.at(-1)
         return last !== undefined && last.status !== "complete" && last.status !== "error"
       }),
-      Effect.orElseSucceed(() => true)
+      Effect.catchCause(() => Effect.succeed(true))
     )
+
+  /**
+   * What storage proves of a nested call that started and whose own end was lost; null: nothing. A
+   * change saved with its receipt was made. That a call which also works outside storage finished,
+   * or that a server's failed call did nothing, needs more than that.
+   */
+  const proof = (tool: RolloutTool<never>, id: string) =>
+    reader.RolloutToolReceipt({ userId, rolloutId, toolCallId: deps.scoped(id) }).pipe(
+      Effect.flatMap((receipt) => {
+        if (receipt === null || (provesOnlyCommit(receipt.text) && !STORED.has(tool.effect)))
+          return Effect.succeed(null)
+        return tool.mcp && receipt.isError
+          ? Effect.map(mcpUncertain(id), (uncertain) => (uncertain ? null : receipt))
+          : Effect.succeed(receipt)
+      }),
+      Effect.catchCause(() => Effect.succeed(null))
+    )
+
+  /** Logs that a caller's hook failed, without what it was saving or the error's own words. */
+  const hookFailed = (hook: "record" | "beforeDispatch" | "settled", id: string, cause: Cause.Cause<unknown>) => {
+    const tag = (Option.getOrUndefined(Cause.findErrorOption(cause)) as { readonly _tag?: unknown } | undefined)?._tag
+    const kind = Cause.hasDies(cause)
+      ? "defect"
+      : typeof tag === "string" && /^\w{1,60}$/.test(tag)
+        ? tag
+        : Cause.hasFails(cause)
+          ? "failure"
+          : "interrupted"
+    return Effect.logWarning(`nested call ${id} of run ${rolloutId}: its ${hook} hook failed (${kind})`)
+  }
 
   // The run's own controls and transports: only the model calls them, never a running tool. Named
   // here, not at the module's top: the worker bundles load this file in a cycle with workflowEngine.ts.
@@ -305,7 +408,9 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
     let ended: string | undefined
 
     const call = (input: NestedCall): Effect.Effect<NestedResult> =>
-      Effect.suspend(() => {
+      // Nothing can stop it between taking its id and its turn and starting the fiber that gives the
+      // turn back: a turn left behind would hold up every later call.
+      Effect.uninterruptibleMask((restore) => {
         const { id, signal } = input
         const result = (
           outcome: NestedResult["outcome"],
@@ -318,12 +423,9 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
         }
         const refused = (reason: NonNullable<NestedResult["reason"]>, text: string, fatal?: string) =>
           result("refused", { text, isError: true }, { reason, ...(fatal === undefined ? {} : { fatal }) })
-        const stopped = () =>
-          result(
-            "stopped",
-            { text: "Stopped.", isError: true },
-            { fatal: "This was stopped, so nothing more was done." }
-          )
+        const stopped = () => result("stopped", { text: "Stopped.", isError: true }, { fatal: ENDED.stopped })
+        const uncertain = (text = NESTED_UNCERTAIN) =>
+          result("unknown", { text, isError: true }, { fatal: ENDED.unknown })
 
         if (ended !== undefined) return Effect.succeed(refused("ended", ended, ended))
         if (signal?.aborted) return Effect.succeed(stopped())
@@ -342,113 +444,147 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
           if (invalid) state.invalid = true
           return invalid
         }
-        let settled: NestedResult | undefined
+        /** Its body was entered, and it may have changed or started something. */
+        const acted = () => state.dispatched && mayAct(tool)
         let recorded = false
-        // Taken before anything waits, so calls run in the order they were made.
-        const turn = order(isIndependent(tool))
+
+        const enter = Effect.suspend((): Effect.Effect<Refusal | undefined> => {
+          // A read beside this one may have ended the caller while this one was being checked.
+          if (ended !== undefined) return Effect.succeed({ text: ended, reason: "ended" })
+          if (input.beforeDispatch === undefined) return Effect.succeed(undefined)
+          return Effect.uninterruptible(Effect.exit(input.beforeDispatch)).pipe(
+            Effect.flatMap((saved) =>
+              Exit.isSuccess(saved)
+                ? Effect.succeed(undefined)
+                : Effect.as(hookFailed("beforeDispatch", id, saved.cause), {
+                    text: "The tool call could not be saved, so it wasn't made.",
+                    reason: "unsaved" as const
+                  })
+            )
+          )
+        })
+
+        /** It started and its own end was lost: what storage proves, else that it may have happened. */
+        const recover = (stop: boolean) =>
+          Effect.map(proof(tool, id), (receipt) => {
+            if (receipt === null) return uncertain()
+            if (!receipt.isError && tool.effect === "chat_state") deps.onState?.()
+            if (!receipt.isError && tool.effect === "library") deps.onLibraryChanged?.()
+            return result(
+              receipt.isError ? "failed" : "completed",
+              unquoted(id, { ...receipt, replayed: true }),
+              stop ? { fatal: ENDED.stopped } : {}
+            )
+          })
 
         const conclude = (exit: Exit.Exit<ToolOutput, unknown>) =>
           Effect.gen(function* () {
-            const acts = state.dispatched && tool.effect !== "read"
-            const uncertain = (text = NESTED_UNCERTAIN) =>
-              result(
-                "unknown",
-                { text, isError: true },
-                { fatal: "An earlier action may or may not have happened, so nothing more was done." }
-              )
+            const failed = () => result("failed", { text: "The tool failed.", isError: true })
             if (Exit.isFailure(exit)) {
-              if (acts) return uncertain()
-              return Exit.hasInterrupts(exit)
-                ? stopped()
-                : result("failed", { text: "The tool failed.", isError: true })
+              const stop = Exit.hasInterrupts(exit)
+              return acted() ? yield* recover(stop) : stop ? stopped() : failed()
             }
             const own = exit.value
             const saved = yield* Effect.exit(settle({ tool, id, parent, own }))
             if (state.refused) {
               const { text, reason } = state.refused
-              if (reason === "declined")
-                return refused("declined", text, "The user declined an earlier action, so nothing more was done.")
-              if (reason === "revoked")
-                return refused("revoked", text, "Access was turned off meanwhile, so nothing more was done.")
-              return refused(state.invalid ? "invalid" : text === missingTool(tool.id) ? "unavailable" : "other", text)
+              if (reason === "ended") return refused(reason, text, text)
+              if (reason) return refused(reason, text, ENDED[reason])
+              // Off comes first, so arguments that don't fit never tell it from a name that isn't there.
+              return refused(text === missingTool(tool.id) ? "unavailable" : state.invalid ? "invalid" : "other", text)
             }
-            if (Exit.isFailure(saved))
-              return acts ? uncertain() : result("failed", { text: "The tool failed.", isError: true })
+            if (Exit.isFailure(saved)) return acted() ? yield* recover(false) : failed()
             const output = unquoted(id, own)
             if (!own.isError) return result("completed", output)
-            if (acts && tool.mcp && !own.replayed && (yield* mcpUncertain(id))) return uncertain(output.text)
+            // An error receipt says what the model was told, not that the server did nothing.
+            if (tool.mcp && (yield* mcpUncertain(id))) return uncertain(output.text)
             return result("failed", output)
           })
 
-        const run = Effect.uninterruptibleMask((restore) =>
-          Effect.gen(function* () {
-            const ready = yield* Effect.exit(
-              restore(
-                Effect.andThen(
-                  Effect.promise(() => turn.ready),
-                  deps.authorize ?? Effect.succeed(true)
-                )
-              )
-            )
-            if (Exit.isFailure(ready)) return stopped()
-            if (!ready.value)
-              return refused("revoked", "This work is no longer allowed.", "This work is no longer allowed.")
-            if (ended !== undefined) return refused("ended", ended, ended)
-            const over = deps.over()
-            if (over) return refused("ended", over, over)
-            // Arguments that don't fit can't act. The permission check answers them, so that a
-            // tool turned off meanwhile stays indistinguishable from one that was never there.
-            if (validate() === undefined) {
-              const saved = yield* Effect.exit(Effect.suspend(() => input.record(args)))
-              if (Exit.isFailure(saved) || !saved.value)
-                return refused("unsaved", "The tool call could not be saved. Go on without it.")
-              recorded = true
-              if (tool.effect !== "read") deps.irreversible(parent)
-            }
-            return yield* conclude(
-              yield* Effect.exit(
-                restore(
-                  Effect.suspend(() =>
-                    attempt({
-                      tool,
-                      id,
-                      args,
-                      parent,
-                      dangling: false,
-                      validate,
-                      unavailableText: missingTool(tool.id),
-                      state
-                    })
-                  )
-                )
-              )
-            )
-          }).pipe(
-            Effect.tap((outcome) => {
-              settled = outcome
-              return recorded && input.settled
-                ? Effect.ignore(Effect.exit(Effect.suspend(() => input.settled!(outcome))))
-                : Effect.void
-            })
-          )
-        ).pipe(Effect.ensuring(Effect.sync(turn.end)))
-
-        // In the calling tool's own scope, so a call it stopped waiting for still ends with it.
-        return Effect.uninterruptibleMask((restore) =>
-          Effect.gen(function* () {
-            const fiber = yield* Effect.forkIn(run, scope, { startImmediately: true })
-            const abort = () => fiber.interruptUnsafe()
-            signal?.addEventListener("abort", abort, { once: true })
-            // It may have aborted since the check above, before anything listened.
-            if (signal?.aborted) abort()
-            yield* restore(Fiber.await(fiber)).pipe(
-              Effect.onInterrupt(() => Fiber.interrupt(fiber)),
-              Effect.ensuring(Effect.sync(() => signal?.removeEventListener("abort", abort)))
-            )
-            // The fiber's own exit is an interruption once it was stopped, whatever it had concluded.
-            return settled ?? stopped()
+        /** A look at the library the user denied ends the caller, as a declined approval does. */
+        const withDenial = (own: NestedResult): NestedResult => {
+          const reason = state.denied
+          if (reason === undefined || own.fatal) return own
+          return result(own.outcome === "failed" && !acted() ? "refused" : own.outcome, own.output, {
+            reason,
+            fatal: ENDED[reason]
           })
-        )
+        }
+
+        const save = (own: NestedResult): Effect.Effect<NestedResult> =>
+          recorded && input.settled
+            ? Effect.exit(Effect.suspend(() => input.settled!(own))).pipe(
+                Effect.flatMap((saved) => {
+                  if (Exit.isSuccess(saved)) return Effect.succeed(own)
+                  ended ??= ENDED.unsaved
+                  return Effect.as(hookFailed("settled", id, saved.cause), { ...own, unsaved: true, fatal: true })
+                })
+              )
+            : Effect.succeed(own)
+
+        // Forked uninterruptible, so it always gives its turn back: only its waits and the tool can be stopped.
+        const run = Effect.gen(function* () {
+          const ready = yield* Effect.exit(
+            Effect.interruptible(
+              Effect.andThen(
+                Effect.promise(() => turn.ready),
+                deps.authorize ?? Effect.succeed(true)
+              )
+            )
+          )
+          if (Exit.isFailure(ready)) return stopped()
+          if (!ready.value)
+            return refused("revoked", "This work is no longer allowed.", "This work is no longer allowed.")
+          if (ended !== undefined) return refused("ended", ended, ended)
+          const over = deps.over()
+          if (over) return refused("ended", over, over)
+          // Arguments that don't fit can't act. The permission check answers them, so that a
+          // tool turned off meanwhile stays indistinguishable from one that was never there.
+          if (validate() === undefined) {
+            const saved = yield* Effect.exit(Effect.suspend(() => input.record(args)))
+            if (Exit.isFailure(saved)) yield* hookFailed("record", id, saved.cause)
+            if (Exit.isFailure(saved) || !saved.value)
+              return refused("unsaved", "The tool call could not be saved. Go on without it.")
+            recorded = true
+            if (mayAct(tool)) deps.irreversible(parent)
+          }
+          const exit = yield* Effect.exit(
+            Effect.interruptible(
+              Effect.suspend(() =>
+                attempt({
+                  tool,
+                  id,
+                  args,
+                  parent,
+                  dangling: false,
+                  validate,
+                  unavailableText: missingTool(tool.id),
+                  enter,
+                  state
+                })
+              )
+            )
+          )
+          return yield* save(withDenial(yield* conclude(exit)))
+        }).pipe(Effect.ensuring(Effect.sync(() => turn.end())))
+
+        // Taken before anything waits, so calls run in the order they were made.
+        const turn = order(isIndependent(tool))
+        return Effect.gen(function* () {
+          // In the calling tool's own scope, so a call it stopped waiting for still ends with it.
+          const fiber = yield* Effect.forkIn(run, scope, { startImmediately: true, uninterruptible: true })
+          const abort = () => fiber.interruptUnsafe()
+          signal?.addEventListener("abort", abort, { once: true })
+          // It may have aborted since the check above, before anything listened.
+          if (signal?.aborted) abort()
+          const exit = yield* restore(Fiber.await(fiber)).pipe(
+            Effect.onInterrupt(() => Fiber.interrupt(fiber)),
+            Effect.ensuring(Effect.sync(() => signal?.removeEventListener("abort", abort)))
+          )
+          if (Exit.isSuccess(exit)) return exit.value
+          // Only a fault in the code above ends it without a result.
+          return acted() ? uncertain() : stopped()
+        })
       })
 
     return {

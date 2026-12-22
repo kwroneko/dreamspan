@@ -6,7 +6,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Type } from "@earendil-works/pi-ai"
 import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
-import { Effect } from "effect"
+import { Deferred, Effect } from "effect"
 import type { NestedResult } from "../src/agent/toolExecutor.ts"
 import { nestedCaller, type RolloutTool } from "../src/agent/tools.ts"
 import { Reader } from "../src/db/Database.ts"
@@ -17,8 +17,10 @@ import { fixtureSql } from "./support/lcmFixtures.ts"
 import { completionChunks, sse } from "./support/mockProvider.ts"
 import {
   children,
+  cutAfterCall,
   mockProvider,
   parents,
+  resume,
   scripted,
   stepsEvents,
   task,
@@ -35,9 +37,10 @@ interface Made {
 }
 
 /** Offers `batch`, which makes `calls` in turn until one ends it, and returns nothing of them. */
-const offerBatch = (kind: "workshop" | "default", calls: ReadonlyArray<Made>) =>
+const offerBatch = (kind: "workshop" | "default", calls: ReadonlyArray<Made>, wait?: Effect.Effect<void>) =>
   Effect.gen(function* () {
     const registry = yield* ExecutionRegistry
+    const runs: Array<boolean> = []
     const journal: Array<string> = []
     const results: Array<NestedResult> = []
     const batch: RolloutTool = {
@@ -49,6 +52,9 @@ const offerBatch = (kind: "workshop" | "default", calls: ReadonlyArray<Made>) =>
       [nestedCaller]: true,
       execute: (context) =>
         Effect.gen(function* () {
+          runs.push(context.nested!.dangling)
+          // As a script does: its earlier calls are settled from their records, never made again.
+          if (context.nested!.dangling) return { text: "Interrupted before it returned." }
           for (const made of calls) {
             const result = yield* context.nested!.call({
               ...made,
@@ -58,6 +64,7 @@ const offerBatch = (kind: "workshop" | "default", calls: ReadonlyArray<Made>) =>
             results.push(result)
             if (result.fatal) break
           }
+          if (wait) yield* wait
           return { text: "Batch over." }
         })
     }
@@ -70,7 +77,7 @@ const offerBatch = (kind: "workshop" | "default", calls: ReadonlyArray<Made>) =>
         return { ...plan, tools: [...plan.tools, "batch"] }
       }
     })
-    return { journal, results }
+    return { journal, results, runs }
   })
 
 const once = scripted({
@@ -176,6 +183,104 @@ describe("nested calls in a run", () => {
       assert.isEmpty(yield* api.ListRolloutEffects({ chatId: chat.id }))
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  it.live("a declined look at the library ends the caller", () =>
+    Effect.gen(function* () {
+      const { results } = yield* offerBatch("workshop", [
+        { id: "look", tool: "list_library", args: { kind: "card" } },
+        { id: "next", tool: "edit_card", args: edit("Never.") }
+      ])
+      const { api, chat, events, mock } = yield* workshop(once.handler)
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "library.cards", mode: "ask" })
+      const versionId = yield* task(api, chat, "run it")
+      yield* eventually(() => promptOn(events, versionId, "outer") !== undefined)
+      const prompt = promptOn(events, versionId, "outer")!
+      yield* api.AnswerToolApproval({
+        rolloutId: prompt.rolloutId,
+        toolCallId: prompt.toolCallId,
+        digest: prompt.digest,
+        answer: "deny"
+      })
+      yield* eventually(() => finished(events, versionId) !== undefined)
+      assert.deepStrictEqual(
+        results.map((r) => [r.id, r.outcome, r.reason, r.fatal]),
+        [["look", "refused", "declined", true]]
+      )
+      // The reply itself goes on.
+      assert.strictEqual(finished(events, versionId)!.status, "complete")
+      assert.include(toolResults(parents(mock.requests()).at(-1)!.messages).at(-1)!, "Batch over.")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  for (const replay of ["reopened", "answered from its receipt"] as const)
+    it.live(`after a stop and a Resume (${replay}), a refusal's redo keeps the caller`, () => {
+      const config = testConfig()
+      return Effect.gen(function* () {
+        const reached = yield* Deferred.make<void>()
+        const { results, runs } = yield* offerBatch(
+          "workshop",
+          [{ id: "first", tool: "edit_card", args: edit("First edit.") }],
+          Effect.andThen(Deferred.succeed(reached, undefined), Effect.never)
+        )
+        let answers = 0
+        const { api, chat, events, mock } = yield* workshop(
+          scripted({
+            // An empty reply counts as a refusal, and is asked for again.
+            parent: (messages) =>
+              toolsDone(messages) === 0
+                ? { call: { name: "batch", args: {}, id: "outer" } }
+                : answers++ === 0
+                  ? ""
+                  : "Done.",
+            child: () => ""
+          }).handler
+        )
+        yield* api.SetRefusalRetrySettings({
+          patch: {
+            _tag: "Kind",
+            kind: "workshop",
+            config: {
+              enabled: true,
+              primaryRetries: 1,
+              fallbacks: [],
+              softRefusal: { enabled: false, detector: null, threshold: 0.75, maxTokens: null }
+            }
+          }
+        })
+        yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "library.write", mode: "allow" })
+        const versionId = yield* task(api, chat, "run it")
+        yield* Deferred.await(reached)
+        yield* api.StopGeneration({ versionId })
+        yield* eventually(() => finished(events, versionId) !== undefined)
+        yield* cutAfterCall(config.dataDir, versionId, "outer")
+        if (replay !== "reopened")
+          yield* fixtureSql(config.dataDir, [
+            {
+              sql: `INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
+                SELECT rollout_id, 'outer', '"Recorded result."', 0, 1 FROM versions WHERE id = ?`,
+              params: [versionId]
+            }
+          ])
+        const before = parents(mock.requests()).length
+        const resumed = yield* resume(api, chat, versionId)
+        yield* eventually(() => finished(events, resumed) !== undefined)
+        assert.strictEqual(finished(events, resumed)!.status, "complete")
+        assert.strictEqual(answers, 2)
+        assert.deepStrictEqual(
+          results.map((r) => [r.id, r.outcome]),
+          [["first", "completed"]]
+        )
+        assert.deepStrictEqual(runs, replay === "reopened" ? [false, true] : [false])
+        // The refused answer and its redo: both after the one call and its one result.
+        const bodies = parents(mock.requests()).slice(before)
+        assert.lengthOf(bodies, 2)
+        for (const body of bodies) {
+          const [result, ...more] = toolResults(body.messages)
+          assert.isEmpty(more)
+          assert.include(result!, replay === "reopened" ? "Interrupted before it returned." : "Recorded result.")
+        }
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    })
 
   it.live("a nested fork reads the conversation before the caller's turn", () =>
     Effect.gen(function* () {

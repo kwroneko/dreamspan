@@ -15,6 +15,22 @@ export const rolloutEffectClasses = makeRegistry([
 
 // Unknown classes are refused in stories too.
 export const outsideEffect = (effect: string) => rolloutEffectClasses.get(effect)?.outsideChat !== false
+
+/** Declared `read`, as they save no change of their own, but they start or stop work, or spend money. */
+const ACTING_READS: ReadonlySet<string> = new Set([
+  "agent",
+  "ask_helper",
+  "cancel_agent",
+  "generate_image",
+  "message_agent"
+])
+/**
+ * Whether a nested call must not be made again unasked, and may have done something when it is cut
+ * off. By id, so a replaced built-in counts too. The model's own calls go by their class alone.
+ */
+export const mayAct = (tool: { readonly id: string; readonly effect: string }) =>
+  tool.effect !== "read" || ACTING_READS.has(tool.id)
+
 export const UNCERTAIN_EFFECT =
   "The app stopped while this was running. It may already have happened; check before trying it again."
 
