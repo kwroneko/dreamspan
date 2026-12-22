@@ -27,6 +27,8 @@ export interface Start {
   readonly code: string
   readonly bootstrap: string
   readonly names: ReadonlyArray<string>
+  /** `JavaScriptOptions.anyTool`. */
+  readonly anyTool?: number | undefined
   readonly limits: JavaScriptLimits
   /** What `scratch` may hold. Absent: the script has none. */
   readonly scratchBytes?: number

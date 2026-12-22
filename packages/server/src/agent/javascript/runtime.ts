@@ -25,6 +25,13 @@ export interface JavaScriptOptions {
   /** The exact names under `tools`. */
   readonly names: ReadonlyArray<string>
   /**
+   * Only for a test whose `call` can answer from fixtures alone (functions/functionTest.ts). Every
+   * other name under `tools` is callable too, so a call of a tool the test says nothing of comes to
+   * `trace` and `call`, however the code found it, instead of being an error it can catch. The most
+   * characters of a listed name: a longer one comes cut to one more than this.
+   */
+  readonly anyTool?: number
+  /**
    * Performs one call. Its result must be plain JSON data; image handles in `images[].handle`
    * become usable by `showImage`. Reject with a JavaScriptCallError to tell the script why: any
    * other rejection reaches it as a general failure. `signal` ends with the invocation.
@@ -324,6 +331,7 @@ const attempt = async (options: JavaScriptOptions): Promise<JavaScriptResult> =>
       code,
       bootstrap,
       names,
+      anyTool: options.anyTool,
       limits,
       functions,
       trace: options.trace?.length,
@@ -352,7 +360,10 @@ const protectionNow = async (
 }
 
 /** What one process's conversation needs of a script's options. */
-type Conversation = Pick<JavaScriptOptions, "config" | "names" | "call" | "signal" | "functions" | "scratch" | "trace">
+type Conversation = Pick<
+  JavaScriptOptions,
+  "config" | "names" | "anyTool" | "call" | "signal" | "functions" | "scratch" | "trace"
+>
 
 /** `stale`: whether the script's scratch was cleared since it was asked for. */
 const launch = async (
@@ -463,6 +474,8 @@ const converse = (
     const result: JavaScriptResult = { logs: [], images: [] }
     const scratch = stale ? undefined : options.scratch?.begin()
     const names = new Set(options.names)
+    const isTool = (name: string) =>
+      names.has(name) || (options.anyTool !== undefined && name.length <= options.anyTool + 1)
     const handles = new Set<string>()
     const calls = new AbortController()
     const queue: Array<{
@@ -611,8 +624,7 @@ const converse = (
           since = performance.now()
           return
         case "call": {
-          if (message.id !== ++issued || !names.has(message.name) || !withinShape(payload, DATA_SHAPE))
-            return distrust()
+          if (message.id !== ++issued || !isTool(message.name) || !withinShape(payload, DATA_SHAPE)) return distrust()
           const by = functions.called(message.frame ?? 0)
           if (!by) return distrust()
           if (options.trace) {

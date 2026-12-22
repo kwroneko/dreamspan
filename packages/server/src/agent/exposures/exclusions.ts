@@ -167,6 +167,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   ListLibraryFunctionHistory: "The user browses earlier library revisions in the Functions panel.",
   CountFunctionAttachments: "The user checks where a library function is attached before editing it.",
   ChangeLibraryFunction: "Workshop library changes go through the granted library write tool.",
+  RunFunctionTest: "Only the user tests a function in its editor, against results they wrote.",
   GetSlotBindings: "User-only security, consent, account, credential or network configuration.",
   SetSlotModelBinding: "User-only security, consent, account, credential or network configuration.",
   SetSlotPresetBinding: "User-only security, consent, account, credential or network configuration.",

@@ -1,16 +1,16 @@
 // Runs a function once against a test's fixtures (spec/JAVASCRIPT.md §9, Editor): the production
 // runtime (agent/javascript/runtime.ts) with a tool host that can only answer from the request. It
 // has no way to a real tool, and nothing here writes. Loading other functions is the caller's.
-import { type FrozenFunction, type FunctionDefinition, functionUses } from "@dreamspan/shared/functions.ts"
+import type { FrozenFunction, FunctionDefinition } from "@dreamspan/shared/functions.ts"
 import {
   type FunctionTestResult,
   MAX_CALL_TEXT,
   MAX_LOG_TEXT,
   MAX_MESSAGE,
   MAX_TEST_CALLS,
+  MAX_TOOL_NAME,
   MAX_VALUE_TEXT,
   type TestCall,
-  testDataTooDeep,
   type TestExcerpt,
   type TestTool
 } from "@dreamspan/shared/functionTestApi.ts"
@@ -51,9 +51,6 @@ export type FunctionTestRun =
  */
 const LIMITS = { returnBytes: 16 * 2 ** 20, logBytes: 64 * 1024, sourceBytes: 2 ** 20, queueMs: 20_000 }
 
-/** `lib` as every script has it. The catalog lists no tools or functions: a test's have no documentation. */
-let bootstrap: string | undefined
-
 const shown = ({ text, bytes }: TracedText): TestExcerpt => ({ text, bytes, cut: Buffer.byteLength(text) < bytes })
 const excerpt = (text: string, length: number): TestExcerpt => shown(startOf(text, length))
 const message = (text: string) => startOf(text, MAX_MESSAGE).text
@@ -66,18 +63,29 @@ type Draft = Mutable<TestCall> & {
   readonly caller: number | null
 }
 
-/** The tools that the function, and those it reaches by name, spell out or say they need. */
-const toolsInReach = (definition: FunctionDefinition, others: ReadonlyMap<string, FrozenFunction>) => {
-  const own = functionUses(definition)
-  const tools = new Set(own.tools)
-  const reached = new Set(own.functions)
-  for (const name of reached) {
-    const uses = others.get(name)?.uses
-    for (const tool of uses?.tools ?? []) tools.add(tool)
-    for (const next of uses?.functions ?? []) reached.add(next)
-  }
-  return tools
-}
+/** `lib` as every script has it, and the catalog of what this test has. */
+const bootstrapOf = (
+  { definition, name }: FunctionTest,
+  others: ReadonlyMap<string, FrozenFunction>,
+  fixtures: ReadonlyMap<string, TestTool>
+) =>
+  javaScriptCatalog({
+    tools: [],
+    testTools: [...fixtures.keys()],
+    functions: [
+      { ...definition, name },
+      ...[...others.values()].map(({ name: other, description, group, parameters, result, revisionId, uses }) => ({
+        name: other,
+        description,
+        parameters,
+        revision: revisionId,
+        ...(group !== null && { group }),
+        ...(result !== null && { result }),
+        // Any name can be called here, so none is missing: only those with results are worth saying.
+        tools: uses.tools.filter((tool) => fixtures.has(tool))
+      }))
+    ]
+  }).bootstrap
 
 /** Never rejects. */
 export const testFunction = async (test: FunctionTest): Promise<FunctionTestRun> => {
@@ -104,7 +112,8 @@ export const testFunction = async (test: FunctionTest): Promise<FunctionTestRun>
       if (missing) return
       if (root === undefined) return void (root = { id, at: performance.now() })
       const fields = {
-        name: called,
+        // Code can call a tool by any string.
+        name: startOf(called, MAX_TOOL_NAME).text,
         caller: caller === root.id ? null : caller,
         parent: null,
         args: shown(args),
@@ -123,7 +132,7 @@ export const testFunction = async (test: FunctionTest): Promise<FunctionTestRun>
       // Past the most calls a script may make, that's what ends it.
       if (++toolCalls > mostCalls || (fixture && (call <= fixture.results.length || fixture.repeatLast))) return
       draft.status = "missing"
-      missing = { tool: called, call }
+      missing = { tool: fields.name, call }
     },
     ended: (id, outcome) => {
       if (id === root?.id) {
@@ -158,7 +167,6 @@ export const testFunction = async (test: FunctionTest): Promise<FunctionTestRun>
     if (fixture._tag === "Fails") throw fail(fixture.code, fixture.message)
     const { text, data } = fixture
     const result = { callId, text, ...(data === undefined ? {} : { data }) }
-    if (testDataTooDeep(result)) throw fail("invalid_result", "The tool's result is nested too deeply")
     Object.assign(draft, { status: "returned", result: excerpt(JSON.stringify(result), MAX_CALL_TEXT) })
     return result
   }
@@ -168,8 +176,10 @@ export const testFunction = async (test: FunctionTest): Promise<FunctionTestRun>
     config: test.config,
     // The input is data in a string: a "__proto__" in it stays a key.
     code: `return await fn.${name}(JSON.parse(${JSON.stringify(JSON.stringify(input))}))`,
-    bootstrap: (bootstrap ??= javaScriptCatalog({ tools: [] }).bootstrap),
-    names: [...new Set([...fixtures.keys(), ...toolsInReach(definition, others)])],
+    bootstrap: bootstrapOf(test, others, fixtures),
+    names: [...fixtures.keys()],
+    // So that a tool without results is a missing one however the code finds and calls it.
+    anyTool: MAX_TOOL_NAME,
     signal: test.signal,
     limits: LIMITS,
     trace,
@@ -236,6 +246,7 @@ export const testFunction = async (test: FunctionTest): Promise<FunctionTestRun>
 
 const KINDS = {
   syntax: "syntax",
+  schema: "schema",
   arguments: "input",
   result: "result",
   size: "limit",
@@ -269,13 +280,6 @@ const failed = (
     origin = found[1].failure!.traced
   }
   const { why, cause } = failure
-  const kind =
-    origin.why === "memory" || (origin !== failure && origin.why === "size")
-      ? "limit"
-      : why === "schema"
-        ? cause.startsWith("result")
-          ? "result"
-          : "input"
-        : KINDS[why]
+  const kind = origin.why === "memory" || (origin !== failure && origin.why === "size") ? "limit" : KINDS[why]
   return { _tag: "Failed", kind, message: message(cause), at }
 }

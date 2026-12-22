@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { describeCause } from "../src/errors.ts"
 import {
   callDepths,
+  calledAs,
   EMPTY_FIXTURES,
   type FixtureForm,
   fixtureKey,
@@ -347,6 +348,39 @@ describe("the Test section", () => {
     expect(calls[2]!.textContent).toContain("Not finished")
   })
 
+  it("says that a schema can't be used, not that the input is wrong", async () => {
+    answer = Effect.succeed(
+      gave({ outcome: { _tag: "Failed", kind: "schema", message: "parameters has madeUp", at: null } })
+    )
+    await openTest()
+    await press("Run test")
+    expect(text()).toContain("The function’s schema can’t be usedparameters has madeUp")
+    expect(text()).not.toContain("doesn’t match")
+  })
+
+  it("shows a name code made up as code has it, and offers no box that can't hold it", async () => {
+    for (const [name, shown, offered] of [
+      ["not a name", 'tools["not a name"]', true],
+      ["", 'tools[""]', false],
+      [" padded", 'tools[" padded"]', false]
+    ] as const) {
+      answer = Effect.succeed(
+        gave({
+          outcome: { _tag: "MissingResult", tool: name, call: 1 },
+          calls: [toolCall({ name, status: "missing", result: null })],
+          callCount: 1
+        })
+      )
+      await openTest()
+      await press("Run test")
+      const alert = host.querySelector('[role="alert"]')!
+      expect(alert.textContent).toContain(`No result for call 1 of ${shown}`)
+      expect(alert.querySelector("button") !== null).toBe(offered)
+      expect(host.querySelector('[aria-label="Calls"]')!.textContent).toContain(shown)
+    }
+    expect(calledAs("fn", "roll")).toBe("fn.roll")
+  })
+
   it("mounts a long trace and a long sequence in parts", async () => {
     answer = Effect.succeed(gave({ calls: Array.from({ length: 256 }, () => toolCall()), callCount: 9000 }))
     kept.drafts.set(
@@ -398,6 +432,12 @@ describe("the boxes as a request", () => {
     const large = { ...newTool("a"), results: [{ ...NEW_RESULT, text: "x".repeat(MAX_TEST_DATA_BYTES) }] }
     expect([...form({ tools: [large] }).problems.keys()]).toEqual(["size"])
     expect([...form({ input: `{"a":${"[".repeat(70)}${"]".repeat(70)}}` }).problems.keys()]).toEqual(["input"])
+  })
+  it("takes data and arguments as deep as a tool's result and args can hold them", () => {
+    const deep = (levels: number) => "[".repeat(levels) + "]".repeat(levels)
+    const data = (levels: number) => ({ ...newTool("a"), results: [{ ...NEW_RESULT, data: deep(levels) }] })
+    expect(form({ tools: [data(63)], input: `{"a":${deep(63)}}` }).fixtures).not.toBeNull()
+    expect([...form({ tools: [data(64)], input: `{"a":${deep(64)}}` }).problems.keys()]).toEqual(["input", "data:0:0"])
   })
   it("refuses numbers JSON can't carry", () => {
     expect([...form({ input: '{"a":[1e999]}' }).problems]).toEqual([["input", "A number in this is too large."]])

@@ -15,7 +15,8 @@ export const MAX_TEST_TOOLS = 64
 export const MAX_TEST_RESULTS = 256
 /** The input and every result, as JSON in UTF-8 bytes. */
 export const MAX_TEST_DATA_BYTES = 256 * 1024
-const MAX_TEST_DATA_DEPTH = 64
+/** One level less than a script can be given: `data` comes inside the tool's result, `input`'s values inside `args`. */
+const MAX_TEST_DATA_DEPTH = 63
 /** The name of a tool, or of a function as it's called. */
 export const MAX_TOOL_NAME = 200
 /** Calls a trace lists, from the first. */
@@ -29,7 +30,7 @@ export const MAX_MESSAGE = 2000
 const utf8 = new TextEncoder()
 export const testDataBytes = (value: unknown) => utf8.encode(JSON.stringify(value)).length
 
-/** Whether a value read from JSON is nested deeper than a script can be given. */
+/** Whether a tool's `data`, or one of the input's values, is nested deeper than a test can give it. */
 export const testDataTooDeep = (value: unknown, left = MAX_TEST_DATA_DEPTH): boolean =>
   typeof value === "object" &&
   value !== null &&
@@ -145,11 +146,12 @@ const TestOutcome = Schema.Union([
   Schema.Struct({
     _tag: Schema.tag("Failed"),
     /**
-     * `syntax`: a body doesn't parse, and nothing ran. `input`: the input doesn't match its schema,
-     * and nothing ran. `result`: what it returned doesn't match its schema, or isn't JSON.
+     * `syntax`: a body doesn't parse, and nothing ran. `schema`: its input or result schema is one
+     * the runtime can't check, and nothing ran. `input`: the input doesn't match its schema, and
+     * nothing ran. `result`: what it returned doesn't match its schema, or isn't JSON.
      * `limit`: time, memory, calls or size. `error`: anything it threw or left unfinished.
      */
-    kind: Schema.Literals(["syntax", "input", "result", "limit", "error"]),
+    kind: Schema.Literals(["syntax", "schema", "input", "result", "limit", "error"]),
     message: Message,
     at: Schema.NullOr(TestPlace)
   }),

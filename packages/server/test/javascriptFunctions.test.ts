@@ -384,10 +384,14 @@ describe("isolation", () => {
     const { run } = library({
       leave: {
         body: `
-          const registry = new FinalizationRegistry(() => tools.echo())
+          // The collector runs whenever memory says so. Before the code ends, this would be a call it left.
+          let over = false
+          const registry = new FinalizationRegistry(() => over && tools.echo())
           globalThis.self = { registry, me: globalThis, big: new Array(20_000).fill(args.i) }
           registry.register({}, 1)
-          Promise.resolve().then(() => null).then(() => globalThis.self)
+          let later = Promise.resolve()
+          for (let i = 0; i < 9; i++) later = later.then(() => null)
+          later.then(() => ((over = true), globalThis.self))
           return args.i`
       }
     })

@@ -96,7 +96,7 @@ interface Failure {
 type Outcome = { readonly value: QuickJSHandle | undefined } | Failure
 
 const start = async (
-  { code, bootstrap, names, limits, scratchBytes, functions, check, trace }: Start,
+  { code, bootstrap, names, limits, scratchBytes, functions, check, trace, anyTool }: Start,
   entries: Map<string, Buffer>
 ) => {
   // This maximum is the heap limit. QuickJS's own can't be: compiled to WebAssembly it counts a
@@ -471,7 +471,7 @@ const start = async (
     if (json === "") outOfMemory()
     return json
   }
-  /** Undefined, with the script over, when there was no room to read the key. */
+  /** A string that crossed as JSON. Undefined, with the script over, when there was no room to read it. */
   const keyOf = (handle: QuickJSHandle | undefined) => {
     const json = jsonOf(handle)
     return json === "" ? undefined : (JSON.parse(json) as string)
@@ -493,9 +493,9 @@ const start = async (
     },
     call: (name, args) => {
       const payload = text(args!)
-      const tool = text(name!)
-      // Neither is ever empty, unless there was no room to read it.
-      if (payload === "" || tool === "") return outOfMemory()
+      const tool = keyOf(name)
+      // Never empty, unless there was no room to read it.
+      if (payload === "" || tool === undefined) return outOfMemory()
       // Said before it's made: a call refused here never was, and the server counts those made.
       if (Buffer.byteLength(payload) > limits.argumentBytes)
         return realm.newString(`arguments is larger than ${limits.argumentBytes} bytes of JSON`)
@@ -676,6 +676,7 @@ const start = async (
       returnLimits: { length: actor.caller ? limits.functionBytes : limits.returnBytes, ...DATA_SHAPE },
       logLimits: { length: limits.logBytes, ...DATA_SHAPE },
       globals: actor.caller ? globals : [],
+      ...(anyTool !== undefined && { anyTool }),
       ...(actor.name !== undefined && { fn: actor.name }),
       ...(functions && { functions: { names: functions, limits: { length: limits.functionBytes, ...DATA_SHAPE } } }),
       // Never a function's: it works on its arguments.

@@ -202,6 +202,104 @@ describe("a call without a result", () => {
       ["secret", 1, "missing"]
     ])
   })
+
+  /** Each hides the failure of a call that no text of `tools.x` or `fn.x` gives away. */
+  const hidden: ReadonlyArray<readonly [string, string, string?]> = [
+    ["look", "const { look } = tools; try { await look() } catch {} return 1"],
+    ["look", "const t = tools; try { await t.look() } catch {} return 1"],
+    ["look", "try { await tools[args.name]() } catch {} return 1"],
+    ["secret", "const { inner } = fn; try { await inner() } catch {} return 1", "return await tools.secret()"],
+    ["secret", "const { inner } = fn; await inner(); return 1", "try { await tools.secret() } catch {} return 1"],
+    // Feature tests find it too, instead of leaving it out silently.
+    ["look", "if ('look' in tools && Object.hasOwn(tools, 'look')) await Reflect.get(tools, 'look')().catch(() => 0)"],
+    ["look", "const { log, ...rest } = tools; const { look = () => 1 } = tools; await look().catch(() => 0)"]
+  ]
+  it("ends the test however the code finds the tool, and answers those same calls from fixtures", async () => {
+    for (const [name, body, inner] of hidden) {
+      const others = inner === undefined ? {} : { inner }
+      const input = { name: "look" }
+      const missing = await run(define(body), { input, others })
+      expect(missing.outcome, body).toEqual({ _tag: "MissingResult", tool: name, call: 1 })
+      expect(missing.calls.at(-1), body).toMatchObject({ _tag: "Tool", name, status: "missing" })
+      const given = await run(define(body), { input, others, tools: [tool(name, returns("here"))] })
+      expect(given.outcome._tag, body).toBe("Returned")
+      expect(given.calls.at(-1), body).toMatchObject({ _tag: "Tool", name, status: "returned" })
+    }
+  })
+
+  it("takes any text for a tool's name, and shows the start of a long one", async () => {
+    const called = (name: string, tools: ReadonlyArray<TestTool> = []) =>
+      outcomeOf(define("try { await tools[args.name]() } catch {} return 1"), { input: { name }, tools })
+    const long = "x".repeat(200)
+    // Not the fixture whose name it starts with.
+    for (const name of ["", "a\0b", "__proto__", "constructor", "\ud800", "two words"])
+      expect(await called(name, [tool("a", returns("no"))]), name).toEqual({
+        _tag: "MissingResult",
+        tool: name,
+        call: 1
+      })
+    expect(await called(`${long}y`, [tool(long, returns("no"))])).toEqual({
+      _tag: "MissingResult",
+      tool: long,
+      call: 1
+    })
+    expect(await called(long, [tool(long, returns("yes"))])).toEqual({ _tag: "Returned", value: small(1) })
+  })
+
+  it("makes no call by itself: awaited, logged, listed or made into text", async () => {
+    const result = await run(
+      define(
+        `console.log(tools)
+        const held = await tools
+        let text = ""
+        try { text = String(tools) } catch (e) { text = e.name }
+        return [held === tools, text, JSON.stringify(tools), Object.keys(tools), tools[Symbol.iterator] === undefined,
+          tools.look === tools.look, Reflect.set(tools, "look", 1), Reflect.deleteProperty(tools, "other")]`
+      ),
+      { tools: [tool("note", returns(""))] }
+    )
+    expect(result.outcome).toEqual({
+      _tag: "Returned",
+      value: small([true, "TypeError", "{}", ["note"], true, true, false, false])
+    })
+    expect(result.callCount).toBe(0)
+  })
+})
+
+it("gives data and input as deep as a script can be given", async () => {
+  let deep: unknown = 1
+  for (let i = 0; i < 63; i++) deep = [deep]
+  const body = `let levels = 0
+    for (let at = (await tools.look()).data; Array.isArray(at); at = at[0]) levels++
+    for (let at = args.deep; Array.isArray(at); at = at[0]) levels++
+    return levels`
+  expect(await outcomeOf(define(body), { input: { deep }, tools: [tool("look", returns("", deep))] })).toEqual({
+    _tag: "Returned",
+    value: small(126)
+  })
+})
+
+it("documents the functions in reach by their own signatures, and its tools by name alone", async () => {
+  const roll = define("return 1", {
+    name: "roll",
+    description: "Rolls dice",
+    parameters: { type: "object", properties: { sides: { type: "integer" } }, required: ["sides"] },
+    result: { type: "integer" },
+    requires: { tools: ["look", "hidden"], functions: [] }
+  })
+  const main = define("return ['fn.roll', 'fn.main', 'tools.look', 'hidden'].map((one) => catalog.describe(one))", {
+    parameters: { type: "object", properties: { target: { type: "string" } } }
+  })
+  const outcome = await outcomeOf(main, { others: { roll }, tools: [tool("look", returns(""))] })
+  const [rolled, own, look, other] = JSON.parse((outcome as { value: { text: string } }).value.text) as Array<string>
+  expect(rolled).toContain("fn.roll({sides:integer")
+  expect(rolled).toContain("→ integer")
+  expect(rolled).toContain("Uses tools.look.")
+  expect(rolled).toContain("rev-roll")
+  expect(own).toContain("target")
+  expect(look).toContain("isn't known here")
+  expect(look).not.toMatch(/schema|\(/i)
+  expect(other).toContain("No match")
 })
 
 describe("a test that fails", () => {
@@ -223,8 +321,13 @@ describe("a test that fails", () => {
     expect(await none(define(log, target), { input: { target: "14" } })).toEqual(
       failed("input", 'args["target"] must be an integer')
     )
-    expect(await none(define(log, { parameters: { type: "object", madeUp: 1 } }))).toMatchObject({ kind: "input" })
-    expect(await none(define(log, { result: { madeUp: 1 } }))).toMatchObject({ kind: "result" })
+    // A schema that can't be used is neither the input's fault nor the result's, whatever they are.
+    expect(await none(define(log, { parameters: { type: "object", madeUp: 1 } }))).toEqual(
+      failed("schema", expect.stringMatching(/^parameters.*madeUp/))
+    )
+    expect(await none(define(log, { result: { madeUp: 1 } }))).toEqual(
+      failed("schema", expect.stringMatching(/^result.*madeUp/))
+    )
   })
 
   it("tells a wrong result, an error and unfinished work apart, with the line", async () => {
@@ -343,6 +446,33 @@ it("stops when it's told to, and says that nothing was tested when it can't star
   expect(await running).toMatchObject({ _tag: "NotRun", reason: "stopped" })
   const small = { ...test, signal: new AbortController().signal, config: { ...config, totalMemoryMb: 64 } }
   expect(await testFunction(small)).toMatchObject({ _tag: "NotRun", reason: "unavailable" })
+})
+
+it("gives agents' scripts and their functions no tool they weren't given", async () => {
+  const called: Array<string> = []
+  const probe = `const { look } = tools
+    const out = [typeof look, typeof tools[args.name], "look" in tools, Object.hasOwn(tools, "look")]
+    try { await tools.look() } catch (e) { out.push(e.name) }
+    out.push((await tools.echo({ a: 1 })).a)
+    return out`
+  const ran = await runJavaScript({
+    config,
+    code: `const args = { name: "look" }
+      const own = await (async () => { ${probe} })()
+      return [own, await fn.probe(args)]`,
+    names: ["echo"],
+    signal: new AbortController().signal,
+    call: async (name, args) => (called.push(name), args),
+    functions: {
+      table: [{ name: "probe", functionId: "p", revisionId: "p", parameters: { type: "object" } }],
+      load: async (fn) => ({ function: fn, body: probe }),
+      begin: async () => ({ frame: 1 }),
+      end: async () => undefined
+    }
+  })
+  const expected = ["undefined", "undefined", false, false, "TypeError", 1]
+  expect(ran).toMatchObject({ value: [expected, expected] })
+  expect(called).toEqual(["echo", "echo"])
 })
 
 it("leaves a script without a trace as it was, and gives one with it the same answer", async () => {
