@@ -186,11 +186,9 @@ export function ItemChangeAction({
         CHANGE_KEYS
       )
       if (!result.ok) {
-        const confirmation = result.error.binConfirmation
-        if (!binAnyway && confirmation) {
-          action.clearError()
-          setAsk(askText(item.label, confirmation.changed, confirmation.uses ?? []))
-        }
+        const confirmation = binAnyway ? undefined : result.error.binConfirmation
+        if (confirmation) action.clearError()
+        setAsk(confirmation ? askText(item.label, confirmation.changed, confirmation.uses ?? []) : null)
         return
       }
     }
@@ -207,7 +205,8 @@ export function ItemChangeAction({
     else setConflicted(true)
   }
   return (
-    <span className="flex shrink-0 flex-col items-end gap-1">
+    // A refusal wraps beside the item's name, never over it.
+    <span className="flex max-w-3/5 shrink-0 flex-col items-end gap-1">
       <RestoreChange item={item} />
       <Button
         variant="ghost"
@@ -237,7 +236,7 @@ export function ItemChangeAction({
         </Tooltip>
       )}
       {action.error && (
-        <span role="alert" className="text-xs text-danger [overflow-wrap:anywhere]">
+        <span role="alert" className="text-right text-xs text-danger [overflow-wrap:anywhere]">
           Not {item.created ? "undone" : "reverted"}: {action.error.message}
         </span>
       )}

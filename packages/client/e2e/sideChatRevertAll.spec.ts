@@ -98,6 +98,70 @@ test.describe("a reply's changes", () => {
     await ask.getByRole("button", { name: "Move to the bin", exact: true }).click()
     await expect(row).toContainText("Undone")
   })
+  test("a made card with the user's note on it says so in its row, and asks nothing", async ({ page }, info) => {
+    await page.setViewportSize({ width: 1250, height: 900 })
+    await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+    const f = await story("Noted")
+    calls.splice(0, calls.length, { name: "create_card", arguments: { name: "Harbor pilot", description: "A pilot." } })
+    const changes = await answered(page, f)
+    const row = changes.locator("[data-effect]")
+    const undo = row.getByRole("button", { name: "Undo", exact: true })
+    const ask = page.getByRole("alertdialog", { name: "Move it to the bin?" })
+    const refusal = row.getByRole("alert")
+    const pilot = <A>(
+      use: (id: RefId) => (api: Parameters<Parameters<typeof asUser>[3]>[0]) => Effect.Effect<A, unknown>
+    ) =>
+      asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+        Effect.gen(function* () {
+          const card = (yield* api.ListLibrary({ kind: "card" })).find((one) => one.label === "Harbor pilot")!
+          return yield* use(card.id)(api)
+        })
+      )
+    // In use, too: the note is said first, since confirming would not get past it.
+    await pilot(
+      (id) => (api) =>
+        Effect.gen(function* () {
+          const { entityId } = (yield* api.OpenEditor({ refId: id })).ref
+          const { currentForkId, activeLeafSlotId } = yield* api.GetChat({ chatId: f.chat.id })
+          const at = { chatId: f.chat.id, forkId: currentForkId, slotId: activeLeafSlotId }
+          yield* api.ChangeCast({ ...at, change: { _tag: "Join", entityId } })
+        })
+    )
+    await undo.click()
+    await expect(ask).toContainText("It is still in use: “Noted”.")
+    // A note added while the question is open refuses the confirmed Undo, in the row.
+    const note = await pilot((id) => (api) => api.CreateCardNote({ cardRefId: id, title: "Tide habits" }))
+    await ask.getByRole("button", { name: "Move to the bin", exact: true }).click()
+    const said = "Not undone: The note “Tide habits” was added to this card since. Move it to the bin first."
+    await expect(ask).toHaveCount(0)
+    await expect(refusal).toHaveText(said)
+    await undo.click()
+    await expect(refusal).toHaveText(said)
+    await expect(ask).toHaveCount(0)
+    await expectLayout(page, info, "undo-refused", { scope: "[data-side-chat-changes]" })
+    if (shots) {
+      mkdirSync(shots, { recursive: true })
+      await page.mouse.move(1, 1)
+      await page.screenshot({ path: resolve(shots, "undo-refused-1250.png") })
+    }
+    // The row under the reply says the same.
+    const side = sidePanel(page).locator("[data-side-chat]")
+    await side.getByRole("button", { name: "Changes", exact: true }).click()
+    await side.locator("[data-change-action]").click()
+    await expect(side.getByRole("alert")).toHaveText(said)
+    await expect(page.getByRole("alertdialog")).toHaveCount(0)
+    await expectLayout(page, info, "undo-refused-row", { scope: "[data-change-rows]" })
+    const width = (selector: string) => side.locator(selector).evaluate((one) => one.getBoundingClientRect().width)
+    expect(await width("[data-change-name]")).toBeGreaterThan(60)
+    expect(await side.locator("[data-change-row]").evaluate((one) => one.scrollWidth - one.clientWidth)).toBe(0)
+    if (shots) await page.screenshot({ path: resolve(shots, "undo-refused-row-1250.png") })
+    await side.getByRole("button", { name: "Changes", exact: true }).click()
+    await pilot(() => (api) => api.DeleteNote({ noteRefId: note.id }))
+    await undo.click()
+    await expect(refusal).toHaveCount(0)
+    await ask.getByRole("button", { name: "Move to the bin", exact: true }).click()
+    await expect(row).toContainText("Undone")
+  })
   test("a retry asks before it bins what is a default by now, and takes back one the reply made so", async ({
     page
   }, info) => {

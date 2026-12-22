@@ -60,10 +60,12 @@ export function EffectRow({
       setShown(result.value)
       setAsk(null)
       if (current.kind.startsWith("plugin.")) await syncClientPlugins()
-    } else if (current.kind === "library.create" && !binAnyway) {
-      const { changed = true, uses = [] } = result.error.binConfirmation ?? {}
-      setAsk(askText("It", changed, uses))
+      return
     }
+    // Only what a confirmation gets past is asked; any other refusal stands in the row.
+    const confirmation = binAnyway ? undefined : result.error.binConfirmation
+    if (confirmation) action.clearError()
+    setAsk(confirmation ? askText("It", confirmation.changed, confirmation.uses ?? []) : null)
   }
   // An edit is reverted, keeping later edits (spec/WORKSHOP-CARDS.md §8.1); one that conflicts
   // writes nothing and says where to choose.
@@ -195,7 +197,7 @@ export function EffectRow({
           )}
         </details>
       )}
-      {action.error && !ask && (
+      {action.error && (
         <p role="alert" className="text-danger [overflow-wrap:anywhere]">
           Not {revertable(current) ? "reverted" : "undone"}: {action.error.message}
         </p>
