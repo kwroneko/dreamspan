@@ -407,16 +407,19 @@ const statePolicy = (id: string): OperationPolicy =>
         const changes = stateChanges(input)
         for (const c of [...changes].reverse())
           if (c.key === "card.swap") push("card.swap", { entity: c.value.replaces, replaces: c.value.entity })
+        // Only undoing a change of the cast puts it back: any other leaves it as it is by now.
+        const cast = changes.some((c) => castKeys.has(c.key))
         if (
-          JSON.stringify(old.participants) !== JSON.stringify(now.participants) ||
-          changes.some((c) => c.key === "card.swap")
+          cast &&
+          (JSON.stringify(old.participants) !== JSON.stringify(now.participants) ||
+            changes.some((c) => c.key === "card.swap"))
         ) {
           for (const id of new Set([...now.participants, ...old.participants]))
             push("participant.leave", { entity: id })
           for (const id of old.participants) push("participant.join", { entity: id })
           for (const id of old.away) if (old.participants.includes(id)) push("away.set", { entity: id, away: true })
         }
-        if (changes.some((c) => castKeys.has(c.key))) {
+        if (cast) {
           push("played_by_me.set", { entities: old.playedByMe })
           for (const id of old.participants) push("presence.set", { entity: id, present: !old.absent.includes(id) })
         }

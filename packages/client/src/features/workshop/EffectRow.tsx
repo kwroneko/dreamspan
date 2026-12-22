@@ -3,10 +3,9 @@
 // hand, say); the reason shows with Open beside it, to look at its history first.
 import { syncClientPlugins } from "../../pluginLifecycle.ts"
 import { type StoryScope as Scope } from "@dreamspan/shared/branchNaming.ts"
-import type { StoryAt } from "@dreamspan/shared/chat.ts"
 import { StoryScope } from "./StoryScope.tsx"
 import { fullyReverted } from "./changeRows.ts"
-import { Link } from "@tanstack/react-router"
+import { Link, useLocation } from "@tanstack/react-router"
 import { useState } from "react"
 import { useAction } from "../../actions.tsx"
 import { Button, buttonClass } from "../../ui/Button.tsx"
@@ -14,6 +13,7 @@ import { ConfirmDialog } from "../../ui/Dialog.tsx"
 import { Badge } from "../../ui/Surface.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import {
+  changedAt,
   EFFECTS_KEY,
   effectId,
   effectKey,
@@ -41,7 +41,8 @@ export function EffectRow({
   const [shown, setShown] = useState(effect)
   // A newer read of the same change wins over what the last undo returned.
   const current = shown.undoneAt !== null && effect.undoneAt === null ? shown : effect
-  const target = openTarget(current)
+  const pathname = useLocation({ select: (location) => location.pathname })
+  const target = openTarget(current, pathname)
   // A made item that's undone is in the bin, as a deleted one is until its undo: there's nothing to open.
   const opens = target !== null && opensNow(current) && !(inBin && current.kind !== "library.delete")
   const state = effectState(current)
@@ -92,18 +93,7 @@ export function EffectRow({
           {current.undo?.storyScope ? (
             <>
               {String(current.undo.scopeTitle)} ·{" "}
-              <StoryScope
-                scope={current.undo.storyScope as Scope}
-                at={
-                  (current.undo.storyAt as StoryAt | undefined) ??
-                  (typeof current.undo.forkId === "string"
-                    ? {
-                        chatId: current.targetId as StoryAt["chatId"],
-                        forkId: current.undo.forkId as StoryAt["forkId"]
-                      }
-                    : undefined)
-                }
-              />
+              <StoryScope scope={current.undo.storyScope as Scope} at={changedAt(current)} />
             </>
           ) : (
             current.title
