@@ -879,7 +879,8 @@ const wantsCopyOf = (type: Pick<SubagentType, "isolation">, copy: boolean | unde
 /**
  * Under Ask first (Change your files or Run commands, §3.3), making a copy asks on the call's
  * step, saying what's copied, where to, and on which new branch. Declined or withdrawn, no copy is
- * made, and a nested call's caller ends with it (`ToolContext.userDenied`).
+ * made, and a nested call's caller ends with it (`ToolContext.userDenied`). It asks for Change your
+ * files alone; the files host checks both permissions again once it's answered.
  */
 const approveCopy =
   (ctx: ToolContext, host: Host): ApproveCopy =>
@@ -1409,7 +1410,8 @@ interface ChildSnapshot {
  * The call's subagent from before the reply stopped (§8): a finished one answers with its report;
  * a stopped one carries on where it stopped, its finished calls answered from their receipts and a
  * call that may have happened asking again; one whose run can't be carried on asks the user
- * whether to start its task again, listing what its first attempt changed.
+ * whether to start its task again, listing what its first attempt changed. Only a call the reply's
+ * own transcript holds gets here (`carried`), never a nested one.
  */
 const prepareCarry = (
   ctx: ToolContext,
@@ -1500,7 +1502,7 @@ const prepareCarry = (
             callerEnded: ctx.callerEnded
           }
         )
-        // Nobody chose to leave it, so nothing is recorded of it.
+        // Nobody chose to leave it, so nothing is recorded of it. Never so today: see above.
         if (asked.callerEnded !== undefined) return refuse(asked.callerEnded)
         if (!asked.allow)
           return yield* answer(

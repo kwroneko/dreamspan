@@ -300,11 +300,13 @@ describe("nested calls in a run", () => {
 
   for (const [tool, how] of [
     ["agent", "declined"],
-    ["agent", "revoked"],
+    ["agent", "files off"],
+    ["agent", "commands off, then allowed"],
     ["message_agent", "declined"],
-    ["message_agent", "revoked"]
+    ["message_agent", "files off"],
+    ["message_agent", "commands off, then allowed"]
   ] as const)
-    it.live.skipIf(!commands)(`a subagent's copy that is ${how} ends the caller of ${tool}`, () => {
+    it.live.skipIf(!commands)(`a subagent's copy (${how}) ends the caller of ${tool}`, () => {
       const config = testConfig()
       return Effect.gen(function* () {
         const work = { type: "code", task: "[[work]] Anything.", copy: true }
@@ -332,16 +334,24 @@ describe("nested calls in a run", () => {
         if (again) yield* api.AnswerToolApproval({ ...(yield* asked("parent-0", "parent-0")), answer: "allow" })
         const prompt = yield* asked(again ? "parent-1" : "parent-0", "copies")
         if (how === "declined") yield* api.AnswerToolApproval({ ...prompt, answer: "deny" })
-        else yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "files", mode: "off" })
+        else if (how === "files off") yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "files", mode: "off" })
+        else {
+          // The question is about Change your files, so it still waits, and its Allow is taken.
+          yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "commands", mode: "off" })
+          yield* api.AnswerToolApproval({ ...prompt, answer: "allow" })
+        }
         yield* eventually(() => finished(events, versionId) !== undefined, 60_000)
         assert.deepStrictEqual(
           results.map((r) => [r.id, r.outcome, r.reason, r.fatal]),
           [
-            ["copies", "failed", how, true],
+            ["copies", "failed", how === "declined" ? "declined" : "revoked", true],
             ["next", "refused", "ended", true]
           ]
         )
-        assert.include(results[0]!.output.text, "The user didn't allow making the copy.")
+        assert.include(
+          results[0]!.output.text,
+          how === "commands off, then allowed" ? "one of them is off here" : "The user didn't allow making the copy."
+        )
         assert.deepStrictEqual(journal, ["start copies", "failed copies"])
         const found = yield* (yield* Reader).FindSubagent({
           userId: (yield* api.Whoami()).id,
