@@ -55,9 +55,14 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
   const context = runtime.newContext()
 
   const scratch = new ScratchDraft(kept, scratchBytes ?? 0)
+  let sentActivity = ""
+  /** Before anything that may end the script from outside, and once at its own end. */
   const sendActivity = (final: boolean) => {
-    if (scratchBytes !== undefined && (final || scratch.news))
-      send({ type: "scratchActivity", final }, JSON.stringify(scratch.activity()))
+    if (scratchBytes === undefined || !(final || scratch.news)) return
+    const activity = JSON.stringify(scratch.activity())
+    if (!final && activity === sentActivity) return
+    sentActivity = activity
+    send({ type: "scratchActivity", final }, activity)
   }
 
   let done = false
@@ -124,7 +129,13 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
   const text = (handle: QuickJSHandle) => context.getString(handle)
   let logged = 0
   let logs = 0
-  const keyOf = (handle: QuickJSHandle | undefined) => JSON.parse(text(handle!)) as string
+  /** JSON is never empty: that's what QuickJS gives when it has no memory left for the copy. */
+  const jsonOf = (handle: QuickJSHandle | undefined) => {
+    const json = text(handle!)
+    if (json === "") throw Object.assign(new Error("out of memory"), { name: "InternalError" })
+    return json
+  }
+  const keyOf = (handle: QuickJSHandle | undefined) => JSON.parse(jsonOf(handle)) as string
   const textOrNone = (value: string | undefined) => (value === undefined ? context.undefined : context.newString(value))
   const host: { [Name in keyof GuestHost]: (...args: Array<QuickJSHandle>) => QuickJSHandle | void } = {
     call: (id, name, args) => {
@@ -132,6 +143,7 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
       if (Buffer.byteLength(payload) > limits.argumentBytes)
         throw new TypeError(`arguments is larger than ${limits.argumentBytes} bytes of JSON`)
       issued++
+      sendActivity(false)
       send({ type: "call", id: context.getNumber(id!), name: text(name!) }, payload)
     },
     log: (line) => {
@@ -146,7 +158,7 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, ke
     },
     image: (handle) => send({ type: "image" }, text(handle!)),
     scratchGet: (key) => textOrNone(scratch.get(keyOf(key))),
-    scratchSet: (key, value) => textOrNone(scratch.set(keyOf(key), text(value!))),
+    scratchSet: (key, value) => textOrNone(scratch.set(keyOf(key), jsonOf(value))),
     scratchDelete: (key) => (scratch.delete(keyOf(key)) ? context.true : context.false),
     scratchKeys: () => context.newString(JSON.stringify(scratch.keys())),
     value: (value) => {

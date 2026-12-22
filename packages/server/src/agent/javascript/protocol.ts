@@ -75,14 +75,15 @@ export const fromHelper = (header: unknown): FromHelper | undefined => {
   }
 }
 
-export const encodeFrame = (header: ToHelper | FromHelper, payload = ""): Buffer => {
+export const encodeFrame = (header: ToHelper | FromHelper, payload: string | Buffer = ""): Buffer => {
   const head = Buffer.from(JSON.stringify(header))
   const size = Buffer.byteLength(payload)
   const frame = Buffer.allocUnsafe(8 + head.length + size)
   frame.writeUInt32BE(head.length, 0)
   frame.writeUInt32BE(size, 4)
   head.copy(frame, 8)
-  frame.write(payload, 8 + head.length)
+  if (typeof payload === "string") frame.write(payload, 8 + head.length)
+  else payload.copy(frame, 8 + head.length)
   return frame
 }
 

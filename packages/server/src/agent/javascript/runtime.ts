@@ -9,6 +9,7 @@ import { type JavaScriptLimits, resolveLimits } from "./limits.ts"
 import { encodeFrame, FrameReader, fromHelper, type Start, WASM_HEADROOM_BYTES } from "./protocol.ts"
 import type { ScratchReport, ScratchStore } from "./scratch.ts"
 import { SCRATCH_ACTIVITY_BYTES } from "./scratchData.ts"
+import { scratchMemory } from "./scratchMemory.ts"
 
 export interface JavaScriptOptions {
   /** The body of a strict async function. */
@@ -63,13 +64,20 @@ export class JavaScriptCallError extends Error {
 }
 
 const STOPPED = "The script was stopped"
+const CLEARED = "The script wasn't started, because scratch was cleared while it waited"
 const CRASHED = "The JavaScript runtime stopped unexpectedly"
 const encode = makeEncoder()
 
 /** A helper with an empty guest: measured at about 82 MiB resident, WebAssembly's first 16 included. */
 const PROCESS_BYTES = 80 * 2 ** 20
-/** What a script's helper counts for beside the guest: `scratch` is held there, two bytes to a character at most. */
-const helperBytes = ({ scratch }: JavaScriptOptions) => PROCESS_BYTES + (scratch ? 2 * scratch.maxBytes : 0)
+/**
+ * What `scratch` adds, in store sizes. Rewriting a full 16 MiB store in a full guest came to 483 MiB,
+ * 147 more than counted without one, and the server's own copies on the way to 90.
+ */
+const SCRATCH_COPIES = 15
+/** What a script's helper counts for beside the guest. */
+const helperBytes = ({ scratch }: JavaScriptOptions) =>
+  PROCESS_BYTES + (scratch ? SCRATCH_COPIES * scratch.maxBytes : 0)
 /** A helper's resident memory above its guest's limit before it's ended (Linux). */
 const RESIDENT_HEADROOM_BYTES = 320 * 2 ** 20
 const TICK_MS = 250
@@ -86,11 +94,13 @@ interface Waiter {
 let reserved = 0
 const waiters: Array<Waiter> = []
 const admitWaiters = () => {
-  while (waiters[0] && (reserved === 0 || reserved + waiters[0].bytes <= waiters[0].budget)) {
+  while (waiters[0] && (reserved === 0 || reserved + scratchMemory.bytes + waiters[0].bytes <= waiters[0].budget)) {
     reserved += waiters[0].bytes
     waiters.shift()!.admit()
   }
 }
+
+scratchMemory.onFreed(admitWaiters)
 
 /** Waits, first come first served, until the helper's largest size fits the server's budget. */
 const admission = (limits: JavaScriptLimits, size: number, signal: AbortSignal): Promise<Permit | string> =>
@@ -136,6 +146,9 @@ const residentBytes = async (child: ChildProcess): Promise<number> => {
 /** Never rejects: a stop, a limit or a failed script is an `error`, beside what was logged by then. */
 export const runJavaScript = async (options: JavaScriptOptions): Promise<JavaScriptResult> => {
   const refused = (error: string): JavaScriptResult => ({ logs: [], images: [], error })
+  // As of the call: whoever clears the store means the scripts asked for by then, also those still waiting.
+  const generation = options.scratch?.generation
+  const stale = () => options.scratch?.generation !== generation
   const limits = resolveLimits(options.limits)
   if (Buffer.byteLength(options.code) > limits.sourceBytes)
     return refused(`The script is larger than ${limits.sourceBytes} bytes`)
@@ -146,8 +159,9 @@ export const runJavaScript = async (options: JavaScriptOptions): Promise<JavaScr
   const permit = await admission(limits, limits.memoryBytes + helperBytes(options), options.signal)
   if (typeof permit === "string") return refused(permit)
   try {
+    if (stale()) return refused(CLEARED)
     const child = await launchHelper()
-    return await converse(child, options, limits, permit)
+    return await converse(child, options, limits, permit, stale())
   } catch {
     return refused("JavaScript isn't available on this server: its process couldn't start")
   } finally {
@@ -159,11 +173,12 @@ const converse = (
   child: ChildProcess,
   options: JavaScriptOptions,
   limits: JavaScriptLimits,
-  permit: Permit
+  permit: Permit,
+  stale: boolean
 ): Promise<JavaScriptResult> =>
   new Promise((resolve) => {
     const result: JavaScriptResult = { logs: [], images: [] }
-    const scratch = options.scratch?.begin()
+    const scratch = stale ? undefined : options.scratch?.begin()
     const names = new Set(options.names)
     const handles = new Set<string>()
     const calls = new AbortController()
@@ -335,7 +350,9 @@ const converse = (
     child.once("close", end)
     options.signal.addEventListener("abort", stop, { once: true })
     if (options.signal.aborted) return stop()
-    for (const [key, text] of scratch?.entries ?? []) child.stdin!.write(encodeFrame({ type: "scratch", key }, text))
+    if (stale) return fail(CLEARED)
+    for (const [key, value] of scratch?.entries() ?? [])
+      child.stdin!.write(encodeFrame({ type: "scratch", key }, value))
     const { code, bootstrap = "" } = options
     const start: Start = {
       code,
