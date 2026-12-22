@@ -2385,6 +2385,12 @@ const WriteOpsChatOwn = RpcGroup.make(
     success: BinItem,
     error: Schema.Union([NotFound, StorageError])
   }),
+  /** A chat's own note into the bin, out of every branch. It never pushes older items out of a full bin. */
+  Rpc.make("DeleteChatNote", {
+    payload: { userId: UserId, chatId: ChatId, refId: RefId },
+    success: BinItem,
+    error: Schema.Union([NotFound, StorageError])
+  }),
   /** Puts a deleted item back exactly where it was. */
   Rpc.make("RestoreBinItem", {
     payload: { userId: UserId, itemId: Schema.String },
@@ -5131,6 +5137,26 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     error: Schema.Union([NotFound, StorageError])
   }),
   /** A note of the live chat's own (DESIGN §4.1), an upstream like a card's note; `link` as above. */
+  /**
+   * A chat's own note's text, replaced on one branch from its latest message on, as its editor's
+   * Save does. Refused where `revisionId` isn't what that branch has now, or the user has unsaved
+   * changes to the note there.
+   */
+  Rpc.make("ReviseChatNote", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
+      slotId: Schema.NullOr(SlotId),
+      refId: RefId,
+      revisionId: RevisionId,
+      content: Schema.String,
+      message: Schema.optionalKey(Schema.String),
+      agentOriginRef: Schema.optionalKey(Schema.String)
+    },
+    success: LibraryRef,
+    error: Schema.Union([NotFound, InvalidDocument, RefOperationRefused, StorageError])
+  }),
   Rpc.make("CreateChatNote", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
@@ -9076,6 +9102,15 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("LorebookPresets", {
     payload: { userId: UserId, ref: RefId },
     success: Schema.Array(LorebookPreset),
+    error: StorageError
+  }),
+  /** The lorebooks these library presets link, on or off, each preset at its `revision` or else its head. */
+  Rpc.make("LorebooksOfPresets", {
+    payload: {
+      userId: UserId,
+      presets: Schema.Array(Schema.Struct({ ref: RefId, revision: Schema.optionalKey(RevisionId) }))
+    },
+    success: Schema.Array(Schema.String),
     error: StorageError
   }),
   Rpc.make("GetGlobalRegex", { payload: { userId: UserId }, success: GlobalRegex, error: StorageError }),

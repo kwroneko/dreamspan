@@ -94,7 +94,7 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
       if (effect.undoneAt === null || effect.targetKind !== "chat") continue
       const recipe = effect.undo
       const operation = recipe?.operation
-      const state = operation === "AddStateEvent" || operation === "AddStateEvents"
+      const state = operation === "AddStateEvent" || operation === "AddStateEvents" || operation === "ReviseChatNote"
       const history = typeof recipe?.changesetId === "string" || (effect.kind === "chat.change" && !state)
       if (!state && !history) continue
       const input = recipe?.input as { forkId?: unknown } | undefined

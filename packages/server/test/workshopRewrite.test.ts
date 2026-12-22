@@ -1837,12 +1837,13 @@ it.live("sidechat2: get_cast reads all branch settings at either tab's position,
       const ctx = { ...f.context, cache: new Map<string, unknown>(), storyAt: { ...f.context.storyAt, forkId } }
       const cast = yield* f.tool("get_cast").execute(ctx, { chat: f.chat.id } as never)
       assert.isUndefined(cast.isError, cast.text)
-      // The preset and model it uses are told in place of the chat's own choices (setupInUse.ts).
-      const { preset, model: _used, ...told } = JSON.parse(cast.text)
+      // The preset and model it uses are told in place of the chat's own choices, with its workflow (setupInUse.ts).
+      const { preset, model: _used, workflow, ...told } = JSON.parse(cast.text)
       const shown = yield* f.api.GetCast({ chatId: f.chat.id, forkId, slotId: ctx.storyAt.leafSlotId })
       const { preset: chosen, presetLocked: _locked, model: _chosen, ...rest } = JSON.parse(JSON.stringify(shown))
       assert.deepStrictEqual(told, rest)
       assert.strictEqual(preset.id, chosen)
+      assert.strictEqual(workflow.id, "builtin:plain")
       assert.strictEqual(preset.name, expected.label)
       assert.include(cast.text, expected.id)
       assert.include(cast.text, forkId === f.forkId ? "ALPHA cast sentinel" : "BRAVO cast sentinel")

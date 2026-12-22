@@ -12,15 +12,21 @@ import type { ChatId, SlotId, ForkId } from "@dreamspan/shared/chat.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import { settingsRegistry, readSetting, USER_ONLY_SETTINGS, writeSetting } from "./settings.ts"
 import { stateEventsThrough } from "./stateRead.ts"
-import { NotFound, type WriteOps } from "./ops.ts"
+import { NotFound, RefOperationRefused, type WriteOps } from "./ops.ts"
 import type { Rpc } from "effect/rpc"
 import type { OpsOf } from "./opsOf.ts"
-import type { Doc, RefId } from "@dreamspan/shared/library.ts"
+import type { Doc, RefId, RevisionId } from "@dreamspan/shared/library.ts"
+import { docHash } from "./documents.ts"
+import { entityDraftTarget } from "@dreamspan/shared/drafts.ts"
+import { noteHere } from "./noteAt.ts"
 import type { StoredStateEventData } from "@dreamspan/shared/state.ts"
 import { EffectUndoRefused } from "@dreamspan/shared/workshopApi.ts"
 import { makeLibraryQueries } from "./library.ts"
 
 export const refuseOperation = (message: string) => new EffectUndoRefused({ message })
+/** A library operation's own refusal, as the one an operation or its Undo gives. */
+export const worded = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.mapError(effect, (error) => (error instanceof RefOperationRefused ? refuseOperation(error.reason) : error))
 type Handlers = Parameters<typeof WriteOps.of>[0]
 type WriteRpc<K> = Extract<OpsOf<typeof WriteOps>, { readonly _tag: K }>
 type Input<K extends keyof Handlers> = Rpc.Payload<WriteRpc<K>>
@@ -31,6 +37,13 @@ interface Policy<I, B> {
   readonly id: string
   readonly capability: string
   readonly label: string
+  /** What this change is, where the policy covers several; the label otherwise. */
+  readonly title?: (input: I, after: B) => string
+  /**
+   * Where in the story the change applies from, as its row says: the position it was made at
+   * (`position`, the default), its branch's latest message, or no one branch (`everywhere`).
+   */
+  readonly applies?: "position" | "latest" | "everywhere"
   readonly kind: string
   readonly targetKind: string
   readonly target: (input: I, after: B) => string
@@ -207,7 +220,13 @@ const allowedStateKeys = new Set([
   "participant.leave",
   "played_by_me.set",
   "model.binding",
+  "model.unbind",
   "preset.binding",
+  "preset.unbind",
+  "workflow.binding",
+  "workflow.unbind",
+  "slot.preset.binding",
+  "slot.preset.unbind",
   "lorebook.attach",
   "lorebook.detach",
   "lorebook.embedded",
@@ -219,19 +238,34 @@ const allowedStateKeys = new Set([
   "note.activate",
   "note.deactivate"
 ])
+/** What a change row calls a change to the chat's setup; the policy's label for any other. */
+const stateTitles: Readonly<Record<string, string>> = {
+  "model.binding": "Changed the chat's model",
+  "model.unbind": "Unlocked the chat's model",
+  "preset.binding": "Changed the chat's preset",
+  "preset.unbind": "Unlocked the chat's preset",
+  "workflow.binding": "Changed the chat's workflow",
+  "workflow.unbind": "Changed the chat's workflow",
+  "slot.preset.binding": "Changed a stage's preset",
+  "slot.preset.unbind": "Unlocked a stage's preset"
+}
+const stateChanges = (input: StateInput) =>
+  (Array.isArray(input.data) ? input.data : [input.data]) as ReadonlyArray<typeof StoredStateEventData.Type>
 const statePolicy = (id: string): OperationPolicy =>
   policy<StateInput, Effect.Success<ReturnType<typeof stateSnapshot>>>({
     id,
     label: "Changed a chat's cast or settings",
+    title: (input) => {
+      const changes = stateChanges(input)
+      return (changes.length === 1 && stateTitles[changes[0]!.key]) || "Changed a chat's cast or settings"
+    },
     capability: "chats.setup",
     kind: "chat.change",
     targetKind: "chat",
     target: (input) => input.chatId,
     before: (sql, userId, input) =>
       Effect.gen(function* () {
-        const changes = (Array.isArray(input.data) ? input.data : [input.data]) as ReadonlyArray<
-          typeof StoredStateEventData.Type
-        >
+        const changes = stateChanges(input)
         if (changes.some((c) => !allowedStateKeys.has(c.key)) || (input.scope ?? null) !== null)
           return yield* refuseOperation("This chat change is not exposed to tools.")
         return yield* stateSnapshot(sql, userId, input)
@@ -243,9 +277,7 @@ const statePolicy = (id: string): OperationPolicy =>
         const data: Array<typeof StoredStateEventData.Type> = []
         const push = (key: string, value: unknown) => data.push({ key, value } as typeof StoredStateEventData.Type)
         // Reverse swaps before restoring membership, preserving historical graph and event rows.
-        const changes = (Array.isArray(input.data) ? input.data : [input.data]) as ReadonlyArray<
-          typeof StoredStateEventData.Type
-        >
+        const changes = stateChanges(input)
         for (const c of [...changes].reverse())
           if (c.key === "card.swap") push("card.swap", { entity: c.value.replaces, replaces: c.value.entity })
         if (
@@ -260,10 +292,17 @@ const statePolicy = (id: string): OperationPolicy =>
         push("played_by_me.set", { entities: old.playedByMe })
         for (const id of old.participants) push("presence.set", { entity: id, present: !old.absent.includes(id) })
         for (const c of changes) {
-          if (c.key === "model.binding")
+          if (c.key === "model.binding" || c.key === "model.unbind")
             push(old.modelBindings[""] ? "model.binding" : "model.unbind", old.modelBindings[""] ?? {})
-          if (c.key === "preset.binding")
+          if (c.key === "preset.binding" || c.key === "preset.unbind")
             push(old.presetBindings[""] ? "preset.binding" : "preset.unbind", old.presetBindings[""] ?? {})
+          if (c.key === "workflow.binding" || c.key === "workflow.unbind")
+            push(old.workflowBinding ? "workflow.binding" : "workflow.unbind", old.workflowBinding ?? {})
+          if (c.key === "slot.preset.binding" || c.key === "slot.preset.unbind") {
+            const { scopeKey } = c.value
+            const chosen = old.slotPresetBindings?.[scopeKey]
+            push(chosen ? "slot.preset.binding" : "slot.preset.unbind", { scopeKey, ...chosen })
+          }
           if (c.key === "lorebook.embedded")
             push(c.key, { entity: c.value.entity, on: old.embeddedLorebooks[c.value.entity] ?? true })
           if (c.key === "lorebook.attach" || c.key === "lorebook.detach") {
@@ -293,7 +332,7 @@ const statePolicy = (id: string): OperationPolicy =>
   })
 /** A card slot's link to a shared note, as a saved edit of that slot: Undo restores its revision. */
 const unlinkPolicy = (): OperationPolicy => {
-  const base = refPolicy("UnlinkNote") as unknown as Policy<{ refId: RefId }, RefSnapshot>
+  const { title: _title, ...base } = refPolicy("UnlinkNote") as unknown as Policy<{ refId: RefId }, RefSnapshot>
   const at = (input: Input<"UnlinkNote">) => ({ refId: input.noteRefId })
   const elsewhere = "Unlink a chat's own note in that chat's Notes."
   return policy<Input<"UnlinkNote">, RefSnapshot>({
@@ -314,7 +353,8 @@ const unlinkPolicy = (): OperationPolicy => {
     undo: (sql, ops, userId, input, before, after) => base.undo(sql, ops, userId, at(input), before, after)
   })
 }
-const noteBinSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: { entityId: string }) =>
+/** `chat`: the chat whose own note it must be; absent, a chat's own note is refused. */
+const noteBinSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: { entityId: string; chat?: string }) =>
   Effect.gen(function* () {
     const [row] = yield* sql<{
       kind: string
@@ -329,9 +369,11 @@ const noteBinSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: { enti
       FROM entities e JOIN entity_refs r ON r.entity_id = e.id JOIN entity_revisions h ON h.id = r.head_revision_id
       WHERE e.id = ${input.entityId} AND e.owner_user_id = ${userId} AND e.purged_at IS NULL ORDER BY r.id LIMIT 1`
     if (!row || row.kind !== "note") return yield* new NotFound({ entity: "note", id: input.entityId })
+    if (input.chat !== undefined && row.chat !== input.chat)
+      return yield* new NotFound({ entity: "note", id: input.entityId })
     // Branches are independent: a chat's own note is in every branch of its chat.
-    if (row.chat)
-      return yield* refuseOperation("A chat's own note is in every branch of that chat. Delete it in the chat's Notes.")
+    if (input.chat === undefined && row.chat)
+      return yield* refuseOperation("A chat's own note is in every branch of that chat. Use delete_chat_note.")
     const [item] = yield* sql<{ id: string }>`SELECT id FROM bin_items
       WHERE user_id = ${userId} AND kind = 'entity' AND target_id = ${input.entityId} ORDER BY id DESC LIMIT 1`
     return {
@@ -344,6 +386,31 @@ const noteBinSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: { enti
       item: item?.id ?? null
     }
   })
+const chatNoteBinSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: Input<"DeleteChatNote">) =>
+  Effect.gen(function* () {
+    const [row] = yield* sql<{ entity_id: string }>`SELECT entity_id FROM entity_refs WHERE id = ${input.refId}`
+    if (!row) return yield* new NotFound({ entity: "note", id: input.refId })
+    return yield* noteBinSnapshot(sql, userId, { entityId: row.entity_id, chat: input.chatId })
+  })
+/** A chat's own note as its editor has it on that branch now, unsaved changes included. */
+const chatNoteSnapshot = (
+  sql: SqlClient.SqlClient,
+  userId: UserId,
+  { refId, chatId, forkId, slotId }: Pick<Input<"ReviseChatNote">, "refId" | "chatId" | "forkId" | "slotId">
+) =>
+  Effect.gen(function* () {
+    const lib = makeLibraryQueries(sql)
+    const { ref, doc, scope } = yield* noteHere(sql, lib, userId, yield* lib.ownedRef(userId, refId), {
+      chatId,
+      forkId,
+      slotId
+    })
+    const drafts = yield* sql<{ id: string; row_version: number }>`SELECT id, row_version FROM drafts
+      WHERE user_id = ${userId} AND target_kind = 'entity_field' AND target_id = ${entityDraftTarget(refId, scope)}
+        AND status = 'active' ORDER BY id`
+    return { refId, title: String(doc.title ?? ref.label), revision: ref.head_revision_id, hash: docHash(doc), drafts }
+  })
+type ChatNoteSnapshot = Effect.Success<ReturnType<typeof chatNoteSnapshot>>
 const personaSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: { entityId: string }) =>
   Effect.gen(function* () {
     const [card] = yield* sql<{ id: RefId }>`SELECT r.id FROM entity_refs r JOIN entities e ON e.id = r.entity_id
@@ -423,11 +490,58 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
   policy<Input<"DeleteEntity">, Effect.Success<ReturnType<typeof noteBinSnapshot>>>({
     id: "DeleteEntity",
     label: "Moved a note to the bin",
+    title: (_input, after) => `Moved the note ${after.label} to the bin`,
     capability: "library.write",
     kind: "library.delete",
     targetKind: "entity",
     target: (input) => input.entityId,
     before: noteBinSnapshot,
+    undo: (_sql, ops, userId, _input, _before, after) =>
+      after.item === null
+        ? Effect.fail(refuseOperation("This note is no longer in the bin."))
+        : ops.RestoreBinItem!({ userId, itemId: after.item }).pipe(Effect.as({}))
+  }),
+  policy<Input<"ReviseChatNote">, ChatNoteSnapshot>({
+    id: "ReviseChatNote",
+    label: "Edited a chat's note",
+    title: (_input, after) => `Edited the note ${after.title}`,
+    applies: "latest",
+    capability: "chats.setup",
+    kind: "chat.change",
+    targetKind: "chat",
+    target: (input) => input.chatId,
+    before: chatNoteSnapshot,
+    // By its text: undoing a later edit writes this one's text again, as another revision.
+    matches: (current, expected) =>
+      current.hash === expected.hash && JSON.stringify(current.drafts) === JSON.stringify(expected.drafts),
+    undo: (sql, ops, userId, input, before) =>
+      Effect.gen(function* () {
+        const now = yield* chatNoteSnapshot(sql, userId, input)
+        const { content } = yield* previousLibraryDocument(sql, userId, input.refId, before.revision)
+        const { chatId, forkId, slotId, refId } = input
+        yield* ops.ReviseChatNote!({
+          userId,
+          chatId,
+          forkId,
+          slotId,
+          refId,
+          revisionId: now.revision as RevisionId,
+          content: String(content ?? ""),
+          message: "Undid a workshop change"
+        }).pipe(worded)
+        return {}
+      })
+  }),
+  policy<Input<"DeleteChatNote">, Effect.Success<ReturnType<typeof chatNoteBinSnapshot>>>({
+    id: "DeleteChatNote",
+    label: "Moved a chat's note to the bin",
+    title: (_input, after) => `Moved the note ${after.label} to the bin`,
+    applies: "everywhere",
+    capability: "chats.setup",
+    kind: "library.delete",
+    targetKind: "entity",
+    target: (_input, after) => after.entityId,
+    before: chatNoteBinSnapshot,
     undo: (_sql, ops, userId, _input, _before, after) =>
       after.item === null
         ? Effect.fail(refuseOperation("This note is no longer in the bin."))

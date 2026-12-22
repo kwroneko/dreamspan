@@ -23,7 +23,7 @@ export const paritySkills: ReadonlyArray<Skill> = [
     kinds: ["workshop"],
     description: "Read, write, link and bin shared notes, cards' notes and chats' notes.",
     instructions:
-      "A card's or a chat's note can show a shared note's text: edit the shared note to change all of them, or unlink one. A chat's own note is in every branch; switch notes on or off with change_chat (Chat setup). Read a note before editing it.",
+      "A card's or a chat's note can show a shared note's text: edit the shared note to change all of them, or unlink one. A chat's own note is in every branch, its text each branch's own: change it with edit_chat_note and delete_chat_note, and switch notes on or off with change_chat (Chat setup). Read a note before editing it.",
     tools: [
       "read_note",
       "list_shared_notes",
@@ -31,6 +31,8 @@ export const paritySkills: ReadonlyArray<Skill> = [
       "create_shared_note",
       "create_card_note",
       "create_chat_note",
+      "edit_chat_note",
+      "delete_chat_note",
       "edit_library_note",
       "unlink_note",
       "delete_note"

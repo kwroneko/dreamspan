@@ -24,6 +24,8 @@ import {
 import { makeSavedMediaHandlers, SavedMedia, savedMediaRoute } from "./api/savedMedia.ts"
 import { CUSTOM_CSS_ROUTE, CustomCssCopies, customCssRoute, makeCustomCssHandlers } from "./api/customCssCopies.ts"
 import { operationWriter, installOperationRuntime } from "./agent/operations.ts"
+import { installChatNoteCommands } from "./agent/chatNotes.ts"
+import { installChatOptions } from "./agent/chatOptions.ts"
 import { installLibraryImport } from "./agent/libraryImport.ts"
 import { makeWorkshopHandlers } from "./api/workshop.ts"
 import { makeFilesQuotaHandlers } from "./api/filesQuota.ts"
@@ -371,6 +373,8 @@ const Handlers = Layer.effectDiscard(
     const execution = yield* ExecutionRegistry
     yield* installOperationRuntime(execution.operationRuntime, yield* Commands)
     yield* installLibraryImport(yield* Commands)
+    yield* installChatOptions(yield* Commands)
+    yield* installChatNoteCommands(yield* Commands)
     yield* installCardSourceCommands(yield* Commands)
   })
 ).pipe(

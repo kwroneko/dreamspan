@@ -1,14 +1,16 @@
 // What a workshop's assistant may look at, a library class at a time (spec/WORKSHOP-CARDS.md
 // §2.1–§2.5). An item in view (attached on the reply's path, made by it, the workshop's own cast,
-// a story's cast, books and presets beside it) is read and changed without asking. Anything else asks its
+// a story's cast, books, presets and their books beside it) is read and changed without asking. Anything else asks its
 // class once per reply, inside the call's step, with the four scopes: Allow (this reply), Allow
 // in this chat, Allow always for the workshop's assistant card, Allow always. Off refuses.
 //
 // The first use of a class asks the user. The user chooses the scope of that grant.
 import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
 import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
+import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
-import { type ChatState, foldState } from "@dreamspan/shared/state.ts"
+import type { RefId } from "@dreamspan/shared/library.ts"
+import { foldState } from "@dreamspan/shared/state.ts"
 import { Deferred, Effect, Exit } from "effect"
 import type { LibrarySightPosition } from "../db/ops.ts"
 import { askUser, type PermitDeps } from "./approvals.ts"
@@ -58,6 +60,17 @@ export type LibrarySightFor = (context: ToolContext, onWaiting: (prompt: Approva
 const declinedText = (noun: string, note: string | null) =>
   `The user declined letting you look through their ${noun}. Ask them to attach the ones they want you to work on.${note ? ` Their note: ${note}` : ""}`
 
+/** The story's state where the reply reads it. */
+const storyState = (context: ToolContext, at: NonNullable<ToolContext["storyAt"]>) =>
+  context.reader
+    .StateEventsAt({
+      userId: context.userId,
+      chatId: at.chatId as ChatId,
+      slotId: at.leafSlotId as SlotId | null,
+      forkId: at.forkId as ForkId
+    })
+    .pipe(Effect.map(foldState))
+
 /**
  * What the branch's state puts in view (§2.1 points 1 and 4): the workshop's cast (its assistant
  * card and persona) at the reply's position, and beside a story, that story's cast and its books
@@ -71,7 +84,6 @@ const fixedView = (context: ToolContext) =>
           readonly entities: ReadonlyArray<string>
           readonly refs: ReadonlyArray<string>
           readonly card: string | null
-          readonly story: ChatState | null
         }
       | undefined
     if (known) return known
@@ -83,16 +95,7 @@ const fixedView = (context: ToolContext) =>
         forkId: context.forkId
       })
     )
-    const story = context.storyAt
-      ? foldState(
-          yield* context.reader.StateEventsAt({
-            userId: context.userId,
-            chatId: context.storyAt.chatId as ChatId,
-            slotId: context.storyAt.leafSlotId as SlotId | null,
-            forkId: context.storyAt.forkId as ForkId
-          })
-        )
-      : null
+    const story = context.storyAt ? yield* storyState(context, context.storyAt) : null
     const storyCast = story ? [...story.participants, ...story.playedByMe] : []
     const fixed = {
       entities: [...own.participants, ...own.playedByMe, ...storyCast],
@@ -104,36 +107,75 @@ const fixedView = (context: ToolContext) =>
           ]
         : [],
       // The workshop's assistant: its cast member who isn't the user's persona (§2.4 [character]).
-      card: own.participants.find((id) => !own.playedByMe.includes(id)) ?? null,
-      story
+      card: own.participants.find((id) => !own.playedByMe.includes(id)) ?? null
     }
     context.cache.set(key, fixed)
     return fixed
   })
 
 /**
- * The library presets the story's replies use, chosen there or by a default it follows. Worked out
- * for every check: a default belongs to the account or the connection, not to a story position, so
- * it can change while the reply runs. One that can't be worked out leaves only the presets out.
+ * The setup the story's replies use, chosen there or by a default it follows: its library presets,
+ * the lorebooks linked from them (on or off), and its workflow, if it's the user's own. Worked out
+ * for every check: a default belongs to the account or the connection, not to a story position, and
+ * the assistant may choose another preset meanwhile. What can't be worked out is left out alone.
  */
-const storyPresets = (context: ToolContext, story: ChatState | null) =>
-  story
-    ? setupInUse(context.reader, context.userId, story, { workflow: true }).pipe(
-        Effect.map(libraryPresetsOf),
-        Effect.orElseSucceed((): ReadonlyArray<string> => [])
+const storySetup = (context: ToolContext) =>
+  Effect.gen(function* () {
+    if (!context.storyAt) return []
+    const { reader, userId } = context
+    const setup = yield* setupInUse(reader, userId, yield* storyState(context, context.storyAt), { workflow: true })
+    const presets = libraryPresetsOf(setup)
+    const books = yield* reader
+      .LorebooksOfPresets({ userId, presets })
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+    const { workflow } = setup
+    return [
+      ...presets.map((preset) => preset.ref),
+      ...books,
+      ...(workflow && !isBuiltinRef(workflow.ref) ? [workflow.ref] : [])
+    ]
+  }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+
+/**
+ * Whether the assistant may link these lorebooks to a preset, for the ones the preset doesn't link
+ * now: in effect, a preset puts its books in view, so one outside view is asked for as if it was
+ * opened. Null: it may; otherwise why not, for the model.
+ */
+export const linkRefusal = (context: ToolContext, now: unknown, next: unknown) =>
+  Effect.gen(function* () {
+    const { sight, reader, userId } = context
+    if (!sight) return null
+    const linked = new Set(linkedBooks(now))
+    for (const refId of linkedBooks(next)) {
+      if (linked.has(refId)) continue
+      const ref = yield* reader
+        .GetLibraryRef({ userId, refId: refId as RefId })
+        .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+      // No such book: the change itself refuses that.
+      if (ref === null || (yield* sight.inView(ref.entityId))) continue
+      const allowed = yield* sight.gate(
+        "library.lorebooks",
+        `It wants to link the lorebook “${ref.label}” to a preset.`
       )
-    : Effect.succeed<ReadonlyArray<string>>([])
+      if (!allowed.ok) return allowed.text
+    }
+    return null
+  })
+const linkedBooks = (books: unknown): ReadonlyArray<string> =>
+  Array.isArray(books)
+    ? books.flatMap((book: { readonly id?: unknown } | null) => (typeof book?.id === "string" ? [book.id] : []))
+    : []
 
 export const makeLibrarySight =
   (deps: PermitDeps): LibrarySightFor =>
   (context, onWaiting) => {
     const position = Effect.gen(function* () {
-      const { story, refs, ...fixed } = yield* fixedView(context)
+      const { refs, ...fixed } = yield* fixedView(context)
       const at: LibrarySightPosition = {
         forkId: context.forkId,
         leafSlotId: context.leafSlotId,
         ...fixed,
-        refs: [...refs, ...(yield* storyPresets(context, story))]
+        refs: [...refs, ...(yield* storySetup(context))]
       }
       return at
     })
