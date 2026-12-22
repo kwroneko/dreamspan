@@ -23,6 +23,7 @@ import { noteHere } from "./noteAt.ts"
 import type { StoredStateEventData } from "@dreamspan/shared/state.ts"
 import { EffectUndoRefused } from "@dreamspan/shared/workshopApi.ts"
 import { makeLibraryQueries } from "./library.ts"
+import { DEFAULT_WORKFLOW } from "./generationSettings.ts"
 
 export const refuseOperation = (message: string) => new EffectUndoRefused({ message })
 /** A library operation's own refusal, as the one an operation or its Undo gives. */
@@ -115,12 +116,11 @@ const snapshotChat = (sql: SqlClient.SqlClient, userId: UserId, chatId: string) 
   })
 const settingRows = (sql: SqlClient.SqlClient, userId: UserId, keys: readonly string[]) =>
   Effect.forEach(keys, (key) => readSetting(sql, "user", userId, key).pipe(Effect.map((row) => ({ key, ...row }))))
-const restoreSettings = (
-  sql: SqlClient.SqlClient,
-  userId: UserId,
-  before: ReadonlyArray<{ key: string; value: unknown; revision: number }>,
-  after: ReadonlyArray<{ key: string; value: unknown; revision: number }>
-) =>
+type SettingRows = Effect.Success<ReturnType<typeof settingRows>>
+/** By the settings a change kept: one recorded before a setting was kept has no row for it. */
+const settingsMatch = (current: SettingRows, expected: SettingRows) =>
+  expected.every((row) => JSON.stringify(current.find((r) => r.key === row.key)) === JSON.stringify(row))
+const restoreSettings = (sql: SqlClient.SqlClient, userId: UserId, before: SettingRows, after: SettingRows) =>
   Effect.gen(function* () {
     for (const row of before) {
       const next = after.find((r) => r.key === row.key)
@@ -133,21 +133,31 @@ const restoreSettings = (
     }
     return {}
   })
+/**
+ * `added`: settings it kept only later. They aren't in its target, by which Undo finds the other
+ * changes of the same settings, those recorded before included.
+ */
 const settingsPolicy = (
   id: string,
   keys: readonly string[],
   capability = "settings",
-  label = "Changed settings"
+  label = "Changed settings",
+  added: readonly string[] = []
 ): OperationPolicy =>
-  policy<{ key?: string }, Effect.Success<ReturnType<typeof settingRows>>>({
+  policy<{ key?: string; change?: { workflow?: string | null } }, SettingRows>({
     id,
     capability,
     label,
     kind: "setting.set",
     targetKind: "setting",
     target: (input) => input.key ?? keys.join(", "),
-    before: (sql, userId, input) => settingRows(sql, userId, keys.length ? keys : [input.key!]),
-    undo: (sql, _ops, userId, _input, before, after) => restoreSettings(sql, userId, before, after)
+    before: (sql, userId, input) => settingRows(sql, userId, keys.length ? [...keys, ...added] : [input.key!]),
+    matches: settingsMatch,
+    follows: settingsMatch,
+    undo: (sql, _ops, userId, input, before, after) =>
+      input.change?.workflow !== undefined && !before.some((row) => row.key === DEFAULT_WORKFLOW)
+        ? Effect.fail(refuseOperation("The earlier default wasn't kept. Choose it in Settings."))
+        : restoreSettings(sql, userId, before, after)
   })
 const refSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: { refId: RefId }) =>
   Effect.gen(function* () {
@@ -668,21 +678,27 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
   settingsPolicy("SetAgentSetting", []),
   statePolicy("AddStateEvent"),
   statePolicy("AddStateEvents"),
-  settingsPolicy("ChangeGenerationDefaults", [
-    "chat.persona",
-    "generation.model",
-    "generation.split_mode",
-    "generation.prep_model",
-    "generation.prep_post_sync",
-    "generation.post_sync_model",
-    "generation.image_model",
-    "generation.sidecar_model",
-    "generation.sidecar_timing",
-    "generation.preset",
-    "generation.judge",
-    "generation.judge_endings",
-    "generation.lcm"
-  ]),
+  settingsPolicy(
+    "ChangeGenerationDefaults",
+    [
+      "chat.persona",
+      "generation.model",
+      "generation.split_mode",
+      "generation.prep_model",
+      "generation.prep_post_sync",
+      "generation.post_sync_model",
+      "generation.image_model",
+      "generation.sidecar_model",
+      "generation.sidecar_timing",
+      "generation.preset",
+      "generation.judge",
+      "generation.judge_endings",
+      "generation.lcm"
+    ],
+    undefined,
+    undefined,
+    [DEFAULT_WORKFLOW]
+  ),
   settingsPolicy("SetCardFavourite", ["cards.favourites"], "library.write", "Changed card favourites"),
   refPolicy("RenameRef"),
   refPolicy("SetRefArchived"),

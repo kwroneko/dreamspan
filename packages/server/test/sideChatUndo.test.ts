@@ -11,6 +11,7 @@ import type { UndoAllReport } from "@dreamspan/shared/workshopApi.ts"
 import { Effect } from "effect"
 import { Writer } from "../src/db/Database.ts"
 import { serverLayer, testConfig } from "./support/config.ts"
+import { fixtureSql } from "./support/lcmFixtures.ts"
 import { besideStory, type Step } from "./support/sideChat.ts"
 
 type Fixture = Effect.Success<typeof besideStory>
@@ -63,6 +64,18 @@ const pending = (f: Fixture, workshop: Chat) =>
 const newest = (f: Fixture, workshop: Chat) => Effect.map(pending(f, workshop), (all) => all[0]!)
 const undoNewest = (f: Fixture, workshop: Chat) =>
   Effect.flatMap(newest(f, workshop), (effect) => f.api.UndoRolloutEffect(effect))
+/** Leaves this setting out of what every change of defaults kept, as those recorded before did. */
+const forget = (dataDir: string, key: string) => {
+  const left = (at: string) => `(SELECT json_group_array(json(value)) FROM json_each(undo_json, '$.${at}')
+    WHERE json_extract(value, '$.key') <> '${key}')`
+  return fixtureSql(dataDir, [
+    { sql: "DROP TRIGGER IF EXISTS rollout_effects_identity" },
+    {
+      sql: `UPDATE rollout_effects SET undo_json = json_set(undo_json, '$.prior', ${left("prior")}, '$.next', ${left("next")})
+        WHERE json_extract(undo_json, '$.operation') = 'ChangeGenerationDefaults'`
+    }
+  ])
+}
 /** The row of the change whose title starts so, and why its Undo refuses. */
 const refusal = (f: Fixture, workshop: Chat, title: string) =>
   Effect.gen(function* () {
@@ -762,6 +775,45 @@ describe("the true reason", () => {
 })
 
 describe("Undo of the rest", () => {
+  it.live("puts back the account's default workflow, or says why it can't", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const f = yield* besideStory
+      const change = { workflow: "builtin:ttrpg-gm" }
+      const calls: ReadonlyArray<Step> = [["change_generation_defaults", { change }]]
+      const defaults = f.api.GetGenerationDefaults()
+      const workshop = yield* f.beside()
+      const none = yield* defaults
+      yield* run(f, workshop, calls)
+      assert.notDeepEqual(yield* defaults, none)
+      yield* undoNewest(f, workshop)
+      assert.deepStrictEqual(yield* defaults, none)
+      // What the user had chosen, too.
+      yield* f.api.ChangeGenerationDefaults({ change: { workflow: "builtin:plain" } })
+      const own = yield* defaults
+      yield* run(f, workshop, calls)
+      yield* undoNewest(f, workshop)
+      assert.deepStrictEqual(yield* defaults, own)
+      // A change from before it was kept: another default goes back, and this one says it can't.
+      yield* run(f, workshop, [["change_generation_defaults", { change: { judgeEndings: true } }]])
+      yield* forget(config.dataDir, "workflow.default")
+      // Also once a later change, which kept it, was undone: both have the target such rows always had.
+      yield* run(f, workshop, calls)
+      const [later, earlier] = yield* pending(f, workshop)
+      assert.strictEqual(later!.targetId, earlier!.targetId)
+      assert.notInclude(later!.targetId, "workflow.default")
+      yield* undoNewest(f, workshop)
+      yield* undoNewest(f, workshop)
+      assert.deepStrictEqual(yield* defaults, own)
+      yield* run(f, workshop, calls)
+      yield* forget(config.dataDir, "workflow.default")
+      const changed = yield* defaults
+      const why = (yield* Effect.flip(undoNewest(f, workshop))) as { message: string }
+      assert.strictEqual(why.message, "The earlier default wasn't kept. Choose it in Settings.")
+      assert.deepStrictEqual(yield* defaults, changed)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
   it.live("following the default model again goes back to the model the chat was locked to", () =>
     Effect.gen(function* () {
       const f = yield* besideStory

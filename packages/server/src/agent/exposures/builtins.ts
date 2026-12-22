@@ -30,6 +30,7 @@ import {
   adaptSetupChange,
   bindDefaultsChange,
   bindSetupChange,
+  chosenWorkflow,
   describeSetupChange,
   setupAt,
   setupChangeSchemas,
@@ -560,8 +561,16 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
       adapt: (args, ctx) =>
         Effect.gen(function* () {
           const given = args.change as GenerationDefaultsChange
+          const { persona, preset, workflow, lcm } = given
+          const find = (kind: EntityKind, value: unknown) => library(ctx, kind, value)
           // Chosen like any library item: one outside view needs its class first.
-          const change = given.preset ? { ...given, preset: (yield* library(ctx, "preset", given.preset)).id } : given
+          const change = {
+            ...given,
+            ...(persona ? { persona: (yield* find("card", persona)).entityId } : {}),
+            ...(preset ? { preset: (yield* find("preset", preset)).id } : {}),
+            ...(workflow ? { workflow: yield* chosenWorkflow(ctx, find, workflow) } : {}),
+            ...(lcm?.preset ? { lcm: { ...lcm, preset: (yield* find("preset", lcm.preset)).id } } : {})
+          }
           yield* bindDefaultsChange(ctx, change)
           return { change }
         }),
