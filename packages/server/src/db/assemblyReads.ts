@@ -11,6 +11,9 @@ import { makeExternalMediaReadHandlers } from "./externalMedia.ts"
 import { makeSavedMediaReadHandlers } from "./savedMedia.ts"
 import { makeCustomCssReadHandlers } from "./customCssFiles.ts"
 import type { ContinuousSnapshot } from "../agent/continuity.ts"
+import type { FrozenTool } from "../agent/tools.ts"
+import type { NextRun } from "../chat/nextOffer.ts"
+import type { CapturedRequestTools } from "../providers/requestTools.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
 import { tokensOf } from "../assembler/st.ts"
 import { calibratedCount, textDisplay } from "./textDisplay.ts"
@@ -44,7 +47,7 @@ import { lastBreakpoint, prefixChange, speakerPrefixChange, tokensBetween } from
 import { bestEffortCache, documentedCacheMinimum } from "../providers/cachePolicy.ts"
 import { nextImages, estimateImage } from "../assembler/imageTokens.ts"
 import { budgetOrigins } from "../assembler/budget.ts"
-import { describer, inspectionInputs } from "./inspectorReads.ts"
+import { describer, inspectionInputs, requestToolDisplay } from "./inspectorReads.ts"
 import { requestViewCounted } from "./requestView.ts"
 import { requestSize, requestTotal, requestView } from "./requestView.ts"
 import { draftSources } from "./draftSources.ts"
@@ -57,6 +60,7 @@ import {
   ASSEMBLER_VERSION,
   AssemblyFailed,
   type ContextSnapshot,
+  type ModelInput,
   type WireContext,
   generationOf,
   historyLeafOf
@@ -896,8 +900,9 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
 
     NextContextAccess: ({ userId, chatId, leafSlotId, forkId }) =>
       Effect.gen(function* () {
-        const [chat] = yield* sql<{ id: string }>`
-          SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
+        const [chat] = yield* sql<{ id: string; leaf: SlotId | null }>`
+          SELECT id, active_leaf_slot_id AS leaf FROM chats
+          WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
         if (leafSlotId != null) {
           const [slot] = yield* sql<{
@@ -909,13 +914,17 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           const [fork] = yield* sql<{ id: string }>`SELECT id FROM forks WHERE id = ${forkId} AND chat_id = ${chatId}`
           if (!fork) return yield* new NotFound({ entity: "fork", id: forkId })
         }
+        return {
+          leafSlotId: leafSlotId ?? chat.leaf,
+          forkId: forkId ?? ((yield* forkAt(sql, chatId, leafSlotId ?? null)) as ForkId | null)
+        }
       }).pipe(query("NextContextAccess")),
 
     // The next reply's request at the leaf, as the inspector shows a sent one (the context chip's
     // View request): assembled as `CacheWarmth` assembles it and counted as its `size` is, so the
     // two agree. Nothing is written and nothing leaves the worker. Null without a model, or when
     // it can't be assembled (`GetNextContext` says why).
-    NextRequest: ({ userId, chatId, leafSlotId, forkId, builtinWorkshop }) =>
+    NextRequest: ({ userId, chatId, leafSlotId, forkId, builtinWorkshop, models }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ id: string; kind: string }>`
           SELECT id, kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
@@ -971,10 +980,34 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             Effect.catchTag("AssemblyFailed", (error) => Effect.succeed(error))
           )
         if (next instanceof AssemblyFailed || !next.inputs.model) return null
-        return yield* requestView(sql, userId, assembler, next, next.inputs.model, Date.now())
+        const view = yield* requestView(sql, userId, assembler, next, next.inputs.model, Date.now())
+        const { speaker, cards, model } = next.inputs
+        const resolved = yield* Effect.forEach(models ?? [], (modelOverride) =>
+          sqlSources(sql, { userId, chatId, next: true, leafSlotId: leafSlotId ?? null, modelOverride })
+            .service.model(null)
+            .pipe(Effect.catchTag("AssemblyFailed", (error) => Effect.succeed({ failed: error.message })))
+        )
+        return { ...view, run: JSON.stringify({ speaker, cards, model, models: resolved } satisfies NextRun) }
       }).pipe(inFork(sql, chatId, forkId, leafSlotId ?? null), query("NextRequest"), (effect) =>
         withAssemblyModules(assembler, effect)
       ),
+
+    CountToolDefinitions: ({ offers }) =>
+      Effect.forEach(offers, (offer) =>
+        Effect.gen(function* () {
+          const model = JSON.parse(offer.model) as ModelInput
+          const count = yield* prepareTextTokens(assembler.textCounters.list(), model)
+          return {
+            toolDeclarations: yield* requestToolDisplay(
+              JSON.parse(offer.tools) as CapturedRequestTools,
+              JSON.parse(offer.frozen) as ReadonlyArray<FrozenTool>,
+              assembler,
+              model
+            ),
+            guidanceTokens: offer.guidance === null ? null : count(offer.guidance)
+          }
+        })
+      ).pipe(query("CountToolDefinitions"), (effect) => withAssemblyModules(assembler, effect)),
 
     // A chat not made yet: the request its first send would make (DESIGN §2.1), from the same
     // pipeline over sources standing in for what StartChat would write. Nothing is written, and

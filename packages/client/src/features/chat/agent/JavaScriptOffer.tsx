@@ -2,7 +2,7 @@
 // what scripts can call, the controls called natively, and the definitions each attempt was sent.
 // Only from its props, so the Request Inspector gives it a run's frozen record and a preview can
 // give it a plan. Names stay folded away until opened, as Steps does in a spoiler-safe story.
-import type { InspectorUsage, RequestTool, RequestTools } from "@dreamspan/shared/inspectorApi.ts"
+import type { InspectorUsage, NextRunOffer, RequestTool, RequestTools } from "@dreamspan/shared/inspectorApi.ts"
 import { JAVASCRIPT_MODE_LABELS } from "@dreamspan/shared/javaScriptMode.ts"
 import type { JavaScriptOffer } from "@dreamspan/shared/javaScriptOffer.ts"
 import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
@@ -21,11 +21,17 @@ const SOURCES: Readonly<Record<NonNullable<JavaScriptOffer["source"]>, string>> 
   unread: "Your account default couldn't be read"
 }
 
-/** Where the mode came from, and what was inherited but couldn't be used: the record doesn't say why. */
-export const javaScriptSourceText = ({ source, withheld, actor }: JavaScriptOffer): string =>
+/** What a preview knows of a run that a frozen record doesn't: nothing has been sent yet. */
+export type PlannedOffer = Pick<NextRunOffer, "withheldReason" | "guidanceTokens">
+
+/** Where the mode came from, and what was inherited but can't be used: a record doesn't say why, a plan does. */
+export const javaScriptSourceText = ({ source, withheld, actor }: JavaScriptOffer, planned?: PlannedOffer): string =>
   [
     source && `${SOURCES[source]}${actor ? ", from the run that started it" : ""}.`,
-    withheld && `${JAVASCRIPT_MODE_LABELS[withheld]} was inherited but couldn't be used for this run.`
+    withheld &&
+      (planned
+        ? `${JAVASCRIPT_MODE_LABELS[withheld]} is inherited but can't be used${planned.withheldReason ? `: ${planned.withheldReason}` : ""}.`
+        : `${JAVASCRIPT_MODE_LABELS[withheld]} was inherited but couldn't be used for this run.`)
   ]
     .filter(Boolean)
     .join(" ")
@@ -67,7 +73,7 @@ export const definitionRole = (tool: Pick<RequestTool, "name" | "loadedBy">, off
 const count = (n: number, one: string) => `${n.toLocaleString()} ${one}${n === 1 ? "" : "s"}`
 
 /** The mode as a row of a request's facts. An Off nobody could have changed yet isn't worth a row. */
-export function JavaScriptModeRow({ offer }: { offer: JavaScriptOffer }) {
+export function JavaScriptModeRow({ offer, planned }: { offer: JavaScriptOffer; planned?: PlannedOffer }) {
   const { enabled } = useJavaScriptSettings()
   if (offer.mode === "off" && offer.withheld === undefined && !enabled) return null
   return (
@@ -75,7 +81,7 @@ export function JavaScriptModeRow({ offer }: { offer: JavaScriptOffer }) {
       <dt className="text-muted">Tool calls</dt>
       <dd data-javascript-mode={offer.mode ?? "unreadable"}>
         {offer.mode === null ? "Couldn't be read from this run." : `${JAVASCRIPT_MODE_LABELS[offer.mode]}.`}{" "}
-        <span className="text-muted">{javaScriptSourceText(offer)}</span>
+        <span className="text-muted">{javaScriptSourceText(offer, planned)}</span>
       </dd>
     </>
   )
@@ -139,11 +145,13 @@ function Callable({ callable }: { callable: JavaScriptOffer["callable"] }) {
 function AttemptDefinitions({
   attempt,
   offer,
-  declarations
+  declarations,
+  planned
 }: {
   attempt: OfferAttempt
   offer: JavaScriptOffer
   declarations: RequestTools | undefined
+  planned: boolean
 }) {
   const tools = toolsForRequest(declarations, attempt.id)
   if (tools === undefined) return <Plain>{attempt.label}: not recorded</Plain>
@@ -155,7 +163,7 @@ function AttemptDefinitions({
           {attempt.label}: {count(tools.length, "definition")}, about {count(toolTokens(tools), "token")}
         </span>
       }
-      hint="Show or hide the definitions this request was sent. Token counts are estimates."
+      hint={`Show or hide the definitions this request ${planned ? "has" : "was sent"}. Token counts are estimates.`}
       lazy
     >
       <ul className="flex min-w-0 flex-col gap-1 pb-1 text-xs">
@@ -173,15 +181,17 @@ function AttemptDefinitions({
   )
 }
 
-/** The offer of a run that could use scripts; nothing for one that was off. */
+/** The offer of a run that can use scripts; nothing for one that's off. `planned`: it's a preview's. */
 export function JavaScriptOfferCard({
   offer,
   declarations,
-  attempts
+  attempts,
+  planned
 }: {
   offer: JavaScriptOffer
   declarations: RequestTools | undefined
   attempts: ReadonlyArray<OfferAttempt>
+  planned?: PlannedOffer
 }) {
   if (offer.mode === "off" || offer.mode === null) return null
   const { controls, loading, refused } = offer
@@ -189,7 +199,11 @@ export function JavaScriptOfferCard({
     <Card>
       <CardHeader
         title="JavaScript"
-        about="What scripts could call, what the model called directly, and the definitions each request was sent."
+        about={
+          planned
+            ? "What scripts can call, what the model calls directly, and the definitions the first request has."
+            : "What scripts could call, what the model called directly, and the definitions each request was sent."
+        }
       />
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
         <Row label="From scripts">
@@ -210,7 +224,7 @@ export function JavaScriptOfferCard({
           <Row label="Loaded on demand">
             <Names
               title={`${count(loading.names.length, "tool")}${loading.how === "dispatcher" ? ", through call_tool" : ""}`}
-              hint="Show or hide the tools the model had to load before it could call them directly. Scripts can call them without loading."
+              hint={`Show or hide the tools the model ${planned ? "has to load before it can" : "had to load before it could"} call them directly. Scripts can call them without loading.`}
               names={loading.names}
             />
           </Row>
@@ -228,12 +242,23 @@ export function JavaScriptOfferCard({
             />
           </Row>
         )}
-        <Row label="Sent to the model">
+        {planned?.guidanceTokens !== undefined && (
+          <Row label="Instructions">
+            <Plain>About {count(planned.guidanceTokens, "token")}, not in the messages below</Plain>
+          </Row>
+        )}
+        <Row label={planned ? "Definitions" : "Sent to the model"}>
           {attempts.length === 0 ? (
             <Plain>Nothing was sent</Plain>
           ) : (
             attempts.map((attempt) => (
-              <AttemptDefinitions key={attempt.id} attempt={attempt} offer={offer} declarations={declarations} />
+              <AttemptDefinitions
+                key={attempt.id}
+                attempt={attempt}
+                offer={offer}
+                declarations={declarations}
+                planned={planned !== undefined}
+              />
             ))
           )}
         </Row>

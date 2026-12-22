@@ -611,7 +611,7 @@ const RequestTool = Schema.Struct({
 export type RequestTool = typeof RequestTool.Type
 
 /** Definitions shared across a rollout's provider requests, in each request's own order. */
-const RequestTools = Schema.Struct({
+export const RequestTools = Schema.Struct({
   latest: Schema.String,
   definitions: Schema.Record(Schema.String, RequestTool),
   attempts: Schema.Record(Schema.String, Schema.Array(Schema.String))
@@ -991,6 +991,38 @@ export const NextContext = Schema.Struct({
 export type NextContext = typeof NextContext.Type
 
 /**
+ * An agent run the next reply would start, planned as the turn plans it (spec/JAVASCRIPT.md §3) but
+ * from the settings, tools and functions as they are now. Nothing is started or saved, and the turn
+ * plans again when it's sent. Its counts are local estimates for the run's first request.
+ */
+export const NextRunOffer = Schema.Struct({
+  /** The workflow stage; absent where no workflow makes the reply (a Workshop's). */
+  stage: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      /** `background`: beside the turn, which never waits for it. */
+      when: Schema.Literals(["before", "reply", "after", "background"])
+    })
+  ),
+  /** Why it can't start as set up. A stage the turn waits for stops the turn; a background one fails alone. */
+  refused: Schema.optionalKey(Schema.String),
+  /** Absent: refused, or a plain message with nothing to call. */
+  javaScript: Schema.optionalKey(JavaScriptOffer),
+  /** Why `javaScript.withheld` can't be used, a sentence without its period. */
+  withheldReason: Schema.optionalKey(Schema.String),
+  /** JavaScript is what makes this plain reply a tool run. */
+  addsToolRun: Schema.optionalKey(Schema.Literal(true)),
+  /** The definitions the first request shows the model; absent when it isn't a tool run. */
+  toolDeclarations: Schema.optionalKey(RequestTools),
+  /** More definitions can join them as tools are loaded, or are already loaded from earlier turns. */
+  loadsTools: Schema.optionalKey(Schema.Literal(true)),
+  /** JavaScript only's instructions, which the previewed messages don't have. */
+  guidanceTokens: Schema.optionalKey(Schema.Int)
+})
+export type NextRunOffer = typeof NextRunOffer.Type
+
+/**
  * The request a chat not sent yet would make first (DESIGN §2.1), as the inspector shows a
  * reply's: mapped for the model's API, never captured from a provider, since nothing is sent.
  */
@@ -999,6 +1031,8 @@ export const DraftRequest = Schema.Struct({
   type: Schema.Literals(["normal", "swipe", "impersonate", "continue", "quiet"]),
   mode: Schema.Literals(["st", "layouts"]),
   tokenizer: Schema.optionalKey(TokenizerInfo),
+  /** The turn's agent runs, in turn order; absent where they aren't planned (a chat not made yet). */
+  runs: Schema.optionalKey(Schema.Array(NextRunOffer)),
   ...ContextDisplay.fields
 })
 export type DraftRequest = typeof DraftRequest.Type

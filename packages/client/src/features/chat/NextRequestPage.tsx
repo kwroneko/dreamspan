@@ -10,6 +10,7 @@ import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react
 import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { useCaller } from "../editor/caller.ts"
+import { useJavaScriptSettings } from "../pickers/javaScript.ts"
 import { useTitle } from "../shell.tsx"
 import { BlindPanelVeil, useBlindChat } from "./blindChats.tsx"
 import { nextRequestOf, nextRequests } from "./nextRequest.ts"
@@ -29,7 +30,14 @@ export function NextRequestPage() {
   const title = `Your ${request}`
   useTitle(title)
   const call = useCaller()
-  const asked = JSON.stringify([chat, at.leaf, at.fork, at.revision])
+  // How tools are called follows the account default and whether scripts can run, neither of which is
+  // the chat's: it's built again when they change, not when they're first read.
+  const { known, enabled, unavailable, account } = useJavaScriptSettings()
+  const scripts = known ? JSON.stringify([enabled, unavailable, account]) : null
+  const [firstScripts, setFirstScripts] = useState<string | null>(null)
+  if (firstScripts === null && scripts !== null) setFirstScripts(scripts)
+  const changedScripts = firstScripts !== null && scripts !== firstScripts ? scripts : null
+  const asked = JSON.stringify([chat, at.leaf, at.fork, at.revision, changedScripts])
   const [state, setState] = useState<{
     asked: string | null
     request: { value: DraftRequest; chatId: ChatId; forkId: ForkId | null } | null

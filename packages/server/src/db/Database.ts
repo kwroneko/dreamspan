@@ -104,7 +104,8 @@ const BACKGROUND_READS: ReadonlySet<string> = new Set([
   "ShellForks",
   "CacheWarmth",
   "AssembleDraftChat",
-  "NextRequest"
+  "NextRequest",
+  "CountToolDefinitions"
 ])
 
 /**

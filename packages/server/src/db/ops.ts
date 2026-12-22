@@ -339,6 +339,7 @@ import {
   ChatCost,
   DraftChatPreview,
   DraftRequest,
+  RequestTools,
   NextContext,
   RunContext,
   VersionMetrics
@@ -8759,6 +8760,7 @@ const ReadOpsOwn = RpcGroup.make(
   /**
    * NotFound when `CacheWarmth` would refuse the caller outright: the chat isn't theirs, or
    * the leaf or fork isn't in it. A cheap check, so a refusal never waits on the chat's reply.
+   * Returns the leaf and fork the next reply is read at.
    */
   Rpc.make("NextContextAccess", {
     payload: {
@@ -8767,24 +8769,46 @@ const ReadOpsOwn = RpcGroup.make(
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId))
     },
-    success: Schema.Void,
+    success: Schema.Struct({ leafSlotId: Schema.NullOr(SlotId), forkId: Schema.NullOr(ForkId) }),
     error: Schema.Union([NotFound, StorageError])
   }),
   /**
    * The next reply's request at the leaf, as the inspector shows a sent one, counted as
    * `CacheWarmth`'s `size` is. Nothing is written or sent. Null without a model, or when it
-   * can't be assembled.
+   * can't be assembled. `run`: what planning its agent runs needs (`NextRun`, chat/nextOffer.ts), as
+   * JSON; never published.
    */
   Rpc.make("NextRequest", {
     payload: {
+      /** Other models the turn's stages use, to resolve for `run`. */
+      models: Schema.optionalKey(Schema.Array(Schema.Struct({ connection: ConnectionId, model: ModelId }))),
       builtinWorkshop: Schema.optionalKey(Schema.Boolean),
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId))
     },
-    success: Schema.NullOr(DraftRequest),
+    success: Schema.NullOr(Schema.Struct({ ...DraftRequest.fields, run: Schema.String })),
     error: Schema.Union([NotFound, StorageError])
+  }),
+  /**
+   * Counts planned tool definitions with the local tokenizers, as the inspector counts sent ones
+   * (`requestToolDisplay`). Reads nothing: what it's given is all it uses.
+   */
+  Rpc.make("CountToolDefinitions", {
+    payload: {
+      offers: Schema.Array(
+        Schema.Struct({
+          /** The `ModelInput`, the `CapturedRequestTools` and the `FrozenTool`s, as JSON. */
+          model: Schema.String,
+          tools: Schema.String,
+          frozen: Schema.String,
+          guidance: Schema.NullOr(Schema.String)
+        })
+      )
+    },
+    success: Schema.Array(Schema.Struct({ toolDeclarations: RequestTools, guidanceTokens: Schema.NullOr(Schema.Int) })),
+    error: StorageError
   }),
   /**
    * The first request of a chat not made yet (DESIGN §2.1), assembled over `draftSources.ts`
