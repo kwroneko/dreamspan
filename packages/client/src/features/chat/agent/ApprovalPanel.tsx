@@ -15,6 +15,7 @@ import { Field, Textarea } from "../../../ui/Field.tsx"
 import { RevisionComparison, RevisionDiff } from "../../../ui/RevisionDiff.tsx"
 import { Alert } from "../../../ui/Surface.tsx"
 import { Tooltip } from "../../../ui/Tooltip.tsx"
+import { SCRIPTS_KEY } from "./scripts.ts"
 import type { StepActionProps } from "./stepActions.ts"
 
 /** What the app shows when it stopped while the call may have been running. */
@@ -58,8 +59,8 @@ function WaitingApproval({ approval, version }: { approval: Prompt; version: Ste
         }),
       // Allowing it in this workshop, or always, changes what the chip (and Settings) shows.
       choice === "allow_chat" || choice === "allow_card" || choice === "allow_always"
-        ? ["workshop-capabilities", "library-grants"]
-        : []
+        ? ["workshop-capabilities", "library-grants", SCRIPTS_KEY]
+        : [SCRIPTS_KEY]
     )
     setAnswering(null)
     // Sent with Decline, the note is the answer's; with another answer it goes to the bin.

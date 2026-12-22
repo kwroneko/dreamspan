@@ -232,6 +232,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   GetStImport: "Not in W6's first exposures; use the bounded workshop read tools.",
   GetStImportPlan: "Not in W6's first exposures; use the bounded workshop read tools.",
   GetStImportPlanMessages: "Not in W6's first exposures; use the bounded workshop read tools.",
+  GetStepScript: "Its calls' arguments and outputs never enter model context by themselves; the user reads them.",
   GetSubagentRun:
     "The run inspector's own read of a child's run; the parent gets the child's report from the agent call.",
   GetSummary: "Not in W6's first exposures; use the bounded workshop read tools.",
@@ -303,6 +304,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   GetFilesUsage: "User-only security, consent, account, credential or network configuration.",
   SetFilesQuota: "User-only security, consent, account, credential or network configuration.",
   ResetCommandHome: "User-only security, consent, account, credential or network configuration.",
+  ListStepScripts: "The records of an agent's own scripts, for the user's Steps.",
   ListVersionEffects: "Not in W6's first exposures; use the bounded workshop read tools.",
   ListVersions: "Not in W6's first exposures; use the bounded workshop read tools.",
   ListWorkshopCapabilities: "Not in W6's first exposures; use the bounded workshop read tools.",

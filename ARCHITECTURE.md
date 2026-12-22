@@ -5053,7 +5053,7 @@ Each persistent agent reads the common story and its own selected work. Its mode
 
 ### Durable script journal (`spec/JAVASCRIPT.md` §7)
 
-The storage a `run_js` host needs: one record per outer call and one per tool call its code makes, so an interruption never repeats a finished action. **Only storage, recovery and the server API exist.** No session offers `run_js`, nothing executes code, and no page shows the records. Code: `packages/shared/src/scriptJournal.ts`, `packages/server/src/db/{migrationScriptJournal,scriptJournal,scriptJournalOps}.ts`, `packages/server/src/agent/scriptJournal.ts`.
+The storage a `run_js` host needs: one record per outer call and one per tool call its code makes, so an interruption never repeats a finished action. **Only storage, recovery, the server API and the Steps view below exist.** No session offers `run_js` and nothing executes code. Code: `packages/shared/src/scriptJournal.ts`, `packages/server/src/db/{migrationScriptJournal,scriptJournal,scriptJournalOps}.ts`, `packages/server/src/agent/scriptJournal.ts`.
 
 - **Tables** (`0061_script_journal`, new tables only). `script_runs` is one outer call of one rollout, unique by `(rollout_id, receipt_id)`. `script_calls` holds its calls in issue order. `script_payloads` holds code, arguments, outputs and results once per chat by SHA-256. Triggers keep a row's identity fixed and refuse to change an ended one. All of it goes with the chat, and a binned chat's size counts the bodies.
 - **Ids.** The writer gives each call `dsjs_<uuidv7>` when it is issued. `StartScript` refuses an outer id with that prefix, and `usesReservedCallId` lets the host refuse a whole provider turn first. Stored transcripts are never checked. In a workflow stage, `receipt_id` is `<stage>:<call id>`. Tools, approvals, `mcp_calls` and subagents take the raw id, and the stage's scoped reader and writer add the prefix once.
@@ -5067,6 +5067,21 @@ The storage a `run_js` host needs: one record per outer call and one per tool ca
 - **Reading.** `RolloutScripts` answers a run's scripts with each call's status, approval, changes, state keys, subagent, loads and images (`available` is false once an image is pruned). `detail` adds code, arguments and outputs. `withScriptCalls` lists finished children after their outer call for workflow handoffs.
 - **Staged Resume** (`api/agent.ts`) accepts a stage cut off inside a script once it is closed or restartable. Any other call without a result is refused as before.
 - **Tests:** `packages/server/test/scriptJournal.test.ts` and the script case in `packages/server/test/persistentStageReplay.test.ts`.
+
+### Scripts in Steps (`spec/JAVASCRIPT.md` §7)
+
+A `run_js` step is one folded row with its call counts, time and the start of its result. Opened, it shows the code, the calls the code made as ordinary step rows in the order it made them, then the images and result it gave back. Code: `packages/shared/src/scriptSteps.ts`, `packages/server/src/db/scriptSteps.ts`, `packages/client/src/features/chat/agent/{scripts.ts,ScriptSteps.tsx}`.
+
+- **Two reads, both through a version.** `ListStepScripts` answers the scripts of the version's own run, each background stage's latest run and their subagents, without code, arguments or outputs. `GetStepScript` opens one, cutting each call's arguments, text and data at 4,000 characters; with `callId` it answers that call uncut. A version or script that isn't the user's is `NotFound`. Both only read: an ended run's open calls are shown as `callEvidence` proves them, and settling them stays with reconciliation.
+- **Read on demand.** The client asks for the list when a script's row is on screen, inside an open Steps panel, and for one script when it is opened or a call of it asks the user. Chat pages, context building and summaries never read either. Spoiler-safe mode keeps the panel folded, so it covers a script and its calls together. A script's dice rolls have no pill outside it.
+- **Calls.** A child is a `ToolStep`, so approvals, subagents, Changes and Undo are the same `stepActions` a direct call has. The row adds how it ended (`refused`, `cancelled` and `unknown` have their own words), its error, time, loads, images and structured data. A failed script keeps its finished calls and their changes.
+- **Approvals.** A call that asks the user shows while the script is folded, with the script's code in a disclosure beside it. An answer reads the script again.
+- **Finding it.** Call ids repeat across runs, so `scriptOf` matches the step's stage, or the subagent whose row it is in (`StepRunContext`).
+- **Staying current.** While the step or script runs, its row reads the list again 1.5 seconds after the last read ended, and an open script again only when its counts changed. Other devices see the same. Nothing is pushed for a child call.
+- **Attribution.** `RolloutEffect.outerCallId` names the `run_js` call of a script's change, or of a change by a subagent it started. The regenerate warning uses it to tell which changes a step resume keeps.
+- **More parts.** `scriptSections` is a registry of what an opened script shows. A plugin adds a section there; a new journal record becomes an optional `ScriptDetail` field with its own.
+- **The inspector is separate.** `GetRunTranscript` and `GetRolloutSteps` hold the outer call and its one result, as sent.
+- **Tests:** `packages/server/test/scriptSteps.test.ts`, `packages/client/test/scriptSteps.test.ts`, and the script case in `packages/client/test/workshopApprovals.test.ts`.
 
 ### Agent history (`spec/PERSISTENT-AGENTS.md` §6)
 

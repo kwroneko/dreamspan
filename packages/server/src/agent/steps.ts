@@ -71,6 +71,25 @@ const title = (args: unknown, field?: string) => {
   return firstNum === undefined ? "" : `“${String(firstNum)}”`
 }
 
+/** What a tool call's step says of the call itself: a transcript's, or one a script made. */
+export const callStep = (
+  call: { readonly id: string; readonly name: string; readonly args: unknown },
+  tool: Pick<FrozenTool, "label" | "titleField" | "effect"> | undefined
+) => {
+  const effect = tool?.effect ?? "read"
+  const displayEffect = effect === "read" || effect === "chat_state" ? effect : ("external" as const)
+  return {
+    kind: "tool" as const,
+    id: call.id,
+    tool: call.name,
+    label: tool?.label ?? call.name,
+    title: title(call.args, tool?.titleField),
+    args: call.args,
+    effect: displayEffect,
+    ...(effect === displayEffect ? {} : { effectClass: effect })
+  }
+}
+
 /**
  * What "N steps" counts: the tool calls a transcript holds, the message's own call (or the pass)
  * left out, and the turns the app asked to be sent (spec/REPLY-CONTRACT.md §3.3), so a run whose
@@ -204,21 +223,11 @@ export const placedSteps = (
         place({ kind: "thinking", text: part.thinking })
       else if (part.type === "text" && part.text.trim()) place({ kind: "text", text: part.text })
       else if (part.type === "toolCall" && !endsReply(part.name)) {
-        const tool = meta.get(part.name)
-        const effect = tool?.effect ?? "read"
-        const displayEffect = effect === "read" || effect === "chat_state" ? effect : "external"
         place({
-          kind: "tool",
-          id: part.id,
-          tool: part.name,
-          label: tool?.label ?? part.name,
-          title: title(part.arguments, tool?.titleField),
+          ...callStep({ id: part.id, name: part.name, args: part.arguments }, meta.get(part.name)),
           ...details?.presentation,
-          args: part.arguments,
           status: result ? (result.message.isError ? "error" : "done") : final ? "error" : "running",
           ...(result ? { result: resultText(result.message.content) } : {}),
-          effect: displayEffect,
-          ...(effect === displayEffect ? {} : { effectClass: effect }),
           ...(details?.subagent ? { subagent: details.subagent } : {})
         })
       }

@@ -4,6 +4,7 @@
 // nothing.
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import type { Version } from "@dreamspan/shared/chat.ts"
+import type { RolloutEffect } from "@dreamspan/shared/workshopApi.ts"
 import { useSyncExternalStore, type ComponentType } from "react"
 import { makeRegistry } from "../../../registry.ts"
 import type { ChatSession } from "../session.ts"
@@ -15,6 +16,8 @@ export interface StepActionProps {
   /** The reply the step belongs to. */
   readonly version: Version
   readonly session: ChatSession
+  /** What a script's call changed, read with it; absent: a direct call's are among the reply's changes. */
+  readonly effects?: ReadonlyArray<RolloutEffect>
 }
 
 export interface StepAction {

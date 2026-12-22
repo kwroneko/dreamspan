@@ -20,6 +20,8 @@ import { resumeOffer } from "./resume.ts"
 import { stepActions } from "./stepActions.ts"
 import { ClarificationPanel } from "./ClarificationPanel.tsx"
 import { ApprovalPanel } from "./ApprovalPanel.tsx"
+import { ScriptCalls, ScriptCode, ScriptImages, ScriptResultSection } from "./ScriptSteps.tsx"
+import { scriptSections } from "./scripts.ts"
 import { SubagentPanel } from "./SubagentPanel.tsx"
 
 const RunSteps = lazy(() => import("./RunSteps.tsx").then((m) => ({ default: m.RunSteps })))
@@ -58,6 +60,11 @@ export const registerAgent = () => [
   stepActions.register({ id: "agent.approval", order: 10, component: ApprovalPanel }),
   // The subagent an `agent` call started (spec/SUBAGENTS.md §7): its row, with Stop and Inspect.
   stepActions.register({ id: "agent.subagent", order: 20, component: SubagentPanel }),
+  // An opened script (spec/JAVASCRIPT.md §7): its code, the calls it made, and what it gave back.
+  scriptSections.register({ id: "script.code", order: 10, component: ScriptCode }),
+  scriptSections.register({ id: "script.calls", order: 20, component: ScriptCalls }),
+  scriptSections.register({ id: "script.images", order: 30, component: ScriptImages }),
+  scriptSections.register({ id: "script.result", order: 40, component: ScriptResultSection }),
   // Above the sent messages: how the run tried to reply. After them: its tools and steps.
   runInspectorSections.register({
     id: "inspector.reply-attempts",

@@ -18,6 +18,7 @@ import { ChatId, EntityId, ForkId, PathEntry, SlotId, VersionId } from "./chat.t
 import { GenerationUnavailable } from "./chatApi.ts"
 import { REPLACEABLE_CARD_FIELDS } from "./docs/note.ts"
 import { NotFound, ServerError, StaleWrite } from "./errors.ts"
+import { ScriptDetail, ScriptStep } from "./scriptSteps.ts"
 import {
   SubagentLimits,
   SubagentModelRow,
@@ -90,6 +91,25 @@ export class AgentApi extends RpcGroup.make(
   Rpc.make("GetRolloutSteps", {
     payload: { versionId: VersionId },
     success: Schema.Array(RolloutStep),
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /**
+   * The scripts behind a version's `run_js` steps, its background stages' and subagents' included
+   * (spec/JAVASCRIPT.md §7): how each stands, without its code or its calls. Asked for once Steps
+   * is open, never while a chat is only being read.
+   */
+  Rpc.make("ListStepScripts", {
+    payload: { versionId: VersionId },
+    success: Schema.Array(ScriptStep),
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /**
+   * One of them opened, long bodies cut to `SCRIPT_SHOWN_CHARS`. With `callId`, that call alone and
+   * uncut. The script must be one of the version's.
+   */
+  Rpc.make("GetStepScript", {
+    payload: { versionId: VersionId, scriptId: Schema.String, callId: Schema.optionalKey(Schema.String) },
+    success: ScriptDetail,
     error: Schema.Union([NotFound, ServerError])
   }),
   /**

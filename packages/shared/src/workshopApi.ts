@@ -118,6 +118,11 @@ export const RolloutEffect = Schema.Struct({
     Schema.Struct({ handle: Schema.String, rolloutId: Schema.String, callId: Schema.String })
   ),
   /**
+   * Made by a call of a script, or by a subagent one started: the `run_js` call in the transcript,
+   * which the change stays or goes with (spec/JAVASCRIPT.md §7).
+   */
+  outerCallId: Schema.optionalKey(Schema.String),
+  /**
    * Its Revert and Redo records (spec/WORKSHOP-CARDS.md §8.1), when it has any: the fields of this
    * change that stand reverted, all the fields it changed, and the reverts holding them, newest
    * first (Redo takes those back). Fields are `changeReversal.ts` `unitKey`s.

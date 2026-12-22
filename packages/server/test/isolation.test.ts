@@ -3297,6 +3297,18 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         assert.deepStrictEqual(yield* owner.api.GetRolloutSteps({ versionId: owner.chat.generatingId }), [])
       })
   },
+  // A script is read only through its owner's reply (scriptSteps.test.ts reads real ones).
+  ListStepScripts: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        yield* refused(actor.api.ListStepScripts({ versionId: owner.chat.generatingId }), "NotFound")
+        assert.deepStrictEqual(yield* owner.api.ListStepScripts({ versionId: owner.chat.generatingId }), [])
+      })
+  },
+  GetStepScript: {
+    probe: (actor, owner) =>
+      refused(actor.api.GetStepScript({ versionId: owner.chat.generatingId, scriptId: "any" }), "NotFound")
+  },
   // Resuming another user's reply is refused as if it weren't there; the owner's, which
   // isn't an agent reply, as not resumable.
   ResumeVersion: {

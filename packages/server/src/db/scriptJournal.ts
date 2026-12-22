@@ -81,7 +81,7 @@ export const readPayloads = Effect.fnUntraced(function* (sql: Sql, chatId: strin
 })
 
 /** The start of a text, never ending in half a character. */
-const excerpt = (text: string, max: number = SCRIPT_LIMITS.excerptChars) =>
+export const excerpt = (text: string, max: number = SCRIPT_LIMITS.excerptChars) =>
   text.length <= max ? text : text.slice(0, max).replace(/[\ud800-\udbff]$/u, "")
 
 /** An output as the journal keeps it, within the call's own limit and what the script has left. */

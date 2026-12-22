@@ -9,6 +9,7 @@ import {
   ScriptResult,
   ScriptRun
 } from "@dreamspan/shared/scriptJournal.ts"
+import { ScriptDetail, ScriptStep } from "@dreamspan/shared/scriptSteps.ts"
 import {
   HistoryAgent,
   HistoryEventDetail,
@@ -8976,6 +8977,23 @@ const ScriptJournalReadOps = RpcGroup.make(
       detail: Schema.optionalKey(Schema.Boolean)
     },
     success: Schema.Array(ScriptRun),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** The scripts of a version's runs as Steps shows them (db/scriptSteps.ts): no bodies. */
+  Rpc.make("StepScripts", {
+    payload: { userId: UserId, versionId: VersionId },
+    success: Schema.Array(ScriptStep),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** One of them with its code and calls, long bodies cut; with `callId`, that call alone, uncut. */
+  Rpc.make("StepScript", {
+    payload: {
+      userId: UserId,
+      versionId: VersionId,
+      scriptId: Schema.String,
+      callId: Schema.optionalKey(Schema.String)
+    },
+    success: ScriptDetail,
     error: Schema.Union([NotFound, StorageError])
   }),
   /** The script call that may already have done this, for a direct call about to do the same. */

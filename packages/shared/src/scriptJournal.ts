@@ -2,6 +2,9 @@
 // The provider's transcript holds only the outer call and its one result; these rows sit beside it.
 import { Schema } from "effect"
 
+/** The tool that runs a script: the one call of it a provider's transcript holds. */
+export const RUN_JS = "run_js"
+
 /**
  * Every child call's id starts with this. Providers' own ids must not: a run refuses such a call
  * before it dispatches anything (agent/scriptJournal.ts), so a child is never taken for a

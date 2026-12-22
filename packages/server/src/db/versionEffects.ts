@@ -1,4 +1,5 @@
 // Attribute changes to the calls a version kept, including results replayed on Resume.
+import type { RolloutEffect } from "@dreamspan/shared/workshopApi.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
@@ -20,7 +21,10 @@ export const attributedEffects = Effect.fnUntraced(function* (
   // The changes of a kept `run_js` call are those its script's calls made. Their ids are unique and
   // a resumed run holds only the scripts it kept, so the id alone shows the change is this one's.
   const scripted = yield* childCalls(sql, rolloutId, calls.keys())
-  const scriptReceipts = new Set(scripted.map((child) => child.receipt))
+  const scriptReceipts = new Map(scripted.map((child) => [child.receipt, child.outer]))
+  const scriptCalls = new Map(scripted.map((child) => [child.call, child.outer]))
+  const withOuter = (effect: RolloutEffect, outerCallId: string | undefined): RolloutEffect =>
+    outerCallId === undefined ? effect : { ...effect, outerCallId }
   const rows = yield* sql<Parameters<typeof toRolloutEffect>[0]>`SELECT e.* FROM rollout_effects e
       WHERE e.rollout_id IN ${sql.in(runs.map((r) => r.id))}
       ${creationsOnly ? sql`AND e.kind = 'library.create' AND e.target_kind = 'entity' AND e.undone_at IS NULL` : sql``}
@@ -71,6 +75,8 @@ export const attributedEffects = Effect.fnUntraced(function* (
         recoveredOperationText(JSON.parse(kept) as string) === calls.get(row.tool_call_id)
       )
     })
-    .map(toRolloutEffect)
-  return children.length === 0 ? own : [...own, ...children].sort(newestFirst)
+    .map((row) => withOuter(toRolloutEffect(row), scriptReceipts.get(row.tool_call_id)))
+  return children.length === 0
+    ? own
+    : [...own, ...children.map((e) => withOuter(e, scriptCalls.get(e.subagent?.callId ?? "")))].sort(newestFirst)
 })

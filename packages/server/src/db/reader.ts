@@ -51,6 +51,7 @@ import { makeProviderReadHandlers } from "./providerReads.ts"
 import { makeRouteGuardReadHandlers } from "./routeGuard.ts"
 import { makeWorkflowReadHandlers } from "./workflowReads.ts"
 import { makeScriptJournalReadHandlers } from "./scriptJournalOps.ts"
+import { makeScriptStepReadHandlers } from "./scriptSteps.ts"
 import { makeAgentTurnReadHandlers } from "./agentTurnReads.ts"
 import { makeThinkingPreservationReadHandlers } from "./thinkingPreservation.ts"
 import { makeMcpReadHandlers } from "./mcpReads.ts"
@@ -123,7 +124,8 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                 makeWorkflowReadHandlers,
                 makeThinkingPreservationReadHandlers,
                 makeAgentTurnReadHandlers,
-                makeScriptJournalReadHandlers
+                makeScriptJournalReadHandlers,
+                makeScriptStepReadHandlers
               ]),
               ([
                 history,
@@ -165,7 +167,8 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                 workflows,
                 thinkingPreservation,
                 agentTurns,
-                scripts
+                scripts,
+                scriptSteps
               ]) =>
                 ReadOps.of(
                   stateModuleHandlers(
@@ -179,6 +182,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                         ...thinkingPreservation,
                         ...agentTurns,
                         ...scripts,
+                        ...scriptSteps,
                         ...accounts,
                         ...imports,
                         ...chatSetup,

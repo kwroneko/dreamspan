@@ -56,8 +56,12 @@ export const warningEffects = (
   if (!request.fromStep) return { ok: true, value: left }
   if (!steps.ok) return steps
   const kept = keptCalls(steps.value, request)
-  // A subagent's changes go or stay with the `agent` call that started it (spec/SUBAGENTS.md §8).
-  return { ok: true, value: left.filter((effect) => !kept.has(effect.subagent?.callId ?? effect.toolCallId)) }
+  // A subagent's changes go or stay with the `agent` call that started it (spec/SUBAGENTS.md §8),
+  // and a script's, with all its calls started, with the `run_js` step.
+  return {
+    ok: true,
+    value: left.filter((effect) => !kept.has(effect.outerCallId ?? effect.subagent?.callId ?? effect.toolCallId))
+  }
 }
 
 /** The changes as the warning lists them: the reply's own, then each subagent's under its handle. */
