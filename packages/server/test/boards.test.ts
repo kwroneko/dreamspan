@@ -4,14 +4,8 @@
 import { assert, layer } from "@effect/vitest"
 import type { Board, BoardChange } from "@dreamspan/shared/board.ts"
 import { BoardRefused } from "@dreamspan/shared/boardsApi.ts"
-import {
-  type ChatEvent,
-  type ChatId,
-  type ForkId,
-  NewVersion,
-  type SlotId,
-  type VersionId
-} from "@dreamspan/shared/chat.ts"
+import { type ChatId, type ForkId, NewVersion, type SlotId, type VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect, Exit, Stream } from "effect"
