@@ -402,6 +402,29 @@ describe("fork labels", () => {
     }).pipe(Effect.provide(writerConnection(file)))
   })
 
+  it.effect("an interrupted import leaves out an event its branch has taken back", () => {
+    const file = join(tempDir("fork-labels-import-withdrawn"), "db.sqlite")
+    return Effect.gen(function* () {
+      const sql = yield* setup
+      yield* build(sql, (op) =>
+        Effect.gen(function* () {
+          const before = yield* op.fork(CHAT)
+          yield* op.event(CHAT)
+          yield* op.write(CHAT, "suppress_event", "initial-event", 1)
+          const copied = (forkId: string) =>
+            Effect.gen(function* () {
+              const slot = yield* forkImportSlot(sql, "s1", "r", forkId)
+              return (yield* sql<{ id: string }>`SELECT e.id FROM state_events e WHERE e.slot_id = ${slot}
+                AND ${eventApplies(sql, forkId, "e")}`).length
+            })
+          assert.strictEqual(yield* copied(CHAT), 1, "only the one that stands")
+          assert.strictEqual(yield* copied(yield* op.fork(CHAT)), 1, "nor on a branch made since")
+          assert.strictEqual(yield* copied(before), 1, "a branch made before keeps it, without the later one")
+        })
+      )
+    }).pipe(Effect.provide(writerConnection(file)))
+  })
+
   it.effect("epochs beyond the two-byte boundary stay ordered and prefix-free", () => {
     const file = join(tempDir("fork-labels-encoding"), "db.sqlite")
     return Effect.gen(function* () {

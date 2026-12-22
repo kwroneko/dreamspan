@@ -33,7 +33,7 @@ import {
   orderProblem
 } from "./generationSettings.ts"
 import { checkStateReferences } from "./stateRefs.ts"
-import { defaultUses } from "./itemUses.ts"
+import { defaultUses, lockedTo } from "./itemUses.ts"
 
 export const refuseOperation = (message: string) => new EffectUndoRefused({ message })
 /** A library operation's own refusal, as the one an operation or its Undo gives. */
@@ -107,9 +107,12 @@ export interface OtherChange {
   readonly result: Readonly<Record<string, unknown>> | null
   /** Made after the change that is being undone. */
   readonly later?: boolean
+  /** Its side chat isn't deleted, so the user can still find it there and undo it. */
+  readonly reachable?: boolean
 }
 const NEWER_STAYS = "This was changed again since, so the newer choice stays."
-/** Said where only the assistant's own later change is in the way. */
+const WENT_ON = "The story has gone on since. Change it back in the chat instead."
+/** Said only where undoing the assistant's own later changes lets this one be undone. */
 export const undoFirst = (noun: string) => `Undo the later ${noun} first.`
 // Each policy stays typed. Only the heterogeneous registry erases its input and snapshot types.
 export type OperationPolicy = Policy<never, never>
@@ -179,7 +182,7 @@ const defaultNouns: Readonly<Record<string, string>> = {
 /**
  * A change of settings can be undone while each one it wrote is as it left it, whatever else was
  * chosen since. It follows the assistant's own later changes of the same one from there: undone, they
- * are out of the way; one that still stands has to be undone first; anything else is the user's.
+ * are out of the way; one that still stands has to be undone first, where it can be; anything else is the user's.
  */
 const settingsStand = (
   sql: SqlClient.SqlClient,
@@ -195,15 +198,16 @@ const settingsStand = (
       userId,
       after.map((row) => row.key)
     )
+    let first: string | undefined
     for (const one of written(before, after)) {
       const { key } = one
       const from = rowOf(after, key)!.revision
-      const later = others.flatMap(({ recipe, result }) => {
+      const later = others.flatMap(({ recipe, result, reachable }) => {
         const [prior, next] = [recipe.prior as SettingRows, recipe.next as SettingRows]
         const left = result === null ? next : (result.restoredSnapshot as SettingRows | undefined)
         if (!left || !written(prior, next).some((other) => same(other, one))) return []
         if (rowOf(prior, key)!.revision < from) return []
-        return [{ prior: valueIn(prior, one), left: valueIn(left, one), stands: result === null }]
+        return [{ prior: valueIn(prior, one), left: valueIn(left, one), stands: result === null, reachable }]
       })
       let expected = valueIn(after, one)
       let held = false
@@ -212,12 +216,15 @@ const settingsStand = (
         if (at < 0) break
         const [change] = later.splice(at, 1)
         expected = change!.left
-        held ||= change!.stands
+        if (!change!.stands) continue
+        held = true
+        if (!change!.reachable) return yield* refuseOperation(NEWER_STAYS)
       }
       if (!same(expected, valueIn(now, one)) || later.some((change) => change.stands))
         return yield* refuseOperation(NEWER_STAYS)
-      if (held) return yield* refuseOperation(undoFirst(defaultNouns[key] ?? "settings change"))
+      if (held) first ??= undoFirst(defaultNouns[key] ?? "settings change")
     }
+    if (first !== undefined) return yield* refuseOperation(first)
   })
 const restoreSettings = (sql: SqlClient.SqlClient, userId: UserId, before: SettingRows, after: SettingRows) =>
   Effect.gen(function* () {
@@ -298,42 +305,50 @@ const ENTRY_CHANGED = "The library entry changed since. Open its history."
 interface EntryStep {
   readonly from: readonly [head: unknown, version: unknown]
   readonly to: readonly [head: unknown, version: unknown]
+  /** The assistant's, not undone yet; `reachable`: and the user can still undo it. */
+  readonly stands: boolean
+  readonly reachable: boolean
 }
 const entryAt = (snapshot: { readonly ref: { head_revision_id: string; row_version: number } }) =>
   [snapshot.ref.head_revision_id, snapshot.ref.row_version] as const
 /** The assistant's changes of an entry, their Undos, and the reverts: every version not the user's own. */
-export const entrySteps = (sql: SqlClient.SqlClient, entityId: string) =>
+const entrySteps = (sql: SqlClient.SqlClient, entityId: string) =>
   Effect.gen(function* () {
-    const rows = yield* sql<{ undo_json: string; undo_result_json: string | null }>`SELECT undo_json, undo_result_json
-      FROM rollout_effects WHERE target_kind = 'entity' AND target_id = ${entityId} AND kind = 'library.revise'
-        AND undo_json IS NOT NULL`
+    const rows = yield* sql<{ undo_json: string; undo_result_json: string | null; reachable: number }>`
+      SELECT x.undo_json, x.undo_result_json, c.deleted_at IS NULL AS reachable
+      FROM rollout_effects x JOIN rollouts r ON r.id = x.rollout_id JOIN chats c ON c.id = r.chat_id
+      WHERE x.target_kind = 'entity' AND x.target_id = ${entityId} AND x.kind = 'library.revise'
+        AND x.undo_json IS NOT NULL`
     return rows.flatMap((row): ReadonlyArray<EntryStep> => {
       const undo = JSON.parse(row.undo_json) as Readonly<Record<string, unknown>>
       const result = JSON.parse(row.undo_result_json ?? "null") as Readonly<Record<string, unknown>> | null
+      const known = { stands: result === null, reachable: row.reachable === 1 }
       const step: EntryStep =
         undo.operation === undefined
-          ? { from: [undo.before, undo.beforeRowVersion], to: [undo.head, undo.rowVersion] }
-          : { from: entryAt(undo.prior as RefSnapshot), to: entryAt(undo.next as RefSnapshot) }
+          ? { ...known, from: [undo.before, undo.beforeRowVersion], to: [undo.head, undo.rowVersion] }
+          : { ...known, from: entryAt(undo.prior as RefSnapshot), to: entryAt(undo.next as RefSnapshot) }
       if (typeof result?.restoredHead !== "string") return [step]
       const from = (result.restoredFrom as EntryStep["from"] | undefined) ?? step.to
-      return [step, { from, to: [result.restoredHead, result.restoredRowVersion] }]
+      return [step, { ...known, from, to: [result.restoredHead, result.restoredRowVersion] }]
     })
   })
-/** Whether only those steps, and reverts, lead from one version of an entry to the one it has now. */
-const onlyKnownSince = (sql: SqlClient.SqlClient, from: RefSnapshot, now: RefSnapshot) =>
+/** The steps that lead from one version of an entry to a later one, if only those and reverts (null) do. */
+const knownSince = (sql: SqlClient.SqlClient, from: RefSnapshot, now: RefSnapshot) =>
   Effect.gen(function* () {
     const reverts = yield* sql<{ head_before: string; head_after: string }>`SELECT head_before, head_after
       FROM change_reversals WHERE target_kind = 'entity' AND target_id = ${now.ref.entity_id}
         AND head_before IS NOT NULL AND head_after IS NOT NULL`
     const steps = yield* entrySteps(sql, now.ref.entity_id)
+    const taken: Array<EntryStep | null> = []
     let [head, version] = entryAt(from) as readonly [unknown, unknown]
     while (Number(version) < now.ref.row_version) {
       const step = steps.find(({ from: [h, v], to }) => h === head && v === version && Number(to[1]) > Number(version))
       const revert = step ? undefined : reverts.find((one) => one.head_before === head)
-      if (!step && !revert) return false
+      if (!step && !revert) return null
+      taken.push(step ?? null)
       ;[head, version] = step ? step.to : [revert!.head_after, Number(version) + 1]
     }
-    return head === now.ref.head_revision_id && version === now.ref.row_version
+    return head === now.ref.head_revision_id && version === now.ref.row_version ? taken : null
   })
 const entryDoc = (sql: SqlClient.SqlClient, revisionId: string) =>
   Effect.map(
@@ -343,7 +358,7 @@ const entryDoc = (sql: SqlClient.SqlClient, revisionId: string) =>
 /**
  * A library entry's name, archive mark or restored text can go back though the entry was changed
  * since, if all of that was the assistant's and is out of the way, or was of something else. One of
- * the same kind that still stands goes first.
+ * the same kind that still stands goes first, if they follow on from this one and can be undone.
  */
 const entryStands =
   (id: string) =>
@@ -359,31 +374,50 @@ const entryStands =
       const now = yield* refSnapshot(sql, userId, input)
       const mine = ({ ref, archived }: RefSnapshot) =>
         id === "SetRefArchived" ? [archived] : [ref.label, ref.subtitle]
-      const later = others.findLast(
+      /** Nothing of the user's own came between two states of it. */
+      const follows = (from: RefSnapshot, to: RefSnapshot) =>
+        !same(mine(from), mine(to))
+          ? Effect.succeed(false)
+          : // The mark is the time it was made, and no part of the entry's version: it tells by itself.
+            id === "SetRefArchived"
+            ? Effect.succeed(true)
+            : Effect.map(knownSince(sql, from, to), (steps) => steps !== null)
+      const later = others.filter(
         ({ recipe, result, later: after }) => result === null && after === true && recipe.operation === id
       )
-      if (later)
-        return yield* refuseOperation(
-          same(mine(now), mine(later.recipe.next as RefSnapshot)) ? undoFirst("change to it") : ENTRY_CHANGED
-        )
+      if (later.length > 0) {
+        let reached = after
+        for (const { recipe, reachable } of later) {
+          if (!reachable || !(yield* follows(reached, recipe.prior as RefSnapshot)))
+            return yield* refuseOperation(ENTRY_CHANGED)
+          reached = recipe.next as RefSnapshot
+        }
+        return yield* refuseOperation((yield* follows(reached, now)) ? undoFirst("change to it") : ENTRY_CHANGED)
+      }
       if (!same(mine(now), mine(after))) return yield* refuseOperation(ENTRY_CHANGED)
-      // The mark is the time it was made, and no part of the entry's version: it tells by itself.
       if (id === "SetRefArchived") return
-      if (!(yield* onlyKnownSince(sql, after, now))) return yield* refuseOperation(ENTRY_CHANGED)
+      const since = yield* knownSince(sql, after, now)
+      if (since === null) return yield* refuseOperation(ENTRY_CHANGED)
       // Its text goes back with it: a later edit that stands would go too.
       if (before.ref.head_revision_id === after.ref.head_revision_id) return
       const [is, made] = [
         yield* entryDoc(sql, now.ref.head_revision_id),
         yield* entryDoc(sql, after.ref.head_revision_id)
       ]
-      if (is === null || made === null || docHash(JSON.parse(is)) !== docHash(JSON.parse(made)))
-        return yield* refuseOperation(undoFirst("change to it"))
+      if (is === null || made === null || docHash(JSON.parse(is)) !== docHash(JSON.parse(made))) {
+        const standing = since.filter((step) => step === null || step.stands)
+        return yield* refuseOperation(
+          standing.length > 0 && standing.every((step) => step?.reachable) ? undoFirst("change to it") : ENTRY_CHANGED
+        )
+      }
     })
-/** Refuses to take back what makes a card one that can be a default, while it is one. */
+/** Refuses to take back what makes a card one that can be a default, or a character's, while it is one. */
 const stillDefault = (sql: SqlClient.SqlClient, userId: UserId, entityId: string) =>
   Effect.gen(function* () {
     const [use] = yield* defaultUses(sql, userId, [entityId])
     if (use) return yield* refuseOperation(`It's ${use} now. Choose another in Settings first.`)
+    const lock = (yield* lockedTo(sql, entityId)).find((one) => !one.binned)
+    if (lock) return yield* refuseOperation(`It's locked to “${lock.label}” now. Clear that lock first.`)
   })
 /** Undo may restore only an immutable revision of this owned entry, even if a
  * stored recipe is malformed. The caller already checks the current saved head. */
@@ -594,7 +628,8 @@ const writtenEvents = (sql: SqlClient.SqlClient, input: StateInput, before: Stat
  * A change to a chat's setup can be undone while the settings it wrote are still as it left them and
  * the story hasn't gone on. A newer write of one counts even if its value is the same, unless it was
  * another change's here and has been undone since. If only such changes that still stand are newer,
- * it says to undo those first.
+ * it says to undo those first, where that would help: the story is still where this one was made, and
+ * the side chats those are in aren't deleted.
  */
 const stateStands = (
   sql: SqlClient.SqlClient,
@@ -610,8 +645,14 @@ const stateStands = (
     if (input.slotId !== null && (yield* messageGone(sql, input.chatId, fork, input.slotId)))
       return yield* refuseOperation("The message it was made at is gone. Change it back in the chat instead.")
     const now = foldState(rows as never)
-    const taken: Array<{ ids: ReadonlySet<string>; from: number; through: number; stands: boolean }> = []
-    for (const { recipe, result } of others) {
+    const taken: Array<{
+      ids: ReadonlySet<string>
+      from: number
+      through: number
+      stands: boolean
+      reachable: boolean
+    }> = []
+    for (const { recipe, result, reachable } of others) {
       const theirs = recipe.input as StateInput
       const from = recipe.prior as StateSnapshot
       const next = recipe.next as StateSnapshot
@@ -626,10 +667,12 @@ const stateStands = (
         ids: new Set((yield* writtenEvents(sql, theirs, from, next)).map((row) => settingOf(row, theirs.scope).id)),
         from: from.chat.state_seq,
         through: left.chat.state_seq,
-        stands: result === null && !faults.includes("nothing")
+        stands: result === null && !faults.includes("nothing"),
+        reachable: reachable === true
       })
     }
     const own = yield* writtenEvents(sql, input, before, after)
+    let first: string | undefined
     for (const change of stateChanges(input)) {
       const setting = settingOf(change, input.scope)
       const stored = own.find((row) => row.key === change.key) ?? change
@@ -639,16 +682,22 @@ const stateStands = (
           ? now.embeddedLorebooks[cardNow(rows, (stored.value as { entity: string }).entity)]
           : setting.of(now)
       const by = (stands: boolean, seq: number) =>
-        taken.some((one) => one.stands === stands && one.ids.has(id) && seq > one.from && seq <= one.through)
+        taken.some(
+          (one) =>
+            one.stands === stands &&
+            (one.reachable || !stands) &&
+            one.ids.has(id) &&
+            seq > one.from &&
+            seq <= one.through
+        )
       const newer = rows.filter(
         ({ scope, seq, data }) => seq > after.chat.state_seq && settingOf(data, scope).id === id && !by(false, seq)
       )
-      if (newer.length > 0 && newer.every(({ seq }) => by(true, seq)))
-        return yield* refuseOperation(undoFirst(`${setting.noun} change`))
-      if (newer.length > 0 || !same(here, setting.of(after.state))) return yield* refuseOperation(NEWER_STAYS)
+      if (newer.length > 0 && newer.every(({ seq }) => by(true, seq))) first ??= undoFirst(`${setting.noun} change`)
+      else if (newer.length > 0 || !same(here, setting.of(after.state))) return yield* refuseOperation(NEWER_STAYS)
     }
-    if (input.slotId !== end && input.slotId !== fork.tip_slot_id)
-      return yield* refuseOperation("The story has gone on since. Change it back in the chat instead.")
+    if (input.slotId !== end && input.slotId !== fork.tip_slot_id) return yield* refuseOperation(WENT_ON)
+    if (first !== undefined) return yield* refuseOperation(first)
   })
 /** The choices Undo brings back, as events, to check that what each names is still there. */
 const broughtBack = (changes: ReadonlyArray<typeof StoredStateEventData.Type>, old: ChatState, now: ChatState) => {

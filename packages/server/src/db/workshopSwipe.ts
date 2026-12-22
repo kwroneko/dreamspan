@@ -3,7 +3,7 @@ import { SqlClient } from "effect/sql"
 import { User, type UserId } from "@dreamspan/shared/domain.ts"
 import type { RolloutEffect } from "@dreamspan/shared/workshopApi.ts"
 import { EffectUndoRefused } from "@dreamspan/shared/workshopApi.ts"
-import { groupCreationUndos, standingForSwipe, type makeWorkshopEffectHandlers } from "./workshopEffects.ts"
+import { groupCreationUndos, madeBy, standingForSwipe, type makeWorkshopEffectHandlers } from "./workshopEffects.ts"
 import { makeWorkshopGrantReadHandlers } from "./workshopGrants.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
 import { displayEndOf } from "./displayPath.ts"
@@ -77,7 +77,7 @@ export const makeWorkshopSwipeHandlers = (
             if (seen.has(effect.targetId)) continue
             seen.add(effect.targetId)
             if (effect.kind === "library.create") {
-              recipes.push({ bin: yield* ops.binForSwipe(userId, effect) })
+              recipes.push({ bin: yield* ops.binForSwipe(userId, effect, madeBy(effects)) })
             } else {
               const group = effects.filter((e) => e.targetId === effect.targetId)
               const next = yield* ops.RevertLibraryChange({

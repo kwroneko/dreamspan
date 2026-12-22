@@ -212,6 +212,8 @@ interface UndoContext {
   /** A made item goes to the bin though it changed since (the user was asked, WORKSHOP-CARDS §8.1). */
   readonly binAnyway?: boolean
   readonly creationEdits?: ReadonlyArray<RolloutEffect>
+  /** What goes back together with a made item, so that none of it counts as a use of it. */
+  readonly apart?: ReadonlyArray<string>
 }
 /** The refusal that sends an Undo to the files host (api/workshop.ts). */
 export const FILE_UNDO_ON_HOST = "File undo must run through the host."
@@ -370,6 +372,10 @@ export const withNoteChats = Effect.fnUntraced(function* (
   })
 })
 
+/** The items a reply made: a retry takes all of them back at once. */
+export const madeBy = (effects: ReadonlyArray<RolloutEffect>) =>
+  effects.flatMap((effect) => (effect.kind === "library.create" ? [effect.targetId] : []))
+
 /** Read the live heads with the effects, so the warning and Restore use the same provenance. */
 export const withSwipeState = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -430,7 +436,7 @@ export const withSwipeState = Effect.fnUntraced(function* (
               : "This item changed since this reply."
       let reason = sameHead ? undefined : editedBy
       if (sameHead && effect.kind === "library.create") {
-        const { names } = yield* itemUses(sql, userId, ref)
+        const { names } = yield* itemUses(sql, userId, ref, madeBy(remaining))
         if (names.length > 0) reason = `Still in use: ${names.join(", ")}.`
         else {
           const checked = yield* checkedCreation(
@@ -468,7 +474,7 @@ const createUndoer: Undoer = {
       const ref = yield* lib.ownedRef(ctx.userId, String(undo.refId))
       if (ref.entity_id !== effect.targetId) return yield* refuse()
       if (!ctx.binAnyway) {
-        const uses = yield* itemUses(ctx.sql, ctx.userId, ref)
+        const uses = yield* itemUses(ctx.sql, ctx.userId, ref, ctx.apart)
         const changed = yield* checkedCreation(ctx, effect).pipe(
           Effect.as(null),
           Effect.catchTag("EffectUndoRefused", Effect.succeed)
@@ -676,19 +682,24 @@ const operationUndo: Undoer = {
         const standing = (yield* ctx.sql<{
           undo_json: string
           created_at: number
-        }>`SELECT undo_json, created_at FROM rollout_effects
-          WHERE target_kind = ${effect.targetKind} AND target_id = ${effect.targetId}
-            AND undone_at IS NULL AND undo_json IS NOT NULL
-            AND NOT (rollout_id = ${effect.rolloutId} AND tool_call_id = ${effect.toolCallId} AND seq = ${effect.seq})
-          ORDER BY created_at, seq`).map((row) => ({
+          reachable: number
+        }>`SELECT x.undo_json, x.created_at, c.deleted_at IS NULL AS reachable
+          FROM rollout_effects x JOIN rollouts r ON r.id = x.rollout_id JOIN chats c ON c.id = r.chat_id
+          WHERE x.target_kind = ${effect.targetKind} AND x.target_id = ${effect.targetId}
+            AND x.undone_at IS NULL AND x.undo_json IS NOT NULL
+            AND NOT (x.rollout_id = ${effect.rolloutId} AND x.tool_call_id = ${effect.toolCallId} AND x.seq = ${effect.seq})
+          ORDER BY x.created_at, x.seq`).map((row) => ({
           recipe: JSON.parse(row.undo_json),
           result: null,
-          later: row.created_at > effect.createdAt
+          later: row.created_at > effect.createdAt,
+          reachable: row.reachable === 1
         }))
         if (!policy.stands) {
           let reached = expected
           let held = false
-          for (const { recipe: later, later: after } of standing)
+          // One in a deleted side chat can't be reached to undo it.
+          let reachable = true
+          for (const { recipe: later, later: after, reachable: here } of standing)
             if (
               policy.noun !== undefined &&
               later.operation === policy.id &&
@@ -697,8 +708,10 @@ const operationUndo: Undoer = {
             ) {
               reached = later.next
               held = true
+              reachable &&= here
             }
-          if (held && operationSnapshotMatches(policy, current, reached)) return yield* refuse(undoFirst(policy.noun!))
+          if (held && reachable && operationSnapshotMatches(policy, current, reached))
+            return yield* refuse(undoFirst(policy.noun!))
           return yield* refuse(
             policy.refusal
               ? yield* policy.refusal(ctx.sql, ctx.userId, recipe.input as never, current as never, expected as never)
@@ -826,7 +839,8 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
       row: EffectRow,
       binAnyway = false,
       recordUndo = true,
-      kept: ReadonlyArray<RolloutEffect> = []
+      kept: ReadonlyArray<RolloutEffect> = [],
+      apart: ReadonlyArray<string> = []
     ) =>
       Effect.gen(function* () {
         if (row.kind.startsWith("plugin.")) return yield* refuse("Plugin file undo must run through the host.")
@@ -853,7 +867,7 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
             : []
         const undoResult = yield* undoer
           .run(
-            { sql, userId, ops, bin, binAnyway: binAnyway && row.kind === "library.create", creationEdits },
+            { sql, userId, ops, bin, binAnyway: binAnyway && row.kind === "library.create", creationEdits, apart },
             toRolloutEffect(row)
           )
           .pipe(Effect.catchTag(["StaleWrite", "InvalidDocument", "RefOperationRefused"], () => Effect.fail(refuse())))
@@ -1063,11 +1077,15 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
           }
         }
       })
-    const binForSwipe = Effect.fnUntraced(function* (userId: UserId, effect: RolloutEffect) {
+    const binForSwipe = Effect.fnUntraced(function* (
+      userId: UserId,
+      effect: RolloutEffect,
+      apart: ReadonlyArray<string>
+    ) {
       const [row] = yield* sql<EffectRow>`SELECT * FROM rollout_effects WHERE rollout_id=${effect.rolloutId}
         AND tool_call_id=${effect.toolCallId} AND seq=${effect.seq} AND kind='library.create' AND undone_at IS NULL`
       if (!row) return yield* refuse("The created item is no longer available.")
-      const [done] = yield* undoRow(userId, row, false, false)
+      const [done] = yield* undoRow(userId, row, false, false, [], apart)
       const id = done?.undoResult?.binItemId
       if (typeof id !== "string") return yield* refuse("The new item could not be moved to the bin.")
       yield* sql`UPDATE bin_items SET origin_json=json_set(origin_json,'$.workshopSwipe',1) WHERE id=${id}`
