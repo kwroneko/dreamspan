@@ -214,11 +214,16 @@ it.effect("a reply's own map change survives, and another reply's or the user's 
       yield* sql`UPDATE versions SET rollout_id = 'run' WHERE id = 'v'`
       yield* sql`INSERT INTO version_records (id, slot_id, ordinal, status, writer, content, macro_mode, origin, created_at, updated_at, authoring_fork_id, rollout_id)
         VALUES ('w', 's', 1, 'complete', 'model', 'Another swipe', 'verbatim', 'generated', 1, 1, 'chat', 'other')`
+      // The gallery is the image's only initial holder. A map that adopts it changes
+      // bookkeeping in the gallery, never the pictures or settings a model can see.
+      yield* sql`INSERT INTO media_assets VALUES ('inn-art','sha','image/png',4,4,1,'synthetic',1)`
+      yield* sql`INSERT INTO settings VALUES ('user','u','chat_backgrounds','[{"mediaId":"inn-art","galleryOnly":true}]',1,1)`
       const maps = attributed(makeBoardWrites(sql, undefined as never))
       const userId = "u" as UserId
       const board = {
         id: "inn",
         name: "Inn",
+        background: { mediaId: "inn-art" },
         width: 4,
         height: 4,
         grid: true,
@@ -236,6 +241,10 @@ it.effect("a reply's own map change survives, and another reply's or the user's 
         })
       const token = yield* start
       const made = yield* apply("run", "", "inn")
+      const [used] = yield* sql<{
+        galleryOnly: number
+      }>`SELECT value_json ->> '$[0].galleryOnly' AS galleryOnly FROM settings WHERE key='chat_backgrounds'`
+      assert.strictEqual(used?.galleryOnly, 0)
       yield* checkAutoTurn(sql, at, token)
       yield* apply("other", "", null)
       yield* refused(token)
@@ -250,6 +259,22 @@ it.effect("a reply's own map change survives, and another reply's or the user's 
         change: { revision: made.revision, active: null }
       })
       yield* refused(again)
+    })
+  )
+)
+
+it.effect("a real gallery edit in a reply still ends Auto", () =>
+  run(
+    Effect.gen(function* () {
+      const { sql, start, write, refused } = yield* setup
+      yield* sql`INSERT INTO settings VALUES ('user','u','chat_backgrounds','[{"mediaId":"a","galleryOnly":true}]',1,1)`
+      const token = yield* start
+      yield* write(
+        "SaveGeneration",
+        { versionId: "v" },
+        sql`UPDATE settings SET value_json='[{"mediaId":"b","galleryOnly":false}]' WHERE key='chat_backgrounds'`
+      )
+      yield* refused(token, "settings")
     })
   )
 )
