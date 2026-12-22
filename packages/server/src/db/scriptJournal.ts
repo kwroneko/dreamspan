@@ -15,6 +15,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { createHash } from "node:crypto"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
+import { ANSWERED, REPEATING } from "../agent/javascript/notice.ts"
 import { toolData } from "../agent/toolData.ts"
 import { cloneDetails, closeFunctionUses, dropWaitingScratch } from "./scriptDetails.ts"
 import { nextReceiptTime, recoveredOperationText } from "./operationReceipts.ts"
@@ -384,7 +385,12 @@ const interruptionText = Effect.fnUntraced(function* (sql: Sql, script: ScriptRo
       ...group(
         max,
         "Done, and still in effect",
-        done.filter((call) => call.recovery !== "read")
+        done.filter((call) => call.recovery !== "read" && call.recovery !== "mcp")
+      ),
+      ...group(
+        max,
+        ANSWERED,
+        done.filter((call) => call.recovery === "mcp")
       ),
       ...group(
         max,
@@ -399,9 +405,7 @@ const interruptionText = Effect.fnUntraced(function* (sql: Sql, script: ScriptRo
       ...(reads.length ? [`Lookups finished: ${reads.length}`] : []),
       ...(cancelled ? [`Not done: ${cancelled}`] : [])
     ].join("\n")
-  const next = unknown.length
-    ? "Don't repeat what is done. Check what may have happened before doing it again."
-    : "Don't repeat what is done."
+  const next = unknown.length ? `${REPEATING} Check what may have happened before doing it again.` : REPEATING
   const text = (max: number) => toolData(body(max), `${notice} ${next}`)
   const full = text(300)
   return Buffer.byteLength(full) <= SCRIPT_LIMITS.resultBytes ? full : text(60)

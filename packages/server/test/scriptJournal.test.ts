@@ -407,7 +407,14 @@ describe("interrupted scripts", () => {
       assert.isTrue(run!.result!.isError)
       assert.include(text, "1d20 = 3 · Visibility: hidden DM roll")
       assert.include(text, `set_note (${saved.callId}): kept saved`)
-      assert.include(text, `mcp_s_send (${lost.callId})`)
+      // What the server answered isn't called done, and what may have happened is still to be checked.
+      assert.include(text, `May have happened:\n- mcp_s_send (${lost.callId})`)
+      assert.include(text, `Done, and still in effect:\n- set_note (${saved.callId}): kept saved\nAnswered by a server:`)
+      assert.include(text, `Answered by a server:\n- mcp_s_send (${answered.callId}): The server answered`)
+      assert.include(
+        text,
+        "Don't repeat changes or rolls, but a lookup can be repeated if needed. Check what may have happened before doing it again."
+      )
       assert.include(text, "Not done: 4")
 
       // Resumed: the model goes on from that text, and the uncertain action isn't repeated by itself.

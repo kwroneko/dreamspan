@@ -286,7 +286,7 @@ describe("a tool's output as a script gets it", () => {
   })
 
   it("read_result pages a script's result too, and no other app tool's", async () => {
-    const text = toolData("a long result", "What this script did. Don't repeat it.")
+    const text = toolData("a long result", "What this script did.")
     const of = (toolName: string) =>
       ({
         offer: { tools: [{ name: toolName }] },

@@ -7,6 +7,7 @@ import { Deferred, Effect, Exit, Fiber, Logger } from "effect"
 import { setFlagsFromString } from "node:v8"
 import { runInNewContext } from "node:vm"
 import type { PermitInput } from "../src/agent/approvals.ts"
+import { REPEATING } from "../src/agent/javascript/notice.ts"
 import type { JavaScriptHost, ScriptCallReport, ScriptEndReport } from "../src/agent/javascript/runTool.ts"
 import { scriptJournal } from "../src/agent/scriptJournal.ts"
 import { TOOL_RESULT_CHARS, toolData, toolDataParts } from "../src/agent/toolData.ts"
@@ -125,7 +126,7 @@ describe("a script's calls", () => {
       ])
       const ids = run!.calls.map((c) => c.callId)
       // The host's words: what stays, and the roll's numbers, never what the script wrote.
-      assert.include(frame, "Don't repeat it.")
+      assert.include(frame, `What this script did. ${REPEATING}`)
       assert.include(frame, `Done, and still in effect: set_note (${ids[2]}).`)
       const { total } = run!.calls[1]!.output!.data as { total: number }
       assert.include([5, 6], total)
@@ -238,7 +239,7 @@ describe("a script's calls", () => {
       const [run] = yield* t.scripts()
       assert.strictEqual(run!.status, "failed")
       assert.strictEqual(run!.error!.code, "script_failed")
-      assert.include(frame, "The script failed, but what it had already done stays. Don't repeat it.")
+      assert.include(frame, `The script failed, but what it had already done stays. ${REPEATING}`)
       assert.include(frame, `Done, and still in effect: set_note (${run!.calls[0]!.callId}).`)
     }))
 
@@ -376,8 +377,56 @@ describe("a server's tool", () => {
       assert.isTrue(result.dataOnly)
       assert.strictEqual(result.text.split("</tool_data>").length, 2)
       const [run] = yield* t.scripts()
-      assert.include(frame, `Done, and still in effect: mcp_s_send (${run!.calls[0]!.callId}).`)
+      assert.strictEqual(
+        frame,
+        `What this script did. ${REPEATING}\nAnswered by a server: mcp_s_send (${run!.calls[0]!.callId}).`
+      )
       assert.deepStrictEqual(run!.calls[0]!.output, { text: words, data: { structured: { id: 7 } } })
+    }))
+
+  test("is told apart from a change beside it, whether the script succeeds, fails or is interrupted", (t) =>
+    Effect.gen(function* () {
+      const tools = [serverTool(t, "complete", { text: "Three rooms." }), remember()]
+      const both = "await tools.mcp_s_send({}); await tools.set_note({ n: 1 })"
+      /** The app's sentences about one script's two calls, in the order they were made. */
+      const told = (run: ScriptRun, separator: string) => {
+        const [sent, noted] = run.calls.map((c) => c.callId)
+        return [
+          `Done, and still in effect:${separator}set_note (${noted})`,
+          `Answered by a server:${separator}mcp_s_send (${sent})`
+        ]
+      }
+      const good = yield* runJs(t, `${both}; return 1`, tools, { outer: "good" })
+      const bad = yield* runJs(t, `${both}; throw new Error("Oops")`, tools, { outer: "bad" })
+      assert.isUndefined(good.result.isError, good.result.text)
+      assert.isTrue(bad.result.isError)
+      const [first, second] = yield* t.scripts()
+      const lines = (run: ScriptRun) => told(run, " ").map((line) => `${line}.`)
+      assert.deepStrictEqual(good.frame.split("\n"), [`What this script did. ${REPEATING}`, ...lines(first!)])
+      assert.deepStrictEqual(bad.frame.split("\n"), [
+        `The script failed, but what it had already done stays. ${REPEATING}`,
+        ...lines(second!)
+      ])
+
+      const journal = scriptJournal({ ...t, scope: null })
+      const { scriptId } = yield* journal.start("cut", "x")
+      for (const [name, recovery] of [
+        ["mcp_s_send", "mcp"],
+        ["set_note", "receipted"]
+      ] as const) {
+        const { callId } = yield* journal.issue(scriptId!, { tool: name, recovery, args: {} })
+        yield* journal.dispatch(scriptId!, callId)
+        yield* journal.settle(scriptId!, callId, { status: "completed", output: { text: "ok" } })
+      }
+      const cut = toolDataParts((yield* journal.interrupt(scriptId!)).text)
+      const third = (yield* t.scripts())[2]!
+      assert.strictEqual(
+        cut.text,
+        told(third, "\n- ")
+          .map((line) => `${line}: ok`)
+          .join("\n")
+      )
+      assert.isTrue(cut.frame.endsWith(` ${REPEATING}`), cut.frame)
     }))
 
   test("whose answer never came ends the script, which is never run or repeated", (t) =>
