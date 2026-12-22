@@ -128,16 +128,19 @@ describe("one live run", () => {
         assert.deepStrictEqual((yield* step(stranger, "return scratch.keys()")).value, [])
       for (const other of others) assert.deepStrictEqual(yield* keysOf(ownerOf(other)), [])
 
-      assert.deepStrictEqual(yield* actors.inspectValue(ownerOf(), "rows"), { text: "[1,2,3]", truncated: false })
-      assert.deepStrictEqual(yield* actors.inspectValue(ownerOf(), "rows", 2), { text: "[1", truncated: true })
-      assert.isNull(yield* actors.inspectValue(ownerOf(), "none"))
+      const value = (key?: string) => Effect.map(actors.inspect(ownerOf(), key), (found) => found!.value)
+      assert.deepStrictEqual(yield* value("rows"), { key: "rows", text: "[1,2,3]", truncated: false })
+      assert.isNull(yield* value("none"))
+      assert.isNull(yield* value())
       yield* step(actor, "scratch.set('long', 'x'.repeat(20000))")
-      const long = yield* actors.inspectValue(ownerOf(), "long", Number.MAX_SAFE_INTEGER)
+      const long = yield* value("long")
       assert.deepStrictEqual([long!.text.length, long!.truncated], [16_384, true])
 
+      assert.isTrue(yield* actors.isLive(ownerOf()))
+      assert.isFalse(yield* actors.isLive(ownerOf({ scope: "writer" })))
       yield* Scope.close(scope, Exit.void)
-      assert.isNull(yield* keysOf())
-      assert.isNull(yield* actors.inspectValue(ownerOf(), "rows"))
+      assert.isFalse(yield* actors.isLive(ownerOf()))
+      assert.isNull(yield* actors.inspect(ownerOf(), "rows"))
       assert.deepStrictEqual(resets, [{ reason: "ended", keys: 2 }])
       // A script the host still asks for never starts.
       const late = yield* step(actor, KEEP)
@@ -544,6 +547,35 @@ describe("less access", () => {
       state.reading = Effect.void
       yield* actors.accessChanged("user")
       assert.deepStrictEqual(yield* keysOf(), [])
+    }).pipe(Effect.scoped, Effect.provide(layerOf(state)))
+  })
+
+  it.live("is waited for by a look, whose keys, value and reset are of one moment", () => {
+    const state = world()
+    return Effect.gen(function* () {
+      const actors = yield* ScratchActors
+      const actor = yield* actors.acquire(optionsOf())
+      yield* step(actor, KEEP)
+      const reading = yield* Deferred.make<void>()
+      const answer = yield* Deferred.make<void>()
+      state.reading = Effect.andThen(Deferred.succeed(reading, undefined), Deferred.await(answer))
+      state.grants.set("chats.setup", "off")
+      const changed = yield* Effect.forkChild(actors.accessChanged("user"))
+      yield* Deferred.await(reading)
+      const looking = yield* Effect.forkChild(actors.inspect(ownerOf(), "rows"))
+      yield* Effect.yieldNow
+      state.reading = Effect.void
+      yield* Deferred.succeed(answer, undefined)
+      yield* Fiber.join(changed)
+      const reset: ScratchReset = { reason: "permissions", keys: 1 }
+      assert.deepInclude(yield* Fiber.join(looking), { bytes: 0, entries: [], value: null, reset })
+      // The same key set again is another value, with its own size beside it.
+      yield* step(actor, "scratch.set('rows', 'after')")
+      assert.deepInclude(yield* actors.inspect(ownerOf(), "rows"), {
+        entries: [{ key: "rows", bytes: 11 }],
+        value: { key: "rows", text: '"after"', truncated: false },
+        reset
+      })
     }).pipe(Effect.scoped, Effect.provide(layerOf(state)))
   })
 

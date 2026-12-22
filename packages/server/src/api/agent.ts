@@ -7,14 +7,17 @@ import {
   changedStageJavaScript,
   javaScriptAvailable,
   refusedStageChoice,
+  replannedJavaScript,
   resumedJavaScript,
   type RunJavaScript,
   savedStageJavaScript,
   type StageJavaScript
 } from "../agent/javaScript.ts"
+import { stageRecord, withRunJs } from "../agent/javascript/frozenTools.ts"
 import { AppConfig } from "../config.ts"
 import { isDeepStrictEqual } from "node:util"
 import { outsideEffect } from "../agent/effects.ts"
+import { ScratchActors, type ScratchOwner } from "../agent/javascript/scratchActors.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 type RetryModel = { readonly connection: ConnectionId; readonly model: ModelId }
 import type { AssembledRequest, ContextSnapshot, ModelInput } from "../assembler/types.ts"
@@ -274,12 +277,17 @@ const agentVersionResumer = Effect.gen(function* () {
         )
       )
         return yield* refuse("The saved stages or tool calls are ambiguous. This reply cannot be resumed safely.")
+      const sent = material.sentContext ? (JSON.parse(material.sentContext) as Record<string, unknown>) : {}
+      const sentStages = (sent.stages ?? {}) as Readonly<Record<string, Record<string, unknown>>>
+      const stageJavaScript = savedStageJavaScript(frozen.workflow?.javaScript, sent)
+      // Each stage's own `run_js` names its steps and checks an edit; `tools` stays without any.
+      const toolsOf = (id: string) => withRunJs(tools, stageRecord(stageJavaScript, id))
       const chosen =
         at.step === undefined
           ? undefined
           : stagedStep({
               transcript: material.transcript,
-              tools,
+              tools: toolsOf,
               versionId,
               stageId: at.stageId,
               step: at.step,
@@ -290,9 +298,6 @@ const agentVersionResumer = Effect.gen(function* () {
       if (chosen instanceof StepNotResumable) return yield* refuse(chosen.message)
       if (chosen && sidecars.length)
         return yield* refuse("Background stages have already run. Resume the whole turn or run a stage again.")
-      const sent = material.sentContext ? (JSON.parse(material.sentContext) as Record<string, unknown>) : {}
-      const sentStages = (sent.stages ?? {}) as Readonly<Record<string, Record<string, unknown>>>
-      const stageJavaScript = savedStageJavaScript(frozen.workflow?.javaScript, sent)
       const plan = planStagedResume({
         transcript: material.transcript,
         stages,
@@ -377,9 +382,12 @@ const agentVersionResumer = Effect.gen(function* () {
       // A stage goes on as it was frozen, or not at all, before a new version is made for it. One a
       // rerun never got to plan is a new run: the generator plans it, and only its own choice is known here.
       const scripts = yield* javaScriptAvailable(config)
-      const checkJavaScript = (id: string, own: unknown) => {
+      const checkJavaScript = (id: string, own: unknown, started: boolean) => {
         const stage = graph.byId[id]?.stage
-        const planned = own === null ? stage && refusedStageChoice(stage, scripts) : resumedJavaScript(own, scripts)
+        const planned =
+          own === null
+            ? stage && refusedStageChoice(stage, scripts)
+            : resumedJavaScript(own, scripts, { _tag: "Stage", started })
         return planned?._tag === "Refused"
           ? refuse(`Stage “${graph.byId[id]?.stage.name ?? id}”: ${planned.message}`)
           : Effect.void
@@ -399,7 +407,7 @@ const agentVersionResumer = Effect.gen(function* () {
               ? undefined
               : (JSON.parse(sc.javaScript) as unknown)
         // One that had finished only has its end recorded: nothing more is sent.
-        if (!stageFinished(transcript)) yield* checkJavaScript(sc.stageId, javaScript)
+        if (!stageFinished(transcript)) yield* checkJavaScript(sc.stageId, javaScript, transcript.length > 0)
         backgrounds.push({
           stageId: sc.stageId,
           sourceId: sc.rolloutId,
@@ -427,7 +435,8 @@ const agentVersionResumer = Effect.gen(function* () {
         ...(plan.replied && reply !== undefined ? [reply] : [])
       ])
       for (const { id, blocking } of stages)
-        if (blocking && !kept.has(id)) yield* checkJavaScript(id, stageJavaScript?.[id])
+        if (blocking && !kept.has(id))
+          yield* checkJavaScript(id, stageJavaScript?.[id], (unfinished[id]?.length ?? 0) > 0)
       if (plan.replied && graph.upstreamWaves.flat().some((s) => !kept.has(s.stage.id)))
         return yield* refuse("An upstream stage has no reliable checkpoint for the written reply.")
       if (at.completed) {
@@ -474,7 +483,7 @@ const agentVersionResumer = Effect.gen(function* () {
           return part ? [{ ...s, messages: part }] : kept.has(s.stageId) ? [s] : []
         })
       )
-      const steps = keptStageSteps(plan.kept, tools)
+      const steps = keptStageSteps(plan.kept, toolsOf)
       const rolloutId = uuidv7()
       const images = source.images?.filter((image) => !droppedMedia.has(image.mediaId))
       const added = yield* writer.PrepareSplitSwipe({
@@ -649,7 +658,10 @@ const agentVersionResumer = Effect.gen(function* () {
       const chat = yield* reader.GetChat({ userId, chatId })
       const frozen = JSON.parse(material.snapshot) as ContextSnapshot
       const frozenAgent = (frozen as Frozen).agent
-      const javaScript = resumedJavaScript(frozenAgent?.javaScript, yield* javaScriptAvailable(config))
+      const javaScript = resumedJavaScript(frozenAgent?.javaScript, yield* javaScriptAvailable(config), {
+        _tag: "Run",
+        offered: frozenAgent?.tools ?? []
+      })
       if (javaScript?._tag === "Refused") return yield* refuse(javaScript.message)
       const rolloutId = uuidv7()
       const workshopRolloutId = execution.chatKinds.get(chat.kind)?.allowsOutside ? rolloutId : undefined
@@ -758,6 +770,17 @@ const agentVersionResumer = Effect.gen(function* () {
               ]
             }
           } as ContextSnapshot
+        }
+        // Its tools or its model changed, so its JavaScript plan follows: its settings stay as frozen.
+        if ((modelChanged || tools) && javaScript && frozenAgent?.tools) {
+          const agent = (rebuilt as Frozen).agent
+          const replanned = replannedJavaScript(javaScript.javaScript, frozenAgent.tools, {
+            offered: agent?.tools ?? [],
+            loadingWire: loadingWireFor(execution, model),
+            images: model.vision !== false
+          })
+          if (replanned._tag === "Refused") return yield* refuse(replanned.message)
+          rebuilt = { ...rebuilt, agent: { ...agent, javaScript: replanned.javaScript } } as ContextSnapshot
         }
         if (modelChanged || tools) snapshot = JSON.stringify(rebuilt)
         if (modelChanged) chosen = { connection: model.connectionId as ConnectionId, model: model.modelId as ModelId }
@@ -876,12 +899,22 @@ export const makeAgentHandlers = Effect.gen(function* () {
   const reader = yield* Reader
   const writer = yield* Writer
   const files = yield* WorkshopFiles
+  const scratch = yield* ScratchActors
 
   const resume = yield* agentVersionResumer
 
   const registry = yield* ExecutionRegistry
   /** The tools a subagent type may be given (§10): what a workshop offers, less what no subagent gets. */
   const subagentToolCatalog = () => toolCatalog(registry)
+  /** The list and an opened script say it the same way, so a page sees that one is behind the other. */
+  const withScratchLive = <A extends { readonly scratchOwner: Omit<ScratchOwner, "userId"> | null }>(
+    userId: UserId,
+    { scratchOwner, ...script }: A
+  ) =>
+    Effect.map(scratchOwner === null ? Effect.succeed(false) : scratch.isLive({ userId, ...scratchOwner }), (live) => ({
+      ...script,
+      scratchLive: live
+    }))
   return {
     GetRolloutSteps: ({ versionId }) =>
       Effect.flatMap(CurrentUser, (user) => reader.RolloutSteps({ userId: user.id, versionId })).pipe(
@@ -889,19 +922,42 @@ export const makeAgentHandlers = Effect.gen(function* () {
       ),
 
     ListStepScripts: ({ versionId }) =>
-      Effect.flatMap(CurrentUser, (user) => reader.StepScripts({ userId: user.id, versionId })).pipe(
-        internal("ListStepScripts")
-      ),
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        const scripts = yield* reader.StepScripts({ userId: user.id, versionId })
+        return yield* Effect.forEach(scripts, (script) => withScratchLive(user.id, script))
+      }).pipe(internal("ListStepScripts")),
     GetStepScript: ({ versionId, scriptId, callId }) =>
       Effect.flatMap(CurrentUser, (user) =>
-        Effect.map(
-          reader.StepScript({ userId: user.id, versionId, scriptId, ...(callId === undefined ? {} : { callId }) }),
-          (script) => ({
+        Effect.gen(function* () {
+          const stored = yield* reader.StepScript({
+            userId: user.id,
+            versionId,
+            scriptId,
+            ...(callId === undefined ? {} : { callId })
+          })
+          const script = yield* withScratchLive(user.id, stored)
+          return {
             ...script,
             calls: script.calls.map((call) => ({ ...call, effects: files.inspectCommands(user.id, call.effects) }))
-          })
-        )
+          }
+        })
       ).pipe(internal("GetStepScript")),
+
+    GetStepScratch: ({ versionId, scriptId, key }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        // The version finds the script, and the script's own record says whose scratch it used.
+        const found = yield* reader.StepScriptScratch({ userId: user.id, versionId, scriptId })
+        if (found === null) return null
+        const kept = yield* scratch.inspect({ userId: user.id, ...found }, key)
+        return kept && { ...kept, reset: kept.reset ?? null }
+      }).pipe(internal("GetStepScratch")),
+
+    GetStepFunction: ({ versionId, scriptId, frame }) =>
+      Effect.flatMap(CurrentUser, (user) =>
+        reader.StepScriptFunction({ userId: user.id, versionId, scriptId, frame })
+      ).pipe(internal("GetStepFunction")),
 
     ResumeVersion: ({ versionId, forkId, expectedRowVersion, saved }) =>
       resume(
@@ -930,7 +986,7 @@ export const makeAgentHandlers = Effect.gen(function* () {
         (material, frozen, _model, needsSignedToolThinking, workshopRolloutId) =>
           planStepResume(
             material.transcript,
-            frozen.agent?.tools ?? [],
+            withRunJs(frozen.agent?.tools ?? [], frozen.agent?.javaScript),
             step,
             edit as StepEdit | undefined,
             uuidv7(),

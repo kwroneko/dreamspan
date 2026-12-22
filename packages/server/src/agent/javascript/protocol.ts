@@ -17,6 +17,12 @@ export const V8_STACK_KB = process.platform === "win32" ? 984 : 3900
 /** What the interpreter's own data and stack take of its WebAssembly memory, before any guest's. */
 export const INTERPRETER_BYTES = 5 * 2 ** 20
 
+/**
+ * The last line of console output when there was more than the helper sends, in place of a whole
+ * line: the start of one could hold the start of a secret, which then no longer reads as one.
+ */
+export const LOGS_DROPPED = "[more output was dropped]"
+
 export interface Frame {
   readonly header: unknown
   readonly payload: string

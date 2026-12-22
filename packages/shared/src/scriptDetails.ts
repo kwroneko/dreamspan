@@ -49,7 +49,7 @@ export const ScratchReport = Schema.Struct({
     Schema.Struct({ key: ScratchKey, action: Schema.Literals(["added", "replaced", "deleted"]), bytes: Count })
   ),
   truncated: Schema.optionalKey(Schema.Literal(true)),
-  /** Its last word is missing, so `changes` may be too short, or empty though it changed something. */
+  /** It was ended while it ran, so `changes` may be too short, or empty though it changed something. */
   partial: Schema.optionalKey(Schema.Literal(true)),
   /** A reset the model wasn't told of before. Several scripts can report the same one. */
   reset: Schema.optionalKey(ScratchReset)

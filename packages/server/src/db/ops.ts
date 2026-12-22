@@ -17,7 +17,7 @@ import {
   ScriptRun
 } from "@dreamspan/shared/scriptJournal.ts"
 import { ScriptHandoff } from "@dreamspan/shared/scriptHandoffs.ts"
-import { ScriptDetail, ScriptStep } from "@dreamspan/shared/scriptSteps.ts"
+import { ScriptDetail, ScriptStep, StepFunction } from "@dreamspan/shared/scriptSteps.ts"
 import {
   HistoryAgent,
   HistoryEventDetail,
@@ -8684,7 +8684,10 @@ const ReadOpsOwn = RpcGroup.make(
             stageId: Schema.String,
             stageName: Schema.String,
             workflowKey: Schema.optionalKey(Schema.String),
-            /** How it called its tools (JSON, agent/javaScript.ts): null when it froze none, absent without a snapshot. */
+            /**
+             * How it called its tools (JSON, agent/javaScript.ts): null when it froze none, absent without a
+             * snapshot. A completed run's is its settings alone, without its plan.
+             */
             javaScript: Schema.optionalKey(Schema.NullOr(Schema.String)),
             /** The run's status: every attempt is listed, oldest first. */
             status: Schema.String,
@@ -9260,6 +9263,19 @@ const ThinkingPreservationReadOps = RpcGroup.make(
   })
 )
 
+/**
+ * The live run whose scratch a script used, as the journal has it: `scope` is null where only the
+ * step names a stage. Null for a script only copied here, and once its run is over.
+ */
+const ScriptScratchOwner = Schema.NullOr(
+  Schema.Struct({ rolloutId: Schema.String, scope: Schema.NullOr(Schema.String) })
+)
+/** What storage can say of a script: whether that scratch is still in memory is added by the API. */
+const { scratchLive: _step, ...storedScriptStep } = ScriptStep.fields
+const { scratchLive: _detail, ...storedScriptDetail } = ScriptDetail.fields
+const StoredScriptStep = Schema.Struct({ ...storedScriptStep, scratchOwner: ScriptScratchOwner })
+export type StoredScriptStep = typeof StoredScriptStep.Type
+
 /** The script journal as Steps, Inspector and handoffs read it (db/scriptJournalOps.ts). */
 const ScriptJournalReadOps = RpcGroup.make(
   /**
@@ -9297,7 +9313,7 @@ const ScriptJournalReadOps = RpcGroup.make(
   /** The scripts of a version's runs as Steps shows them (db/scriptSteps.ts): no bodies. */
   Rpc.make("StepScripts", {
     payload: { userId: UserId, versionId: VersionId },
-    success: Schema.Array(ScriptStep),
+    success: Schema.Array(StoredScriptStep),
     error: Schema.Union([NotFound, StorageError])
   }),
   /** One of them with its code and calls, long bodies cut; with `callId`, that call alone, uncut. */
@@ -9308,7 +9324,19 @@ const ScriptJournalReadOps = RpcGroup.make(
       scriptId: Schema.String,
       callId: Schema.optionalKey(Schema.String)
     },
-    success: ScriptDetail,
+    success: Schema.Struct({ ...storedScriptDetail, scratchOwner: ScriptScratchOwner }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Whose scratch one of a version's scripts used. Finding it here is what allows looking at it. */
+  Rpc.make("StepScriptScratch", {
+    payload: { userId: UserId, versionId: VersionId, scriptId: Schema.String },
+    success: ScriptScratchOwner,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** The exact function one frame of a version's script ran; null once it was purged. */
+  Rpc.make("StepScriptFunction", {
+    payload: { userId: UserId, versionId: VersionId, scriptId: Schema.String, frame: Schema.Int },
+    success: Schema.NullOr(StepFunction),
     error: Schema.Union([NotFound, StorageError])
   }),
   /** The script call that may already have done this, here or in a run this one resumes, for a direct call. */

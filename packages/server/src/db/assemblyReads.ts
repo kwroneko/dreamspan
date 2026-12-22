@@ -17,7 +17,7 @@ import { calibratedCount, textDisplay } from "./textDisplay.ts"
 import { fitSummaryOutput } from "../lcm/requestBudget.ts"
 import { presetContext } from "./presetContext.ts"
 import { cacheExpiry } from "./cacheExpiry.ts"
-import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
+import { hydratePayloadValue, sentWire } from "./rolloutPayloadCodec.ts"
 import { inFork, viewAt, thinkingHiddenSql, withFork } from "./forkState.ts"
 // Context assembly and rebuilding in the reader workers (ARCHITECTURE §15).
 import { Effect, Option, Schema } from "effect"
@@ -740,7 +740,10 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
         if (next instanceof AssemblyFailed || !next.inputs.model || !last || !saved || last.model_id === null) {
           return { ...boundary, warmth: null }
         }
-        const savedWire = yield* hydratePayloadValue<WireContext>(sql, last.sent_context_json, last.sent_context_blob)
+        // One whose capture was lost can still hold how its stages call their tools: no request.
+        const savedWire = sentWire(
+          yield* hydratePayloadValue<WireContext>(sql, last.sent_context_json, last.sent_context_blob)
+        )
         const previous: ContextSnapshot = {
           ...saved,
           ...(savedWire ? { wire: savedWire } : {})

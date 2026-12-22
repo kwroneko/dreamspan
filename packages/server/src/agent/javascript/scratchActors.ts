@@ -7,10 +7,11 @@
 //   for each `run_js` call:
 //     const result = yield* scratch.script(({ store, signal }) =>
 //       Effect.promise(() => runJavaScript({ ...options, scratch: store, signal })))
-//     ...record the script's step...
-//     const report = yield* recorded ? scratch.publish(result.scratch) : scratch.discard(result.scratch)
-//     ...give the model `scratchNote(report)` with the result, then `scratch.acknowledge(report)`...
+//     ...record the script's step, with `scratchNote(result.scratch)` in what the model is given...
+//     if (recorded) scratch.acknowledge(result.scratch)
+//     yield* recorded ? scratch.publish(result.scratch) : scratch.discard(result.scratch)
 //
+// `run_js` (runTool.ts) does all of this.
 // `result.scratch` is missing when the script never started. The signal also ends with the script's
 // own fiber, so Stop needs nothing more.
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Schema, type Scope, Semaphore } from "effect"
@@ -33,6 +34,11 @@ export class ScratchOwnerLive extends Schema.TaggedError<ScratchOwnerLive>()("Sc
   rolloutId: Schema.String,
   scope: Schema.NullOr(Schema.String)
 }) {}
+
+/** One moment of a store. */
+interface ScratchLook extends ReturnType<ScratchStore["inspect"]> {
+  readonly value: { readonly key: string; readonly text: string; readonly truncated: boolean } | null
+}
 
 export interface ScratchActorOptions extends ScratchActorAccess {
   readonly scope: string | null
@@ -85,8 +91,6 @@ const ACCESS_TIMEOUT = "5 seconds"
 const TOLD_TIMEOUT = "2 seconds"
 /** Then telling of a reset is given up, so that later ones are told. */
 const TELLING_TIMEOUT = "30 seconds"
-/** UTF-16 units of a value shown at once. */
-const SHOWN_VALUE = 16_384
 
 const nothing = Effect.succeed(Effect.void)
 
@@ -114,17 +118,16 @@ export class ScratchActors extends Context.Service<
     ) => Effect.Effect<void>
     /** Something an account may use could have changed (every account's without one): done once each live run is checked. */
     readonly accessChanged: (userId?: string) => Effect.Effect<void>
+    /** Whether it has a store now. Looks into nothing, so it can be asked for many at once. */
+    readonly isLive: (owner: ScratchOwner) => Effect.Effect<boolean>
     /**
-     * What a live run keeps now: keys and sizes. Null when it isn't live. The caller has already
-     * found this script through a version the viewer may read, and applies its spoiler rules.
+     * What a live run keeps now: keys and sizes, and the JSON text of `key`'s value, at most 16,384
+     * characters (null when none was asked for or it isn't there). All of it is of one moment, after
+     * any check under way of what the agent may use. Null when the run isn't live. It asks nothing
+     * about the viewer: the caller has already found this script through a version they may read,
+     * and applies its spoiler rules.
      */
-    readonly inspect: (owner: ScratchOwner) => Effect.Effect<ReturnType<ScratchStore["inspect"]> | null>
-    /** One value's JSON text, at most 16,384 characters. As `inspect`; also null for a missing key. */
-    readonly inspectValue: (
-      owner: ScratchOwner,
-      key: string,
-      length?: number
-    ) => Effect.Effect<{ readonly text: string; readonly truncated: boolean } | null>
+    readonly inspect: (owner: ScratchOwner, key?: string) => Effect.Effect<ScratchLook | null>
   }
 >()("rp/agent/ScratchActors") {
   static readonly layer = Layer.effect(
@@ -270,13 +273,16 @@ export class ScratchActors extends Context.Service<
         }
       }
 
-      /** Checked first, so a value never shows after the access to it went. */
-      const look = Effect.fnUntraced(function* <A>(owner: ScratchOwner, show: (store: ScratchStore) => A) {
-        const key = keyOf(owner)
-        const actor = live.get(key)
+      const inspect = Effect.fnUntraced(function* (owner: ScratchOwner, key?: string) {
+        const place = keyOf(owner)
+        const actor = live.get(place)
         if (!actor) return null
+        // Checked first, so a value never shows after the agent's access to it went.
         yield* actor.check
-        return live.get(key) === actor ? show(actor.store) : null
+        if (live.get(place) !== actor) return null
+        // Nothing can run between these two: a value never goes with another moment's keys or reset.
+        const value = key === undefined ? undefined : actor.store.inspectValue(key)
+        return { ...actor.store.inspect(), value: value ? { key: key!, ...value } : null }
       })
 
       return {
@@ -310,12 +316,8 @@ export class ScratchActors extends Context.Service<
               Effect.asVoid
             )
           }),
-        inspect: (owner) => look(owner, (store) => store.inspect()),
-        inspectValue: (owner, key, length = SHOWN_VALUE) =>
-          look(
-            owner,
-            (store) => store.inspectValue(key, Math.max(0, Math.min(SHOWN_VALUE, Math.trunc(length) || 0))) ?? null
-          )
+        isLive: (owner) => Effect.sync(() => live.has(keyOf(owner))),
+        inspect
       }
     })
   )

@@ -24,6 +24,7 @@ import {
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Semaphore, Stream } from "effect"
 import { stageFinished } from "../agent/stageResume.ts"
+import { withRunJs } from "../agent/javascript/frozenTools.ts"
 import { stepsOf } from "../agent/steps.ts"
 import { makePermit } from "../agent/approvals.ts"
 import { dispatcherDefinition } from "../agent/dispatcher.ts"
@@ -34,9 +35,11 @@ import {
   freezeJavaScript,
   javaScriptAvailable,
   type JavaScriptPlan,
+  mainScriptAccess,
   offersWork,
   planStageJavaScript
 } from "../agent/javaScript.ts"
+import { mcpOutputs } from "../agent/javascript/toolDocs.ts"
 import { type BoundImageModel, type FrozenTool, type RolloutTool, frozenTool, offeredFor } from "../agent/tools.ts"
 import { type McpWorkshopEntry, mcpLoadingOverrides, mcpSkillOf } from "../agent/tools/mcp.ts"
 import { VISUAL_MEDIA_TOOL_IDS } from "../agent/tools/visualMedia.ts"
@@ -441,18 +444,38 @@ export class SidecarRunner extends Context.Service<
             )
             const sidecarLoadingWire = loadingWireFor(execution, sidecarModel)
             const finishDef = finishStageDefinition(input.plannedStage, false)
-            const sidecarFrozen: ReadonlyArray<FrozenTool> = [
+            const sidecarDirect: ReadonlyArray<FrozenTool> = [
               ...frozenOffer(sidecarLoading.offer.tools, sidecarLoading.offer.deferred, frozenTool),
               finishDef,
               ...(sidecarLoading.offer.deferred.size && sidecarLoadingWire?.dispatcher
                 ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                 : [])
             ]
-            const javaScript = freezeJavaScript({
-              javaScript: input.javaScript?.javaScript,
+            const frozen = yield* freezeJavaScript({
+              actor: {
+                execution,
+                reader,
+                userId: input.userId,
+                chatId: input.chatId,
+                forkId: input.forkId,
+                slotId: input.slotId,
+                versionId: input.versionId,
+                noteAgent: sidecarGen.noteAgent
+              },
+              // One that had finished sends nothing more, so it needs no plan.
+              javaScript: finished ? undefined : input.javaScript?.javaScript,
+              offered: sidecarDirect,
               tools: sidecarLoading.offer.tools,
-              offered: sidecarFrozen
+              cardSkills: sidecarLoading.cardSkills,
+              loadingWire: sidecarLoadingWire,
+              access: mainScriptAccess(false),
+              outputs: mcpOutputs(sidecarMcpServers.map((s) => s.connection)),
+              images: sidecarModel.vision !== false,
+              stage: { mcp: Option.getOrUndefined(mcpOpt) }
             })
+            if (frozen._tag === "Refused") return yield* Effect.fail(new Error(frozen.message))
+            const { offered: sidecarFrozen } = frozen.offer
+            const javaScript = finished ? input.javaScript?.javaScript : frozen.run.javaScript
             const effectiveTurnCap = input.plannedStage.stage.requestCap ?? input.turnCap ?? 12
             const snapshot = JSON.stringify({
               ...assembledSnapshot,
@@ -469,7 +492,7 @@ export class SidecarRunner extends Context.Service<
                 turnCap: effectiveTurnCap,
                 inspection: sidecarGen.inspection,
                 tools: sidecarFrozen,
-                ...javaScript
+                ...(javaScript ? { javaScript } : {})
               }
             })
 
@@ -562,7 +585,7 @@ export class SidecarRunner extends Context.Service<
                   turnCap: effectiveTurnCap
                 },
                 mode: "default",
-                ...javaScript,
+                ...frozen.run,
                 ...(seed?.length ? { resume: { transcript: seed } } : {}),
                 recentPrefix: assembledSnapshot.lcm?.measure?.recentNow,
                 ...(input.stageContinuity === "persistent"
@@ -577,10 +600,8 @@ export class SidecarRunner extends Context.Service<
                   : {}),
                 assembly,
                 allowsOutside: false,
-                tools: sidecarLoading.offer.tools,
-                offered: sidecarFrozen,
+                ...frozen.offer,
                 kind: "rp",
-                cardSkills: sidecarLoading.cardSkills,
                 ...(sidecarLoadingWire ? { loadingWire: sidecarLoadingWire } : {}),
                 ...(input.workingBudget !== undefined ? { workingBudget: input.workingBudget } : {}),
                 ...(input.subagentModelPicks ? { subagentModelPicks: input.subagentModelPicks } : {}),
@@ -655,7 +676,7 @@ export class SidecarRunner extends Context.Service<
               stageResult = {
                 handoff: reconstructStageHandoff(input.plannedStage, seed),
                 messages: seed,
-                steps: stepsOf(seed, sidecarFrozen, true)
+                steps: stepsOf(seed, withRunJs(sidecarFrozen, input.javaScript?.javaScript), true)
               }
             }
             yield* Effect.acquireUseRelease(
