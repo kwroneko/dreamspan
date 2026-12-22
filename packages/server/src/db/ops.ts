@@ -5222,7 +5222,11 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     success: Schema.Struct({ result: Schema.String, replayed: Schema.Boolean }),
     error: Schema.Union([NotFound, StorageError])
   }),
-  /** Persists a tool-produced image into `media_assets` and holds it under `rollout_media` (spec/IMAGE-MODELS-AND-SIDECAR.md §3.1). */
+  /**
+   * Persists a tool-produced image into `media_assets` and holds it under `rollout_media` (spec/IMAGE-MODELS-AND-SIDECAR.md §3.1).
+   * With `replayOnly` the hold serves only a script's recorded result (`GetMediaFile`'s `script`). An
+   * ordinary hold is never made one, and saving the image as an ordinary one lifts it.
+   */
   Rpc.make("RecordRolloutMedia", {
     payload: {
       userId: UserId,
@@ -5232,7 +5236,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       byteSize: Schema.Int,
       width: Schema.NullOr(Schema.Int),
       height: Schema.NullOr(Schema.Int),
-      generation: Schema.optionalKey(ImageGenerationMeta)
+      generation: Schema.optionalKey(ImageGenerationMeta),
+      replayOnly: Schema.optionalKey(Schema.Literal(true))
     },
     success: Schema.Struct({ mediaId: Schema.String }),
     error: Schema.Union([NotFound, StorageError])
@@ -7516,7 +7521,11 @@ const ReadOpsOwn = RpcGroup.make(
       attachmentOnly: Schema.optionalKey(Schema.Boolean),
       backgroundOnly: Schema.optionalKey(Schema.Boolean),
       includeStaged: Schema.optionalKey(Schema.Boolean),
-      includeRollout: Schema.optionalKey(Schema.Boolean)
+      includeRollout: Schema.optionalKey(Schema.Boolean),
+      /** Also an image the completed script behind this outer call chose, while its run holds it. */
+      script: Schema.optionalKey(
+        Schema.Struct({ rolloutId: Schema.String, scope: Schema.NullOr(Schema.String), outerCallId: Schema.String })
+      )
     },
     success: StoredFile,
     error: Schema.Union([NotFound, StorageError])

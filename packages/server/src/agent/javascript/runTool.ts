@@ -590,7 +590,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       const { error } = result
       // It can't be called finished while one of its actions may or may not have happened.
       const uncertain = children.some((c) => c.status === "unknown" || c.status === undefined)
-      const kept = shown.images && !uncertain ? yield* keepScriptImages(context.media, chosen.kept) : []
+      const kept = shown.images && !uncertain ? yield* keepScriptImages(context.media, rolloutId, chosen.kept) : []
       const media = kept.flatMap(({ mediaId }) => (mediaId === null ? [] : [mediaId]))
       const closed = yield* (
         uncertain

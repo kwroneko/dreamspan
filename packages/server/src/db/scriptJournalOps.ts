@@ -25,6 +25,7 @@ import {
   closeScript,
   failedInDoubt,
   fits,
+  holdStartersImage,
   interruptScript,
   jsonBytes,
   outerReceipt,
@@ -284,7 +285,10 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
           for (const [position, image] of (images ?? []).entries()) {
             const call = yield* ownedCall(sql, script, image.callId)
             const [held] = yield* sql<{ id: string }>`SELECT m.id FROM media_assets m
-              WHERE m.id = ${image.mediaId} AND m.sha256 = ${image.sha256} AND ${toolMediaHeldBy(sql, "m.id", userId)}`
+              WHERE m.id = ${image.mediaId} AND m.sha256 = ${image.sha256}
+                AND (${toolMediaHeldBy(sql, "m.id", userId)} OR EXISTS (SELECT 1 FROM rollout_media rm
+                  WHERE rm.rollout_id = ${script.rollout_id} AND rm.media_id = m.id AND rm.owner_user_id = ${userId}))`
+            if (held) yield* holdStartersImage(sql, userId, script.rollout_id, held.id)
             yield* sql`INSERT INTO script_images ${sql.insert({
               script_id: scriptId,
               position,

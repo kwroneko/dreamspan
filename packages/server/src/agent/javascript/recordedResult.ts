@@ -38,11 +38,14 @@ export interface KeptScriptImage {
 
 /**
  * What to record of the images a new result shows, in their order. One a tool gave without saving it
- * is saved here as an image of the run (`rollout_media`): shared with equal bytes, private to the
- * account, and removed as those are. One that can't be saved doesn't cost the script its result.
+ * is saved here for this result alone (`ScriptImageStore`): shared with equal bytes, removed as the
+ * images of `rolloutId` are, and out of every list and tool's reach. A script of the game master's
+ * can show it a map from a file without handing that map to the stages after it. One that can't be
+ * saved doesn't cost the script its result.
  */
 export const keepScriptImages = (
   media: Media,
+  rolloutId: string,
   chosen: ReadonlyArray<{ readonly image: HostImage; readonly callId: string }>
 ): Effect.Effect<ReadonlyArray<KeptScriptImage>> =>
   Effect.forEach(chosen, ({ image, callId }) =>
@@ -50,16 +53,16 @@ export const keepScriptImages = (
       const bytes = Buffer.from(image.data, "base64")
       const sha256 = createHash("sha256").update(bytes).digest("hex")
       if (image.mediaId !== undefined) return { callId, mediaId: image.mediaId, sha256 }
-      const saved = media
-        ? yield* media
-            .saveRolloutImage(bytes, image.mimeType, undefined, { workshopFile: false })
+      const mediaId = media
+        ? yield* media.scriptImages
+            .keep(rolloutId, bytes)
             .pipe(
               Effect.catchCause((cause) =>
                 Effect.as(Effect.logWarning(`run_js: a chosen image couldn't be saved (${failureKind(cause)})`), null)
               )
             )
         : null
-      return { callId, mediaId: saved?.mediaId ?? null, sha256 }
+      return { callId, mediaId, sha256 }
     })
   )
 
@@ -75,27 +78,42 @@ const recordedText = (text: string): { readonly text: string; readonly frame: st
 const listed = (numbers: ReadonlyArray<number>) =>
   numbers.length < 2 ? numbers.join("") : `${numbers.slice(0, -1).join(", ")} and ${numbers.at(-1)}`
 
-/** Which of the images aren't there, by their place in the result, in the app's own words. */
-const missingNote = (missing: ReadonlyArray<number>, total: number, blind: boolean) => {
-  if (missing.length === 0) return undefined
-  const one = missing.length === 1
-  const which =
-    missing.length === total
-      ? one
-        ? "The image this script chose isn't shown now"
-        : `The ${total} images this script chose aren't shown now`
-      : `Of the ${total} images this script chose, ${one ? "image" : "images"} ${listed(missing)} ${one ? "isn't" : "aren't"} shown now`
-  return `${which}: ${blind ? "this model does not accept images" : `${one ? "it is" : "they are"} no longer available`}.`
+/** Why an image isn't shown, in the app's own words, for one image and for more. */
+const REASONS = {
+  blind: ["this model does not accept images", "this model does not accept images"],
+  gone: ["it is no longer available", "they are no longer available"],
+  unread: ["it couldn't be loaded", "they couldn't be loaded"]
+} as const
+type Reason = keyof typeof REASONS
+
+/** Which of the images aren't there, by their place in the result, and why: a sentence per reason. */
+const missingNote = (missing: ReadonlyMap<number, Reason>, total: number) => {
+  const sentences: Array<string> = []
+  for (const reason of new Set(missing.values())) {
+    const numbers = [...missing].flatMap(([number, why]) => (why === reason ? [number] : []))
+    const one = numbers.length === 1
+    const which =
+      numbers.length === total
+        ? one
+          ? "The image this script chose isn't shown now"
+          : `The ${total} images this script chose aren't shown now`
+        : `Of the ${total} images this script chose, ${one ? "image" : "images"} ${listed(numbers)} ${one ? "isn't" : "aren't"} shown now`
+    sentences.push(`${which}: ${REASONS[reason][one ? 0 : 1]}.`)
+  }
+  return sentences.length === 0 ? undefined : sentences.join(" ")
 }
 
 /**
  * The recorded result of an outer call, unquoted, with its notice as the `frame`. Its text is exactly
- * the recorded one, unless an image it chose can't be shown now: then one sentence more in the frame
- * says which. Never fails, and never keeps the result back for an image.
+ * the recorded one, unless an image it chose can't be shown now: then the frame also says which and
+ * why. Never fails, and never keeps the result back for an image.
  */
 export const recoverScriptResult = (input: {
   readonly reader: Pick<Reader["Service"], "ScriptImages">
-  /** The run's own (`ToolContext.media`): an image is read under the same rules as by `inspect_image`. */
+  /**
+   * The run's own (`ToolContext.media`): an image is read under the same rules as by `inspect_image`,
+   * besides those kept for this very result.
+   */
   readonly media: Media
   readonly userId: UserId
   readonly rolloutId: string
@@ -129,32 +147,39 @@ export const recoverScriptResult = (input: {
           )
         )
       )
-    if (chosen === undefined) return output("If this script chose images, they couldn't be loaded.")
+    if (chosen === undefined)
+      return output(`If this script chose images, they aren't shown now: ${REASONS[vision ? "unread" : "blind"][1]}.`)
     const images: Array<{ readonly data: string; readonly mimeType: string }> = []
     const imageInfo: Array<ToolImageInfo> = []
-    const missing: Array<number> = []
+    const missing = new Map<number, Reason>()
     let room = SHOWN_IMAGE_BYTES
     for (const [index, { tool, mediaId, mimeType, width, height }] of chosen.entries()) {
       const info =
         mediaId === null ? null : { mediaId, ...(width === null || height === null ? {} : { width, height }) }
-      const bytes =
-        info === null || !vision || !media
+      const read =
+        info === null || !vision
           ? null
-          : yield* Effect.suspend(() => allowed({ ...info, mimeType: mimeType ?? "", tool })).pipe(
-              Effect.flatMap((may) =>
-                may ? media.readOwnedMedia(info.mediaId, { maxBytes: room }) : Effect.succeed(null)
-              ),
-              Effect.catchCause(() => Effect.succeed(null))
+          : yield* Effect.gen(function* () {
+              if (!(yield* allowed({ ...info, mimeType: mimeType ?? "", tool }))) return null
+              if (!media) return undefined
+              return yield* media.scriptImages.read({ rolloutId, scope, outerCallId }, info.mediaId, room)
+            }).pipe(
+              Effect.catchCause((cause) =>
+                Effect.as(
+                  Effect.logWarning(`run_js: a chosen image couldn't be loaded (${failureKind(cause)})`),
+                  undefined
+                )
+              )
             )
-      if (info === null || bytes === null) {
-        missing.push(index + 1)
+      if (info === null || !read) {
+        missing.set(index + 1, !vision ? "blind" : read === undefined ? "unread" : "gone")
         continue
       }
-      room -= bytes.bytes.byteLength
-      images.push({ data: Buffer.from(bytes.bytes).toString("base64"), mimeType: bytes.mime })
+      room -= read.bytes.byteLength
+      images.push({ data: Buffer.from(read.bytes).toString("base64"), mimeType: read.mime })
       imageInfo.push(info)
     }
-    return output(missingNote(missing, chosen.length, !vision), images.length ? { images, imageInfo } : {})
+    return output(missingNote(missing, chosen.length), images.length ? { images, imageInfo } : {})
   })
 
 /** The most images a result may show: what the run allows, and never more than its record can hold. */

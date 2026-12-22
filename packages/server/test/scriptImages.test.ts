@@ -13,12 +13,13 @@ import { makeRolloutMediaHost } from "../src/agent/mediaHost.ts"
 import { scriptJournal } from "../src/agent/scriptJournal.ts"
 import { toolData } from "../src/agent/toolData.ts"
 import { mcpOfferTools } from "../src/agent/tools/mcp.ts"
-import { inspectImageTool } from "../src/agent/tools/visualMedia.ts"
+import { inspectImageTool, visualMediaTools } from "../src/agent/tools/visualMedia.ts"
 import { stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
 import { mediaPath } from "../src/db/media.ts"
-import type { Writer } from "../src/db/Database.ts"
+import type { Reader, Writer } from "../src/db/Database.ts"
 import { storeMedia } from "../src/importer/mediaFiles.ts"
 import { type AnyTool, type Options, runJs, SERVER, type Setup, test, tool } from "./support/runJs.ts"
+import { secondConnection } from "./support/subagentFlow.ts"
 
 const picture = (color: string, side = 4) =>
   Effect.promise(() =>
@@ -31,6 +32,7 @@ const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("h
 const png = (bytes: Uint8Array) => ({ data: base64(bytes), mimeType: "image/png" })
 
 const inspect = inspectImageTool as unknown as AnyTool
+const imageTool = (id: string) => visualMediaTools.find((each) => each.id === id)! as unknown as AnyTool
 /** A tool that gives images it didn't save. */
 const camera = (...images: ReadonlyArray<Uint8Array>) =>
   tool("camera", () => Effect.succeed({ text: `${images.length} pictures`, images: images.map(png) }))
@@ -82,6 +84,18 @@ const mediaOf = (t: Setup, rolloutId: string = t.rolloutId, files: Array<string>
     writer: t.writer,
     saveWorkshopFile: ({ mediaId }) => Effect.sync(() => (files.push(mediaId), null))
   })
+/** The images `list_assets` names as made by this turn's runs. */
+const listed = (t: Setup, rolloutId: string = t.rolloutId) =>
+  Effect.map(
+    t.reader.ListStoryVisualAssets({
+      userId: t.userId,
+      chatId: t.chatId,
+      forkId: t.forkId,
+      leafSlotId: null,
+      rolloutId
+    }),
+    ({ rolloutMedia }) => rolloutMedia.map((image) => image.mediaId)
+  )
 /** A picture in an account's library. */
 const inLibrary = (t: Setup, id: string, bytes: Uint8Array, userId: string = t.userId) =>
   Effect.gen(function* () {
@@ -213,9 +227,10 @@ describe("the images a script chose", () => {
         from.map((image) => image.callId),
         [2, 0, 1].map((n) => run!.calls[n]!.callId)
       )
+      // The user has no other way to the one kept for the result alone.
       assert.deepStrictEqual(
         run!.media.map((image) => image.available),
-        [true, true, true]
+        [false, true, true]
       )
     }))
 
@@ -277,6 +292,16 @@ describe("an image that may not be seen now", () => {
         return "two"`
       const live = yield* runJs(t, code, tools, seeing(t))
       const again = (options: Options = {}, offered = tools) => runJs(t, code, offered, seeing(t, options))
+      const own = mediaOf(t)
+      const unreadable = {
+        ...own,
+        scriptImages: {
+          ...own.scriptImages,
+          read: (...asked: Parameters<typeof own.scriptImages.read>) =>
+            asked[1] === "portrait" ? Effect.fail(new Error("synthetic")) : own.scriptImages.read(...asked)
+        }
+      }
+      const noList = { ...t.reader, ScriptImages: () => Effect.die("synthetic") } as unknown as Reader["Service"]
       const cases = [
         [{ vision: false }, tools, [], "The 2 images this script chose aren't shown now: this model does not accept"],
         [{ host: { imageAllowed: () => Effect.succeed(false) } }, tools, [], "The 2 images"],
@@ -288,7 +313,32 @@ describe("an image that may not be seen now", () => {
           "Of the 2 images this script chose, image 2 isn't shown now: it is no longer available."
         ],
         // Its tool isn't offered any more.
-        [{ missing: [camera(photo)] }, [inspect], [portrait], "image 1 isn't shown now"]
+        [{ missing: [camera(photo)] }, [inspect], [portrait], "image 1 isn't shown now: it is no longer available."],
+        // It may well be there, and nothing says it is gone.
+        [
+          { media: unreadable },
+          tools,
+          [photo],
+          "Of the 2 images this script chose, image 2 isn't shown now: it couldn't be loaded."
+        ],
+        [
+          { media: unreadable, host: { imageAllowed: ({ tool: name }) => Effect.succeed(name !== "camera") } },
+          tools,
+          [],
+          "image 1 isn't shown now: it is no longer available. Of the 2 images this script chose, image 2 isn't shown now: it couldn't be loaded."
+        ],
+        [
+          { host: { reader: noList } },
+          tools,
+          [],
+          "If this script chose images, they aren't shown now: they couldn't be loaded."
+        ],
+        [
+          { host: { reader: noList }, vision: false },
+          tools,
+          [],
+          "If this script chose images, they aren't shown now: this model does not accept images."
+        ]
       ] as ReadonlyArray<readonly [Options, Array<AnyTool>, ReadonlyArray<Buffer>, string]>
       for (const [options, offered, left, why] of cases) {
         const out = yield* again(options, offered)
@@ -330,7 +380,7 @@ describe("an image that may not be seen now", () => {
       assert.include(out.frame, "The image this script chose isn't shown now: it is no longer available.")
     }))
 
-  test("goes with its chat, bytes too, unless something else holds it", (t) =>
+  test("leaves the database with its chat, unless something else holds it", (t) =>
     Effect.gen(function* () {
       const [own, shared] = yield* Effect.all([picture("blue"), picture("green")])
       yield* inLibrary(t, "shared", shared)
@@ -340,10 +390,238 @@ describe("an image that may not be seen now", () => {
       const { id } = yield* t.writer.DeleteChat({ userId: t.userId, chatId: t.chatId })
       yield* t.writer.PurgeBinItem({ userId: t.userId, itemId: id })
       assert.isEmpty(yield* rows(t, "SELECT script_id FROM script_images"))
+      // The hourly sweep then removes the files no row names (importMedia.test.ts).
       assert.deepStrictEqual(
         (yield* rows(t, "SELECT id FROM media_assets")).map((row) => row["id"]),
         ["shared"]
       )
+    }))
+})
+
+describe("an image kept only to give its result again", () => {
+  test("is out of reach of the stages after it, by every list, tool and read", (t) =>
+    Effect.gen(function* () {
+      const [secret, handed] = yield* Effect.all([picture("purple"), picture("yellow")])
+      // The game master's own file, and a picture its server saved for the turn as always.
+      const tools = [camera(secret), server(handed)]
+      yield* runJs(t, show("camera"), tools, seeing(t, { stage: "gm", outer: "1" }))
+      yield* runJs(t, show("mcp_s_maps"), tools, seeing(t, { stage: "gm", outer: "2" }))
+      const [map, open] = (yield* kept(t)) as Array<string>
+      assert.sameMembers(yield* holds(t), [map, open])
+      assert.deepStrictEqual(yield* listed(t), [open])
+
+      const using = (id: string, mediaId: string, outer: string) =>
+        runJs(
+          t,
+          `try { await tools.${id}({ media_id: ${JSON.stringify(mediaId)} }); return "done" } catch { return "refused" }`,
+          [imageTool(id)],
+          seeing(t, { stage: "writer", outer })
+        ).pipe(Effect.map((out) => out.text))
+      const reach = (mediaId: string, call: string) =>
+        Effect.all({
+          inspect: using("inspect_image", mediaId, `${call}-inspect`),
+          attach: using("attach_image", mediaId, `${call}-attach`),
+          read: Effect.map(Effect.exit(mediaOf(t).readOwnedMedia(mediaId)), Exit.isSuccess),
+          file: Effect.map(
+            Effect.exit(
+              t.reader.GetMediaFile({ userId: t.userId, mediaId, includeRollout: true, includeStaged: true })
+            ),
+            Exit.isSuccess
+          ),
+          background: Effect.map(
+            Effect.exit(
+              t.writer.ApplyRolloutEffect({
+                userId: t.userId,
+                rolloutId: t.rolloutId,
+                toolCallId: `${call}-background`,
+                events: [{ key: "chat.background", value: { mode: "image", mediaId, name: "Map" } }],
+                result: "Set."
+              })
+            ),
+            Exit.isSuccess
+          )
+        })
+      const none = { inspect: "refused", attach: "refused", read: false, file: false, background: false }
+      assert.deepStrictEqual(yield* reach(map!, "secret"), none)
+      // Another script's call, stage or run is no way to it either: only the one that chose it.
+      const as = (scope: string | null, outerCallId: string, rolloutId = t.rolloutId) =>
+        mediaOf(t).scriptImages.read({ rolloutId, scope, outerCallId }, map!, 2 ** 20)
+      assert.isNull(yield* as("writer", "1"))
+      assert.isNull(yield* as("gm", "2"))
+      assert.isNull(yield* as(null, "1"))
+      assert.isNull(yield* as("gm", "1", "elsewhere"))
+      assert.deepStrictEqual(Buffer.from((yield* as("gm", "1"))!.bytes), secret)
+      const again = yield* runJs(t, "", tools, seeing(t, { stage: "gm", outer: "1" }))
+      assert.deepStrictEqual(again.result.images, [png(secret)])
+      assert.deepStrictEqual(yield* reach(map!, "after"), none)
+
+      const all = { inspect: "done", attach: "done", read: true, file: true, background: true }
+      assert.deepStrictEqual(yield* reach(open!, "open"), all)
+    }))
+
+  test("becomes an ordinary one when a tool saves the same bytes, and never the other way", (t) =>
+    Effect.gen(function* () {
+      const [first, second] = yield* Effect.all([picture("purple"), picture("yellow")])
+      const camera1 = runJs(t, show("camera"), [camera(first)], seeing(t, { outer: "1" }))
+      yield* camera1
+      const [id] = (yield* kept(t)) as Array<string>
+      yield* t.sql({ sql: "UPDATE rollout_media SET created_at=1" })
+      assert.isEmpty(yield* listed(t))
+      yield* runJs(t, `return (await tools.mcp_s_maps({})).text`, [server(first)], seeing(t, { outer: "2" }))
+      assert.deepStrictEqual(yield* listed(t), [id])
+      yield* mediaOf(t).readOwnedMedia(id!)
+      const [hold, ...more] = yield* rows(t, "SELECT media_id,replay_only,created_at FROM rollout_media")
+      assert.isEmpty(more)
+      assert.strictEqual(hold!["replay_only"], 0)
+      // It was saved now, so its time counts from now.
+      assert.isAbove(Number(hold!["created_at"]), 1)
+      assert.lengthOf(yield* rows(t, "SELECT id FROM media_assets WHERE sha256=?", hash(first)), 1)
+      assert.deepStrictEqual((yield* camera1).result.images, [png(first)])
+
+      yield* runJs(t, `return (await tools.mcp_s_maps({})).text`, [server(second)], seeing(t, { outer: "3" }))
+      const before = yield* listed(t)
+      assert.lengthOf(before, 2)
+      yield* runJs(t, show("camera"), [camera(second)], seeing(t, { outer: "4" }))
+      assert.deepStrictEqual(yield* listed(t), before)
+      assert.isEmpty(yield* rows(t, "SELECT media_id FROM rollout_media WHERE replay_only=1"))
+
+      // The user's own upload of the bytes is theirs as any other is.
+      const third = yield* picture("black")
+      yield* runJs(t, show("camera"), [camera(third)], seeing(t, { outer: "5" }))
+      const [row] = yield* rows(t, "SELECT id FROM media_assets WHERE sha256=?", hash(third))
+      const mediaId = String(row!["id"])
+      yield* t.sql({ sql: "INSERT INTO media_refs(media_id,owner_user_id) VALUES(?,?)", params: [mediaId, t.userId] })
+      yield* t.reader.GetMediaFile({ userId: t.userId, mediaId })
+      yield* endRun(t, "completed")
+      yield* t.writer.PruneRolloutMedia({ olderThanMs: -1000 })
+      assert.deepStrictEqual(
+        (yield* rows(t, "SELECT id FROM media_assets")).map((left) => left["id"]),
+        [mediaId]
+      )
+    }))
+})
+
+describe("a subagent's chosen images", () => {
+  test("are held by its own run, as old as they are, and go with it into the one that resumes it", (t) =>
+    Effect.gen(function* () {
+      const { connection, model } = yield* secondConnection(t.api, "http://127.0.0.1:9")
+      const rollout = (id: string, spawnedBy: string, call: string) =>
+        t.sql(
+          {
+            sql: `INSERT INTO rollouts(id,chat_id,kind,status,role,request_class,created_at,updated_at,
+                spawned_by_rollout_id,spawned_by_call_id,agent_handle,connection_id,model_id)
+              VALUES(?,?,'workshop','running','subagent','interactive',1,1,?,?,'helper',?,?)`,
+            params: [id, t.chatId, spawnedBy, call, connection.id, model.id]
+          },
+          {
+            sql: "INSERT INTO rollout_payloads(rollout_id,context_snapshot_json,transcript_json) VALUES(?,'{}','[]')",
+            params: [id]
+          }
+        )
+      yield* rollout("child", t.rolloutId, "spawn")
+      const child: Setup = { ...t, rolloutId: "child" }
+      const [map, drawn, photo, portrait, earlier, unchosen] = yield* Effect.all([
+        picture("red"),
+        picture("orange"),
+        picture("blue"),
+        picture("green"),
+        picture("white"),
+        picture("black")
+      ])
+      yield* inLibrary(t, "portrait", portrait)
+      // Its tools save under the run that started it, as `ToolContext.media` is that run's.
+      const host = {
+        ...mediaOf(t),
+        availableImageModels: [{ connection: connection.id, model: model.id }],
+        generateImage: () => Effect.succeed({ images: [{ bytes: new Uint8Array(drawn), mime: "image/png" }] })
+      } as unknown as NonNullable<Options["media"]>
+      const parents = yield* mediaOf(t).saveRolloutImage(earlier)
+      yield* t.sql({ sql: "UPDATE rollout_media SET created_at=1000 WHERE media_id=?", params: [parents.mediaId] })
+      const tools = [server(map, unchosen), imageTool("generate_image"), camera(photo), inspect]
+      const code = `
+        const maps = await tools.mcp_s_maps({})
+        const drawn = await tools.generate_image({ prompt: "A pier" })
+        const shots = await tools.camera({})
+        const held = await tools.inspect_image({ media_id: "portrait" })
+        const old = await tools.inspect_image({ media_id: ${JSON.stringify(parents.mediaId)} })
+        for (const from of [maps, drawn, shots, held, old]) showImage(from.images[0].handle)
+        return "five"`
+      const chosen = [map, drawn, photo, portrait, earlier].map(png)
+      const live = yield* runJs(child, code, tools, { vision: true, media: host })
+      assert.deepStrictEqual(live.result.images, chosen, live.result.text)
+      const [mapId, drawnId, photoId, portraitId, oldId] = (yield* kept(t, "child")) as Array<string>
+      assert.strictEqual(portraitId, "portrait")
+      const held = (run: string) =>
+        Effect.map(
+          rows(
+            t,
+            "SELECT media_id AS id,created_at AS at,replay_only AS only FROM rollout_media WHERE rollout_id=?",
+            run
+          ),
+          (found) => new Map(found.map((row) => [String(row["id"]), [Number(row["at"]), Number(row["only"])]] as const))
+        )
+      const parent = yield* held(t.rolloutId)
+      const own = yield* held("child")
+      // The user's portrait and what it didn't choose get no hold, and the photo is in no list.
+      assert.sameMembers([...own.keys()], [mapId, drawnId, photoId, oldId])
+      for (const id of [mapId, drawnId, oldId]) assert.deepStrictEqual(own.get(id!), parent.get(id!))
+      assert.deepStrictEqual(own.get(oldId!), [1000, 0])
+      assert.strictEqual(own.get(photoId!)![1], 1)
+      assert.isFalse(parent.has(photoId!))
+      const inTurn = yield* listed(child)
+      assert.lengthOf(inTurn, new Set(inTurn).size)
+      assert.notInclude(inTurn, photoId)
+      assert.include(inTurn, mapId)
+
+      // The run that started it is over and its images go, while the subagent still works.
+      yield* endRun(t, "interrupted")
+      yield* t.writer.PruneRolloutMedia({ olderThanMs: -1000 })
+      assert.isEmpty(yield* holds(t))
+      assert.isEmpty(yield* rows(t, "SELECT id FROM media_assets WHERE sha256=?", hash(unchosen)))
+      const again = yield* runJs(child, code, tools, { vision: true, media: host })
+      assert.deepStrictEqual(again.result.images, chosen)
+
+      yield* t.sql({ sql: "UPDATE rollouts SET status='interrupted' WHERE id='child'" })
+      yield* t.writer.StartResumedVersion({
+        userId: t.userId,
+        versionId: t.versionId,
+        forkId: t.forkId,
+        expectedRowVersion: yield* rowVersion(t),
+        rolloutId: "resumed",
+        version: next(t, "generating", "resumed"),
+        transcript: "[]",
+        steps: 0,
+        keptCalls: [],
+        branch: null
+      })
+      const carried = yield* t.writer.ResumeSubagent({
+        userId: t.userId,
+        parentRolloutId: "resumed",
+        callId: "spawn",
+        sourceRolloutId: "child",
+        rolloutId: "child-2",
+        transcript: JSON.stringify([outerCall("outer")]),
+        steps: 1,
+        keptCalls: ["outer"],
+        branch: null
+      })
+      assert.deepStrictEqual(carried, { rolloutId: "child-2", handle: "helper", existing: false })
+      assert.deepStrictEqual(yield* held("child-2"), own)
+      yield* t.writer.PruneRolloutMedia({ olderThanMs: -1000 })
+      assert.isEmpty(yield* holds(t, "child"))
+      const resumed: Setup = { ...t, rolloutId: "child-2" }
+      const media = { ...host, ...mediaOf(t, "resumed") }
+      const back = yield* runJs(resumed, code, tools, { vision: true, media, dangling: true })
+      assert.deepStrictEqual(back.result.images, chosen)
+      assert.strictEqual(back.result.text, live.result.text)
+      const shown = yield* listed(resumed)
+      assert.sameMembers(shown, [mapId, drawnId, oldId])
+      assert.isEmpty(yield* holds(t, "resumed"))
+
+      // No hold was renewed on the way, and none was made on the portrait.
+      yield* t.sql({ sql: "UPDATE rollouts SET status='completed' WHERE id='child-2'" })
+      yield* t.writer.PruneRolloutMedia({ olderThanMs: -1000 })
+      assert.deepStrictEqual(yield* kept(t, "child-2"), [null, null, null, "portrait", null])
     }))
 })
 
@@ -522,6 +800,21 @@ describe("a version made from the run", () => {
       yield* runJs(t, show("camera"), [camera(two)], seeing(t, { stage: "reply" }))
       const [portrait, photo] = yield* kept(t)
       const scout = [stageBoundaryMessage({ stageId: "scout", stageName: "Scout", kind: "stage" }), outerCall("outer")]
+      // A background stage beside them, with a picture of its own.
+      yield* t.sql(
+        {
+          sql: `INSERT INTO rollouts(id,chat_id,kind,status,role,request_class,created_at,updated_at,
+              spawned_by_rollout_id,spawned_by_call_id,agent_handle)
+            VALUES('aside',?,'generation','running','sidecar','background',1,1,?,'sidecar:aside','aside')`,
+          params: [t.chatId, t.rolloutId]
+        },
+        {
+          sql: "INSERT INTO rollout_payloads(rollout_id,context_snapshot_json,transcript_json) VALUES('aside','{}','[]')"
+        }
+      )
+      const aside: Setup = { ...t, rolloutId: "aside" }
+      yield* runJs(aside, show("camera"), [camera(two)], seeing(aside))
+      yield* endRun(t, "completed", "[]", "aside")
       yield* endRun(t, "completed", JSON.stringify(scout))
       // Only a story's reply has stages to swipe apart.
       yield* t.sql({ sql: "UPDATE rollouts SET kind='generation' WHERE id=?", params: [t.rolloutId] })
@@ -537,10 +830,19 @@ describe("a version made from the run", () => {
         prepSteps: 1,
         keptSentContext: "{}",
         dropCallIds: ["reply:outer"],
-        dropStageIds: [""]
+        dropStageIds: [""],
+        keepSidecarRolloutIds: ["aside"]
       })
       assert.isString(swipe.version.id)
       assert.deepStrictEqual(yield* kept(t, "swipe"), [portrait])
+      // The background stage's copy keeps its picture, and shows it no wider than before.
+      const [beside] = yield* rows(
+        t,
+        `SELECT m.media_id AS id, m.replay_only AS only FROM rollout_media m JOIN rollouts r ON r.id=m.rollout_id
+         WHERE r.spawned_by_rollout_id='swipe'`
+      )
+      assert.deepStrictEqual(beside, { id: photo!, only: 1 })
+      assert.isEmpty(yield* listed(t, "swipe"))
       // A choice of the user's own picture never becomes a hold on it.
       assert.isEmpty(yield* holds(t, "swipe"))
       const swiped: Setup = { ...t, rolloutId: "swipe" }

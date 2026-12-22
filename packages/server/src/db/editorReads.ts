@@ -19,7 +19,14 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { makeDraftStore } from "./drafts.ts"
 import { makeLibraryQueries, toLibraryRef } from "./library.ts"
-import { attachmentHeldBy, isMediaPath, mediaHeldBy, rolloutMediaHeldBy, stagedAttachmentHeldBy } from "./media.ts"
+import {
+  attachmentHeldBy,
+  isMediaPath,
+  mediaHeldBy,
+  rolloutMediaHeldBy,
+  scriptImageHeldBy,
+  stagedAttachmentHeldBy
+} from "./media.ts"
 import { noteAt, noteHere, otherBranches } from "./noteAt.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { linkCounts, linkedNote, sharedNote } from "./sharedNotes.ts"
@@ -323,7 +330,7 @@ export const makeEditorReadHandlers = Effect.gen(function* () {
           .toSorted((a, b) => a.title.localeCompare(b.title) || (a.ref.id < b.ref.id ? -1 : 1))
       }).pipe(query("ListSharedNotes")),
 
-    GetMediaFile: ({ userId, mediaId, attachmentOnly, backgroundOnly, includeStaged, includeRollout }) =>
+    GetMediaFile: ({ userId, mediaId, attachmentOnly, backgroundOnly, includeStaged, includeRollout, script }) =>
       Effect.gen(function* () {
         const [file] = yield* sql<{ path: string; mime: string; byteSize: number }>`
           SELECT m.path, m.mime, m.byte_size AS byteSize FROM media_assets m
@@ -334,7 +341,8 @@ export const makeEditorReadHandlers = Effect.gen(function* () {
                 ? attachmentHeldBy(sql, "m.id", userId)
                 : sql`(${mediaHeldBy(sql, "m.id", userId)}
                 ${includeStaged ? sql`OR ${stagedAttachmentHeldBy(sql, "m.id", userId)}` : sql``}
-                ${includeRollout ? sql`OR ${rolloutMediaHeldBy(sql, "m.id", userId)} OR ${backgroundHeldBy(sql, "m.id", userId)}` : sql``})`
+                ${includeRollout ? sql`OR ${rolloutMediaHeldBy(sql, "m.id", userId)} OR ${backgroundHeldBy(sql, "m.id", userId)}` : sql``}
+                ${script ? sql`OR ${scriptImageHeldBy(sql, "m.id", userId, script)}` : sql``})`
           }`
         if (!file || !isMediaPath(file.path)) return yield* new NotFound({ entity: "media", id: mediaId })
         return file

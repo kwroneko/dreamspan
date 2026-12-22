@@ -1,11 +1,16 @@
 // Migration 0064_script_images (spec/JAVASCRIPT.md §§4, 7): the images a script chose for its result,
-// so a recorded result can be given again with them. A new table only; no existing row is read or changed.
+// so a recorded result can be given again with them.
 //
 // A row says which image was chosen, and which of the script's calls gave it. It holds nothing: the
 // bytes stay in media_assets under whatever held them already (rollout_media for a tool's own images,
 // the account's reference for one of its library), and go when that does. `media_id` is null for an
 // image that couldn't be saved or whose file is gone, and is never set again.
+//
+// `rollout_media.replay_only` marks a hold made for that alone, of a picture its tool gave without
+// saving it. It keeps the file like any other hold, and nothing else may list, read or use the file
+// through it (`rolloutMediaHeldBy`, media.ts). Existing holds are ordinary ones.
 export const scriptImagesMigration: ReadonlyArray<string> = [
+  `ALTER TABLE rollout_media ADD COLUMN replay_only INTEGER NOT NULL DEFAULT 0 CHECK (replay_only IN (0, 1))`,
   `CREATE TABLE script_images (
     script_id TEXT NOT NULL REFERENCES script_runs(id) ON DELETE CASCADE,
     position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 15),
