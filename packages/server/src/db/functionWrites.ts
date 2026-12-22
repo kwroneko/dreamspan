@@ -164,12 +164,12 @@ export const makeFunctionWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts
     by: By
   ) {
     const branch = yield* branchAt(userId, at)
-    const write = (data: StateEventData) =>
+    const write = (data: StateEventData, versionId: VersionId | null = at.versionId ?? null) =>
       graph.insertStateEvent(
         userId,
         at.chatId,
         branch.slotId,
-        at.versionId ?? null,
+        versionId,
         null,
         data,
         branch.forkId,
@@ -224,6 +224,9 @@ export const makeFunctionWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts
     const held = branch.functions.get(name)
     const current = held === undefined || held.status === "removed" ? null : held.revision
     yield* checkExpected(name, change.expectedRevision, current)
+    // What a swipe of this message made or changed, the user changes in that swipe: another swipe
+    // never had it. A name set anywhere else changes at the message, as every user's change does.
+    const writeName = (data: StateEventData) => write(data, at.versionId ?? branch.setHere.get(name) ?? null)
     const checkAlias = Effect.suspend(() =>
       branch.attachments.some((one) => one.alias === name)
         ? Effect.fail(refuse("name_conflict", `A library function is attached as "${name}". Pick another name.`))
@@ -261,14 +264,14 @@ export const makeFunctionWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts
           })}`
         }
         const revision = yield* insertRevision(functionId, definition, by, { parent: held?.revision ?? null })
-        yield* write({
+        yield* writeName({
           key: "function.bind",
           value: { name, function: functionId as FunctionId, revision: revision as FunctionRevisionId }
         })
         return yield* answer(current === null ? "created" : "updated", name, revision, current, "local")
       }
       case "Remove":
-        yield* write({ key: "function.remove", value: { name } })
+        yield* writeName({ key: "function.remove", value: { name } })
         return yield* answer("removed", name, null, current, null)
       case "Archive": {
         const { archived } = change
@@ -278,7 +281,7 @@ export const makeFunctionWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts
           yield* checkAlias
           yield* checkRoom(branch, name, signatureBytes(branch.rows.get(current!)!))
         }
-        yield* write({ key: "function.archive", value: { name, archived } })
+        yield* writeName({ key: "function.archive", value: { name, archived } })
         return yield* answer(archived ? "archived" : "unarchived", name, current, current, archived ? null : "local")
       }
       case "Restore": {
@@ -288,7 +291,7 @@ export const makeFunctionWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts
         if (held!.status === "active" && current === earlier.revision)
           return yield* answer("unchanged", name, current, current, "local")
         yield* checkRoom(branch, name, signatureBytes(yield* revisionOf(earlier.function, earlier.revision)))
-        yield* write({
+        yield* writeName({
           key: "function.bind",
           value: {
             name,
@@ -548,14 +551,38 @@ export const makeFunctionWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts
 const recipe = (effect: RolloutEffect) =>
   effect.undo as unknown as { readonly before: Standing | null; readonly after: Standing }
 
+/** By time, then as every list of effects breaks a tie. */
+const inOrder = (a: RolloutEffect, b: RolloutEffect) =>
+  a.createdAt - b.createdAt || compare(a.rolloutId, b.rolloutId) || compare(a.toolCallId, b.toolCallId) || a.seq - b.seq
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+
 /** Undo of a workshop's library change: puts back how the entry stood, unless it changed since. */
 export const functionUndoer = {
   id: "function.change",
-  unchanged: (sql: SqlClient.SqlClient, userId: UserId, effect: RolloutEffect) =>
+  /**
+   * Whether the entry stands as this change and the run's later ones to it left it, each starting
+   * where the one before ended: anyone else's change in between or since breaks the chain. In
+   * order, since taking a function out of the archive brings back a standing it had before.
+   */
+  unchanged: (sql: SqlClient.SqlClient, userId: UserId, effect: RolloutEffect, effects: ReadonlyArray<RolloutEffect>) =>
     makeFunctionQueries(sql)
       .libraryRow(userId, effect.targetId)
       .pipe(
-        Effect.map((row) => sameStanding(standing(row), recipe(effect).after)),
+        Effect.map((row) => {
+          let left = recipe(effect).after
+          const later = effects.filter(
+            (one) =>
+              one.kind === effect.kind &&
+              one.targetId === effect.targetId &&
+              one.undo !== null &&
+              inOrder(one, effect) > 0
+          )
+          for (const { before, after } of later.sort(inOrder).map(recipe)) {
+            if (before === null || !sameStanding(before, left)) return false
+            left = after
+          }
+          return sameStanding(standing(row), left)
+        }),
         Effect.catchTag("NotFound", () => Effect.succeed(false))
       ),
   run: (ctx: { readonly sql: SqlClient.SqlClient; readonly userId: UserId }, effect: RolloutEffect) =>

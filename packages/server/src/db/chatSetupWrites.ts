@@ -39,6 +39,7 @@ import { SqlClient } from "effect/sql"
 import type { Bin } from "./bin.ts"
 import { chatStateAt, loadLiveCards } from "./cards.ts"
 import { forkRecency } from "./forks.ts"
+import { eraseUnreachableFunctions } from "./functionPurge.ts"
 import { selectedIn, slotDeletedIn, nextSeq, writeSelect } from "./forkState.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
 import { LeafMoved, NotFound, StaleWrite, type WriteOps } from "./ops.ts"
@@ -1446,6 +1447,8 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
               // A save of its swipe or edit still on its way is filed when it comes (writes.ts).
               yield* noteDroppedReply(sql, userId, [row.slot_id, versionId])
               yield* sql`DELETE FROM slots WHERE id = ${row.slot_id}`
+              // With no message before it to take its state changes, they went with it.
+              if (safe.parent_slot_id === null) yield* eraseUnreachableFunctions(sql, slot!.chat_id)
               const queue = safe.parent_slot_id ? yield* afterReply(safe.parent_slot_id, "reply") : nothing
               const [parent] = safe.parent_slot_id
                 ? yield* sql<{

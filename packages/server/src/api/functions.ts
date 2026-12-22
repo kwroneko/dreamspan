@@ -48,6 +48,10 @@ export const makeFunctionHandlers = Effect.gen(function* () {
       Effect.flatMap(userId, (id) => reader.ListLibraryFunctionHistory({ ...input, userId: id })).pipe(
         internal("ListLibraryFunctionHistory")
       ),
+    CountFunctionAttachments: (input) =>
+      Effect.flatMap(userId, (id) => reader.CountFunctionAttachments({ ...input, userId: id })).pipe(
+        internal("CountFunctionAttachments")
+      ),
     ChangeLibraryFunction: ({ change }) =>
       Effect.gen(function* () {
         const id = yield* userId

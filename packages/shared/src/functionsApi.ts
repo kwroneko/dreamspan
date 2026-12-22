@@ -8,6 +8,7 @@ import { NotFound, ServerError } from "./errors.ts"
 import {
   BranchFunctionChange,
   BranchFunctionPage,
+  FunctionAttachmentCount,
   FunctionChanged,
   FunctionHistoryPage,
   FunctionId,
@@ -69,6 +70,12 @@ export class FunctionsApi extends RpcGroup.make(
   Rpc.make("ListLibraryFunctionHistory", {
     payload: { functionId: FunctionId, offset: Schema.optionalKey(Schema.Natural) },
     success: FunctionHistoryPage,
+    error: ReadErrors
+  }),
+  /** Where it is attached now, to say before deleting it or erasing it for good. */
+  Rpc.make("CountFunctionAttachments", {
+    payload: { functionId: FunctionId },
+    success: FunctionAttachmentCount,
     error: ReadErrors
   }),
   /** Null once an entry is purged. */

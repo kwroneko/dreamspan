@@ -14,6 +14,7 @@ import {
   type LibraryFunctionChange
 } from "@dreamspan/shared/functions.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
+import { foldState } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { agentFunctions, FunctionBodyCheck } from "../src/functions/FunctionStore.ts"
@@ -532,6 +533,287 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
     })
   )
 
+  it.effect("one alias attached for several stages reads each at its own revision", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const chat = yield* t.newChat()
+      yield* chat.append(null, "human")
+      const here = t.branch(chat.chatId)
+      const v1 = yield* t.library({ _tag: "Create", definition: define("staged", "return 1") })
+      const { functionId } = v1
+      const revise = (body: string, expectedRevision: FunctionRevisionId) =>
+        t.library({ _tag: "Revise", functionId, definition: define("staged", body), expectedRevision })
+      const v2 = yield* revise("return 2", v1.revisionId)
+      const v3 = yield* revise("return 3", v2.revisionId)
+      const attach = (agent: string, revisionId: FunctionRevisionId, expectedRevision: string | null = null) =>
+        here.change({
+          _tag: "Attach",
+          alias: "roll",
+          functionId,
+          revisionId,
+          agent,
+          expectedRevision: rev(expectedRevision)
+        })
+      yield* attach("wf/scout", v1.revisionId)
+      yield* attach("wf/editor", v2.revisionId)
+      const read = (revisionId?: string, agent?: string) =>
+        Effect.map(
+          t.reader.GetBranchFunction({
+            userId: t.userId,
+            chatId: chat.chatId,
+            forkId: null,
+            name: "roll",
+            ...(agent === undefined ? {} : { agent }),
+            ...(revisionId === undefined ? {} : { revisionId: rev(revisionId) })
+          }),
+          (one) => one.definition.body
+        )
+      assert.deepStrictEqual([yield* read(v1.revisionId), yield* read(v2.revisionId)], ["return 1", "return 2"])
+      // An agent reads its own stage's, and nobody one that isn't attached.
+      assert.strictEqual(yield* read(undefined, "wf/editor"), "return 2")
+      assert.strictEqual(yield* outcome(read(v1.revisionId, "wf/editor")), "NotFound")
+      assert.strictEqual(yield* outcome(read(v2.revisionId, "main")), "NotFound")
+      assert.strictEqual(yield* outcome(read(v3.revisionId)), "NotFound")
+
+      // A run loads what its stage was given: not another stage's pin, nor one never made.
+      const [frozen] = yield* here.table("wf/scout")
+      const load = (revisionId: string) => here.load([{ ...frozen!, revisionId: rev(revisionId) }], "wf/scout")
+      const refused = "FunctionRefused:unavailable"
+      assert.strictEqual(yield* outcome(load(v2.revisionId)), refused)
+      assert.strictEqual(yield* outcome(load(v3.revisionId)), refused)
+      // Its pin moved, the frozen one still runs; detached and attached again, only the new one does.
+      yield* attach("wf/scout", v3.revisionId, v1.revisionId)
+      assert.strictEqual((yield* load(v1.revisionId))[0]?.body, "return 1")
+      assert.strictEqual((yield* load(v3.revisionId))[0]?.body, "return 3")
+      yield* here.change({ _tag: "Detach", alias: "roll", agent: "wf/scout", expectedRevision: v3.revisionId })
+      assert.strictEqual(yield* outcome(load(v1.revisionId)), refused)
+      yield* attach("wf/scout", v2.revisionId)
+      assert.strictEqual(yield* outcome(load(v1.revisionId)), refused)
+      assert.strictEqual((yield* load(v2.revisionId))[0]?.body, "return 2")
+    })
+  )
+
+  it.effect("a function taken away and made again doesn't bring back what a run froze", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const chat = yield* t.newChat()
+      yield* chat.append(null, "human")
+      const here = t.branch(chat.chatId)
+      const refused = "FunctionRefused:unavailable"
+      const r1 = (yield* here.change(save("check", null, "return 1"))).revisionId!
+      const frozen = yield* here.table()
+      const r2 = (yield* here.change(save("check", r1, "return 2"))).revisionId!
+      assert.strictEqual((yield* here.load(frozen))[0]?.body, "return 1")
+      yield* here.change({ _tag: "Remove", name: "check", expectedRevision: r2 })
+      assert.strictEqual(yield* outcome(here.load(frozen)), refused)
+      const r3 = (yield* here.change(save("check", null, "return 3"))).revisionId!
+      assert.strictEqual(yield* outcome(here.load(frozen)), refused)
+      assert.strictEqual((yield* here.load(yield* here.table()))[0]?.body, "return 3")
+      // The branch's history has them all, and r1 runs again only once it is put back.
+      assert.deepStrictEqual(yield* here.history("check"), [r3, r2, r1])
+      yield* here.change({ _tag: "Remove", name: "check", expectedRevision: r3 })
+      yield* here.change({ _tag: "Restore", name: "check", revisionId: r2, expectedRevision: null })
+      assert.strictEqual(yield* outcome(here.load(frozen)), refused)
+      yield* here.change({ _tag: "Restore", name: "check", revisionId: r1, expectedRevision: r2 })
+      assert.lengthOf(yield* here.load(frozen), 1)
+    })
+  )
+
+  it.effect("the user's change of what a swipe made stays with that swipe", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const chat = yield* t.newChat()
+      const here = t.branch(chat.chatId)
+      const user = yield* chat.append(null, "human")
+      const base = yield* here.change(save("base"))
+      const gone = yield* here.change(save("gone"))
+      const reply = yield* chat.append(user.slotId)
+      const run = yield* t.rollout(chat, { slotId: reply.slotId, versionId: reply.version.id })
+      const made = yield* run.change(save("check"))
+      const agents = yield* run.change(save("base", base.revisionId, "return 'agent'"))
+      yield* run.change({ _tag: "Remove", name: "gone", expectedRevision: gone.revisionId! })
+      const edited = yield* here.change(save("check", made.changed.revisionId, "return 'user'"))
+      const mine = yield* here.change(save("base", agents.changed.revisionId, "return 'user'"))
+      const back = yield* here.change({
+        _tag: "Restore",
+        name: "gone",
+        revisionId: gone.revisionId!,
+        expectedRevision: null
+      })
+      const added = yield* here.change(save("added"))
+      const first: Array<readonly [string, string | null]> = [
+        ["added", added.revisionId],
+        ["base", mine.revisionId],
+        ["check", edited.revisionId],
+        ["gone", back.revisionId]
+      ]
+      assert.deepStrictEqual(yield* here.names(), first)
+
+      // The other swipe has the story's own functions, and what the user added at this message.
+      const other = yield* chat.swipe(reply.slotId)
+      const second: Array<readonly [string, string | null]> = [
+        ["added", added.revisionId],
+        ["base", base.revisionId],
+        ["gone", gone.revisionId]
+      ]
+      assert.deepStrictEqual(yield* here.names(), second)
+      assert.deepStrictEqual(yield* here.names("removed"), [])
+      assert.strictEqual(yield* outcome(here.read("check", edited.revisionId)), "NotFound")
+      // The first swipe keeps the changes made to it, and further ones stay with it too.
+      const select = (versionId: VersionId, expectedVersionId: VersionId) =>
+        t.api.SelectVersion({ slotId: reply.slotId, versionId, expectedVersionId })
+      yield* select(reply.version.id, other.id)
+      assert.deepStrictEqual(yield* here.names(), first)
+      yield* here.change({ _tag: "Archive", name: "check", archived: true, expectedRevision: edited.revisionId! })
+      yield* here.change({ _tag: "Remove", name: "base", expectedRevision: mine.revisionId! })
+      yield* here.change({ _tag: "Remove", name: "added", expectedRevision: added.revisionId! })
+      yield* select(other.id, reply.version.id)
+      assert.deepStrictEqual(yield* here.names(), second.slice(1))
+      assert.deepStrictEqual(yield* here.names("archived"), [])
+    })
+  )
+
+  it.effect("deleting for good erases the revisions nothing left can reach, and no others", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const chat = yield* t.newChat()
+      const here = t.branch(chat.chatId)
+      const { userId } = t
+      const stored = Effect.map(
+        fixtureSql(config.dataDir, [
+          {
+            sql: `SELECT r.id FROM js_function_revisions r JOIN js_functions f ON f.id = r.function_id
+              WHERE f.chat_id = ?`,
+            params: [chat.chatId]
+          },
+          { sql: "SELECT name FROM js_functions WHERE chat_id = ?", params: [chat.chatId] }
+        ]),
+        ([rows, names]) => ({
+          revisions: rows!.map((row) => row["id"] as string),
+          names: names!.map((row) => row["name"] as string).sort()
+        })
+      )
+      const user = yield* chat.append(null, "human")
+      const base = (yield* here.change(save("base"))).revisionId!
+      const reply = yield* chat.append(user.slotId)
+      const run = yield* t.rollout(chat, { slotId: reply.slotId, versionId: reply.version.id })
+      const swiped = (yield* run.change(save("base", base, "return 'swipe'"))).changed.revisionId!
+      const own = (yield* run.change(save("own"))).changed.revisionId!
+      const mine = (yield* here.change(save("own", own, "return 'user'"))).revisionId!
+      const published = yield* t.library({
+        _tag: "Publish",
+        chatId: chat.chatId,
+        forkId: null,
+        name: "own",
+        revisionId: own,
+        as: "kept_copy"
+      })
+
+      // Another swipe is written, and the first goes to the bin: all of it can still come back.
+      const other = yield* chat.swipe(reply.slotId)
+      const again = yield* t.rollout(chat, { slotId: reply.slotId, versionId: other.id })
+      const kept = (yield* again.change(save("other"))).changed.revisionId!
+      const swipe = yield* t.writer.DeleteVersion({ userId, versionId: reply.version.id, forkId: chat.main })
+      assert.sameMembers((yield* stored).revisions, [base, swiped, own, mine, kept])
+      yield* t.writer.PurgeBinItem({ userId, itemId: swipe.id })
+      assert.deepStrictEqual(yield* stored, { revisions: [base, kept], names: ["base", "other"] })
+      assert.deepStrictEqual(yield* here.names(), [
+        ["base", base],
+        ["other", kept]
+      ])
+      // The published copy is the library's own; only its link back is gone.
+      const { source } = yield* t.reader.GetLibraryFunction({ userId, functionId: published.functionId })
+      assert.strictEqual(source.definition.body, "return args.target")
+      assert.isNull(source.revision.copiedFromRevisionId)
+
+      // A fork goes on from a function that the branch it left then changes.
+      const { fork } = yield* t.writer.CreateFork({
+        userId,
+        chatId: chat.chatId,
+        fromForkId: chat.main,
+        atSlotId: reply.slotId
+      })
+      const side = t.branch(chat.chatId, fork.id)
+      const main = t.branch(chat.chatId, chat.main)
+      const mainEdit = (yield* main.change(save("base", base, "return 'main'"))).revisionId!
+      const last = yield* chat.append(reply.slotId, "human")
+      const mainOnly = (yield* main.change(save("main_only"))).revisionId!
+      const sideEdit = (yield* side.change(save("base", base, "return 'side'"))).revisionId!
+      const message = yield* t.writer.DeleteMessage({ userId, slotId: last.slotId, forkId: chat.main })
+      yield* t.writer.PurgeBinItem({ userId, itemId: message.id })
+      assert.sameMembers((yield* stored).revisions, [base, kept, mainEdit, sideEdit])
+      assert.notInclude((yield* stored).revisions, mainOnly)
+
+      const branch = yield* t.writer.DeleteFork({ userId, forkId: chat.main })
+      assert.include((yield* stored).revisions, mainEdit)
+      yield* t.writer.PurgeBinItem({ userId, itemId: branch.id })
+      assert.sameMembers((yield* stored).revisions, [base, kept, sideEdit])
+      assert.deepStrictEqual(yield* side.history("base"), [sideEdit, base])
+      assert.deepStrictEqual(yield* side.names(), [
+        ["base", sideEdit],
+        ["other", kept]
+      ])
+    })
+  )
+
+  it.effect("a purged function leaves its alias empty wherever the branch's state is read", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const chat = yield* t.newChat()
+      const user = yield* chat.append(null, "human")
+      const here = t.branch(chat.chatId)
+      const a = yield* t.library({ _tag: "Create", definition: define("pin_a") })
+      const b = yield* t.library({ _tag: "Create", definition: define("pin_b") })
+      const attach = (one: typeof a, expectedRevision: FunctionRevisionId | null) =>
+        here.change({
+          _tag: "Attach",
+          alias: "check",
+          functionId: one.functionId,
+          revisionId: one.revisionId,
+          agent: null,
+          expectedRevision
+        })
+      const uses = (one: typeof a) =>
+        t.reader.CountFunctionAttachments({ userId: t.userId, functionId: one.functionId })
+      yield* attach(a, null)
+      assert.deepStrictEqual(yield* uses(a), { chats: 1, branches: 1 })
+      yield* attach(b, a.revisionId)
+      const { fork } = yield* t.writer.CreateFork({
+        userId: t.userId,
+        chatId: chat.chatId,
+        fromForkId: chat.main,
+        atSlotId: user.slotId
+      })
+      // What is attached now counts, not what once was.
+      assert.deepStrictEqual(
+        [yield* uses(a), yield* uses(b)],
+        [
+          { chats: 0, branches: 0 },
+          { chats: 1, branches: 2 }
+        ]
+      )
+      yield* t
+        .branch(chat.chatId, fork.id)
+        .change({ _tag: "Detach", alias: "check", agent: null, expectedRevision: b.revisionId })
+      assert.deepStrictEqual(yield* uses(b), { chats: 1, branches: 1 })
+
+      yield* t.library({ _tag: "Delete", functionId: b.functionId, expectedRevision: b.revisionId })
+      yield* t.library({ _tag: "Purge", functionId: b.functionId })
+      const state = foldState(
+        yield* t.reader.StateEventsAt({
+          userId: t.userId,
+          chatId: chat.chatId,
+          forkId: chat.main,
+          slotId: user.slotId
+        })
+      )
+      assert.isUndefined(state.functionAttachments)
+      const main = t.branch(chat.chatId, chat.main)
+      assert.deepStrictEqual((yield* main.list).items, [])
+      assert.strictEqual((yield* main.change(save("check"))).action, "created")
+    })
+  )
+
   it.effect("a story's function is published as a copy the story doesn't follow", () =>
     Effect.gen(function* () {
       const t = yield* setup
@@ -695,6 +977,106 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
       })
       const undo = t.writer.UndoRolloutEffect({ userId: t.userId, rolloutId, toolCallId: "c3", seq: 0 })
       assert.strictEqual(yield* outcome(undo), "EffectUndoRefused")
+    })
+  )
+
+  it.effect("a run's own changes to one function carry into the next turn, and a user's change doesn't", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const turn = (name: string) =>
+        Effect.gen(function* () {
+          const chat = yield* t.api.CreateWorkshop({ grants: OPEN_LIBRARY })
+          const rolloutId = uuidv7()
+          const { version } = yield* t.writer.AppendMessage({
+            userId: t.userId,
+            chatId: chat.id,
+            forkId: chat.currentForkId,
+            parentSlotId: chat.activeLeafSlotId,
+            branch: false,
+            version: new NewVersion({
+              speakerEntityId: null,
+              writer: "model",
+              content: "Done.",
+              status: "complete",
+              macroMode: "verbatim",
+              origin: "generated"
+            }),
+            commitDraft: null
+          })
+          yield* fixtureSql(config.dataDir, [
+            {
+              sql: `INSERT INTO rollouts(id,chat_id,kind,status,role,request_class,created_at,updated_at)
+                VALUES (?,?,'workshop','running','assistant','interactive',1,1)`,
+              params: [rolloutId, chat.id]
+            },
+            {
+              sql: `INSERT INTO rollout_payloads(rollout_id, context_snapshot_json, transcript_json)
+                VALUES (?, '{"continuity":true}', '[]')`,
+              params: [rolloutId]
+            },
+            { sql: "UPDATE version_records SET rollout_id = ? WHERE id = ?", params: [rolloutId, version.id] }
+          ])
+          let calls = 0
+          const change = (change: Parameters<typeof t.writer.AgentChangeLibraryFunction>[0]["change"]) =>
+            Effect.map(
+              t.writer.AgentChangeLibraryFunction({
+                userId: t.userId,
+                rolloutId,
+                // Falling names: only the time they ran at can put them in order.
+                toolCallId: `c${9 - calls++}`,
+                change
+              }),
+              (text) => JSON.parse(text) as { id: FunctionId; revision: FunctionRevisionId }
+            )
+          const { id: functionId, revision } = yield* change({ _tag: "Create", definition: define(name, "return 0") })
+          const revise = (n: number, expectedRevision: FunctionRevisionId) =>
+            Effect.map(
+              change({
+                _tag: "Revise",
+                functionId,
+                definition: define(name, `return ${n}`),
+                expectedRevision
+              }),
+              (one) => one.revision
+            )
+          const user = (n: number, expectedRevision: FunctionRevisionId) =>
+            Effect.map(
+              t.library({ _tag: "Revise", functionId, definition: define(name, `return ${n}`), expectedRevision }),
+              (one) => one.revisionId
+            )
+          const broken = Effect.map(
+            t.reader.RolloutMaterial({ userId: t.userId, versionId: version.id }),
+            (material) => material.effectsReason !== null
+          )
+          return { functionId, revision, change, revise, user, broken }
+        })
+
+      // Created, revised twice, archived and taken out again: the last standing is one it had before.
+      const own = yield* turn("chained")
+      assert.isFalse(yield* own.broken)
+      const second = yield* own.revise(1, own.revision)
+      assert.isFalse(yield* own.broken)
+      const third = yield* own.revise(2, second)
+      assert.isFalse(yield* own.broken)
+      for (const archived of [true, false]) {
+        yield* own.change({ _tag: "SetArchived", functionId: own.functionId, archived, expectedRevision: third })
+        assert.isFalse(yield* own.broken)
+      }
+      const users = yield* own.user(3, third)
+      assert.isTrue(yield* own.broken)
+      // Putting an old revision back is a change too, though the run left it standing once.
+      yield* t.library({
+        _tag: "RestoreRevision",
+        functionId: own.functionId,
+        revisionId: second,
+        expectedRevision: users
+      })
+      assert.isTrue(yield* own.broken)
+
+      // A user's change between two of the run's own.
+      const mixed = yield* turn("mixed")
+      yield* mixed.revise(2, yield* mixed.user(1, mixed.revision))
+      assert.isTrue(yield* mixed.broken)
     })
   )
 

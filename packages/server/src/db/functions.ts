@@ -28,6 +28,7 @@ import { onForkPath } from "./forks.ts"
 import { NotFound } from "./ops.ts"
 import type { ForkRow } from "./rows.ts"
 import { functionEventsThrough } from "./stateRead.ts"
+import { withoutPurged } from "./stateRefs.ts"
 
 export interface RevisionRow {
   readonly id: string
@@ -113,6 +114,19 @@ export const toDefinition = (row: RevisionRow, body: string): FunctionDefinition
   body
 })
 
+/** The revisions of one function a name has had without a break: taken away or given to another, it starts anew. */
+interface Line {
+  readonly function: string
+  readonly revisions: Set<string>
+}
+const extend = (lines: Map<string, Line>, key: string, id: string, revision: string) => {
+  const line = lines.get(key)
+  if (line?.function === id) line.revisions.add(revision)
+  else lines.set(key, { function: id, revisions: new Set([revision]) })
+}
+/** An alias is one agent's, or everyone's: each is attached on its own. */
+const pinKey = (alias: string, agent: string | null) => JSON.stringify([alias, agent])
+
 export const makeFunctionQueries = (sql: SqlClient.SqlClient) => {
   const meta = sql.literal(META)
 
@@ -145,7 +159,9 @@ export const makeFunctionQueries = (sql: SqlClient.SqlClient) => {
 
   /**
    * A branch's functions at a position: its own names, the revisions each name has had on this
-   * path (oldest first), and its attachments. What a purge erased is left out.
+   * path (oldest first), and its attachments. What a purge erased is left out. `local` and `pinned`
+   * are what a run may still have frozen; `setHere` is the version that names last changed by a
+   * swipe of this very message belong to.
    */
   const branchAt = Effect.fnUntraced(function* (
     userId: UserId,
@@ -167,16 +183,44 @@ export const makeFunctionQueries = (sql: SqlClient.SqlClient) => {
       if (!own) return yield* new NotFound({ entity: "version", id: at.versionId })
     }
     const slotId = at.slotId === undefined ? ((yield* displayEndOf(sql, at.chatId, fork)) as SlotId | null) : at.slotId
-    const events = (yield* functionEventsThrough(sql, at.chatId, slotId, fork.id, at.versionId ?? null)).map(
-      (row) => ({ scope: null, data: { key: row.key, value: JSON.parse(row.value_json) } }) as FoldableEvent
+    const stored = (yield* functionEventsThrough(sql, at.chatId, slotId, fork.id, at.versionId ?? null)).map(
+      (row) =>
+        ({
+          scope: null,
+          data: { key: row.key, value: JSON.parse(row.value_json) },
+          on: row.slot_id === slotId ? row.version_id : null
+        }) as FoldableEvent & { readonly on: string | null }
     )
+    const events = (yield* withoutPurged(sql, stored)) as typeof stored
     const state = foldState(events)
     const had = new Map<string, Array<FunctionBinding>>()
-    for (const { data } of events) {
-      if (data.key !== "function.bind") continue
-      const { name, function: id, revision } = data.value
-      const earlier = (had.get(name) ?? []).filter((one) => one.revision !== revision)
-      had.set(name, [...earlier, { function: id, revision, status: "active" }])
+    const local = new Map<string, Line>()
+    const pinned = new Map<string, Line>()
+    const setHere = new Map<string, VersionId | null>()
+    for (const { data, on } of events) {
+      switch (data.key) {
+        case "function.bind": {
+          const { name, function: id, revision } = data.value
+          const earlier = (had.get(name) ?? []).filter((one) => one.revision !== revision)
+          had.set(name, [...earlier, { function: id, revision, status: "active" }])
+          extend(local, name, id, revision)
+          setHere.set(name, on as VersionId | null)
+          break
+        }
+        case "function.remove":
+          local.delete(data.value.name)
+          setHere.set(data.value.name, on as VersionId | null)
+          break
+        case "function.archive":
+          setHere.set(data.value.name, on as VersionId | null)
+          break
+        case "function.attach":
+          extend(pinned, pinKey(data.value.alias, data.value.agent), data.value.function, data.value.revision)
+          break
+        case "function.detach":
+          pinned.delete(pinKey(data.value.alias, data.value.agent))
+          break
+      }
     }
     const attached = state.functionAttachments ?? []
     const rows = yield* revisions([
@@ -198,6 +242,9 @@ export const makeFunctionQueries = (sql: SqlClient.SqlClient) => {
       slotId,
       functions: new Map(Object.entries(state.functions ?? {})),
       had: had as ReadonlyMap<string, ReadonlyArray<FunctionBinding>>,
+      local: local as ReadonlyMap<string, Line>,
+      pinned: pinned as ReadonlyMap<string, Line>,
+      setHere: setHere as ReadonlyMap<string, VersionId | null>,
       attachments: attached.filter((one) => rows.has(one.revision) && originals.has(one.function)),
       originals: originals as ReadonlyMap<string, Pick<LibraryRow, "id" | "head_revision_id" | "deleted_at">>,
       rows: rows as ReadonlyMap<string, RevisionRow>
@@ -276,6 +323,24 @@ export const listed = (branch: Branch, agent?: string): ReadonlyArray<BranchFunc
       )
     })
   }))
+}
+
+/**
+ * Whether `agent` was given exactly this revision under this name, and the name not taken away
+ * since: what a run froze goes on through newer revisions and pins, and nothing else loads.
+ */
+export const stillGiven = (
+  branch: Branch,
+  agent: string,
+  asked: Pick<FrozenFunction, "name" | "source" | "functionId" | "revisionId">
+) => {
+  const lines =
+    asked.source === "local"
+      ? [branch.local.get(asked.name)]
+      : attachmentsOf(branch, agent)
+          .filter((one) => one.alias === asked.name)
+          .map((one) => branch.pinned.get(pinKey(one.alias, one.agent)))
+  return lines.some((line) => line?.function === asked.functionId && line.revisions.has(asked.revisionId))
 }
 
 /** The functions `agent` can call now, by name. */

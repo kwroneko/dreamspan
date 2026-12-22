@@ -15,6 +15,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Data, Effect } from "effect"
 import type { SqlClient, SqlError } from "effect/sql"
 import { reachableSlot } from "./graphReachability.ts"
+import { eraseUnreachableFunctions } from "./functionPurge.ts"
 import { forkRecency, forksShowing, lastShown, onForkPath, sharedDepth } from "./forks.ts"
 import {
   displayThrough,
@@ -1667,6 +1668,7 @@ export const makeBin = (sql: SqlClient.SqlClient, defaults: BinLimits, now: () =
       for (const item of erasedMessages)
         yield* sql`DELETE FROM bin_items WHERE kind = 'message' AND target_id = ${item.target_id}`
       for (const chatId of new Set(erasedMessages.map((item) => item.chat_id))) yield* relocateLeaf(chatId)
+      for (const { chat_id } of chats) yield* eraseUnreachableFunctions(sql, chat_id)
       return swept
     })
 
