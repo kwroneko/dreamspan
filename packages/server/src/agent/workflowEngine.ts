@@ -10,6 +10,8 @@ import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { McpConnection } from "@dreamspan/shared/mcp.ts"
+import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
+import { HANDOFF_RESULT_CHARS, type ScriptHandoff } from "@dreamspan/shared/scriptHandoffs.ts"
 import { foldState, type ChatState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
 import {
@@ -28,6 +30,7 @@ import type { ExecutionRegistry } from "../execution.ts"
 import { toolForKind } from "../execution.ts"
 import type { McpConnectionsShape } from "../mcp/McpConnections.ts"
 import { outsideEffect } from "./effects.ts"
+import { type RecordedCall, withScriptCalls } from "./scriptJournal.ts"
 import { toolData, toolDataParts } from "./toolData.ts"
 import type { BoundImageModel, FrozenTool, RolloutTool } from "./tools.ts"
 import { mcpEntriesForSlotItems, mcpOfferTools, readResultTool, type McpWorkshopEntry } from "./tools/mcp.ts"
@@ -37,7 +40,7 @@ import { VISUAL_MEDIA_TOOL_IDS } from "./tools/visualMedia.ts"
 /** Generalized terminal tool name ending any non-Reply workflow stage. */
 export const FINISH_STAGE = "finish_stage"
 
-const INCLUDED_CALL_MAX_CHARS = 24_000
+const INCLUDED_CALL_MAX_CHARS = HANDOFF_RESULT_CHARS
 
 const DEFAULT_LEGACY_STORY_TOOLS: ReadonlyArray<string> = [
   "expand_summary",
@@ -77,6 +80,8 @@ export interface CompletedStageResult {
   readonly includeAutoSummary: boolean
   readonly handoff: StageHandoffPayload
   readonly messages: ReadonlyArray<AgentMessage>
+  /** What its `run_js` calls leave for one stage's handoff (chat/stageRuns.ts `withStageScripts`). */
+  readonly scripts?: ReadonlyArray<ScriptHandoff>
   readonly tools: ReadonlyArray<FrozenTool>
   readonly steps: ReadonlyArray<RolloutStep>
   readonly outboundHandoffs: ReadonlyArray<PlannedOutboundHandoff>
@@ -107,14 +112,6 @@ const cleanToolOutput = (raw: string): string => {
     return toolData(truncateText(parts.text.trim()), parts.frame)
   }
   return truncateText(raw.trim())
-}
-
-interface RecordedCall {
-  readonly id: string
-  readonly name: string
-  readonly args: Readonly<Record<string, unknown>>
-  readonly result: string
-  readonly isError: boolean
 }
 
 const collectCalls = (messages: ReadonlyArray<AgentMessage>): Array<RecordedCall> => {
@@ -160,6 +157,135 @@ const argLabel = (args: Readonly<Record<string, unknown>>, tool?: FrozenTool): s
   }
   const first = Object.values(args).find((v) => typeof v === "string" || typeof v === "number")
   return first === undefined ? "" : oneLine(String(first), 80)
+}
+
+const ROLL = "roll_dice"
+/** Tools whose arguments hold a stored function's source (spec/JAVASCRIPT.md §9). */
+const FUNCTION_CHANGES: ReadonlySet<string> = new Set([
+  "save_function",
+  "remove_function",
+  "archive_function",
+  "restore_function"
+])
+const FUNCTION_ACTIONS: ReadonlySet<unknown> = new Set([
+  "created",
+  "updated",
+  "unchanged",
+  "removed",
+  "archived",
+  "unarchived",
+  "restored"
+])
+const FUNCTION_NAME = /^[A-Za-z_$][\w$]{0,63}$/
+const REVISION_ID = /^[\w-]{1,64}$/
+
+const changesFunction = (call: RecordedCall): boolean =>
+  FUNCTION_CHANGES.has(call.name) || call.child?.state.some((key) => key.startsWith("function.")) === true
+
+const functionName = (value: unknown): string => (typeof value === "string" && FUNCTION_NAME.test(value) ? value : "")
+const revisionOf = (value: unknown): string => (typeof value === "string" && REVISION_ID.test(value) ? value : "")
+
+/** Said of a call that failed after storage had its change: the change stands. */
+const SAVED_THEN_FAILED = "the change was saved, then it failed"
+
+/**
+ * What changed a stored function did, from the operation and its revision id: never its source or
+ * raw answer. Every field taken from the answer is checked, so what it looks like proves nothing.
+ */
+const functionChange = (call: RecordedCall): string => {
+  const answer = ((): Readonly<Record<string, unknown>> => {
+    try {
+      // A call that failed after its change answered with the failure; the change's own answer was saved.
+      const value: unknown = JSON.parse(toolDataParts((call.child?.saved ?? call.result).trim()).text)
+      return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {}
+    } catch {
+      return {}
+    }
+  })()
+  const name = functionName(answer.name) || functionName(call.args.name)
+  const action = FUNCTION_ACTIONS.has(answer.action) ? String(answer.action) : "changed"
+  // A removed function has no revision any more: the one it had is what a restore needs.
+  const revision = revisionOf(answer.revision)
+  const previous = revision ? "" : revisionOf(answer.previousRevision)
+  return (
+    `- ${call.name}: function${name ? ` ${name}` : ""} ${action}` +
+    (revision ? `, revision ${revision}` : previous ? `, last revision ${previous}` : "") +
+    (call.isError ? `; ${SAVED_THEN_FAILED}` : "")
+  )
+}
+
+/** Text a script's call left, on one line: its values may come from outside, so it can't open or
+ * close a tag, or begin a section of the handoff. */
+const plainLine = (text: string, max: number): string =>
+  oneLine(text.replace(/\s*\n\s*/g, " · "), max)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+
+/**
+ * What a call was about, for its line or heading. A script's code and a function's body never
+ * stand here. A script's call is named by what the journal says alone, never by the tool's
+ * definition: a stage run again from storage may not have it, and its brief must stay the same.
+ */
+const callLabel = (call: RecordedCall, tool?: FrozenTool): string => {
+  if (call.name === RUN_JS) return ""
+  if (changesFunction(call) || call.name === "read_function") return functionName(call.args.name)
+  if (!call.child) return argLabel(call.args, tool)
+  if (call.child.attached !== null) return plainLine(call.child.attached, 100)
+  const value = ["title", "name", "note", "character", "background"]
+    .map((key) => call.args[key])
+    .find((field) => typeof field === "string" && field.trim() !== "")
+  return value === undefined ? "" : plainLine(String(value), 80)
+}
+
+/** Whether a call changed the chat. For a script's call storage says it, whatever the tool answered. */
+const changedState = (call: RecordedCall, tool?: FrozenTool): boolean => {
+  if (call.name === RUN_JS) return false
+  if (call.child) return call.child.changed
+  // Only sessions with scripts have these tools, and a run read back from storage may lack their definition.
+  return !call.isError && (tool ? tool.effect === "chat_state" : FUNCTION_CHANGES.has(call.name))
+}
+
+const HIDDEN_ROLL = "[hidden DM roll — do not reveal raw number unless appropriate]"
+const HOLDS_HIDDEN_ROLL = "[contains a hidden DM roll — do not reveal raw number unless appropriate]"
+
+/** Arguments the journal couldn't keep can't say that a roll was public. */
+const isHiddenRoll = (call: RecordedCall): boolean =>
+  call.name === ROLL && (call.args.hidden === true || (call.child !== undefined && call.child.args === undefined))
+
+const rollLine = (call: RecordedCall): string => {
+  const text = call.child ? plainLine(call.result, 2_000) : cleanToolOutput(call.result)
+  return `- ${text}${isHiddenRoll(call) ? ` ${HIDDEN_ROLL}` : ""}`
+}
+
+const stateLine = (call: RecordedCall, tool?: FrozenTool): string => {
+  if (changesFunction(call)) return functionChange(call)
+  const label = callLabel(call, tool)
+  const head = label ? `- ${call.name} (${label})` : `- ${call.name}`
+  if (!call.child) return `${head}: ${oneLine(cleanToolOutput(call.result), 180)}`
+  const done = plainLine(call.result, 180) || `changed ${call.child.state.join(", ") || "the chat"}`
+  return call.isError ? `${head}: ${SAVED_THEN_FAILED}: ${done}` : `${head}: ${done}`
+}
+
+/**
+ * A script's result, or one of its calls', as a stage chose to pass it on. All of it is quoted,
+ * whatever it looks like: code can write the app's own framing, so none is taken off and none
+ * believed. What the app says about it stands outside the quote.
+ */
+const chosenScriptText = (call: RecordedCall, holdsHiddenRoll: boolean): string => {
+  const text = call.result.trim()
+  const data = call.child?.output?.data
+  const room = Math.max(0, INCLUDED_CALL_MAX_CHARS - text.length)
+  return [
+    ...(isHiddenRoll(call) ? [HIDDEN_ROLL] : holdsHiddenRoll ? [HOLDS_HIDDEN_ROLL] : []),
+    toolData(text.slice(0, INCLUDED_CALL_MAX_CHARS)),
+    ...(text.length > INCLUDED_CALL_MAX_CHARS ? [`[Truncated at ${INCLUDED_CALL_MAX_CHARS} characters.]`] : []),
+    ...(data !== undefined && room > 0 ? [toolData(data.slice(0, room), "Its data as JSON:")] : []),
+    ...(data !== undefined && data.length > room
+      ? [room > 0 ? `[Data truncated at ${room} characters.]` : "[Its data is left out: the result is too long.]"]
+      : []),
+    ...(call.child?.truncated ? ["[Only part of this result was kept when the call was made.]"] : [])
+  ].join("\n")
 }
 
 /**
@@ -337,6 +463,23 @@ export const parseFinishStageArgs = (
   }
 }
 
+/** What a finished stage's handoff to `targetStage` takes from it, by its brief, the mode and the ids it chose. */
+export const handoffParts = (
+  targetStage: PlannedStage,
+  inbound: PlannedStage["inboundHandoffs"][number],
+  src: CompletedStageResult
+) => {
+  const brief = (src.handoff.briefs[targetStage.stage.id] ?? "").trim()
+  return {
+    brief,
+    summary: src.includeAutoSummary && (inbound.mode !== "optional" || brief.length > 0),
+    callIds:
+      src.outboundHandoffs.length === 1 || brief.length > 0
+        ? [...new Set((src.handoff.includeCallIds ?? []).map((id) => id.trim()).filter(Boolean))]
+        : []
+  }
+}
+
 /**
  * Formats all incoming `<stage_handoff from="Stage Name">` blocks addressed to `targetStage`
  * from completed upstream stages (spec/WORKFLOWS.md §5.4). Only handoffs explicitly targeting
@@ -352,52 +495,46 @@ export const buildIncomingHandoffs = (
     if (!src) continue
 
     const toolByName = new Map(src.tools.map((t) => [t.name, t]))
-    const calls = collectCalls(src.messages)
+    // A script's own calls stand right after it. A background stage has its rollout to itself, so
+    // its records have no scope; blocking stages share one and are told apart by theirs.
+    const scripts = src.scripts ?? []
+    const calls = withScriptCalls(
+      collectCalls(src.messages),
+      scripts,
+      src.sidecarRolloutId === undefined ? src.stageId : null
+    )
     const sections: Array<string> = []
-    const brief = (src.handoff.briefs[targetStage.stage.id] ?? "").trim()
-    const targetAddressed = inbound.mode !== "optional" || brief.length > 0
+    const { brief, summary, callIds: includeCallIds } = handoffParts(targetStage, inbound, src)
 
-    if (src.includeAutoSummary && targetAddressed) {
+    if (summary) {
       // 1. Verbatim dice results
-      const diceCalls = calls.filter((c) => c.name === "roll_dice" && !c.isError)
-      if (diceCalls.length > 0) {
-        const lines = diceCalls.map((c) => {
-          const hidden = c.args.hidden === true ? " [hidden DM roll — do not reveal raw number unless appropriate]" : ""
-          return `- ${cleanToolOutput(c.result)}${hidden}`
-        })
-        sections.push(`Dice rolls:\n${lines.join("\n")}`)
-      }
+      const diceCalls = calls.filter((c) => c.name === ROLL && !c.isError)
+      if (diceCalls.length > 0) sections.push(`Dice rolls:\n${diceCalls.map(rollLine).join("\n")}`)
       // 2. Compact state mutations
-      const mutations = calls.filter((c) => !c.isError && toolByName.get(c.name)?.effect === "chat_state")
+      const mutations = calls.filter((c) => changedState(c, toolByName.get(c.name)))
       if (mutations.length > 0) {
-        const lines = mutations.map((c) => {
-          const meta = toolByName.get(c.name)
-          const label = argLabel(c.args, meta)
-          const summary = oneLine(cleanToolOutput(c.result), 180)
-          return label ? `- ${c.name} (${label}): ${summary}` : `- ${c.name}: ${summary}`
-        })
+        const lines = mutations.map((c) => stateLine(c, toolByName.get(c.name)))
         sections.push(`State updated before this stage:\n${lines.join("\n")}`)
       }
     }
 
     // 3. Verbatim tool outputs requested via include_call_ids
-    const includeCallIds =
-      src.outboundHandoffs.length === 1 || brief.length > 0
-        ? [...new Set((src.handoff.includeCallIds ?? []).map((id) => id.trim()).filter(Boolean))]
-        : []
     if (includeCallIds.length > 0) {
+      const hidden = new Set(scripts.flatMap((script) => (script.hiddenRoll ? [script.outerCallId] : [])))
       const refBlocks: Array<string> = []
       for (const id of includeCallIds) {
         const matchedCalls = calls.filter((c) => c.id === id)
         for (const call of matchedCalls) {
-          if (src.includeAutoSummary && targetAddressed && call.name === "roll_dice" && !call.isError) continue
+          if (summary && call.name === ROLL && !call.isError) continue
           const meta = toolByName.get(call.name)
-          const label = argLabel(call.args, meta)
+          const label = callLabel(call, meta)
           const header = label ? `${call.name} (${label})` : call.name
           const formatted =
-            meta?.mcp !== undefined && toolDataParts(call.result).frame === undefined
-              ? toolData(truncateText(call.result.trim()))
-              : cleanToolOutput(call.result)
+            call.child !== undefined || call.name === RUN_JS
+              ? chosenScriptText(call, call.name === RUN_JS && hidden.has(call.id))
+              : meta?.mcp !== undefined && toolDataParts(call.result).frame === undefined
+                ? toolData(truncateText(call.result.trim()))
+                : cleanToolOutput(call.result)
           refBlocks.push(`[${header}]\n${formatted}`)
         }
       }

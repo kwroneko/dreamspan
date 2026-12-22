@@ -50,6 +50,7 @@ import { type OpsOf, serveOps } from "./opsOf.ts"
 import { makeProviderReadHandlers } from "./providerReads.ts"
 import { makeRouteGuardReadHandlers } from "./routeGuard.ts"
 import { makeWorkflowReadHandlers } from "./workflowReads.ts"
+import { makeScriptHandoffReadHandlers } from "./scriptHandoffReads.ts"
 import { makeScriptJournalReadHandlers } from "./scriptJournalOps.ts"
 import { makeAgentTurnReadHandlers } from "./agentTurnReads.ts"
 import { makeThinkingPreservationReadHandlers } from "./thinkingPreservation.ts"
@@ -129,7 +130,8 @@ const serveReader = (
                 makeWorkflowReadHandlers,
                 makeThinkingPreservationReadHandlers,
                 makeAgentTurnReadHandlers,
-                makeScriptJournalReadHandlers
+                makeScriptJournalReadHandlers,
+                makeScriptHandoffReadHandlers
               ]),
               ([
                 history,
@@ -171,7 +173,8 @@ const serveReader = (
                 workflows,
                 thinkingPreservation,
                 agentTurns,
-                scripts
+                scripts,
+                scriptHandoffs
               ]) =>
                 ReadOps.of(
                   stateModuleHandlers(
@@ -185,6 +188,7 @@ const serveReader = (
                         ...thinkingPreservation,
                         ...agentTurns,
                         ...scripts,
+                        ...scriptHandoffs,
                         ...accounts,
                         ...imports,
                         ...chatSetup,

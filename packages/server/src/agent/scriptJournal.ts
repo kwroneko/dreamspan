@@ -27,9 +27,9 @@ import {
   type ScriptOutcome,
   type ScriptOutput,
   type ScriptRecovery,
-  type ScriptResult,
-  type ScriptRun
+  type ScriptResult
 } from "@dreamspan/shared/scriptJournal.ts"
+import type { ScriptHandoffCall } from "@dreamspan/shared/scriptHandoffs.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Reader, Writer } from "../db/Database.ts"
 import type { RolloutTool } from "./tools.ts"
@@ -234,26 +234,41 @@ export const scriptJournal = (run: {
   }
 }
 
-/** A call as workflow handoffs read one (agent/workflowEngine.ts `RecordedCall`). */
-interface RecordedCall {
+/** A call as workflow handoffs read one (agent/workflowEngine.ts). */
+export interface RecordedCall<Child = ScriptHandoffCall> {
   readonly id: string
   readonly name: string
   readonly args: Readonly<Record<string, unknown>>
   readonly result: string
   readonly isError: boolean
+  /** A script's own call, as the journal has it: absent for the provider's calls. */
+  readonly child?: Child
+}
+
+/** What of a script's call its place in a stage's calls needs. */
+interface ListedCall {
+  readonly callId: string
+  readonly tool: string
+  readonly status: string
+  readonly args?: unknown
+  readonly output?: { readonly text: string }
+  readonly error: { readonly message: string } | null
 }
 
 /**
  * A stage's calls with each script's own calls right after it, in the order they were issued, so
  * its rolls and state changes reach the handoff once each and `include_call_ids` can name them.
- * `scripts` are the run's, read with `detail`; only `scope`'s are used. Calls that changed
- * nothing because they never ran are left out.
+ * Only `scope`'s scripts are used. Calls that changed nothing because they never ran are left out.
  */
-export const withScriptCalls = (
-  calls: ReadonlyArray<RecordedCall>,
-  scripts: ReadonlyArray<ScriptRun>,
+export const withScriptCalls = <Child extends ListedCall>(
+  calls: ReadonlyArray<RecordedCall<Child>>,
+  scripts: ReadonlyArray<{
+    readonly outerCallId: string
+    readonly scope: string | null
+    readonly calls: ReadonlyArray<Child>
+  }>,
   scope: string | null
-): Array<RecordedCall> => {
+): Array<RecordedCall<Child>> => {
   const byOuter = new Map(scripts.filter((s) => s.scope === scope).map((s) => [s.outerCallId, s]))
   const listed = new Set<string>()
   return calls.flatMap((call) => {
@@ -268,7 +283,8 @@ export const withScriptCalls = (
               name: child.tool,
               args: (child.args ?? {}) as Readonly<Record<string, unknown>>,
               result: child.output?.text ?? child.error?.message ?? "",
-              isError: child.status === "failed"
+              isError: child.status === "failed",
+              child
             }
           ]
         : []

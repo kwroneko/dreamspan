@@ -58,7 +58,14 @@ import {
 import { withoutRunRequests } from "../agent/compaction.ts"
 import { joinStages, matchesStageGraph, stageGraph } from "../agent/stageResume.ts"
 import { SidecarRunner } from "./SidecarRunner.ts"
-import { PLAIN_WORKFLOW_KEY, backgroundSources, type StageBrief, stageBriefs, stageResultRecord } from "./stageRuns.ts"
+import {
+  PLAIN_WORKFLOW_KEY,
+  backgroundSources,
+  type StageBrief,
+  stageBriefs,
+  stageResultRecord,
+  withStageScripts
+} from "./stageRuns.ts"
 import type { StageAssembly } from "../agent/session.ts"
 import type { PersistentStage } from "../agent/workshopCompactor.ts"
 import {
@@ -1982,6 +1989,11 @@ export const layer = Layer.effect(
 
           // Shared DAG execution state
           const completed = new Map<string, CompletedStageResult>()
+          /** What `target` starts from; it doesn't start when that can't be read (stageRuns.ts). */
+          const sourcesOf = (target: PlannedStage) =>
+            withStageScripts({ reader, userId, rolloutId }, target, completed).pipe(
+              Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("ScriptHandoffs"))
+            )
           const liveStages = new Map<string, VersionStage>()
           const setLiveStage = (entry: VersionStage) => {
             liveStages.set(entry.id, entry)
@@ -1993,6 +2005,7 @@ export const layer = Layer.effect(
           let accumulatedSteps: Array<RolloutStep> = []
           const launchedBackground = new Set(request.splitSwipe?.staleBackground)
           const startedBeforeReply = new Set<string>()
+          const unreadHandoffs = new Set<string>()
           let replyCompleted = false
           let turnPassed = false
           let aborted = false
@@ -2091,14 +2104,28 @@ export const layer = Layer.effect(
                 )
                 if (!ready) continue
                 launchedBackground.add(bg.stage.id)
+                const sources = yield* sourcesOf(bg).pipe(
+                  Effect.catch(() =>
+                    Effect.sync(() => {
+                      // Not started, so a later wave tries again. The stages before it stay done.
+                      launchedBackground.delete(bg.stage.id)
+                      if (unreadHandoffs.has(bg.stage.id)) return null
+                      unreadHandoffs.add(bg.stage.id)
+                      request.onNotice?.(`Stage "${bg.stage.name}" didn't start: its handoff couldn't be read.`)
+                      return null
+                    })
+                  )
+                )
+                if (turnPassed || aborted) return
+                if (sources === null) continue
                 if (bg.startsBeforeReply && !replyCompleted) startedBeforeReply.add(bg.stage.id)
                 const bgModel = resolvedSlots.models[bg.stage.modelSlot]?.models[0] ?? effectiveMainModel
                 const bgPreset = resolvedSlots.presets[bg.stage.presetSlot]?.preset
                 const bgTools = resolveToolsForStage(bg, bgModel)
                 const bgContinuity = stageContinuityOf(bg.stage)
                 // A persistent stage keeps its briefs in its history, so they aren't sent to it twice.
-                const bgBriefs = bgContinuity === "persistent" ? stageBriefs(bg, completed) : []
-                const bgHandoffs = bgContinuity === "persistent" ? "" : buildIncomingHandoffs(bg, completed)
+                const bgBriefs = bgContinuity === "persistent" ? stageBriefs(bg, sources) : []
+                const bgHandoffs = bgContinuity === "persistent" ? "" : buildIncomingHandoffs(bg, sources)
                 const bgThinkingOverride = stageThinkingOverrideOf(bg.stage)
                 const seesReply = dependsOnStage(plan, bg.stage.id, plan.reply.stage.id)
                 yield* sidecarRunner.launch({
@@ -2115,7 +2142,7 @@ export const layer = Layer.effect(
                   noteAgent: noteAgentId(wfData.workflowRef, bg.stage),
                   workflowRef: wfData.workflowRef,
                   plannedStage: bg,
-                  sources: backgroundSources(bg, completed),
+                  sources: backgroundSources(bg, sources),
                   startsBeforeReply: bg.startsBeforeReply,
                   stageContinuity: bgContinuity,
                   workflowKey,
@@ -2178,6 +2205,7 @@ export const layer = Layer.effect(
             Effect.gen(function* () {
               const { plannedStage, position, onSteps, saveTranscript } = opts
               const { stage } = plannedStage
+              const sources = yield* sourcesOf(plannedStage)
               const stageModelChoice = resolvedSlots.models[stage.modelSlot]?.models[0] ?? effectiveMainModel
               const stagePresetChoice = resolvedSlots.presets[stage.presetSlot]?.preset
               const stageTools = resolveToolsForStage(plannedStage, stageModelChoice)
@@ -2215,9 +2243,9 @@ export const layer = Layer.effect(
               const contract = stageContractText(plannedStage, allowPass)
               const stContinuity = stageContinuityOf(stage)
               const stThinkingOverride = stageThinkingOverrideOf(stage)
-              const stagePendingHandoffs = stContinuity === "persistent" ? stageBriefs(plannedStage, completed) : []
+              const stagePendingHandoffs = stContinuity === "persistent" ? stageBriefs(plannedStage, sources) : []
               const volatileStageHandoffs =
-                stContinuity === "persistent" ? undefined : buildIncomingHandoffs(plannedStage, completed)
+                stContinuity === "persistent" ? undefined : buildIncomingHandoffs(plannedStage, sources)
 
               const waitedPartialBatch = yield* stagePartialBatch(stage)
               const stageAssembly: StageAssembly = {
@@ -2651,6 +2679,7 @@ export const layer = Layer.effect(
             Stream.unwrap(
               Effect.gen(function* () {
                 if (turnPassed) return Stream.empty
+                const sources = yield* sourcesOf(plan.reply)
                 yield* pinRun(replyStage)
                 const replyAssetsManifest = replyToolsResolved.hasVisualTools
                   ? yield* buildStoryAssetsManifest(reader, {
@@ -2690,9 +2719,9 @@ export const layer = Layer.effect(
 
                 const replyContinuity = stageContinuityOf(replyStage)
                 const replyThinkingOverride = stageThinkingOverrideOf(replyStage)
-                const replyPendingHandoffs = replyContinuity === "persistent" ? stageBriefs(plan.reply, completed) : []
+                const replyPendingHandoffs = replyContinuity === "persistent" ? stageBriefs(plan.reply, sources) : []
                 const volatileReplyHandoffs =
-                  replyContinuity === "persistent" ? undefined : buildIncomingHandoffs(plan.reply, completed)
+                  replyContinuity === "persistent" ? undefined : buildIncomingHandoffs(plan.reply, sources)
 
                 const writerPartialBatch = yield* stagePartialBatch(replyStage)
                 const writerAssembly: StageAssembly = {

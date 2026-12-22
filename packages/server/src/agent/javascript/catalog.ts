@@ -4,6 +4,7 @@
 // `catalog`; every name, description and schema travels in it as one JSON string, read with
 // JSON.parse, so nothing a server, card or agent wrote is ever source.
 import { MCP_TOOL_NAME_LIMIT } from "@dreamspan/shared/mcp.ts"
+import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
 import { createHash } from "node:crypto"
 import { matchPatterns, type Skill } from "../toolLoading.ts"
 import type { FrozenTool } from "../tools.ts"
@@ -13,7 +14,7 @@ import { argumentsText, dataText, literalText, memberText, typeText } from "./si
 import { builtinToolDocs, builtinToolGroups, type ToolDoc, type ToolGroup } from "./toolDocs.ts"
 
 /** The one reserved tool a script is submitted with. */
-export const RUN_JS = "run_js"
+export { RUN_JS }
 
 /**
  * Native controls and transports: always called directly, never offered inside a script. Spelled

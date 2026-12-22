@@ -9,6 +9,7 @@ import {
   ScriptResult,
   ScriptRun
 } from "@dreamspan/shared/scriptJournal.ts"
+import { ScriptHandoff } from "@dreamspan/shared/scriptHandoffs.ts"
 import {
   HistoryAgent,
   HistoryEventDetail,
@@ -8983,6 +8984,22 @@ const ScriptJournalReadOps = RpcGroup.make(
       detail: Schema.optionalKey(Schema.Boolean)
     },
     success: Schema.Array(ScriptRun),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /**
+   * What the scripts behind these outer calls of one stage leave for its handoffs: with `summary`
+   * their rolls and changes, and the calls in `callIds`. Nothing else of the journal.
+   */
+  Rpc.make("ScriptHandoffs", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      scope: Schema.NullOr(Schema.String),
+      outerCallIds: Schema.Array(Schema.String),
+      summary: Schema.Boolean,
+      callIds: Schema.Array(Schema.String)
+    },
+    success: Schema.Array(ScriptHandoff),
     error: Schema.Union([NotFound, StorageError])
   }),
   /** The script call that may already have done this, here or in a run this one resumes, for a direct call. */
