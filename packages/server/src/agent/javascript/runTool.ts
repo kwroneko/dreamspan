@@ -23,11 +23,12 @@ import { failureKind, type NestedCalls, type NestedResult } from "../toolExecuto
 import { LOADERS } from "../toolLoading.ts"
 import { nestedCaller, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
 import type { JavaScriptCatalog } from "./catalog.ts"
+import { journaledFunctions, type ScriptFunctions } from "./journaledFunctions.ts"
 import { type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./limits.ts"
 import { isRoll, type NoticedCall, rollNumbers, scriptNotice } from "./notice.ts"
 import { runJavaScriptDefinition } from "./offer.ts"
 import { type HostImage, type ProjectedToolOutput, projectToolOutput, selectResultImages } from "./results.ts"
-import { JavaScriptCallError, type JavaScriptInvocation, runJavaScript } from "./runtime.ts"
+import { JavaScriptCallError, type JavaScriptInvocation, type JavaScriptOptions, runJavaScript } from "./runtime.ts"
 
 /** Image bytes (as base64) kept for one script's handles; later images are left out, marked `truncated`. */
 const KEPT_IMAGE_CHARS = 64 * 2 ** 20
@@ -71,6 +72,8 @@ interface ScriptPreparation {
   readonly catalog?: JavaScriptCatalog
   /** Trusted guest source, run after the catalog's. It must freeze what it defines. */
   readonly bootstrap?: string
+  /** Gives the script `fn`, with an empty table too. Absent: there is none. */
+  readonly functions?: ScriptFunctions
   /**
    * Once, after the result is recorded: `true` only for a script that completed and whose result
    * stands. So scratch is published here, or dropped.
@@ -98,12 +101,15 @@ export interface JavaScriptHost {
   readonly onInvocation?: (callId: string, invocation: JavaScriptInvocation) => void
   /**
    * Whether scripts may go on now, beyond what the executor checks of each tool: access to
-   * JavaScript, budgets, quotas. A text ends the script with it. Asked before the script starts
-   * (`tool` null), before each call is issued, and again right before its tool runs.
+   * JavaScript, budgets, quotas. A text ends the script with it. Asked before the script starts and
+   * before each use of a saved function (`tool` null), before each call is issued, and again right
+   * before its tool runs.
    */
   readonly gate?: (tool: string | null) => Effect.Effect<string | undefined>
   /** Takes secrets out of a call's arguments, for the record alone. */
   readonly redact?: (tool: string, args: Readonly<Record<string, unknown>>) => unknown
+  /** Takes secrets out of text a script's code wrote (a saved function's error), for the record alone. */
+  readonly scrub?: (text: string) => string
   /** Whether the user and the model may still see an image, asked when the script chose to show it. */
   readonly imageAllowed?: (image: Omit<HostImage, "data"> & { readonly tool: string }) => Effect.Effect<boolean>
   readonly prepare?: (script: {
@@ -337,27 +343,34 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
           )
         })
 
-      /** Gets a call its id, then has it take its turn. One at a time, so ids and turns follow the script. */
-      const issue = (
-        tool: string,
-        args: Readonly<Record<string, unknown>>,
-        signal: AbortSignal,
-        invocation: JavaScriptInvocation
-      ) =>
+      /** Before a call is issued, or a saved function used (`tool` null). Fails once the script must end. */
+      const mayGoOn = (tool: string | null, signal: AbortSignal) =>
         Effect.gen(function* () {
           const refused = yield* gate(tool)
           if (signal.aborted) return yield* end({ code: "stopped", message: STOPPED })
           if (ending) return yield* end(ending)
           if (refused !== undefined) return yield* end({ code: "not_allowed", message: refused })
+        })
+
+      /** Gets a call its id, then has it take its turn. One at a time, so ids and turns follow the script. */
+      const issue = (
+        tool: string,
+        args: Readonly<Record<string, unknown>>,
+        { signal, invocation, frame }: Parameters<JavaScriptOptions["call"]>[2]
+      ) =>
+        Effect.gen(function* () {
+          yield* mayGoOn(tool, signal)
           const resolved = host.resolve(tool)
           const recovery = resolved ? scriptRecovery(resolved) : "external"
           const recorded = host.redact ? host.redact(tool, args) : args
-          const { callId, ordinal } = yield* journal.issue(scriptId, { tool, recovery, args: recorded }).pipe(
-            Effect.catchTag("ScriptRefused", (e) => end({ code: e.reason, message: e.message })),
-            Effect.catchTag(["NotFound", "StorageError", "RpcClientError"], () =>
-              end({ code: "unsaved", message: CALL_NOT_RECORDED })
+          const { callId, ordinal } = yield* journal
+            .issue(scriptId, { tool, recovery, args: recorded, ...(frame === undefined ? {} : { frame }) })
+            .pipe(
+              Effect.catchTag("ScriptRefused", (e) => end({ code: e.reason, message: e.message })),
+              Effect.catchTag(["NotFound", "StorageError", "RpcClientError"], () =>
+                end({ code: "unsaved", message: CALL_NOT_RECORDED })
+              )
             )
-          )
           const child: Child = {
             callId,
             ordinal,
@@ -435,6 +448,15 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       const jobs: Array<Promise<void>> = []
       let line: Promise<void> = Promise.resolve()
       const over = () => undefined
+      const inOrder = <A>(step: () => Promise<A>): Promise<A> => {
+        const done = line.then(step)
+        line = done.then(over, over)
+        return done
+      }
+      const tracked = <A>(job: Promise<A>): Promise<A> => {
+        jobs.push(job.then(over, over))
+        return job
+      }
 
       const controller = new AbortController()
       const ready = yield* Effect.exit(
@@ -470,12 +492,21 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
           bootstrap: prepared.bootstrap ? `${catalog.bootstrap}\n${prepared.bootstrap}` : catalog.bootstrap,
           ...(host.limits ? { limits: host.limits } : {}),
           parent: host.parent,
-          call: (name, args, { signal, invocation }) => {
-            const issued = line.then(() => runPromise(guarded(issue(name, args, signal, invocation))))
-            line = issued.then(over, over)
-            const job = issued.then((call) => runPromise(guarded(conclude(call))))
-            jobs.push(job.then(over, over))
-            return job
+          functions:
+            prepared.functions &&
+            journaledFunctions({
+              functions: prepared.functions,
+              journal,
+              scriptId,
+              scrub: host.scrub,
+              mayGoOn: (signal) => mayGoOn(null, signal),
+              end,
+              run: (step, signal) => tracked(runPromise(step, signal && { signal })),
+              inOrder
+            }),
+          call: (name, args, context) => {
+            const issued = inOrder(() => runPromise(guarded(issue(name, args, context))))
+            return tracked(issued.then((call) => runPromise(guarded(conclude(call)))))
           }
         })
         stopped = Exit.isFailure(yield* Effect.exit(restore(Effect.promise(() => running))))
