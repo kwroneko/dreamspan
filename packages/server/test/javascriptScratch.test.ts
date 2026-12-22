@@ -430,7 +430,8 @@ describe("keeping changes", () => {
     })
     expect(during.scratch).toMatchObject({ outcome: "discarded", discarded: "cleared" })
     expect(scratchNote(store.publish(during.scratch!))).toBe(
-      "This script's changes to scratch weren't kept, because it was cleared meanwhile."
+      "scratch was cleared because what this agent may use was reduced. 1 kept key is gone.\n" +
+        "This script's changes to scratch weren't kept, because it was cleared meanwhile."
     )
     const before = await run(store, "scratch.set('b', 1)")
     store.clear("stopped")

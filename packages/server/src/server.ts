@@ -1,5 +1,7 @@
 import { AuthenticatedFunctionsApi, AuthenticatedNoticeApi, AuthenticatedWorkflowApi } from "@dreamspan/shared/api.ts"
 import { TransportApi, type TransportRpcs } from "@dreamspan/shared/transportApi.ts"
+import { watchAccessWrites } from "./agent/accessWrites.ts"
+import { ScratchActors } from "./agent/javascript/scratchActors.ts"
 import { installCardSourceCommands } from "./agent/cardSourceCommands.ts"
 import { pluginRoutes } from "./plugins/serve.ts"
 import { PluginHost } from "./plugins/Host.ts"
@@ -778,6 +780,18 @@ const DatabaseLive = Layer.unwrap(
   )
 )
 
+/**
+ * The database, and what running agents keep in memory (javascript/scratchActors.ts). Everything
+ * above writes through the writer that tells them when something they may use could be gone.
+ */
+const StorageLive = Layer.effect(
+  Database.Writer,
+  Effect.gen(function* () {
+    const { accessChanged } = yield* ScratchActors
+    return watchAccessWrites(yield* Database.Writer, accessChanged)
+  })
+).pipe(Layer.provideMerge(ScratchActors.layer), Layer.provideMerge(DatabaseLive))
+
 const SecretsLive = Layer.unwrap(
   Effect.map(AppConfig, (config) =>
     Secrets.layer({ dataDir: config.dataDir, secretKey: config.secretKey, secretKeyFile: config.secretKeyFile })
@@ -990,7 +1004,7 @@ export const serverWith = <E>(
     )
     .pipe(
       Layer.provideMerge(rolloutMaintenanceLayer),
-      Layer.provideMerge(Layer.mergeAll(DatabaseLive, EventLoopMonitor.layer, formats)),
+      Layer.provideMerge(Layer.mergeAll(StorageLive, EventLoopMonitor.layer, formats)),
       Layer.provide(InFlightRpcs.layer),
       Layer.provide(serverLogs)
     )
