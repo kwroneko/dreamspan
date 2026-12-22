@@ -1,0 +1,637 @@
+// The `run_js` tool (spec/JAVASCRIPT.md §§4–7): runs one script in the runtime, carries each call it
+// makes through the shared executor as a call of its own, and keeps all of it in the script journal.
+//
+//   const tool = javaScriptTool({ config, catalog, reader, writer, scope, resolve, ... })
+//
+// The run that offers it gives what only it knows (`JavaScriptHost`). Everything about one script is
+// decided here: the order its calls are recorded and made in, when it must end, and what the model
+// is told. A script that was recorded is never run again, and a call that was issued is never made
+// again: what became of it is read from storage.
+import type { TSchema } from "@earendil-works/pi-ai"
+import {
+  SCRIPT_LIMITS,
+  type ScriptError,
+  type ScriptOutcome,
+  type ScriptOutput,
+  type ScriptRecovery
+} from "@dreamspan/shared/scriptJournal.ts"
+import { Cause, Effect, Exit, Fiber } from "effect"
+import type { Reader, Writer } from "../../db/Database.ts"
+import { scriptJournal, scriptRecovery } from "../scriptJournal.ts"
+import { toolData, toolDataParts } from "../toolData.ts"
+import { failureKind, type NestedCalls, type NestedResult } from "../toolExecutor.ts"
+import { LOADERS } from "../toolLoading.ts"
+import { nestedCaller, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
+import type { JavaScriptCatalog } from "./catalog.ts"
+import { type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./limits.ts"
+import { isRoll, type NoticedCall, rollNumbers, scriptNotice } from "./notice.ts"
+import { runJavaScriptDefinition } from "./offer.ts"
+import { type HostImage, type ProjectedToolOutput, projectToolOutput, selectResultImages } from "./results.ts"
+import { JavaScriptCallError, type JavaScriptInvocation, runJavaScript } from "./runtime.ts"
+
+/** Image bytes (as base64) kept for one script's handles; later images are left out, marked `truncated`. */
+const KEPT_IMAGE_CHARS = 64 * 2 ** 20
+/** The images one result shows together. */
+const SHOWN_IMAGE_BYTES = 20 * 2 ** 20
+
+/** One of the script's calls, once recorded. For the host only: `output` holds what a script never gets. */
+export interface ScriptCallReport {
+  readonly scriptId: string
+  /** The `run_js` call it was made inside. */
+  readonly parentCallId: string
+  readonly callId: string
+  readonly ordinal: number
+  readonly tool: string
+  /** As the journal answered it, which may know better than the tool did. */
+  readonly status: ScriptOutcome
+  /** Whole: its effects, presentation, subagent and `background`. The host lets go of it here, so keep parts. */
+  readonly output: ToolOutput
+  /** What the script was given, as JSON. */
+  readonly resultBytes: number
+  /** From its issue, waits for its turn and for the user included. */
+  readonly elapsedMs: number
+}
+
+/** A script that ended, once its result is recorded (or it was stopped). */
+export interface ScriptEndReport {
+  readonly scriptId: string
+  readonly callId: string
+  readonly status: "completed" | "failed" | "interrupted" | "stopped"
+  /** What the script logged, for its step; never for the model. */
+  readonly logs: ReadonlyArray<string>
+  readonly error?: ScriptError
+  readonly counters: Readonly<Record<string, number>>
+  /** Deferred tools its loading calls really loaded, however it ended. */
+  readonly loads: ReadonlyArray<string>
+}
+
+/** What one script gets beyond the run's catalog: its saved functions, its scratch. */
+interface ScriptPreparation {
+  /** In place of the run's, for functions that changed since. Its tools must be the run's. */
+  readonly catalog?: JavaScriptCatalog
+  /** Trusted guest source, run after the catalog's. It must freeze what it defines. */
+  readonly bootstrap?: string
+  /**
+   * Once, after the result is recorded: `true` only for a script that completed and whose result
+   * stands. So scratch is published here, or dropped.
+   */
+  readonly finished?: (succeeded: boolean) => Effect.Effect<void>
+}
+
+/** What the run that offers `run_js` gives it. None of the callbacks may call a tool. */
+export interface JavaScriptHost {
+  /** `AppConfig.javaScript`. */
+  readonly config: JavaScriptConfig
+  readonly limits?: Partial<JavaScriptLimits>
+  /** Frozen with the run. */
+  readonly catalog: JavaScriptCatalog
+  /** Storage as it is, without the workflow stage's own scoping: `scope` does that here. */
+  readonly reader: Reader["Service"]
+  readonly writer: Writer["Service"]
+  /** The id of a workflow stage that shares its rollout with others; null for any other run. */
+  readonly scope: string | null
+  /** The tool a name runs here, after the kind's own variant is chosen. It says what a lost call proves. */
+  readonly resolve: (name: string) => RolloutTool<never> | undefined
+  /** The memory of the script whose call started this run and waits for it (admission.ts). */
+  readonly parent?: JavaScriptInvocation | undefined
+  /** Before a call is made: its script's memory, for a run that call starts and waits for (`parent`). */
+  readonly onInvocation?: (callId: string, invocation: JavaScriptInvocation) => void
+  /**
+   * Whether scripts may go on now, beyond what the executor checks of each tool: access to
+   * JavaScript, budgets, quotas. A text ends the script with it. Asked before the script starts
+   * (`tool` null), before each call is issued, and again right before its tool runs.
+   */
+  readonly gate?: (tool: string | null) => Effect.Effect<string | undefined>
+  /** Takes secrets out of a call's arguments, for the record alone. */
+  readonly redact?: (tool: string, args: Readonly<Record<string, unknown>>) => unknown
+  /** Whether the user and the model may still see an image, asked when the script chose to show it. */
+  readonly imageAllowed?: (image: Omit<HostImage, "data"> & { readonly tool: string }) => Effect.Effect<boolean>
+  readonly prepare?: (script: {
+    readonly scriptId: string
+    readonly callId: string
+    /** The same code was started before, and lost its process before it made any call. */
+    readonly restarted: boolean
+  }) => Effect.Effect<ScriptPreparation>
+  /** Each call once it is recorded, before the script has its result: what to charge and show. */
+  readonly onCall?: (call: ScriptCallReport) => Effect.Effect<void>
+  readonly onEnd?: (end: ScriptEndReport) => Effect.Effect<void>
+}
+
+/**
+ * One issued call, as it is kept until the script ends. There can be hundreds, so nothing here holds
+ * its arguments, its result or an image (`Delivery` does, until the script has them).
+ */
+interface Child extends NoticedCall {
+  readonly ordinal: number
+  readonly recovery: ScriptRecovery
+  readonly at: number
+  /** The journal says that its tool was about to run. */
+  dispatched: boolean
+  status: ScriptOutcome | undefined
+  changed: boolean
+  roll: string | undefined
+  resultBytes: number
+  /** The deferred tools it loaded, if it is a loading call. */
+  loads: ReadonlyArray<string>
+}
+
+/** One call on its way back to the script. */
+interface Delivery {
+  readonly child: Child
+  /** Made once: it registers the images. */
+  projected?: ProjectedToolOutput
+  /** Why the gate closed right before the tool would have run. */
+  closed?: string
+}
+
+const NOT_RECORDED = "The script couldn't be recorded, so it wasn't run. Try again."
+const CALL_NOT_RECORDED = "A tool call couldn't be recorded, so the script was ended."
+const RESULT_LOST = "The script ended, but its result couldn't be saved."
+const STOPPED = "The script was stopped"
+
+/**
+ * A recorded result, an interrupted script's included. Every one is a frame and one quoted body, so
+ * the executor's quoting gives the same bytes and the run pages it as it does a new one. Text in any
+ * other form isn't ours, so all of it is quoted.
+ */
+const recordedOutput = (recorded: { readonly text: string; readonly isError: boolean }): ToolOutput => {
+  const { text, frame = "" } = toolDataParts(recorded.text)
+  return {
+    ...(toolData(text, frame) === recorded.text ? { text, frame } : { text: recorded.text, frame: "" }),
+    ...(recorded.isError ? { isError: true as const } : {})
+  }
+}
+
+/**
+ * Why a call that ended its script did so, in the app's words: what the tool returned may be a whole
+ * success, and is never the reason. A refused call's text is the refusal, with the user's own note.
+ */
+const endedBy = (tool: string, { reason, outcome, unsaved, output }: NestedResult): ScriptError => {
+  if (reason === "declined")
+    return {
+      code: "declined",
+      message:
+        outcome === "refused"
+          ? `The user declined ${tool}, so the script was ended. ${output.text}`
+          : `The user declined part of what ${tool} asked for, so the script was ended.`
+    }
+  if (reason === "revoked")
+    return { code: "revoked", message: "Access was turned off meanwhile, so the script was ended." }
+  if (unsaved || reason === "unsaved") return { code: "unsaved", message: CALL_NOT_RECORDED }
+  // The executor's own words for a call it didn't start.
+  if (reason === "ended") return { code: "ended", message: output.text }
+  return outcome === "unknown"
+    ? { code: "result_lost", message: `The result of ${tool} was lost, so the script was ended.` }
+    : { code: "stopped", message: STOPPED }
+}
+
+/** A callback of the host's: what it fails with never changes what became of the script. */
+const told = (what: string, effect: Effect.Effect<void> | undefined): Effect.Effect<void> =>
+  effect === undefined
+    ? Effect.void
+    : Effect.asVoid(effect).pipe(
+        Effect.catchCause((cause) => Effect.logWarning(`run_js: ${what} failed (${failureKind(cause)})`))
+      )
+
+const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls, code: string) =>
+  // Only the waits before the script and for it can be stopped. What it did is always recorded first.
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const { toolCallId: outer, userId, rolloutId } = context
+      const { reader, writer, scope } = host
+      const journal = scriptJournal({ reader, writer, userId, rolloutId, scope })
+
+      /**
+       * What a script's calls loaded, from the journal: the same record live, when its result is given
+       * again and when it is closed after its process was lost.
+       */
+      const recordedLoads = (scriptId: string) =>
+        journal.scripts({ scriptIds: [scriptId] }).pipe(
+          Effect.map((scripts) =>
+            scripts.flatMap((s) =>
+              s.calls.flatMap(({ tool, status, loads }) =>
+                status === "completed" && LOADERS.has(tool) && loads.length ? [{ tool, status, loads }] : []
+              )
+            )
+          ),
+          Effect.catchCause((cause) =>
+            Effect.as(
+              Effect.logWarning(`run_js: what script ${scriptId} loaded couldn't be read (${failureKind(cause)})`),
+              undefined
+            )
+          )
+        )
+      const withLoads = (output: ToolOutput, loads: ToolOutput["scriptCallLoads"]): ToolOutput =>
+        loads?.length ? { ...output, scriptCallLoads: loads } : output
+
+      /** Its process went with an earlier run of this very call, which nothing closed. */
+      const closeLost = Effect.gen(function* () {
+        const lost = (yield* journal.scripts()).find((s) => s.outerCallId === outer && s.scope === scope)
+        if (!lost) return { state: "refused" as const, message: NOT_RECORDED }
+        return { state: "replay" as const, scriptId: lost.id, result: yield* journal.interrupt(lost.id) }
+      })
+      const began = yield* journal.start(outer, code).pipe(
+        Effect.catchTag("ScriptRefused", (refused) =>
+          refused.reason === "busy" && nested.dangling
+            ? closeLost
+            : Effect.succeed({ state: "refused" as const, message: refused.message })
+        ),
+        Effect.catchCause(() => Effect.succeed({ state: "refused" as const, message: NOT_RECORDED }))
+      )
+      if (began.state === "refused") return { text: began.message, isError: true }
+      if (began.state === "replay")
+        return withLoads(
+          recordedOutput(began.result),
+          began.scriptId === null ? undefined : yield* recordedLoads(began.scriptId)
+        )
+
+      const scriptId = began.scriptId
+      const startedAt = performance.now()
+      const limits = resolveLimits(host.config, host.limits)
+      const children: Array<Child> = []
+      /** All that a loading call can load. */
+      const deferred = new Set((context.offer?.tools ?? []).flatMap((t) => (t.deferred === true ? [t.name] : [])))
+      const images = new Map<string, { readonly image: HostImage; readonly tool: string }>()
+      let imageChars = 0
+      /** Set once the script must end: no call is issued after it. */
+      let ending: ScriptError | undefined
+
+      const end = (error: ScriptError, callId?: string) =>
+        Effect.suspend(() => {
+          ending ??= error
+          return Effect.fail(
+            new JavaScriptCallError(error.code, error.message, { fatal: true, ...(callId ? { callId } : {}) })
+          )
+        })
+      const gate = (tool: string | null) =>
+        (host.gate?.(tool) ?? Effect.succeed(undefined)).pipe(
+          Effect.catchCause(() => Effect.succeed("The app couldn't check whether this is still allowed."))
+        )
+
+      /** Records what became of a call and tells the host. Fails when it can't be recorded. */
+      const settle = (delivery: Delivery, result: NestedResult) =>
+        Effect.gen(function* () {
+          const { child, closed } = delivery
+          const { outcome, reason } = result
+          // The executor only knows that its hook failed.
+          const output: ToolOutput = closed === undefined ? result.output : { text: closed, isError: true }
+          const projected = (delivery.projected ??= projectToolOutput({
+            callId: child.callId,
+            output,
+            // The executor took the app's quoting off already.
+            framed: false,
+            ...(outcome === "refused"
+              ? { errorCode: closed === undefined ? (reason ?? "refused") : "not_allowed" }
+              : {}),
+            registerImage: (image) => {
+              if (imageChars + image.data.length > KEPT_IMAGE_CHARS) return undefined
+              imageChars += image.data.length
+              const handle = `image_${images.size + 1}`
+              images.set(handle, { image, tool: child.tool })
+              return handle
+            }
+          }))
+          child.resultBytes = projected.bytes
+          child.changed = (output.effects?.length ?? 0) > 0
+          if (isRoll(child)) child.roll = rollNumbers(output.data)
+          // Loading is a loading call's to do: what any other tool says it loaded is ignored.
+          if (LOADERS.has(child.tool) && outcome === "completed")
+            child.loads = (output.loaded ?? []).filter((name) => deferred.has(name))
+          const text = projected.ok ? projected.result.text : projected.error.message
+          // Too much to keep is cut here too, rather than copied to the writer first.
+          const large = projected.bytes > SCRIPT_LIMITS.outputBytes
+          const kept: ScriptOutput = {
+            ...(output.presentation ? { presentation: output.presentation } : {}),
+            text: large ? text.slice(0, SCRIPT_LIMITS.excerptChars).toWellFormed() : text,
+            ...(projected.ok && !large && projected.result.data !== undefined ? { data: projected.result.data } : {})
+          }
+          const media = (output.imageInfo ?? []).flatMap((info) => (info.mediaId ? [info.mediaId] : []))
+          const failed = projected.ok ? {} : { error: { code: projected.error.code, message: projected.error.message } }
+          // Answered from a receipt before its tool could run, or cut off: storage says what is true.
+          const status: ScriptOutcome =
+            outcome === "stopped" || (outcome === "completed" && !child.dispatched) ? "cancelled" : outcome
+          const record = journal.settle(scriptId, child.callId, {
+            status,
+            ...(status === "refused" || status === "cancelled" ? {} : { output: kept }),
+            ...(status === "refused" || status === "failed" ? failed : {}),
+            ...(large || (projected.ok && projected.result.truncated) ? { truncated: true } : {}),
+            ...(media.length ? { media } : {}),
+            ...(child.loads.length ? { loads: child.loads } : {})
+          })
+          // Tried again here: once this hook fails, the executor lets the script make no other call.
+          const answer = yield* record.pipe(Effect.catchCause(() => record))
+          child.status = answer.status
+          yield* told(
+            "onCall",
+            host.onCall?.({
+              scriptId,
+              parentCallId: outer,
+              callId: child.callId,
+              ordinal: child.ordinal,
+              tool: child.tool,
+              status: answer.status,
+              output,
+              resultBytes: projected.bytes,
+              elapsedMs: performance.now() - child.at
+            })
+          )
+        })
+
+      /** Gets a call its id, then has it take its turn. One at a time, so ids and turns follow the script. */
+      const issue = (
+        tool: string,
+        args: Readonly<Record<string, unknown>>,
+        signal: AbortSignal,
+        invocation: JavaScriptInvocation
+      ) =>
+        Effect.gen(function* () {
+          const refused = yield* gate(tool)
+          if (signal.aborted) return yield* end({ code: "stopped", message: STOPPED })
+          if (ending) return yield* end(ending)
+          if (refused !== undefined) return yield* end({ code: "not_allowed", message: refused })
+          const resolved = host.resolve(tool)
+          const recovery = resolved ? scriptRecovery(resolved) : "external"
+          const recorded = host.redact ? host.redact(tool, args) : args
+          const { callId, ordinal } = yield* journal.issue(scriptId, { tool, recovery, args: recorded }).pipe(
+            Effect.catchTag("ScriptRefused", (e) => end({ code: e.reason, message: e.message })),
+            Effect.catchTag(["NotFound", "StorageError", "RpcClientError"], () =>
+              end({ code: "unsaved", message: CALL_NOT_RECORDED })
+            )
+          )
+          const child: Child = {
+            callId,
+            ordinal,
+            tool,
+            recovery,
+            hidden: args["hidden"] === true,
+            at: performance.now(),
+            dispatched: false,
+            status: undefined,
+            changed: false,
+            roll: undefined,
+            resultBytes: 0,
+            loads: []
+          }
+          children.push(child)
+          const delivery: Delivery = { child }
+          host.onInvocation?.(callId, invocation)
+          const fiber = yield* Effect.forkDetach(
+            nested.call({
+              id: callId,
+              tool,
+              args,
+              signal,
+              // Its intent is recorded already.
+              record: () => Effect.succeed(true),
+              beforeDispatch: Effect.gen(function* () {
+                const closed = yield* gate(tool)
+                if (closed !== undefined) {
+                  delivery.closed = closed
+                  return yield* Effect.fail(new Error("The gate closed."))
+                }
+                yield* journal.dispatch(scriptId, callId)
+                child.dispatched = true
+              }),
+              settled: (result) => settle(delivery, result)
+            }),
+            { startImmediately: true, uninterruptible: true }
+          )
+          return { delivery, fiber }
+        })
+
+      const conclude = ({ delivery, fiber }: Effect.Success<ReturnType<typeof issue>>) =>
+        Effect.gen(function* () {
+          const result = yield* Fiber.join(fiber)
+          // Refused before it was the executor's to settle, or its record failed: once more, from here.
+          if (delivery.child.status === undefined) yield* Effect.exit(settle(delivery, result))
+          const { child, projected, closed } = delivery
+          const { callId, status, tool } = child
+          if (status === undefined || projected === undefined)
+            return yield* end({ code: "unsaved", message: CALL_NOT_RECORDED }, callId)
+          if (status === "unknown")
+            return yield* end(
+              { code: "uncertain", message: `${tool} may or may not have happened, so the script was ended.` },
+              callId
+            )
+          if (closed !== undefined) return yield* end({ code: "not_allowed", message: closed }, callId)
+          if (result.fatal) return yield* end(endedBy(tool, result), callId)
+          if (projected.ok) return projected.result
+          return yield* Effect.fail(new JavaScriptCallError(projected.error.code, projected.error.message, { callId }))
+        })
+
+      /** A fault of ours in a call: the script can't go on, and closing it settles what is open. */
+      const guarded = <A>(effect: Effect.Effect<A, JavaScriptCallError>) =>
+        Effect.catchDefect(effect, (defect) =>
+          Effect.logWarning(
+            `run_js: a call of script ${scriptId} failed in the app (${failureKind(Cause.die(defect))})`
+          ).pipe(
+            Effect.andThen(
+              end({ code: "internal", message: "The app failed at a tool call, so the script was ended." })
+            )
+          )
+        )
+      const runPromise = Effect.runPromiseWith(yield* Effect.context<never>())
+      // Neither keeps what a call gave.
+      const jobs: Array<Promise<void>> = []
+      let line: Promise<void> = Promise.resolve()
+      const over = () => undefined
+
+      const controller = new AbortController()
+      const ready = yield* Effect.exit(
+        restore(
+          Effect.gen(function* () {
+            const refused = yield* gate(null)
+            if (refused !== undefined) return { refused }
+            return {
+              prepared: yield* host.prepare?.({ scriptId, callId: outer, restarted: began.state === "restarted" }) ??
+                Effect.succeed<ScriptPreparation>({})
+            }
+          })
+        )
+      )
+      const prepared = Exit.isSuccess(ready) ? (ready.value.prepared ?? {}) : {}
+      const catalog = prepared.catalog ?? host.catalog
+      let stopped = Exit.hasInterrupts(ready)
+      let ran: Awaited<ReturnType<typeof runJavaScript>> = { logs: [], images: [] }
+      const notRun = (code: string, message: string) => {
+        ending = { code, message }
+        ran = { ...ran, error: message.slice(0, 2000) }
+      }
+      if (Exit.isFailure(ready)) {
+        if (!stopped) yield* Effect.logWarning(`run_js: prepare failed (${failureKind(ready.cause)})`)
+        notRun("internal", "The app couldn't prepare the script, so it wasn't run.")
+      } else if (ready.value.refused !== undefined) notRun("not_allowed", ready.value.refused)
+      else {
+        const running = runJavaScript({
+          config: host.config,
+          code,
+          signal: controller.signal,
+          names: catalog.tools.map((tool) => tool.name),
+          bootstrap: prepared.bootstrap ? `${catalog.bootstrap}\n${prepared.bootstrap}` : catalog.bootstrap,
+          ...(host.limits ? { limits: host.limits } : {}),
+          parent: host.parent,
+          call: (name, args, { signal, invocation }) => {
+            const issued = line.then(() => runPromise(guarded(issue(name, args, signal, invocation))))
+            line = issued.then(over, over)
+            const job = issued.then((call) => runPromise(guarded(conclude(call))))
+            jobs.push(job.then(over, over))
+            return job
+          }
+        })
+        stopped = Exit.isFailure(yield* Effect.exit(restore(Effect.promise(() => running))))
+        if (stopped) controller.abort()
+        ran = yield* Effect.promise(() => running)
+        // Its end aborted the calls it left. Each is recorded before anything is said of the script.
+        yield* Effect.promise(() => Promise.all(jobs))
+      }
+
+      const own = children.flatMap(({ tool, status, loads }) =>
+        status === "completed" && loads.length ? [{ tool, status, loads }] : []
+      )
+      const scriptCallLoads = own.length ? ((yield* recordedLoads(scriptId)) ?? own) : own
+      const loads = [...new Set(scriptCallLoads.flatMap((call) => call.loads))]
+      const counters = {
+        calls: children.length,
+        elapsedMs: Math.round(performance.now() - startedAt),
+        resultBytes: children.reduce((sum, c) => sum + c.resultBytes, 0),
+        logLines: ran.logs.length
+      }
+      const finished = (status: ScriptEndReport["status"], error?: ScriptError) =>
+        Effect.andThen(
+          told("finished", prepared.finished?.(status === "completed")),
+          told(
+            "onEnd",
+            host.onEnd?.({
+              scriptId,
+              callId: outer,
+              status,
+              logs: ran.logs,
+              ...(error ? { error } : {}),
+              counters,
+              loads
+            })
+          )
+        )
+
+      if (stopped) {
+        // One that used no tool stays open: Resume may start it once more.
+        if (children.length > 0)
+          yield* journal
+            .interrupt(scriptId, true)
+            .pipe(Effect.catchCause(() => Effect.logWarning(`run_js: stopped script ${scriptId} is left to Resume`)))
+        yield* finished("stopped")
+        return yield* Effect.interrupt
+      }
+
+      const failure: ScriptError | undefined =
+        ran.error === undefined
+          ? undefined
+          : {
+              code: ending !== undefined && ran.error === ending.message.slice(0, 2000) ? ending.code : "script_failed",
+              message: ran.error
+            }
+
+      /** The images the script chose, or why they aren't shown: that never costs it its result. */
+      const chosen = yield* Effect.gen(function* () {
+        if (failure || ran.images.length === 0) return { output: {}, notes: [] }
+        const allowed = new Map<string, HostImage>()
+        for (const handle of ran.images) {
+          const kept = images.get(handle)
+          if (!kept) continue
+          const { data: _data, ...info } = kept.image
+          const may = yield* (host.imageAllowed?.({ ...info, tool: kept.tool }) ?? Effect.succeed(true)).pipe(
+            Effect.catchCause(() => Effect.succeed(false))
+          )
+          if (may) allowed.set(handle, kept.image)
+        }
+        const selected = selectResultImages({
+          handles: ran.images,
+          resolve: (handle) => allowed.get(handle),
+          vision: context.vision === true,
+          maxImages: limits.images,
+          maxBytes: SHOWN_IMAGE_BYTES
+        })
+        return selected.ok
+          ? { output: selected.output, notes: [] }
+          : { output: {}, notes: [`No image is shown. ${selected.error.message}`] }
+      })
+      const { value } = ran
+      const said =
+        failure?.message ??
+        (value === undefined
+          ? "The script finished and returned nothing."
+          : typeof value === "string" && value !== ""
+            ? value
+            : JSON.stringify(value))
+      const compose = (text: string, error: ScriptError | undefined, notes: ReadonlyArray<string>) => {
+        const frame = scriptNotice(children, { succeeded: error === undefined, notes })
+        return { text, frame, error, whole: toolData(text, frame) }
+      }
+      let result = compose(said, failure, chosen.notes)
+      let shown: Pick<ToolOutput, "images" | "imageInfo"> = chosen.output
+      // Quoting can make a returned value several times longer. Never a part that looks whole.
+      if (Buffer.byteLength(result.whole) > SCRIPT_LIMITS.resultBytes) {
+        const message = "The script's result is too large to show. Return less of it."
+        result = compose(message, { code: "result_too_large", message }, [])
+        shown = {}
+      }
+
+      const interrupt = Effect.map(journal.interrupt(scriptId), (recorded) => ({ recorded, own: false }))
+      const { error } = result
+      const media = (shown.imageInfo ?? []).flatMap((info) => (info.mediaId ? [info.mediaId] : []))
+      const closed = yield* // It can't be called finished while one of its actions may or may not have happened.
+      (
+        children.some((c) => c.status === "unknown" || c.status === undefined)
+          ? interrupt
+          : journal
+              .finish(scriptId, {
+                status: error ? "failed" : "completed",
+                result: { text: result.whole, isError: error !== undefined },
+                ...(error ? { error } : {}),
+                ...(media.length ? { media } : {}),
+                counters
+              })
+              .pipe(
+                Effect.map((recorded) => ({ recorded, own: !recorded.replayed })),
+                Effect.catchCause(() => interrupt)
+              )
+      ).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+
+      if (closed === undefined) {
+        // Still open in storage, so Resume settles it. The model hears what is known now.
+        const lost = compose(RESULT_LOST, { code: "unsaved", message: RESULT_LOST }, [])
+        yield* finished("failed", lost.error)
+        return withLoads({ text: lost.text, frame: lost.frame, isError: true }, scriptCallLoads)
+      }
+      if (!closed.own) {
+        yield* finished("interrupted", ending ?? error)
+        return withLoads(recordedOutput(closed.recorded), scriptCallLoads)
+      }
+      yield* finished(error ? "failed" : "completed", error)
+      return withLoads(
+        { text: result.text, frame: result.frame, ...(error ? { isError: true as const } : {}), ...shown },
+        scriptCallLoads
+      )
+    })
+  )
+
+/**
+ * `run_js` for one run. Its result comes unquoted, with the host's notice as its `frame`: the
+ * executor quotes both once, into exactly the bytes the journal has.
+ */
+export const javaScriptTool = (host: JavaScriptHost): RolloutTool<{ readonly code: string }> => {
+  const { name, label, description, parameters, effect } = runJavaScriptDefinition(host.catalog)
+  return {
+    source: import.meta.url,
+    id: name,
+    label,
+    description,
+    parameters: parameters as TSchema,
+    effect,
+    [nestedCaller]: true,
+    execute: (context, { code }): Effect.Effect<ToolOutput> =>
+      context.nested
+        ? invoke(host, context, context.nested, code)
+        : Effect.succeed({ text: "JavaScript can't be run from here.", isError: true })
+  }
+}

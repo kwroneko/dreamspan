@@ -27,6 +27,7 @@ import type { ImageGenerationMeta } from "../../db/ops.ts"
 import type { McpConnectionsShape, McpProgress } from "../../mcp/McpConnections.ts"
 import { MCP_CAPABILITY } from "../capabilities.ts"
 import { boundedJson, type DataOmission, type JsonValue, scrubbedJsonText } from "../structuredData.ts"
+import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
 import { escapeToolData, toolDataBody, toolDataPage } from "../toolData.ts"
 import type { Skill } from "../toolLoading.ts"
 import type { FrozenTool, McpToolRef, RolloutTool, ToolImageInfo, ToolOutput } from "../tools.ts"
@@ -678,8 +679,8 @@ export const storyMcpResultPage = (text: string, call: string, frame?: string) =
 }
 
 /**
- * The rest of a long server result in a story (spec/MCP.md §9): pages a result of this run's own
- * transcript, by its call id, and nothing else, so it never reads another run.
+ * The rest of a long server or script result in a story (spec/MCP.md §9): pages a result of this
+ * run's own transcript, by its call id, and nothing else, so it never reads another run.
  */
 export const readResultTool: RolloutTool<{ readonly call: string; readonly offset?: number }> = {
   source: import.meta.url,
@@ -703,7 +704,8 @@ export const readResultTool: RolloutTool<{ readonly call: string; readonly offse
             readonly details?: { readonly sentText?: string }
           }
         | undefined
-      if (!result || !offered.find((t) => t.name === result.toolName)?.mcp)
+      const by = offered.find((t) => t.name === result?.toolName)
+      if (!result || !(by?.mcp || by?.name === RUN_JS))
         return { text: "No result of a server's tool in this reply has that call id.", isError: true }
       const parts = result.content.flatMap((p) => (p.type === "text" && p.text ? [p.text] : []))
       const [stored = "", ...otherText] = parts
