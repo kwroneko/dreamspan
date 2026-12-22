@@ -2,11 +2,18 @@
 // through which users' RPCs (api/functions.ts) and agent tools change and read them. It checks a
 // body before a write and says who is asking; the database workers check everything else.
 import { type FunctionDefinition, FunctionRefused } from "@dreamspan/shared/functions.ts"
-import type { AgentFunctionChange, AgentLibraryFunctionChange, FrozenFunction } from "@dreamspan/shared/functions.ts"
+import type {
+  AgentFunctionChange,
+  AgentLibraryFunctionChange,
+  FrozenFunction,
+  FunctionId,
+  FunctionRevisionId
+} from "@dreamspan/shared/functions.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { WRITER_AGENT } from "@dreamspan/shared/noteAudience.ts"
 import { Context, Effect } from "effect"
 import type { ToolContext } from "../agent/tools.ts"
+import type { LibrarySightPosition } from "../db/ops.ts"
 
 /**
  * Checks a definition before any revision of it is written: the JavaScript runtime provides one
@@ -54,7 +61,9 @@ type Caller = Pick<
  * The functions one agent run can reach, for tools and the runtime. Everything is read at the
  * reply's own message and version, so a run sees its own changes and never another swipe's.
  */
-export const agentFunctions = (ctx: Caller & { readonly approvalDigest?: string | undefined }) => {
+export const agentFunctions = (
+  ctx: Caller & Partial<Pick<ToolContext, "leafSlotId">> & { readonly approvalDigest?: string | undefined }
+) => {
   const agent = ctx.noteAgent ?? WRITER_AGENT
   const at = {
     userId: ctx.userId,
@@ -92,6 +101,19 @@ export const agentFunctions = (ctx: Caller & { readonly approvalDigest?: string 
     /** One source, by name: the revision in force, or an earlier one the name had on this branch. */
     read: (ask: Pick<Parameters<ToolContext["reader"]["GetBranchFunction"]>[0], "name" | "revisionId">) =>
       ctx.reader.GetBranchFunction({ ...ask, ...at, agent }),
+    /** The revisions one of the branch's own names has had here, newest first; attachments have none. */
+    history: (ask: Pick<Parameters<ToolContext["reader"]["ListBranchFunctionHistory"]>[0], "name" | "offset">) =>
+      ctx.reader.ListBranchFunctionHistory({ ...ask, ...at }),
+    /**
+     * What this call id's own earlier `change` did, from its receipt alone: null when it did nothing
+     * or was refused. For a run that lost the answer; it writes nothing and checks no body.
+     */
+    recovered: () =>
+      ctx.reader.RecoverFunctionChange({
+        userId: ctx.userId,
+        rolloutId: ctx.rolloutId,
+        toolCallId: ctx.toolCallId
+      }),
     /** Saves, removes, archives or restores one of the branch's own functions. */
     change: (change: AgentFunctionChange) =>
       Effect.andThen(
@@ -108,8 +130,25 @@ export const agentFunctions = (ctx: Caller & { readonly approvalDigest?: string 
         Effect.andThen(inWorkshop, ctx.reader.ListLibraryFunctions({ ...ask, userId: ctx.userId })),
       read: (ask: Omit<Parameters<ToolContext["reader"]["GetLibraryFunction"]>[0], "userId">) =>
         Effect.andThen(inWorkshop, ctx.reader.GetLibraryFunction({ ...ask, userId: ctx.userId })),
-      /** Needs the workshop's `library.write`: the tool's `capability`, checked again in the write. */
-      change: (change: AgentLibraryFunctionChange) =>
+      /** Whether the assistant may see this revision without asking: made here, or attached at exactly it. */
+      inView: (functionId: FunctionId, revisionId: FunctionRevisionId) =>
+        Effect.map(
+          ctx.reader.LibraryFunctionSight({
+            userId: ctx.userId,
+            chatId: ctx.chatId,
+            rolloutId: ctx.rolloutId,
+            forkId: ctx.forkId,
+            leafSlotId: ctx.leafSlotId ?? null,
+            agent,
+            functionId
+          }),
+          ({ made, pinned }) => made || pinned.includes(revisionId)
+        ),
+      /**
+       * Needs the workshop's `library.write` (the tool's `capability`), and for an entry outside view
+       * its `library.functions` too. The write checks both again, from `position` on (librarySight.ts).
+       */
+      change: (change: AgentLibraryFunctionChange, position?: LibrarySightPosition) =>
         Effect.andThen(
           checkChange(change),
           ctx.writer.AgentChangeLibraryFunction({
@@ -117,6 +156,7 @@ export const agentFunctions = (ctx: Caller & { readonly approvalDigest?: string 
             rolloutId: ctx.rolloutId,
             toolCallId: ctx.toolCallId,
             ...(ctx.approvalDigest === undefined ? {} : { approvalDigest: ctx.approvalDigest }),
+            ...(position === undefined ? {} : { functionSight: { ...position, agent } }),
             change
           })
         )

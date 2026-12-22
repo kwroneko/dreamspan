@@ -10,7 +10,7 @@ import type { LibraryRef, RefId, RevisionId } from "@dreamspan/shared/library.ts
 import type { RolloutEffectRecord } from "@dreamspan/shared/workshopApi.ts"
 import { Effect } from "effect"
 import { NAME_MAX } from "../../files/safePath.ts"
-import { libraryClassIds } from "../capabilities.ts"
+import { documentClassIds } from "../capabilities.ts"
 import { CARD_TEXT_FIELDS, findPart, visibleDoc } from "../libraryView.ts"
 import { toolResultFrame } from "../toolData.ts"
 import { ToolInputRefused, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
@@ -182,7 +182,7 @@ export const makeLibraryExportTool = (deps: LibraryExportDeps): RolloutTool<Reco
   label: "Saved to a file",
   explanation: "Save a card's field, a lorebook entry, a preset prompt or a whole item to a file in your files.",
   capability: "files",
-  gatedBy: libraryClassIds,
+  gatedBy: documentClassIds,
   effect: "files",
   replyTool: false,
   storyRead: "library",

@@ -8,7 +8,7 @@ import { canonicalJson } from "@dreamspan/shared/editing.ts"
 import {
   type AgentLibraryFunctionChange,
   type BranchFunctionChange,
-  FunctionChanged,
+  type FunctionChanged,
   type FunctionDefinition,
   type FunctionId,
   FunctionRefused,
@@ -24,7 +24,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import type { StateEventData } from "@dreamspan/shared/state.ts"
 import { EffectUndoRefused, type RolloutEffect } from "@dreamspan/shared/workshopApi.ts"
-import { Effect, Schema } from "effect"
+import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import type { Bin } from "./bin.ts"
 import {
@@ -35,6 +35,7 @@ import {
   toFrozen,
   toLibraryFunction
 } from "./functions.ts"
+import { answerText, receiptedChange } from "./functionReceipts.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
 import { NotFound, type WriteOps } from "./ops.ts"
 import { effectRef, rolloutTarget } from "./rolloutEffects.ts"
@@ -57,26 +58,6 @@ const checkExpected = (name: string, expected: string | null, current: string | 
             ? refuse("exists", `A function "${name}" exists already. Read it, then give its revision.`, current)
             : refuse("stale", `"${name}" changed since that revision. Read it again before changing it.`, current)
       )
-
-/** What the model reads of a change, and so the call's receipt: a replay rebuilds the rest from it. */
-const Answer = Schema.fromJsonString(
-  Schema.Struct({
-    action: FunctionChanged.fields.action,
-    name: Schema.String,
-    revision: FunctionChanged.fields.revisionId,
-    previousRevision: FunctionChanged.fields.previousRevisionId,
-    callable: Schema.Boolean
-  })
-)
-const decodeAnswer = Schema.decodeUnknownOption(Answer)
-const answerText = (changed: FunctionChanged) =>
-  JSON.stringify({
-    action: changed.action,
-    name: changed.name,
-    revision: changed.revisionId,
-    previousRevision: changed.previousRevisionId,
-    callable: changed.binding !== null
-  } satisfies typeof Answer.Type)
 
 /** A library function's standing, which an undo compares and puts back. */
 interface Standing {
@@ -223,19 +204,25 @@ export const makeFunctionWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts
     const name = change._tag === "Save" ? change.definition.name : change.name
     const held = branch.functions.get(name)
     const current = held === undefined || held.status === "removed" ? null : held.revision
+    // Before the revision: an attachment's reader would be told that there is no such function here,
+    // and then that the name is taken. Only a local one the attachment shadows can still be put away.
+    const pins = branch.attachments.filter((one) => one.alias === name)
+    const putsAwayOwn =
+      (change._tag === "Remove" || (change._tag === "Archive" && change.archived)) &&
+      current !== null &&
+      !pins.some((one) => one.revision === change.expectedRevision)
+    if (pins.length > 0 && !putsAwayOwn)
+      return yield* refuse(
+        "name_conflict",
+        `"${name}" is attached from the library and can't be changed here. Pick another name, or have it detached first.`
+      )
     yield* checkExpected(name, change.expectedRevision, current)
     // What a swipe of this message made or changed, the user changes in that swipe: another swipe
     // never had it. A name set anywhere else changes at the message, as every user's change does.
     const writeName = (data: StateEventData) => write(data, at.versionId ?? branch.setHere.get(name) ?? null)
-    const checkAlias = Effect.suspend(() =>
-      branch.attachments.some((one) => one.alias === name)
-        ? Effect.fail(refuse("name_conflict", `A library function is attached as "${name}". Pick another name.`))
-        : Effect.void
-    )
     switch (change._tag) {
       case "Save": {
         const { definition } = change
-        yield* checkAlias
         if (held?.status === "archived")
           return yield* refuse("archived", `"${name}" is archived. Take it out of the archive first.`, current)
         if (held && current !== null && (yield* sameAs(held.function, current, definition)))
@@ -277,15 +264,11 @@ export const makeFunctionWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts
         const { archived } = change
         if ((held!.status === "archived") === archived)
           return yield* answer("unchanged", name, current, current, archived ? null : "local")
-        if (!archived) {
-          yield* checkAlias
-          yield* checkRoom(branch, name, signatureBytes(branch.rows.get(current!)!))
-        }
+        if (!archived) yield* checkRoom(branch, name, signatureBytes(branch.rows.get(current!)!))
         yield* writeName({ key: "function.archive", value: { name, archived } })
         return yield* answer(archived ? "archived" : "unarchived", name, current, current, archived ? null : "local")
       }
       case "Restore": {
-        yield* checkAlias
         const earlier = branch.had.get(name)?.find((one) => one.revision === change.revisionId)
         if (earlier === undefined) return yield* new NotFound({ entity: "function revision", id: change.revisionId })
         if (held!.status === "active" && current === earlier.revision)
@@ -306,12 +289,18 @@ export const makeFunctionWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts
 
   // --- The user's library
 
+  /** The live entry of the library with this name, other than `except`. */
+  const named = (userId: UserId, name: string, except: string | null) =>
+    Effect.map(
+      sql<Pick<LibraryRow, "id" | "head_revision_id">>`SELECT id, head_revision_id FROM js_functions
+        WHERE owner_user_id = ${userId} AND chat_id IS NULL AND deleted_at IS NULL AND name = ${name}
+          AND id IS NOT ${except}`,
+      ([row]) => row
+    )
   /** A live entry's name is the user's once. */
   const checkFree = (userId: UserId, name: string, except: string | null = null) =>
     Effect.gen(function* () {
-      const [taken] = yield* sql<{ head_revision_id: string }>`SELECT head_revision_id FROM js_functions
-        WHERE owner_user_id = ${userId} AND chat_id IS NULL AND deleted_at IS NULL AND name = ${name}
-          AND id IS NOT ${except}`
+      const taken = yield* named(userId, name, except)
       if (taken)
         return yield* refuse("exists", `Your library has a function "${name}" already.`, taken.head_revision_id)
     })
@@ -490,26 +479,12 @@ export const makeFunctionWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts
     ApplyFunctionEffect: ({ userId, rolloutId, toolCallId, change }) =>
       Effect.gen(function* () {
         const target = yield* rolloutTarget(sql, userId, rolloutId)
-        const [receipt] = yield* sql<{ readonly result_json: string }>`
-          SELECT result_json FROM rollout_receipts WHERE rollout_id = ${rolloutId} AND tool_call_id = ${toolCallId}`
+        const [receipt] = yield* sql`SELECT 1 FROM rollout_receipts
+          WHERE rollout_id = ${rolloutId} AND tool_call_id = ${toolCallId}`
         if (receipt) {
-          const text: unknown = JSON.parse(receipt.result_json)
-          const first = decodeAnswer(text)
-          if (first._tag === "None")
-            return yield* refuse("invalid", "This call id already belongs to another tool's result.")
-          const { action, name, revision, previousRevision, callable } = first.value
-          const row = callable && revision !== null ? (yield* revisions([revision])).get(revision) : undefined
-          return {
-            text: text as string,
-            changed: {
-              action,
-              name,
-              revisionId: revision,
-              previousRevisionId: previousRevision,
-              binding: row === undefined ? null : toFrozen(row, name, "local")
-            },
-            replayed: true
-          }
+          const first = yield* receiptedChange(sql, { userId, rolloutId, toolCallId })
+          if (first === null) return yield* refuse("invalid", "This call id already belongs to another call's result.")
+          return { ...first, replayed: true }
         }
         if (target.status !== "running" && target.status !== "created")
           return yield* new NotFound({ entity: "running rollout", id: rolloutId })
@@ -545,7 +520,7 @@ export const makeFunctionWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts
       }).pipe(transaction(sql, "ChangeLibraryFunction"))
   } satisfies Partial<Parameters<typeof WriteOps.of>[0]>
 
-  return { handlers, agentLibraryChange }
+  return { handlers, agentLibraryChange, libraryRow, named }
 }
 
 const recipe = (effect: RolloutEffect) =>

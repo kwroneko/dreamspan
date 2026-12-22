@@ -18,7 +18,7 @@ import { Type } from "@earendil-works/pi-ai"
 import type { EntityKind, LibraryRef, RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { Effect } from "effect"
 import type { RolloutTool, ToolContext } from "../tools.ts"
-import { classOfKind, libraryClassIds } from "../capabilities.ts"
+import { classOfKind, documentClassIds } from "../capabilities.ts"
 
 const failRead = (error: unknown) =>
   Effect.logWarning("Workshop library read failed", error).pipe(
@@ -113,7 +113,7 @@ const listLibrary: RolloutTool<{
   label: "Looked in your library",
   explanation: "Find cards, presets, lorebooks and notes in your library.",
   effect: "read",
-  gatedBy: libraryClassIds,
+  gatedBy: documentClassIds,
   description: "Lists your library entries with names, ids, subtitles and tags. Use an id when names are ambiguous.",
   parameters: Type.Object({
     kind: Type.Union([Type.Literal("card"), Type.Literal("preset"), Type.Literal("lorebook"), Type.Literal("note")]),
@@ -342,7 +342,7 @@ const readTool = (kind: "card" | "preset" | "lorebook"): RolloutTool<Readonly<Re
   label: `Read a ${kind}`,
   explanation: `Read a ${kind} from your library.`,
   effect: "read",
-  gatedBy: libraryClassIds,
+  gatedBy: documentClassIds,
   description: `Reads a ${kind} by name, library id or entity id: the saved library head, or, with revision, the revision a workshop message attached (by its library id). Whole when that fits, otherwise in pages. Page sizes are in tokens (max_tokens, 2,000 by default, 200 to 8,000); a cut page says the offset to read on from. ${viewHelp[kind]} Without a view, an attached revision reads one field, entry or prompt by character offset (nextOffset). Unsaved drafts are not included.`,
   parameters: Type.Object({
     [kind]: Type.String({ description: `The ${kind}'s name or id. Use the library id with revision.` }),
@@ -462,7 +462,7 @@ const readNote: RolloutTool<{ readonly note: string }> = {
   label: "Read a note",
   explanation: "Read a shared note or a card's note from your library.",
   effect: "read",
-  gatedBy: libraryClassIds,
+  gatedBy: documentClassIds,
   description:
     "Reads a shared note or a card's note, by id or name: its saved revision and document. A chat's own notes are read with list_chat_notes.",
   parameters: Type.Object({ note: Type.String({ description: "The note's name or id." }) }),

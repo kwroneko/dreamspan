@@ -18,6 +18,7 @@ import {
 } from "./functions.ts"
 import { labelVisibleSql } from "./forkState.ts"
 import { listedSql } from "./listedChats.ts"
+import { receiptedChange } from "./functionReceipts.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { query } from "./tx.ts"
 
@@ -49,7 +50,11 @@ export const makeFunctionReadHandlers = Effect.gen(function* () {
             one.blocked === null &&
             (revisionId === undefined || revisionId === one.revisionId)
         )
-        if (attached) return sourceView(yield* revisionOf(attached.functionId, attached.revisionId), true)
+        if (attached)
+          return {
+            ...sourceView(yield* revisionOf(attached.functionId, attached.revisionId), true),
+            source: attached.source
+          }
         const held = branch.functions.get(name)
         const wanted =
           held === undefined
@@ -60,10 +65,13 @@ export const makeFunctionReadHandlers = Effect.gen(function* () {
                 : held
               : branch.had.get(name)?.find((one) => one.revision === revisionId)
         if (wanted === undefined) return yield* new NotFound({ entity: "function", id: name })
-        return sourceView(
-          yield* revisionOf(wanted.function, wanted.revision),
-          held!.status !== "removed" && held!.revision === wanted.revision
-        )
+        return {
+          ...sourceView(
+            yield* revisionOf(wanted.function, wanted.revision),
+            held!.status !== "removed" && held!.revision === wanted.revision
+          ),
+          source: "local" as const
+        }
       }).pipe(query("GetBranchFunction")),
 
     ListBranchFunctionHistory: ({ userId, name, offset, ...at }) =>
@@ -81,6 +89,9 @@ export const makeFunctionReadHandlers = Effect.gen(function* () {
           nextOffset: page.nextOffset
         }
       }).pipe(query("ListBranchFunctionHistory")),
+
+    RecoverFunctionChange: (key) =>
+      Effect.map(receiptedChange(sql, key), (found) => found?.changed ?? null).pipe(query("RecoverFunctionChange")),
 
     ReadFunctionTable: ({ userId, agent, ...at }) =>
       Effect.map(branchAt(userId, at), (branch) => callableBy(branch, agent)).pipe(query("ReadFunctionTable")),

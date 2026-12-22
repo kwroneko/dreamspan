@@ -24,6 +24,7 @@ import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { newCardDoc, validateDoc, withoutGrantedAgentEdits, withHtmlApprovals } from "@dreamspan/shared/editing.ts"
 import { InvalidDocument } from "@dreamspan/shared/editorApi.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
+import { FunctionRefused } from "@dreamspan/shared/functions.ts"
 import type { Rpc } from "effect/rpc"
 import type { OpsOf } from "./opsOf.ts"
 import type { Doc, EntityKind, RefId, RevisionId } from "@dreamspan/shared/library.ts"
@@ -51,7 +52,7 @@ import { authorizePluginTool } from "./workshopGrants.ts"
 import { insertReversal, recordAssistantRevertUndo, revisionReversal } from "./changeReversals.ts"
 import { CARD_SKILLS_UNIT, changedUnits, unitName, unitPath, valuesOfUnits } from "@dreamspan/shared/changeReversal.ts"
 import { sharedNote } from "./sharedNotes.ts"
-import { libraryAccess } from "./workshopSight.ts"
+import { libraryAccess, mayOpenFunction } from "./workshopSight.ts"
 
 /** The assistant's message for a revision it writes, on one line; none when it gave none. */
 const agentMessage = (message: string | undefined) => message?.replace(/\p{Cc}+/gu, " ").trim() || undefined
@@ -1394,7 +1395,27 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
         receipted(
           input,
           "library.write",
-          functions.agentLibraryChange(input.userId, input.change, `${input.rolloutId}:${input.toolCallId}`)
+          Effect.gen(function* () {
+            const { userId, rolloutId, change } = input
+            const { chat_id: chatId } = yield* owned(input)
+            const mayOpen = (row: { readonly id: string; readonly head_revision_id: string }) =>
+              mayOpenFunction(sql, { userId, chatId, rolloutId, sight: input.functionSight }, row)
+            if (change._tag !== "Create" && !(yield* mayOpen(yield* functions.libraryRow(userId, change.functionId))))
+              return yield* new EffectUndoRefused({
+                message: "The workshop no longer has access to this library function."
+              })
+            if ("definition" in change) {
+              const { name } = change.definition
+              const taken = yield* functions.named(userId, name, change._tag === "Create" ? null : change.functionId)
+              // Said without what the user's other function is: the assistant hasn't been let to look.
+              if (taken && !(yield* mayOpen(taken)))
+                return yield* new FunctionRefused({
+                  reason: "name_conflict",
+                  message: `"${name}" can't be used as a name in the library. Pick another name.`
+                })
+            }
+            return yield* functions.agentLibraryChange(userId, change, `${rolloutId}:${input.toolCallId}`)
+          })
         ),
       AgentReviseEntity: (input) => {
         let addedBytes = 0

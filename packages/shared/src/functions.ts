@@ -223,6 +223,9 @@ export const FunctionSourceView = Schema.Struct({
   definition: FunctionDefinition
 })
 export type FunctionSourceView = typeof FunctionSourceView.Type
+/** One read by the name a branch has it under: its own, or the library's attached there. */
+export const BranchFunctionSource = Schema.Struct({ ...FunctionSourceView.fields, source: FunctionSource })
+export type BranchFunctionSource = typeof BranchFunctionSource.Type
 
 /**
  * A change that wasn't made, and why. `currentRevision` is the revision in force, for `stale` and
