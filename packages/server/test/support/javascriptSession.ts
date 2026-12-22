@@ -9,13 +9,16 @@ import type { FrozenTool } from "../../src/agent/tools.ts"
 import { ExecutionRegistry } from "../../src/execution.ts"
 import { testConfig } from "./config.ts"
 import { eventually, finished } from "./generation.ts"
-import { type Api, type Body, type Reply, scripted, toolsDone } from "./subagentFlow.ts"
+import { type Api, type Body, type Call, type Reply, scripted, toolsDone } from "./subagentFlow.ts"
 
 export type Mode = "mixed" | "only"
 export const MODES: ReadonlyArray<Mode> = ["mixed", "only"]
 export const config = () => testConfig({ javaScriptTools: true })
 export const names = (body: Body) => (body.tools ?? []).map((t) => t.function.name)
 export const run = (code: string, id = "outer") => ({ call: { name: "run_js", args: { code }, id } })
+/** One tool call the way a run in `mode` makes it: Only takes no work tool directly, so a script calls it. */
+export const callIn = (mode: Mode | "off", name: string, args: unknown, id: string): { readonly call: Call } =>
+  mode === "only" ? run(`return (await tools.${name}(${JSON.stringify(args)})).text`, id) : { call: { name, args, id } }
 /** The reply's turns, one after each result. */
 export const turns = (...replies: ReadonlyArray<Reply | (() => Promise<Reply>)>) =>
   scripted({

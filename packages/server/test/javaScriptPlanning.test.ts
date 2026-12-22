@@ -1,6 +1,6 @@
 // What a run freezes of its JavaScript besides the mode (spec/JAVASCRIPT.md §4, §7, §9): the wire
 // offer, the callable catalog, how tools load and the saved functions, in the records real turns
-// saved, and what Resume, a stage, a follow-up and a fork make of them. No script runs here.
+// saved, and what Resume, a stage, a follow-up and a fork make of them. Only makes its calls in scripts.
 // Synthetic data only.
 import { assert, describe, it } from "@effect/vitest"
 import type { ChatId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
@@ -51,7 +51,18 @@ import {
 } from "./support/javaScriptPlanner.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import type { Recorded } from "./support/mockProvider.ts"
-import { mockProvider, resume, scripted, task, text, workshop } from "./support/subagentFlow.ts"
+import { callIn, changeRuns, type Mode, names as sentNames } from "./support/javascriptSession.ts"
+import {
+  completions,
+  type Message,
+  mockProvider,
+  resume,
+  scripted,
+  task,
+  text,
+  toolResults,
+  workshop
+} from "./support/subagentFlow.ts"
 import { isChild } from "./support/subagentScript.ts"
 import { tempDir } from "./support/tempDir.ts"
 
@@ -61,6 +72,13 @@ const sentTools = (request: Recorded | undefined) =>
     ({ function: { name, description, parameters } }) => ({ name, description, parameters })
   )
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown
+/** Frozen tools as a provider gets them. */
+const wireOf = (
+  tools:
+    | ReadonlyArray<{ readonly name: string; readonly description: string; readonly parameters: unknown }>
+    | null
+    | undefined
+) => plain((tools ?? []).map(({ name, description, parameters }) => ({ name, description, parameters })))
 const names = (tools: ReadonlyArray<{ readonly name: string }> | null | undefined) => (tools ?? []).map((t) => t.name)
 const ids = (tools: ReadonlyArray<{ readonly id: string }> | undefined) => (tools ?? []).map((t) => t.id)
 const STORY_SCRIPTS = ["list_functions", "read_function", "save_function", "remove_function", "read_result"]
@@ -97,6 +115,11 @@ const swipe = (
     })
     return yield* ended(events, again.version.id)
   })
+
+/** Saved functions aren't bound to runs yet, and a plan with some is refused where no host does it: this one does. */
+const bindFunctions = changeRuns(() => ({
+  scriptHost: { prepare: () => Effect.succeed({ bootstrap: "globalThis.fn = {}" }) }
+}))
 
 type Agent = Snapshot["agent"]
 const STAGE: PlanOwner = { _tag: "Stage", started: true }
@@ -148,9 +171,11 @@ describe("a reply's plan", () => {
     const dataDir = tempDir("javascript-planning")
     return Effect.gen(function* () {
       const { api, requests, runs, story } = yield* setup
+      yield* bindFunctions
       const { chat, version, events } = yield* story([stage({ id: "reply", ...DICE })])
       yield* saveFunction(api, chat.id, "bonus")
       const again = yield* swipe(api, events, version)
+      assert.strictEqual(again.status, "complete", JSON.stringify(again.error))
       const { agent } = yield* savedSnapshot(api, again.id)
       const saved = agent!.javaScript!
       const { catalog, wire } = checkRun(agent)
@@ -161,20 +186,27 @@ describe("a reply's plan", () => {
       assert.deepStrictEqual(catalog.functions, ["bonus"])
       assert.isTrue(catalog.images)
       assert.isTrue(catalog.scratch)
-      // Mixed: the offer as it is without JavaScript, byte for byte and in its order, then run_js.
-      const direct = sentTools(requests().at(-1))
-      assert.deepStrictEqual(names(wire.tools), [...names(direct as never), "run_js"])
-      assert.deepStrictEqual(plain(wire.tools.slice(0, -1)), direct)
+      const sent = sentTools(requests().at(-1))
+      assert.deepStrictEqual(sent, wireOf(wire.tools))
+      assert.deepStrictEqual(sent.slice(0, -1), wireOf(agent!.tools))
       assert.isNull(wire.native)
       // The first run's table was read before the function was there.
       assert.deepStrictEqual((yield* savedSnapshot(api, version.id)).agent!.javaScript!.functions, [])
 
       yield* account(api, "only")
       const only = yield* swipe(api, events, again)
+      assert.strictEqual(only.status, "complete", JSON.stringify(only.error))
       const own = checkRun((yield* savedSnapshot(api, only.id)).agent)
       assert.deepStrictEqual(names(own.wire.tools), ["run_js", "send_message", "no_reply"])
       assert.deepStrictEqual([...own.wire.native!], ["run_js", "send_message", "no_reply"])
       assert.deepStrictEqual(names(own.catalog.tools), names(catalog.tools))
+      assert.deepStrictEqual(sentTools(requests().at(-1)), wireOf(own.wire.tools))
+
+      // Mixed: the offer as it is without JavaScript, byte for byte and in its order, then run_js.
+      yield* account(api, "off")
+      assert.strictEqual((yield* swipe(api, events, only)).status, "complete")
+      assert.deepStrictEqual(sent.slice(0, -1), sentTools(requests().at(-1)))
+      assert.strictEqual(sent.at(-1)!.name, "run_js")
     }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
   })
 
@@ -234,6 +266,7 @@ describe("a reply's plan", () => {
     const dataDir = tempDir("javascript-planning")
     return Effect.gen(function* () {
       const { api, control, requests, runs, story } = yield* setup
+      yield* bindFunctions
       const { chat, version, events } = yield* story([stage({ id: "reply", ...DICE })])
       const first = yield* saveFunction(api, chat.id, "bonus")
       control.answer = failAfterRoll
@@ -249,6 +282,10 @@ describe("a reply's plan", () => {
       control.answer = plainAnswer
       const resumed = yield* ended(events, (yield* resumeTurn(api, stopped)).id)
       assert.strictEqual(resumed.status, "complete", JSON.stringify(resumed.error))
+      const [rolled, ...others] = toolResults(completions(requests()).at(-1)!.messages)
+      assert.match(rolled!, /1d20/)
+      assert.isEmpty(others)
+      assert.deepStrictEqual(sentTools(requests().at(-1)), wireOf(frozen.offer!.tools))
       assert.deepStrictEqual((yield* savedSnapshot(api, resumed.id)).agent!.javaScript, frozen)
       assert.deepStrictEqual(runs.at(-1)!.run.javaScript, frozen)
       assert.deepStrictEqual(ids(runs.at(-1)!.run.scriptTools), STORY_SCRIPTS)
@@ -312,17 +349,23 @@ describe("the stages of a turn", () => {
           id === "scribe" ? ["roll_dice", ...controls, "run_js"] : ["run_js", ...controls]
         )
       }
-      // The scout's own offer, as it was sent.
-      const scout = requests().find((r) => JSON.stringify(r.body?.messages).includes("STAGE_scout"))
-      assert.deepStrictEqual(
-        plain(saved["scout"]!.offered!.map(({ name, description, parameters }) => ({ name, description, parameters }))),
-        sentTools(scout)
-      )
+      // Each stage's plan, as it was sent. Mixed has the stage's own offer in it, as it is.
+      const sentBy = (id: string) =>
+        sentTools(
+          requests().find((r) => {
+            const said = JSON.stringify(r.body?.messages)
+            return id === "reply" ? !said.includes("STAGE_") : said.includes(`STAGE_${id}`)
+          })
+        )
+      for (const id of ["scout", "reply", "scribe"])
+        assert.deepStrictEqual(sentBy(id), wireOf(runWire(saved[id])!.tools), id)
+      assert.deepStrictEqual(sentBy("scribe").slice(0, -1), wireOf(saved["scribe"]!.offered))
       // A background stage's is with its own run.
       const [ledger] = savedChildren(dataDir, "sidecar")
       const own = checkPlan(ledger!.agent!.javaScript, STAGE)
       assert.deepStrictEqual(ran("ledger").javaScript, ledger!.agent!.javaScript)
       assert.deepStrictEqual(names(own.wire.tools), ["run_js", "finish_stage"])
+      assert.deepStrictEqual(sentBy("ledger"), wireOf(own.wire.tools))
       assert.isNotEmpty(early)
       for (const seen of early) for (const [, planned] of seen as Array<[string, boolean]>) assert.isTrue(planned)
       // What lists of runs read stays small: the settings, never the plan.
@@ -422,6 +465,7 @@ describe("the stages of a turn", () => {
     const dataDir = tempDir("javascript-planning")
     return Effect.gen(function* () {
       const { api, story } = yield* setup
+      yield* bindFunctions
       const { chat, version, events } = yield* story([
         stage({ id: "scout", ...DICE }),
         stage({ id: "reply", after: ["scout"], ...DICE })
@@ -453,7 +497,8 @@ describe("a workshop's plan", () => {
       assert.strictEqual(saved.loading, "dispatcher")
       assert.isTrue(wire.dispatch)
       assert.isNotEmpty(wire.deferred)
-      assert.deepStrictEqual(plain(wire.tools.slice(0, -1)), sentTools(sent().at(-1)))
+      assert.deepStrictEqual(sentTools(sent().at(-1)), wireOf(wire.tools))
+      assert.strictEqual(names(wire.tools).at(-1), "run_js")
       assert.include(names(wire.tools), CALL_TOOL)
       for (const { name } of wire.deferred) assert.include(names(catalog.tools), name)
       assert.include(names(catalog.tools), "save_library_function")
@@ -496,14 +541,19 @@ const dispatcherWorkshop = Effect.gen(function* () {
 })
 
 describe("a subagent's plan", () => {
-  const spawn = (fork: boolean) => ({
-    call: {
-      name: "agent",
-      args: { type: "research", task: "List the cards.", name: "cards", ...(fork ? { context: "fork" } : {}) },
-      id: "spawn"
-    }
-  })
-  const LIST = { call: { name: "list_library", args: { kind: "card" }, id: "child-list" } }
+  const spawn = (fork: boolean, mode: Mode = "mixed") =>
+    callIn(
+      mode,
+      "agent",
+      { type: "research", task: "List the cards.", name: "cards", ...(fork ? { context: "fork" } : {}) },
+      "spawn"
+    )
+  const list = (mode: Mode = "mixed") => callIn(mode, "list_library", { kind: "card" }, "child-list")
+  /** A subagent's own first call is in its request. */
+  const listed = (messages: ReadonlyArray<Message>) => JSON.stringify(messages).includes('"child-list"')
+  /** A fork's requests are its parent's and then its own task. */
+  const hasTask = ({ messages }: { readonly messages: ReadonlyArray<Message> }) =>
+    messages.some((m) => m.role === "user" && text(m).includes("Your task:"))
 
   for (const mode of ["mixed", "only"] as const)
     it.live(`is its own, and a fork's sends its parent's in ${mode}`, () => {
@@ -511,17 +561,25 @@ describe("a subagent's plan", () => {
       return Effect.gen(function* () {
         let fork = false
         const flow = scripted({
-          parent: (messages) => (messages.some((m) => m.role === "tool") ? "Done." : spawn(fork)),
-          child: () => "Two cards."
+          parent: (messages) => (messages.some((m) => m.role === "tool") ? "Done." : spawn(fork, mode)),
+          child: (messages) => (listed(messages) ? "Two cards." : list(mode)),
+          isChild: hasTask
         })
         const runs = yield* captureRuns
-        const { api, chat, events } = yield* workshop(flow.handler)
+        const { api, chat, events, mock } = yield* workshop(flow.handler)
         yield* account(api, mode)
         const ask = Effect.gen(function* () {
           runs.length = 0
+          const before = mock.requests().length
           const versionId = yield* task(api, chat, "look")
-          yield* eventually(() => finished(events, versionId) !== undefined)
+          assert.strictEqual((yield* ended(events, versionId)).status, "complete")
+          const sent = completions(mock.requests().slice(before))
+          const [asked, reported, ...others] = sent.filter(hasTask)
+          assert.isEmpty(others)
+          assert.include(toolResults(reported!.messages).at(-1)!, "Assistant", "the subagent's own call ran")
+          assert.include(toolResults(sent.at(-1)!.messages).at(-1)!, "Two cards.", "its report answers the call")
           return {
+            asked: asked!,
             parent: (yield* savedSnapshot(api, versionId)).agent!.javaScript!,
             offered: (yield* savedSnapshot(api, versionId)).agent!.tools!,
             child: savedChildren(dataDir, "subagent").at(-1)!.agent as {
@@ -541,6 +599,7 @@ describe("a subagent's plan", () => {
           names(plan.wire.tools),
           mode === "only" ? ["run_js"] : [...names(own.child.tools), "run_js"]
         )
+        assert.deepStrictEqual(sentNames(own.asked), names(plan.wire.tools))
 
         fork = true
         const forked = yield* ask
@@ -551,6 +610,7 @@ describe("a subagent's plan", () => {
         })
         // The parent's bytes, its own calls.
         assert.deepStrictEqual(forked.child.javaScript.wire, forked.parent.wire)
+        assert.deepStrictEqual(sentNames(forked.asked), names(forked.parent.offer!.tools))
         assert.deepStrictEqual(forked.child.javaScript.offer!.tools, forked.parent.offer!.tools)
         assert.deepStrictEqual(forked.child.javaScript.offer!.deferred, forked.parent.offer!.deferred)
         assert.deepStrictEqual(shared.wire.native && [...shared.wire.native], mode === "only" ? ["run_js"] : null)
@@ -563,17 +623,22 @@ describe("a subagent's plan", () => {
   it.live("lets a story's helper read the story's functions and never change them", () => {
     const dataDir = tempDir("javascript-planning")
     return Effect.gen(function* () {
-      const { api, control, story } = yield* setup
+      const { api, control, requests, story } = yield* setup
       control.answer = (body) =>
         isChild(body as never)
           ? "Nobody has it."
           : JSON.stringify(body.messages).includes('"role":"tool"')
             ? SEND
-            : { call: { name: STORY_HELPER, args: { task: "Who has the key?" }, id: "look" } }
+            : callIn("only", STORY_HELPER, { task: "Who has the key?" }, "look")
       const { version } = yield* story([
         stage({ id: "reply", builtinTools: ["roll_dice", STORY_HELPER], javaScript: "only" })
       ])
       assert.strictEqual(version.status, "complete", JSON.stringify(version.error))
+      const [asked, helped, answered, ...others] = completions(requests())
+      assert.isEmpty(others)
+      assert.deepStrictEqual(sentNames(asked!), ["run_js", "send_message", "no_reply"])
+      assert.deepStrictEqual(sentNames(helped!), ["run_js"])
+      assert.include(toolResults(answered!.messages)[0]!, "Nobody has it.")
       const parent = checkRun((yield* savedSnapshot(api, version.id)).agent)
       assert.include(names(parent.catalog.tools), "save_function")
       const helper = checkPlan(savedChildren(dataDir, "subagent")[0]!.agent!.javaScript, { _tag: "Child" })
@@ -587,17 +652,12 @@ describe("a subagent's plan", () => {
   it.live("comes back whole when a fork is resumed with its reply", () => {
     const dataDir = tempDir("javascript-planning")
     return Effect.gen(function* () {
-      const listed = (messages: ReadonlyArray<{ readonly role: string }>) =>
-        JSON.stringify(messages).includes('"child-list"')
-      // A fork's requests are its parent's and then its own task.
       let held = false
-      const isFork = ({ messages }: { readonly messages: Parameters<typeof listed>[0] }) =>
-        messages.some((m) => m.role === "user" && text(m as never).includes("List the cards."))
       const flow: ReturnType<typeof scripted> = scripted({
         parent: (messages) => (messages.some((m) => m.role === "tool") ? "Done." : spawn(true)),
-        child: (messages) => (listed(messages) ? "Two cards." : LIST),
+        child: (messages) => (listed(messages) ? "Two cards." : list()),
         isChild: (body) => {
-          if (!isFork(body)) return false
+          if (!hasTask(body)) return false
           if (!held && listed(body.messages)) {
             held = true
             flow.holdChild(body.messages.filter((m) => m.role === "tool").length)
@@ -620,7 +680,7 @@ describe("a subagent's plan", () => {
       yield* account(api, "off")
       const resumed = yield* resume(api, chat, versionId)
       yield* eventually(() => finished(events, resumed)?.status === "complete")
-      const forks = mock.requests().filter((r) => r.path === "/v1/chat/completions" && isFork(r.body as never))
+      const forks = mock.requests().filter((r) => r.path === "/v1/chat/completions" && hasTask(r.body as never))
       assert.isAtLeast(forks.length, 3)
       for (const request of forks) assert.deepStrictEqual(sentTools(request), sentTools(forks[0]))
       const after = savedChildren(dataDir, "subagent")
