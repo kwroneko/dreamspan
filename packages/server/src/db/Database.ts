@@ -13,6 +13,7 @@ import { Cause, Context, Effect, Layer, Schema, Semaphore } from "effect"
 import { RpcClient, type RpcClientError, type RpcMessage } from "effect/rpc"
 import { Worker as Workers } from "effect/workers"
 import { type BinLimits, defaultBinLimits } from "@dreamspan/shared/bin.ts"
+import { JAVASCRIPT_RELEASED } from "@dreamspan/shared/javaScriptMode.ts"
 import { acquireInstanceLock, checkFilesystem, databaseFile } from "./connection.ts"
 import { prepareDataDirectory } from "../dataDirectory.ts"
 import { ReadOps, WriteOps, type WriteOpsChat, type WriteOpsLibrary } from "./ops.ts"
@@ -47,6 +48,8 @@ interface DatabaseOptions {
   readonly binLimits?: BinLimits
   /** A wait before each part of the shell's passes but the library pass's first (`storeStaleParts`); none when omitted. Tests only. */
   readonly shellPassPauseMs?: number
+  /** New chats follow the account's JavaScript default (javaScriptDefault.ts); the release switch when omitted. */
+  readonly javaScriptTools?: boolean
 }
 
 class WorkerBundleMissing extends Schema.TaggedError<WorkerBundleMissing>()("WorkerBundleMissing", {
@@ -332,7 +335,12 @@ export const layer = (options: DatabaseOptions) => {
           writerProtocol(
             workerThreads(
               entries.writer,
-              { dbPath, binLimits: options.binLimits ?? defaultBinLimits, draftClock },
+              {
+                dbPath,
+                binLimits: options.binLimits ?? defaultBinLimits,
+                draftClock,
+                javaScriptTools: options.javaScriptTools ?? JAVASCRIPT_RELEASED
+              },
               entries.bundleDir
             )
           )
@@ -495,7 +503,8 @@ export const layer = (options: DatabaseOptions) => {
                 entries.reader,
                 {
                   dbPath,
-                  binLimits: options.binLimits ?? defaultBinLimits
+                  binLimits: options.binLimits ?? defaultBinLimits,
+                  javaScriptTools: options.javaScriptTools ?? JAVASCRIPT_RELEASED
                 },
                 entries.bundleDir
               )

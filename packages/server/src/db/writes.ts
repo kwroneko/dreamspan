@@ -1,4 +1,5 @@
 import { writeWorkshopEdit } from "./workshopEdits.ts"
+import { newChatJavaScript } from "./javaScriptDefault.ts"
 import { cloneRolloutPayload } from "./rolloutPayloadCodec.ts"
 import { cloneScripts } from "./scriptJournal.ts"
 import { visibleBlockText } from "@dreamspan/shared/chat.ts"
@@ -425,6 +426,7 @@ export const makeWriteHandlers = (bin: Bin) =>
               value: initialWorkflow
             })
           }
+          for (const event of yield* newChatJavaScript) yield* insertStateEvent(userId, chatId, null, null, null, event)
           for (const entity of participants) {
             yield* insertStateEvent(userId, chatId, null, null, null, { key: "participant.join", value: { entity } })
           }

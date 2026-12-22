@@ -6,6 +6,7 @@ import { Effect, Predicate, Scope, Schema, Context, Fiber } from "effect"
 import type { PluginManifest } from "@dreamspan/shared/plugins.ts"
 import { builtinReplacement } from "@dreamspan/shared/builtinParts.ts"
 import { presenceContext } from "../agent/tools/presenceAdapter.ts"
+import { boundedJson } from "../agent/structuredData.ts"
 import type { ToolContext } from "../agent/tools.ts"
 export interface RegistrationRegistry {
   readonly get: (id: string) => { readonly id: string } | undefined
@@ -351,13 +352,18 @@ export const declaredHandles = (
                     output === null ||
                     !("text" in output) ||
                     typeof output.text !== "string" ||
-                    Object.keys(output).some((k) => k !== "text" && k !== "isError") ||
+                    Object.keys(output).some((k) => k !== "text" && k !== "isError" && k !== "data") ||
                     ("isError" in output && typeof output.isError !== "boolean")
                   ) {
                     fail()
-                    throw new Error("Plugin tools can return only text and an error flag")
+                    throw new Error("Plugin tools can return only text, JSON data and an error flag")
                   }
-                  return output
+                  if (!("data" in output)) return output
+                  // Data that isn't plain JSON or is too large is left out: the text still stands.
+                  const { data, ...rest } = output
+                  if (data === undefined) return rest
+                  const copy = boundedJson(data)
+                  return copy.ok ? { ...rest, data: copy.value } : { ...rest, dataOmitted: copy.reason }
                 })
             }
           }

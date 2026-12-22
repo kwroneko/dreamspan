@@ -62,50 +62,54 @@ export function captureRequestTools(
   )
   for (const item of objects(payload.input)) if (item.type === "additional_tools") items.push(...objects(item.tools))
   const messages = objects(payload.messages ?? payload.input ?? payload.contents)
-  const itemsByCall = new Map(
-    messages.flatMap((message) =>
-      typeof message.tool_call_id === "string"
-        ? [[message.tool_call_id, message] as const, [message.tool_call_id.split("|")[0]!, message] as const]
-        : []
-    )
-  )
+  // Turns carried from an earlier run can reuse a call id: a load is looked for in every result
+  // with its id, by the names it loaded.
+  const read = new Set<Json>()
   const byName = new Map(loading?.deferred.map((tool) => [tool.name, tool]))
   const loaded = new Map<string, CapturedTool>()
   const extraMessageText: Array<string> = []
   for (const load of loading?.loads ?? []) {
     const loadedBy = load.loader ?? "a loading call"
     if (loading?.api === "anthropic-messages") {
-      const result = messages
+      const references = messages
         .flatMap((message) => objects(message.content))
-        .find((block) => block.type === "tool_result" && block.tool_use_id === anthropicId(load.toolCallId))
-      for (const reference of objects(result?.content)) {
-        const tool = typeof reference.tool_name === "string" ? byName.get(reference.tool_name) : undefined
+        .filter((block) => block.type === "tool_result" && block.tool_use_id === anthropicId(load.toolCallId))
+        .flatMap((block) => objects(block.content))
+      for (const reference of references) {
+        const name = load.names.find((loadedName) => loadedName === reference.tool_name)
+        const tool = name === undefined ? undefined : byName.get(name)
         if (reference.type === "tool_reference" && tool) loaded.set(tool.name, { ...tool, loadedBy })
       }
     } else if (loading?.api === "openai-responses") {
-      const output = messages.find(
-        (item) =>
-          item.type === "tool_search_output" &&
-          item.call_id === `rp_tool_load_${responsesId(load.toolCallId)}`.slice(0, 64)
+      // A reused id's later search has a suffix (toolLoading.ts).
+      const id = `rp_tool_load_${responsesId(load.toolCallId)}`.slice(0, 56)
+      const outputs = messages.filter(
+        (item) => item.type === "tool_search_output" && typeof item.call_id === "string" && item.call_id.startsWith(id)
       )
-      for (const item of objects(output?.tools)) {
+      for (const item of outputs.flatMap((output) => objects(output.tools))) {
         const tool = definition(item)
-        if (tool) loaded.set(tool.name, { ...tool, loadedBy })
+        if (tool && load.names.includes(tool.name)) loaded.set(tool.name, { ...tool, loadedBy })
       }
     } else {
-      const result = itemsByCall.get(load.toolCallId) ?? itemsByCall.get(load.toolCallId.split("|")[0]!)
-      if (!result || result.role !== "tool") continue
-      const content = textOf(result.content)
       const marker = "\n\n" + (loading?.api === "dispatcher" ? DISPATCH_DEFINITIONS : LOADED_DEFINITIONS) + "\n"
-      const at = content.lastIndexOf(marker)
-      if (at < 0) continue
-      const definitions = new Set(content.slice(at + marker.length).split("\n"))
-      for (const name of load.names) {
-        const tool = byName.get(name)
-        if (tool && definitions.has(toolText(tool))) loaded.set(name, { ...tool, loadedBy })
+      const results = messages.filter(
+        (item) =>
+          item.role === "tool" &&
+          typeof item.tool_call_id === "string" &&
+          item.tool_call_id.split("|")[0] === load.toolCallId.split("|")[0]
+      )
+      for (const result of results) {
+        const content = textOf(result.content)
+        const at = content.lastIndexOf(marker)
+        if (at < 0) continue
+        const definitions = new Set(content.slice(at + marker.length).split("\n"))
+        for (const name of load.names) {
+          const tool = byName.get(name)
+          if (tool && definitions.has(toolText(tool))) loaded.set(name, { ...tool, loadedBy })
+        }
+        if (!read.has(result)) extraMessageText.push(content.slice(0, at))
+        read.add(result)
       }
-      extraMessageText.push(content.slice(0, at))
-      itemsByCall.delete(result.tool_call_id as string)
     }
   }
 
@@ -132,7 +136,7 @@ export function captureRequestTools(
   // The message view already has ordinary text. Calls, results and replayed reasoning which
   // have their own place in Steps still contribute to the request's message count.
   for (const message of messages) {
-    if (message.role === "tool" && itemsByCall.has(message.tool_call_id as string))
+    if (message.role === "tool" && typeof message.tool_call_id === "string" && !read.has(message))
       extraMessageText.push(textOf(message.content))
     for (const call of objects(message.tool_calls))
       if (object(call.function)) extraMessageText.push(JSON.stringify(call.function))

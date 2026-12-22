@@ -195,6 +195,8 @@ export const rollDice: RolloutTool<{
     reason: Type.Optional(Type.String({ description: "Short label for the roll." })),
     hidden: Type.Optional(Type.Boolean({ description: "Secret DM roll (hidden in spoiler-safe mode)." }))
   }),
+  returns:
+    "{expression, normalized, total:number, terms:[{sign:1|-1, kind:'flat', value, subtotal} | {sign:1|-1, kind:'dice', count, sides, modifier?:{kind, count}, rolls:number[], kept:number[], dropped:number[], subtotal}]}",
   execute: (_context, args) =>
     Effect.sync(() => {
       const evaluated = evaluateDice(args.expression)
@@ -210,6 +212,7 @@ export const rollDice: RolloutTool<{
       ]
       return {
         text: lines.join("\n"),
+        data: result,
         presentation: {
           title: `${reason ? `${reason}: ` : ""}${result.normalized} → ${result.total}`,
           subtitle: `${hidden ? "Hidden · " : ""}${breakdown}`

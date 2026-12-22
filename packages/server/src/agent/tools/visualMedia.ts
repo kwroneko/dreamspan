@@ -10,7 +10,14 @@ import { Effect } from "effect"
 import type { ImageGenerationMeta } from "../../db/ops.ts"
 import type { ImageAspectRatio, ImageGenReference, ImageReferenceRole } from "../../providers/imageGen.ts"
 import { savedToolResult } from "../toolData.ts"
-import { parallelRead, type BoundImageModel, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
+import {
+  parallelRead,
+  type BoundImageModel,
+  type RolloutTool,
+  type ToolContext,
+  type ToolImageInfo,
+  type ToolOutput
+} from "../tools.ts"
 
 const VALID_BUILTIN_ASPECT_RATIOS = new Set<ImageAspectRatio>(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"])
 
@@ -31,6 +38,9 @@ const formatGenerationMeta = (meta: ImageGenerationMeta): string => {
   if (meta.mcpArgsJson) lines.push(`MCP args: ${meta.mcpArgsJson}`)
   return lines.join("\n")
 }
+
+/** The same details for scripts: what `formatGenerationMeta` shows, so no connection or model ids. */
+const generationData = ({ connectionId: _connection, modelId: _model, ...shown }: ImageGenerationMeta) => shown
 
 const strict = { additionalProperties: false } as const
 const MAX_GENERATE_PER_ROLLOUT = 3
@@ -82,6 +92,8 @@ const listAssetsTool: RolloutTool<Static<typeof listAssetsParams>> = {
   description:
     "List available visual assets on this branch: the active scene background, saved chat & global backgrounds (with descriptions), branch-saved reusable assets (character reference sheets, locations), present cast card portraits and CCv3 gallery assets (icons, expressions, backgrounds), and recent message illustrations. Filter optionally by kind ('all', 'background', 'character', 'asset', 'recent') or a search query.",
   parameters: listAssetsParams,
+  returns:
+    "{activeBackground?, chatBackgrounds?:[{mediaId, name, description?}], globalBackgrounds?:[{mediaId, name, description?}], storyAssets?:[{id, mediaId, name, kind, description}], cardAssets?:[{characterName, assets:[{mediaId, name, type}]}], recentAttachments?:[{mediaId}], rolloutMedia?:[{mediaId}]}",
   summarize: ({ kind, query }) =>
     [kind && kind !== "all" ? kind : null, query?.trim() || null].filter(Boolean).join(" · "),
   execute: (ctx, { kind = "all", query }) =>
@@ -120,7 +132,7 @@ const listAssetsTool: RolloutTool<Static<typeof listAssetsParams>> = {
           out.recentAttachments = res.recentAttachments.filter((a) => matches(a.altText, a.speakerName, a.mediaId))
           out.rolloutMedia = res.rolloutMedia
         }
-        return { text: JSON.stringify(out, null, 2) }
+        return { text: JSON.stringify(out, null, 2), data: out }
       })
     )
 }
@@ -148,6 +160,7 @@ export const inspectImageTool: RolloutTool<Static<typeof inspectImageParams>> = 
   description:
     "View an image by its mediaId (from list_assets, <story_assets>, or an earlier tool call) and inspect its stored generation prompt & settings (model, aspect ratio, seed, negative prompt, references) so you can verify visual details or create variations.",
   parameters: inspectImageParams,
+  returns: "{mediaId, mimeType, bytes, generation?:{prompt, modelKey?, aspectRatio?, seed?, …}}",
   summarize: ({ media_id }) => media_id,
   execute: (ctx, { media_id }) =>
     safely(
@@ -159,14 +172,23 @@ export const inspectImageTool: RolloutTool<Static<typeof inspectImageParams>> = 
           .GetMediaGeneration({ userId: ctx.userId, mediaId: id })
           .pipe(Effect.orElseSucceed(() => null))
         const metaBlock = gen ? `\n\nGeneration details:\n${formatGenerationMeta(gen)}` : ""
+        const data = {
+          mediaId: id,
+          mimeType: file.mime,
+          bytes: file.bytes.byteLength,
+          ...(gen ? { generation: generationData(gen) } : {})
+        }
         if (!ctx.vision) {
           return {
+            data,
             text: `Loaded image ${id} (${file.mime}, ${file.bytes.byteLength} bytes), but the current model does not support vision input.${metaBlock}`
           }
         }
         return {
           text: `Inspecting image ${id} (${file.mime}, ${Math.round(file.bytes.byteLength / 1024)} KB).${metaBlock}`,
-          images: [{ data: Buffer.from(file.bytes).toString("base64"), mimeType: file.mime }]
+          data,
+          images: [{ data: Buffer.from(file.bytes).toString("base64"), mimeType: file.mime }],
+          imageInfo: [{ mediaId: id }]
         }
       })
     )
@@ -356,6 +378,7 @@ const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
   explanation: "Generate an image with the configured image model (supports character/scene references and vision QA).",
   description: generateImageDescriptionBase,
   parameters: generateImageParams,
+  returns: "{images:[{mediaId, mimeType, width?, height?, file?, revisedPrompt?}]}",
   offerFor: (context) => {
     const bound = context.availableImageModels
     if (bound === undefined) return Effect.succeed(generateImageTool as RolloutTool<never>)
@@ -498,7 +521,10 @@ const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
         const refIds = refSpecs.map((r) => r.mediaId)
         const savedLines: Array<string> = []
         const visionImages: Array<{ readonly data: string; readonly mimeType: string }> = []
+        const imageInfo: Array<ToolImageInfo> = []
+        const savedImages: Array<ToolImageInfo & { mimeType: string; file?: string; revisedPrompt?: string }> = []
         const fileEffects: Array<RolloutEffectRecord> = []
+        let unshown = false
         for (let i = 0; i < generated.images.length; i++) {
           const img = generated.images[i]!
           const genMeta: ImageGenerationMeta = {
@@ -525,9 +551,21 @@ const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
           savedLines.push(
             `Generated image ${i + 1}: mediaId="${saved.mediaId}"${filePart} (${saved.mime}, ${dims})${img.revisedPrompt ? `\nRevised prompt: ${img.revisedPrompt}` : ""}`
           )
+          const info = {
+            mediaId: saved.mediaId,
+            ...(saved.width && saved.height ? { width: saved.width, height: saved.height } : {})
+          }
+          savedImages.push({
+            ...info,
+            mimeType: saved.mime,
+            ...(saved.filePath ? { file: saved.filePath } : {}),
+            ...(img.revisedPrompt ? { revisedPrompt: img.revisedPrompt } : {})
+          })
           if (saved.fileEffects?.length) fileEffects.push(...saved.fileEffects)
-          if (ctx.vision && img.bytes.byteLength <= MAX_INSPECT_BYTES) {
+          if (ctx.vision && img.bytes.byteLength > MAX_INSPECT_BYTES) unshown = true
+          else if (ctx.vision) {
             visionImages.push({ data: Buffer.from(img.bytes).toString("base64"), mimeType: saved.mime })
+            imageInfo.push(info)
           }
         }
         const nextHint = workshop
@@ -547,8 +585,10 @@ const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
           .pipe(Effect.orElseSucceed(() => resultToStore))
         return {
           text: recordedText,
+          data: { images: savedImages },
           ...(workshop ? { dataOnly: true as const } : {}),
-          ...(visionImages.length > 0 ? { images: visionImages } : {})
+          ...(visionImages.length > 0 ? { images: visionImages, imageInfo } : {}),
+          ...(unshown ? { truncated: true as const } : {})
         }
       })
     )
@@ -584,6 +624,7 @@ const attachImageTool: RolloutTool<Static<typeof attachImageParams>> = {
   description:
     "Attach an image (by mediaId) to the current reply message so the user sees it inline. By default the image is excluded from future LLM context (preserving prompt caches and supporting text-only writers); set include_in_context=true only if future writer turns must see it.",
   parameters: attachImageParams,
+  returns: "{mediaId, inContext:boolean}",
   summarize: ({ alt_text, media_id }) => alt_text?.trim().slice(0, 80) || media_id,
   execute: (ctx, { media_id, alt_text, include_in_context }) =>
     safely(
@@ -601,7 +642,7 @@ const attachImageTool: RolloutTool<Static<typeof attachImageParams>> = {
           )
         })
         if (!saved.replayed) ctx.onChanged?.(ctx.chatId)
-        return { text: saved.result }
+        return { text: saved.result, data: { mediaId: media_id.trim(), inContext: include_in_context === true } }
       })
     )
 }
@@ -664,6 +705,7 @@ const saveAssetTool: RolloutTool<Static<typeof saveAssetParams>> = {
   description:
     "Save a mediaId into this branch's reusable visual asset catalog with a memorable name and description (e.g. a character reference sheet, outfit variant, or recurring location) so future turns can find and reuse it without regenerating.",
   parameters: saveAssetParams,
+  returns: "{asset:{id, mediaId, name, kind, description}}",
   summarize: ({ name, kind }) => `${name} (${kind})`,
   execute: (ctx, { media_id, name, kind, description, id, prompt, character_ids }) =>
     safely(
@@ -697,7 +739,10 @@ const saveAssetTool: RolloutTool<Static<typeof saveAssetParams>> = {
           ],
           result: savedToolResult(ctx, `Saved ${kind} asset "${name.trim()}" (id="${assetId}", mediaId="${mediaId}").`)
         })
-        return { text: saved.result }
+        return {
+          text: saved.result,
+          data: { asset: { id: assetId, mediaId, name: name.trim(), kind, description: description.trim() } }
+        }
       })
     )
 }

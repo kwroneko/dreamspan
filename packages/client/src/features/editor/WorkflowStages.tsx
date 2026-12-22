@@ -19,6 +19,7 @@ import { Icon } from "../../ui/Icon.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Badge } from "../../ui/Surface.tsx"
 import { NumberField, TextField } from "./controls.tsx"
+import { StageJavaScript } from "./StageJavaScript.tsx"
 import type { WorkflowView } from "./WorkflowEditor.tsx"
 import { addStage, bypass, descendants, toggled, workflowRows } from "./workflowGraph.ts"
 
@@ -177,7 +178,7 @@ export function WorkflowStages(props: Props) {
 }
 
 type StageProps = WorkflowView & { stage: WorkflowStage }
-function StageFields({ doc, stage, store }: StageProps) {
+function StageFields({ doc, stage, store, session, refId }: StageProps) {
   const { id, kind, after, toolSlots, builtinTools } = stage
   const reply = kind === "reply"
   const path = pathOf(id)
@@ -185,6 +186,7 @@ function StageFields({ doc, stage, store }: StageProps) {
     store?.setValue([...path, key], value)
   const others = doc.stages.filter((s) => s.id !== id)
   const multi = doc.slots.models.filter((s) => s.cardinality === "multi")
+  // What the stage is written to use, for which fields show; `StageJavaScript` reads what it would really have.
   const hasTools = builtinTools.length + toolSlots.length > 0
   const option = ({ id, label }: { id: string; label: string }) => ({ value: id, label })
   const below = descendants(doc.stages, id)
@@ -336,6 +338,17 @@ function StageFields({ doc, stage, store }: StageProps) {
           ))}
         </fieldset>
       )}
+      <StageJavaScript
+        stage={stage}
+        doc={doc}
+        workflowKey={store?.snapshot?.ref.entityId ?? refId}
+        disabled={!store}
+        session={session}
+        change={(mode, accepted) => {
+          if (mode !== stage.javaScript) write("javaScript", mode)
+          if (accepted) write("importedJavaScript", undefined)
+        }}
+      />
       {(builtinTools.includes(STORY_HELPER) || stage.subagentModelSlot || toolSlots.length > 0) && (
         <Field
           label="Subagent model slot"

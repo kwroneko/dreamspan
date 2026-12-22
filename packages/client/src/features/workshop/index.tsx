@@ -10,6 +10,7 @@ import { chatStartSections } from "../chat/ChatsPage.tsx"
 import { composerControls } from "../chat/composerControls.tsx"
 import { chatCommands } from "../chat/commands.tsx"
 import { chatKindLooks, kindShows, takesSideChat } from "../chat/kindLooks.ts"
+import { JavaScriptDefaultSection } from "../chat/JavaScriptSetting.tsx"
 import { chatPanels, lazyPanel, type PanelProps } from "../chat/panels.tsx"
 import { chatHeaderAbout, chatRowAbout, messageStream } from "../chat/presentation.tsx"
 import { CARD_FILE_CHANGE_KIND, CHANGE_KIND, ChangeRows } from "./ChangeRows.tsx"
@@ -128,6 +129,7 @@ export const register = () => [
   editorActions.register({ id: "workshop.convert-preset", order: 20, component: convert(false) }),
   panelEditorActions.register({ id: "workshop.convert-preset", order: 30, component: convert(true) }),
   // Settings → Assistant tools: the subagents' models and limits (spec/SUBAGENTS.md §5.1, §6.2).
+  assistantToolsSections.register({ id: "javascript-default", order: 8, component: JavaScriptDefaultSection }),
   assistantToolsSections.register({ id: "subagent-models", order: 10, component: SubagentModelsSection }),
   assistantToolsSections.register({ id: "subagent-limits", order: 20, component: SubagentLimitsSection }),
   // The kinds of subagents, built in, from plugins and the user's own (spec/SUBAGENTS.md §10).

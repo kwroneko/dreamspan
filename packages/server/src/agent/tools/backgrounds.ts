@@ -102,12 +102,17 @@ export const setChatBackground: RolloutTool<Static<typeof setChatBgParameters>> 
   description:
     "Change the scene background for this reply and the messages that follow it. Give an existing gallery image name or mediaId, a newly generated/rollout mediaId (with a short name and 1-2 sentence visual description so future turns can reuse it), 'solid' for a plain background, 'default' to follow the account setting again, or 'list' to see available backgrounds with their descriptions.",
   parameters: setChatBgParameters,
+  returns:
+    "{background:{mode:'image'|'solid'|'default', mediaId?, name?, description?}}; with 'list': {local:[{mediaId, name, description?}], global:[{mediaId, name, description?}]}",
   summarize: ({ background, name }) => name?.trim() || background,
   execute: (ctx, { background, name, description }) =>
     safely(
       Effect.gen(function* () {
         const selection = background.trim()
-        if (selection === "list") return { text: JSON.stringify(yield* readStoryGalleries(ctx)) }
+        if (selection === "list") {
+          const galleries = yield* readStoryGalleries(ctx)
+          return { text: JSON.stringify(galleries), data: galleries }
+        }
         let value: SceneBackground
         if (selection === "default") value = { mode: "default" }
         else if (isSolid(selection)) value = { mode: "solid" }
@@ -150,7 +155,7 @@ export const setChatBackground: RolloutTool<Static<typeof setChatBgParameters>> 
           result: savedToolResult(ctx, `Background: ${sceneBackgroundName(value)}`)
         })
         if (!saved.replayed) ctx.onDisplayChanged?.()
-        return { text: saved.result }
+        return { text: saved.result, data: { background: value } }
       })
     )
 }

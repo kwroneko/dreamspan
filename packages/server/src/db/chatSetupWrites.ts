@@ -1,4 +1,5 @@
 import { versionSteps } from "./rows.ts"
+import { newChatJavaScript } from "./javaScriptDefault.ts"
 import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { visibleBlockText } from "@dreamspan/shared/chat.ts"
 import type { StageTrigger } from "@dreamspan/shared/docs/workflow.ts"
@@ -458,6 +459,8 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
             })
           }
         }
+        for (const event of yield* newChatJavaScript)
+          yield* graph.insertStateEvent(userId, chatId, null, null, null, event)
         for (const entity of ids) {
           yield* graph.insertStateEvent(userId, chatId, null, null, null, {
             key: "participant.join",

@@ -105,6 +105,11 @@ export class WorkflowApi extends RpcGroup.make(
     success: LibraryRef,
     error: Schema.Union([...Errors])
   }),
+  /** Whether this server shows and applies the JavaScript tool-call settings (spec/JAVASCRIPT.md §3). */
+  Rpc.make("GetJavaScriptSettings", {
+    payload: {},
+    success: Schema.Struct({ enabled: Schema.Boolean })
+  }),
   /** Returns the authenticated user's account-level slot bindings (`workflow.slot_bindings`). */
   Rpc.make("GetSlotBindings", {
     payload: {},

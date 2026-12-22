@@ -8,7 +8,11 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, type Scope } from "effect"
 import type { HttpServer } from "effect/http"
+import { planStepResume } from "../src/agent/resume.ts"
 import { scriptJournal, scriptRecovery, usesReservedCallId, withScriptCalls } from "../src/agent/scriptJournal.ts"
+import { agentTool, messageAgentTool } from "../src/agent/subagents.ts"
+import { visualMediaTools } from "../src/agent/tools/visualMedia.ts"
+import type { RolloutTool } from "../src/agent/tools.ts"
 import { stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
@@ -459,6 +463,396 @@ describe("interrupted scripts", () => {
     }))
 })
 
+const connection = (t: Setup) => ({
+  sql: "INSERT INTO mcp_connections(id,owner_user_id,name,key,transport,url,created_at,updated_at) VALUES('server',?,'S','s','streamable-http','https://mcp.example.test/',1,1)",
+  params: [t.userId]
+})
+const receipt = (rolloutId: string, receiptId: string, text: string, isError: boolean) => ({
+  sql: "INSERT INTO rollout_receipts(rollout_id,tool_call_id,result_json,is_error,created_at) VALUES(?,?,?,?,1)",
+  params: [rolloutId, receiptId, JSON.stringify(text), isError ? 1 : 0]
+})
+const spawn = (t: Setup, id: string, callId: string, status: string, run = t.rolloutId, kind = "workshop") => [
+  {
+    sql: `INSERT INTO rollouts(id,chat_id,kind,status,role,request_class,created_at,updated_at,spawned_by_rollout_id,spawned_by_call_id,agent_handle)
+      VALUES(?,?,?,?,'subagent','interactive',1,1,?,?,?)`,
+    params: [id, t.chat.id, kind, status, run, callId, id]
+  },
+  { sql: "INSERT INTO rollout_payloads(rollout_id,transcript_json) VALUES(?,'[]')", params: [id] }
+]
+
+describe("actions that may have happened", () => {
+  test("paid and subagent tools cut off are never taken for reads, and a started subagent is named", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const scriptId = yield* began(t)
+      const use = (tool: unknown, args: unknown) => {
+        const real = tool as RolloutTool<never>
+        return dispatched(t, scriptId, real.id, scriptRecovery(real), args)
+      }
+      const image = visualMediaTools.find((tool) => tool.id === "generate_image")
+      const paid = yield* use(image, { prompt: "a harbor" })
+      const cut = yield* use(agentTool, { task: "count the gulls" })
+      const done = yield* use(agentTool, { task: "count the boats" })
+      const sent = yield* use(messageAgentTool, { agent: "scout-1", message: "go on" })
+      yield* t.sql(...spawn(t, "scout-1", cut.callId, "running"), ...spawn(t, "scout-2", done.callId, "completed"))
+      yield* t.writer.InterruptRollouts()
+
+      const [run] = yield* t.journal.scripts({ detail: true })
+      assert.deepStrictEqual(
+        run!.calls.map((c) => [c.callId, c.status]),
+        [
+          [paid.callId, "unknown"],
+          [cut.callId, "unknown"],
+          [done.callId, "completed"],
+          [sent.callId, "unknown"]
+        ]
+      )
+      const text = run!.result!.text
+      assert.include(text, `generate_image (${paid.callId}): It may already have happened.`)
+      assert.include(text, `agent (${cut.callId}): Subagent “scout-1” was started and stopped before it finished.`)
+      assert.include(text, `agent (${done.callId}): Subagent “scout-2” finished`)
+      // The run that carries on isn't given the same image or subagent twice.
+      yield* t.end(t.rolloutId, t.versionId, "interrupted", [call("1")])
+      yield* t.resume(t.versionId, ["1"], [call("1")], "resumed-run")
+      const after = t.journalOf("resumed-run")
+      const second = yield* began(t, "2", after)
+      for (const [tool, args] of [
+        ["generate_image", { prompt: "a harbor" }],
+        ["agent", { task: "count the gulls" }]
+      ] as const) {
+        assert.isNotNull(yield* after.uncertain(tool, args))
+        assert.strictEqual(yield* reason(after.issue(second, { tool, recovery: "external", args })), "uncertain")
+      }
+    }))
+
+  test("an MCP request without an answer may have happened, whatever the tool reported", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      yield* t.sql(connection(t))
+      const scriptId = yield* began(t)
+      const send = (n: number) => dispatched(t, scriptId, "mcp_s_send", "mcp", { n })
+      const said = "S gave no answer within 30 s. It may still have happened."
+      const settled = yield* Effect.forEach(
+        [
+          ["timeout", "unknown"],
+          ["failed", "unknown"],
+          ["cancelled", "unknown"],
+          ["interrupted", "unknown"],
+          ["running", "unknown"],
+          ["error", "failed"],
+          // It answered, and its answer was an error.
+          ["complete", "failed"],
+          [null, "failed"]
+        ] as const,
+        ([ledger, expected], n) =>
+          Effect.gen(function* () {
+            const made = yield* send(n)
+            if (ledger !== null) {
+              const row = mcpCall(t, made.callId, ledger)
+              yield* t.sql(ledger === "running" ? { ...row, sql: row.sql.replace("1,2)", "1,NULL)") } : row)
+            }
+            const error = { code: "tool_error", message: said }
+            const result = yield* t.journal.settle(scriptId, made.callId, {
+              status: "failed",
+              output: { text: said },
+              error
+            })
+            assert.deepStrictEqual([ledger, result.status], [ledger, expected])
+            return made
+          })
+      )
+      const [run] = yield* t.journal.scripts({ detail: true })
+      assert.deepStrictEqual(run!.calls[0]!.output, { text: said })
+      assert.strictEqual(run!.calls[0]!.error!.message, said)
+      // An answer that did come stands, though the ledger wasn't closed.
+      const answered = yield* send(20)
+      yield* t.sql(mcpCall(t, answered.callId, "interrupted"))
+      assert.strictEqual(
+        (yield* t.journal.settle(scriptId, answered.callId, { status: "completed", output: { text: "sent" } })).status,
+        "completed"
+      )
+
+      // Never settled: the error receipt the session saved for a timeout doesn't prove a failure either.
+      const [timedOut, refused] = [yield* send(30), yield* send(31)]
+      yield* t.sql(
+        mcpCall(t, timedOut.callId, "timeout"),
+        receipt(t.rolloutId, timedOut.receiptId, said, true),
+        mcpCall(t, refused.callId, "error"),
+        receipt(t.rolloutId, refused.receiptId, "No such address.", true)
+      )
+      yield* t.writer.InterruptRollouts()
+      const [ended] = yield* t.journal.scripts({ detail: true })
+      const last = ended!.calls.slice(-2)
+      assert.deepStrictEqual(
+        last.map((c) => [c.status, c.output!.text]),
+        [
+          ["unknown", said],
+          ["failed", "No such address."]
+        ]
+      )
+      assert.include(ended!.result!.text, `mcp_s_send (${timedOut.callId}): ${said}`)
+      assert.strictEqual(yield* t.journal.uncertain("mcp_s_send", { n: 30 }), timedOut.callId)
+      assert.strictEqual(yield* t.journal.uncertain("mcp_s_send", { n: 0 }), settled[0]!.callId)
+      assert.isNull(yield* t.journal.uncertain("mcp_s_send", { n: 31 }))
+    }))
+
+  test("Resume from an earlier step finds what a later script of the turn may have done", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const first = yield* began(t, "1")
+      yield* t.journal.finish(first, { status: "completed", result: { text: "one", isError: false } })
+      const second = yield* began(t, "2")
+      const action = { tool: "bash", recovery: "external" as const, args: { command: "send" } }
+      const sent = yield* dispatched(t, second, action.tool, action.recovery, action.args)
+      const turn = {
+        ...call("1"),
+        content: ["1", "2"].map((id) => ({ type: "toolCall", id, name: "run_js", arguments: { code: CODE } }))
+      } as unknown as AgentMessage
+      const request = { role: "rpRequest", timestamp: 0 } as AgentMessage
+      const transcript = [request, turn, answer("1", "one")]
+      yield* t.end(t.rolloutId, t.versionId, "interrupted", transcript)
+      // Its journal is still open: the run it left counts all the same.
+      assert.strictEqual(yield* t.journal.uncertain(action.tool, action.args), sent.callId)
+      yield* t.journal.reconcile()
+
+      const plan = planStepResume(JSON.stringify(transcript), [], 0, undefined, "new")
+      assert.isTrue("keptCalls" in plan)
+      if (!("keptCalls" in plan)) return
+      assert.deepStrictEqual(plan.keptCalls, ["1"])
+      const resumed = yield* t.resume(t.versionId, plan.keptCalls, plan.transcript, "resumed-run")
+      const after = t.journalOf("resumed-run")
+      assert.lengthOf(yield* after.scripts(), 1)
+      const again = yield* after.start("2", CODE)
+      assert.strictEqual(again.state, "started")
+      assert.strictEqual(yield* reason(after.issue(again.scriptId!, action)), "uncertain")
+      assert.strictEqual(yield* after.uncertain(action.tool, action.args), sent.callId)
+      yield* after.issue(again.scriptId!, { ...action, repeatUncertain: true })
+
+      // And through a second Resume.
+      yield* t.end("resumed-run", resumed.version.id, "stopped", plan.transcript)
+      yield* t.resume(resumed.version.id, ["1"], plan.transcript, "third-run")
+      const third = t.journalOf("third-run")
+      const outer = yield* third.start("2", CODE)
+      assert.strictEqual(yield* reason(third.issue(outer.scriptId!, action)), "uncertain")
+    }))
+
+  test("a subagent carried on finds them too", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      yield* t.sql(...spawn(t, "first", "spawn", "running"), ...spawn(t, "other", "spawn-2", "running"))
+      const journal = t.journalOf("first")
+      const scriptId = yield* began(t, "1", journal)
+      const sent = yield* dispatched(t, scriptId, "bash", "external", {}, journal)
+      yield* t.sql(
+        { sql: "UPDATE rollouts SET status='interrupted' WHERE id='first'" },
+        {
+          sql: `INSERT INTO rollouts(id,chat_id,kind,status,role,request_class,created_at,updated_at,parent_rollout_id,spawned_by_rollout_id,spawned_by_call_id,agent_handle)
+            VALUES('second',?,'workshop','running','subagent','interactive',2,2,'first',?,'spawn-3','first')`,
+          params: [t.chat.id, t.rolloutId]
+        }
+      )
+      assert.strictEqual(yield* t.journalOf("second").uncertain("bash", {}), sent.callId)
+      assert.isNull(yield* t.journalOf("other").uncertain("bash", {}))
+    }))
+})
+
+describe("records that don't agree", () => {
+  test("an outer receipt already there stands, and its script is closed without running again", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const used = yield* began(t, "used")
+      const sent = yield* dispatched(t, used, "bash", "external", { n: 1 })
+      yield* began(t, "idle")
+      const ending = yield* began(t, "ending")
+      const same = yield* began(t, "same")
+      yield* t.sql(
+        ...["used", "idle", "ending"].map((id) => receipt(t.rolloutId, id, `told ${id}`, false)),
+        receipt(t.rolloutId, "same", "17", false)
+      )
+      const told = (id: string) => ({ text: `told ${id}`, isError: false })
+      // Answered already: starting it again replays, though its record is open and it called nothing.
+      const idle = yield* t.journal.start("idle", CODE)
+      assert.deepStrictEqual(idle.state === "replay" ? idle.result : null, told("idle"))
+      assert.deepStrictEqual(
+        yield* t.journal.finish(ending, { status: "failed", result: { text: "other", isError: true } }),
+        { ...told("ending"), replayed: true }
+      )
+      yield* t.journal.finish(same, { status: "completed", result: { text: "17", isError: false } })
+      assert.deepStrictEqual(yield* t.writer.InterruptRollouts(), { interrupted: 1, unsettledScripts: [] })
+      const scripts = new Map((yield* t.journal.scripts()).map((script) => [script.outerCallId, script]))
+      for (const [id, status, code] of [
+        ["used", "interrupted", "already_recorded"],
+        ["idle", "interrupted", "already_recorded"],
+        ["ending", "completed", "already_recorded"],
+        ["same", "completed", undefined]
+      ] as const) {
+        const script = scripts.get(id)!
+        assert.deepStrictEqual([id, script.status, script.error?.code, script.restartable], [id, status, code, false])
+        if (id !== "same") assert.deepStrictEqual(script.result, told(id))
+      }
+      // The recorded text doesn't mention it, so the record and the guard must.
+      assert.strictEqual(scripts.get("used")!.calls[0]!.status, "unknown")
+      assert.strictEqual(yield* t.journal.uncertain("bash", { n: 1 }), sent.callId)
+      assert.deepStrictEqual(yield* t.writer.InterruptRollouts(), { interrupted: 0, unsettledScripts: [] })
+    }))
+
+  test("one script that can't be settled at startup leaves the others settled, and never repeats", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      yield* t.sql(...spawn(t, "elsewhere", "spawn", "running"))
+      const other = t.journalOf("elsewhere")
+      const [refused, unreadable, fine] = [yield* began(t, "1"), yield* began(t, "2"), yield* began(t, "1", other)]
+      const sent = yield* dispatched(t, refused, "bash", "external", { n: 1 })
+      const read = yield* dispatched(t, unreadable, "set_note", "receipted", { n: 2 })
+      yield* dispatched(t, fine, "bash", "external", { n: 3 }, other)
+      yield* t.sql(
+        { sql: "PRAGMA ignore_check_constraints=ON" },
+        receipt(t.rolloutId, read.receiptId, "x", false),
+        { sql: "UPDATE rollout_receipts SET result_json='{' WHERE tool_call_id=?", params: [read.receiptId] },
+        { sql: "PRAGMA ignore_check_constraints=OFF" },
+        {
+          sql: `CREATE TRIGGER broken BEFORE UPDATE ON script_runs WHEN OLD.id='${refused}'
+            BEGIN SELECT RAISE(ABORT, 'synthetic'); END`
+        }
+      )
+      const startup = yield* t.writer.InterruptRollouts()
+      assert.deepStrictEqual(startup, { interrupted: 2, unsettledScripts: [refused, unreadable] })
+      assert.strictEqual((yield* other.scripts())[0]!.calls[0]!.status, "unknown")
+      // Nothing of a failed one was written, it reads as interrupted, and its calls still count.
+      const left = yield* t.journal.scripts()
+      assert.deepStrictEqual(
+        left.map((s) => [s.status, s.restartable, s.calls[0]!.status]),
+        [
+          ["interrupted", false, "dispatched"],
+          ["interrupted", false, "dispatched"]
+        ]
+      )
+      assert.strictEqual(yield* t.journal.uncertain("bash", { n: 1 }), sent.callId)
+      assert.strictEqual(yield* t.journal.uncertain("set_note", { n: 2 }), read.callId)
+      // Its own run says what is wrong instead of carrying on.
+      yield* t.end(t.rolloutId, t.versionId, "interrupted", [call("1")])
+      assert.strictEqual(yield* reason(t.journal.reconcile()), "constraint")
+      yield* t.sql({ sql: "DROP TRIGGER broken" })
+      assert.strictEqual(yield* reason(t.journal.reconcile()), "corrupt")
+      assert.strictEqual(yield* reason(t.resume(t.versionId, ["1"], [call("1")], "resumed-run")), "corrupt")
+      assert.deepStrictEqual((yield* t.writer.InterruptRollouts()).unsettledScripts, [unreadable])
+      assert.strictEqual((yield* t.journal.scripts())[0]!.calls[0]!.status, "unknown")
+    }))
+})
+
+describe("what a script may keep", () => {
+  test("a full script still keeps rolls, short arguments and attached images, and stays within its limit", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const scriptId = yield* began(t)
+      const retained = Effect.map(
+        t.sql({ sql: "SELECT retained_bytes AS n FROM script_runs WHERE id=?", params: [scriptId] }),
+        ([rows]) => rows![0]!["n"] as number
+      )
+      const body = "b".repeat(SCRIPT_LIMITS.argsBytes - 100)
+      let n = 0
+      for (; n < 40; n++) {
+        const large = yield* dispatched(t, scriptId, "write_file", "external", { n, body })
+        yield* t.journal.settle(scriptId, large.callId, { status: "completed", output: { text: `${n}${body}` } })
+      }
+      const calls = (yield* t.journal.scripts({ detail: true }))[0]!.calls
+      assert.isDefined(calls[0]!.args)
+      assert.isFalse(calls[0]!.truncated)
+      const late = calls.at(-1)!
+      assert.isUndefined(late.args)
+      assert.isAbove(late.argsBytes, SCRIPT_LIMITS.argsBytes - 200)
+      assert.isTrue(late.truncated)
+      assert.isAtMost(Buffer.byteLength(JSON.stringify(late.output)), SCRIPT_LIMITS.callOutputBytes)
+      // The digest is of the real arguments, kept or not.
+      const cut = yield* dispatched(t, scriptId, "write_file", "external", { n, body })
+      yield* t.journal.settle(scriptId, cut.callId, { status: "unknown" })
+      assert.strictEqual(yield* t.journal.uncertain("write_file", { body, n }), cut.callId)
+
+      const roll = yield* dispatched(t, scriptId, "roll_dice", "read", { expression: "1d20", hidden: true })
+      const rolled = { text: "1d20 = 3\nBreakdown: 1d20 [3]\nVisibility: hidden DM roll", data: { total: 3 } }
+      yield* t.journal.settle(scriptId, roll.callId, { status: "completed", output: rolled })
+      const image = yield* dispatched(t, scriptId, "attach_image", "receipted", {
+        media_id: " harbor.png ",
+        alt_text: "x".repeat(5000)
+      })
+      yield* t.journal.settle(scriptId, image.callId, { status: "completed", output: { text: "Attached" } })
+
+      // The most one call can add once the shared room is gone.
+      const before = yield* retained
+      const many = Array.from({ length: 400 }, (_, i) => `00000000-0000-7000-8000-${String(i).padStart(12, "0")}`)
+      const worst = yield* dispatched(t, scriptId, "write_file", "external", {
+        body: "a".repeat(SCRIPT_LIMITS.callArgsBytes - 11)
+      })
+      yield* t.journal.settle(scriptId, worst.callId, {
+        status: "failed",
+        output: { text: "\u0001".repeat(9000) },
+        error: { code: "c".repeat(9000), message: "\u{1f319}".repeat(9000) },
+        media: many,
+        loads: many
+      })
+      const added = (yield* retained) - before
+      const each =
+        SCRIPT_LIMITS.callArgsBytes +
+        SCRIPT_LIMITS.callOutputBytes +
+        SCRIPT_LIMITS.errorBytes +
+        2 * SCRIPT_LIMITS.callListBytes
+      assert.isAtMost(added, each)
+      assert.isAtMost(before, SCRIPT_LIMITS.retainedBytes - (SCRIPT_LIMITS.calls - n - 3) * each)
+
+      yield* t.journal.finish(scriptId, {
+        status: "completed",
+        result: { text: "ok", isError: false },
+        error: { code: "x", message: "m".repeat(9000) },
+        media: many.concat(many),
+        counters: {
+          activeMs: 4,
+          broken: Number.NaN,
+          ["k".repeat(65)]: 1,
+          ...Object.fromEntries(many.map((id) => [id, 1]))
+        }
+      })
+      const [run] = yield* t.journal.scripts({ detail: true })
+      const [keptRoll, keptImage, keptWorst] = run!.calls.slice(-3)
+      assert.deepStrictEqual(keptRoll!.output, rolled)
+      assert.deepStrictEqual(keptRoll!.args, { expression: "1d20", hidden: true })
+      assert.isUndefined(keptImage!.args)
+      assert.deepStrictEqual(
+        keptImage!.media.map((m) => m.id),
+        ["harbor.png"]
+      )
+      assert.isTrue(keptWorst!.truncated)
+      assert.isNotEmpty(keptWorst!.media)
+      assert.isAtMost(Buffer.byteLength(JSON.stringify(keptWorst!.error)), SCRIPT_LIMITS.errorBytes)
+      assert.isTrue(keptWorst!.error!.message.isWellFormed())
+      assert.isAtMost(Buffer.byteLength(JSON.stringify(run!.error)), SCRIPT_LIMITS.errorBytes)
+      assert.deepStrictEqual(
+        run!.media.map((m) => m.id),
+        many.slice(0, run!.media.length)
+      )
+      assert.lengthOf(Object.keys(run!.counters), SCRIPT_LIMITS.counters)
+      assert.strictEqual(run!.counters["activeMs"], 4)
+      assert.notProperty(run!.counters, "broken")
+      const [stored] = yield* t.sql({
+        sql: `SELECT sum(length(CAST(json AS BLOB))) AS n FROM script_payloads WHERE chat_id=?`,
+        params: [t.chat.id]
+      })
+      assert.isAtMost(stored![0]!["n"] as number, SCRIPT_LIMITS.retainedBytes)
+    }))
+
+  test("an interruption result keeps a long roll's hidden label", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const scriptId = yield* began(t)
+      const roll = yield* dispatched(t, scriptId, "roll_dice", "read")
+      const text = `100d6 = 350\nBreakdown: 100d6 [${"3, ".repeat(200)}]\nVisibility: hidden DM roll`
+      yield* t.journal.settle(scriptId, roll.callId, { status: "completed", output: { text } })
+      const ended = yield* t.journal.interrupt(scriptId)
+      assert.include(ended.text, "100d6 = 350")
+      assert.include(ended.text, "Visibility: hidden DM roll")
+      assert.isBelow(ended.text.length, 900)
+    }))
+})
+
 describe("versions that keep or drop a script", () => {
   test("Resume carries a kept script's changes, subagents and Undo, and leaves a cut one's behind", (dataDir) =>
     Effect.gen(function* () {
@@ -561,11 +955,16 @@ describe("versions that keep or drop a script", () => {
         const note = yield* dispatched(t, scriptId, "set_note", "receipted", { stage }, journal)
         yield* applied(t, t.rolloutId, note.receiptId, stage)
         yield* journal.settle(scriptId, note.callId, { status: "completed", output: { text: stage } })
-        const image = yield* dispatched(t, scriptId, "attach_image", "receipted", { media_id: media }, journal)
+        // The script is full, so these arguments aren't kept. The image must go with it all the same.
+        yield* t.sql({
+          sql: "UPDATE script_runs SET retained_bytes=? WHERE id=?",
+          params: [SCRIPT_LIMITS.retainedBytes, scriptId]
+        })
+        const attach = { media_id: media, alt_text: "x".repeat(5000) }
+        const image = yield* dispatched(t, scriptId, "attach_image", "receipted", attach, journal)
         yield* journal.settle(scriptId, image.callId, {
           status: "completed",
-          output: { text: "Attached" },
-          media: [media]
+          output: { text: "Attached" }
         })
         yield* journal.finish(scriptId, { status: "completed", result: { text: stage, isError: false } })
         made[stage] = note.receiptId
@@ -606,6 +1005,48 @@ describe("versions that keep or drop a script", () => {
       assert.lengthOf(yield* t.journal.scripts(), 2)
       // The dropped stage may use the same provider id for new work.
       assert.strictEqual((yield* t.journalOf("swipe", "reply").start("1", "return 1")).state, "started")
+    }))
+
+  test("a partial swipe after a Resume drops what the dropped script's subagent did", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir, "generation")
+      for (const stage of ["scout", "reply"]) {
+        const journal = t.journalOf(t.rolloutId, stage)
+        const scriptId = yield* began(t, "1", journal)
+        const agent = yield* dispatched(t, scriptId, "ask_helper", "external", { stage }, journal)
+        yield* t.sql(...spawn(t, `sub-${stage}`, agent.callId, "running", t.rolloutId, "generation"))
+        yield* applied(t, `sub-${stage}`, "own", stage)
+        yield* t.sql({ sql: "UPDATE rollouts SET status='completed' WHERE id=?", params: [`sub-${stage}`] })
+        yield* journal.settle(scriptId, agent.callId, { status: "completed", output: { text: stage } })
+        yield* journal.finish(scriptId, { status: "completed", result: { text: stage, isError: false } })
+      }
+      const part = (stageId: string, kind: "stage" | "reply") => [
+        stageBoundaryMessage({ stageId, stageName: stageId, kind }),
+        call("1"),
+        answer("1", stageId)
+      ]
+      const transcript = [...part("scout", "stage"), ...part("reply", "reply")]
+      yield* t.end(t.rolloutId, t.versionId, "stopped", transcript)
+      const resumed = yield* t.resume(t.versionId, ["scout:1", "reply:1"], transcript, "resumed-run")
+      assert.deepStrictEqual(yield* t.refs(resumed.version.id), ["sub-scout:own", "sub-reply:own"])
+      yield* t.end("resumed-run", resumed.version.id, "completed", transcript)
+      const swipe = yield* t.writer.PrepareSplitSwipe({
+        userId: t.userId,
+        sourceVersionId: resumed.version.id,
+        forkId: t.forkId,
+        expectedRowVersion: yield* t.rowVersion,
+        rolloutId: "swipe",
+        completed: false,
+        version: t.next(resumed.version.id),
+        prepTranscript: JSON.stringify(part("scout", "stage")),
+        prepSteps: 1,
+        keptSentContext: "{}",
+        dropCallIds: ["reply:1"],
+        dropStageIds: [""]
+      })
+      assert.deepStrictEqual(yield* t.refs(swipe.version.id), ["sub-scout:own"])
+      // The version left keeps both.
+      assert.lengthOf(yield* t.refs(resumed.version.id), 2)
     }))
 
   test("an edited copy keeps the trace; deleting the chat for good deletes it", (dataDir) =>
@@ -706,17 +1147,9 @@ describe("versions that keep or drop a script", () => {
 })
 
 describe("scriptJournal helpers", () => {
-  it("checks new turns for reserved ids and maps effect classes to what can be proved", () => {
+  it("checks new turns for reserved ids", () => {
     assert.isTrue(usesReservedCallId(call(`${SCRIPT_CALL_PREFIX}x`)))
     assert.isFalse(usesReservedCallId(call("toolu_dsjs_1")))
-    assert.deepStrictEqual(["read", "chat_state", "mcp", "library", "files", "new"].map(scriptRecovery), [
-      "read",
-      "receipted",
-      "mcp",
-      "external",
-      "external",
-      "external"
-    ])
   })
 
   it("lists a script's finished calls once, after its outer call, in issue order", () => {

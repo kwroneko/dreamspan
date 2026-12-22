@@ -3,10 +3,11 @@ import type { Message } from "@earendil-works/pi-ai"
 import { newResultRef, resultRecovery } from "./resultRecovery.ts"
 import { detachedReports } from "./detachedWork.ts"
 import { workshopBlocks } from "./workshopBlocks.ts"
-import { DUPLICATE_CALL, registerCalls } from "./callIdentity.ts"
+import { claimCall, DUPLICATE_CALL, registerCalls } from "./callIdentity.ts"
 import { placedSteps } from "./steps.ts"
 import { toolData, toolDataPage, toolDataParts, TOOL_RESULT_CHARS } from "./toolData.ts"
-import { admitsEffect, outsideEffect, UNCERTAIN_EFFECT } from "./effects.ts"
+import { admitsEffect } from "./effects.ts"
+import { callState, isIndependent, makeToolExecutor } from "./toolExecutor.ts"
 // The agent reply strategy (spec/AGENTIC.md §3): a pi-agent-core loop over the frozen request.
 // The assembler built the context once; each provider request is that prefix plus the
 // rollout's own transcript (wire.ts), sent through the provider layer so its ledger, retries,
@@ -32,7 +33,7 @@ import {
 } from "@earendil-works/pi-ai"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { resolveModel } from "@dreamspan/shared/providers.ts"
-import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Result, Semaphore, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Result, type Semaphore, Stream } from "effect"
 import type { AssembledRequest, Generation, ModelInput } from "../assembler/types.ts"
 import { providerRequest, rolloutPrefix } from "../assembler/wire.ts"
 import type { Reader, Writer } from "../db/Database.ts"
@@ -73,12 +74,12 @@ import type { VersionStage } from "@dreamspan/shared/chat.ts"
 import type { PermitInput, PermitResult } from "./approvals.ts"
 import {
   budgetResult,
-  parallelRead,
   finishPostDefinition,
   finishPrepDefinition,
   finishSidecarDefinition,
   type FrozenTool,
   frozenTool,
+  nestedCaller,
   sendMessageDefinition,
   sendPresenceOf,
   severalMessageDefinition,
@@ -1599,7 +1600,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           })
           return { text: "The user answered. See their message after the tool results." }
         }).pipe(Effect.orElseSucceed(() => ({ text: "Could not check the saved answer.", isError: true })))
-      const baseContext = (toolCallId: string) => ({
+      const baseContext = (toolCallId: string, parent?: string) => ({
         ...(workshopData
           ? {
               formatResult: (text: string, frame?: string) => {
@@ -1620,6 +1621,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         versionId: working.versionId,
         rolloutId,
         toolCallId,
+        ...(parent === undefined ? {} : { parentCallId: parent }),
         ...(run.workingBudget !== undefined ? { workingBudget: run.workingBudget } : {}),
         transcript: () => agent.state.messages,
         leafSlotId: generation.leafSlotId as import("@dreamspan/shared/chat.ts").SlotId | null,
@@ -1703,18 +1705,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         writer: scopedToolWriter
       })
       // What the library tools may look at (librarySight.ts): a class's question shows on the call's step.
-      const context = (toolCallId: string) => {
-        const base = baseContext(toolCallId)
+      const context = (toolCallId: string, parent?: string) => {
+        if (parent !== undefined) insideOf.set(toolCallId, parent)
+        const base = baseContext(toolCallId, parent)
         return run.sight ? { ...base, sight: run.sight(base, (prompt) => waitingChanged(toolCallId, prompt)) } : base
       }
-      const prepareTool = (tool: RolloutTool<never>, toolCallId: string) =>
-        Effect.gen(function* () {
-          const hook = tool.snapshot
-          if (!hook || cache.has(`snapshot:${hook.key}`)) return
-          const ctx = context(toolCallId)
-          yield* hook.prepare(ctx, generation.agentToolState?.[hook.key])
-          cache.set(`snapshot:${hook.key}`, true)
-        })
       /** Calls waiting for the user, with what each will do: shown in their steps. */
       const clarifications = new Map<string, Clarification>()
       const waiting = new Map<string, ApprovalPrompt>()
@@ -1722,6 +1717,22 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       const children = new Map<string, SubagentRow>()
       /** How far running calls say they got, shown in their rows (spec/MCP.md §7.3). */
       const progressOf = new Map<string, string>()
+      /** Nested calls, by the transcript's call each is made inside: they have no steps of their own. */
+      const insideOf = new Map<string, string>()
+      /** Calls something irreversible was done inside: a refusal's redo keeps them. */
+      const irreversibleInside = new Set<string>()
+      const insideMark = (callId: string) => (irreversibleInside.has(callId) ? { irreversible: true } : null)
+      /** What a step's call shows live: its own, else the newest of the calls made inside it. */
+      const liveOf = <A>(
+        values: ReadonlyMap<string, A>,
+        stepId: string,
+        first: (value: A) => boolean = () => false
+      ) => {
+        const own = values.get(stepId)
+        if (own !== undefined || insideOf.size === 0) return own
+        const inside = [...values].flatMap(([id, value]) => (insideOf.get(id) === stepId ? [value] : []))
+        return inside.find(first) ?? inside.at(-1)
+      }
       // A server may report progress many times a second: the row follows at most 4 times a second.
       let progressTimer: ReturnType<typeof setTimeout> | null = null
       /** The final steps went out: a late progress update mustn't follow them. */
@@ -1738,13 +1749,39 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         else waiting.delete(toolCallId)
         showSteps(false)
       }
-      // Even independent reads can have a live Ask grant or share a snapshot hook.
-      const preparation = Semaphore.makeUnsafe(1)
+      const executor = makeToolExecutor({
+        userId: request.userId,
+        rolloutId,
+        reader: run.reader,
+        writer,
+        tools,
+        offered: toolOffer,
+        ...(run.permit ? { permit: run.permit } : {}),
+        admits,
+        quotesAll: workshopData,
+        allowsOutside: run.allowsOutside === true,
+        scoped: scopedCallId,
+        context,
+        cache,
+        snapshots: generation.agentToolState,
+        chatStateMutex: run.chatStateMutex,
+        onWaiting: waitingChanged,
+        claim: (id) => claimCall(callIds, id),
+        over: () =>
+          terminalRefusal() ??
+          (run.subagent?.stopping?.() ? "This run is stopping, so nothing more was done." : undefined),
+        authorize: run.subagent?.authorize,
+        irreversible: (parent) => {
+          refusalAttemptIndex = 0
+          if (parent !== undefined) irreversibleInside.add(parent)
+        },
+        onState: run.onState,
+        onLibraryChanged: run.onLibraryChanged
+      })
       let resuming = false
       const receipts = new Map<string, { readonly text: string; readonly isError: boolean }>()
       const sessionTools: Array<SessionTool> = tools.map((tool) => ({
-        independent:
-          tool[parallelRead] === true && tool.effect === "read" && !tool.mcp && !tool.gatedBy && !tool.subagents,
+        independent: isIndependent(tool),
         name: tool.id,
         label: tool.label,
         description: tool.description,
@@ -1804,116 +1841,34 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             if (tool.validateArguments)
               return call?.type === "toolCall" ? tool.validateArguments(call.arguments) : BAD_ARGS
           }
-          // The capability's standing decides, asking the user first where it says so; without
-          // a permit, a dangling call with outside effects may already have happened.
-          const executeContext = () => ({
-            ...context(toolCallId),
+          const attempt = executor.attempt({
+            tool,
+            id: toolCallId,
+            args: params,
+            dangling,
+            ...(dispatch ? { unavailableText: missingTool(tool.id) } : {}),
+            ...(dispatch || tool.validateArguments ? { validate } : {}),
             ...(workshop && tool.id === "ask_user"
-              ? { clarify: (question: Omit<Clarification, "id">) => clarify(toolCallId, question) }
-              : {})
+              ? { extra: { clarify: (question: Omit<Clarification, "id">) => clarify(toolCallId, question) } }
+              : {}),
+            state: callState()
           })
-          const permitted: Effect.Effect<ToolOutput> = run.permit
-            ? run
-                .permit({
-                  // A call-specific capability (a card's own skill) is checked as the tool's.
-                  tool: (() => {
-                    const capability = tool.capabilityFor?.(context(toolCallId), params as never)
-                    return capability ? { ...tool, capability } : tool
-                  })(),
-                  context: context(toolCallId),
-                  args: params,
-                  ...(() => {
-                    const grantTarget = tool.approvalTarget?.(context(toolCallId), params as never)
-                    return grantTarget ? { grantTarget } : {}
-                  })(),
-                  dangling,
-                  ...(dispatch ? { unavailableText: missingTool(tool.id) } : {}),
-                  ...(dispatch || tool.validateArguments ? { validate } : {}),
-                  onWaiting: (prompt) => waitingChanged(toolCallId, prompt)
-                })
-                .pipe(
-                  preparation.withPermits(1),
-                  Effect.flatMap((permit) =>
-                    permit.run
-                      ? tool.execute(
-                          {
-                            ...executeContext(),
-                            ...(permit.approvalDigest ? { approvalDigest: permit.approvalDigest } : {})
-                          },
-                          params as never
-                        )
-                      : Effect.succeed<ToolOutput>({ text: permit.text, isError: true })
-                  )
-                )
-            : Effect.suspend(() => {
-                const invalid = validate()
-                if (invalid) return Effect.succeed<ToolOutput>({ text: invalid, isError: true })
-                if (outsideEffect(tool.effect) && dangling)
-                  return Effect.succeed<ToolOutput>({ text: UNCERTAIN_EFFECT, isError: true })
-                return tool.execute(executeContext(), params as never)
-              })
-          // A committed call's receipt takes precedence over validation against its own
-          // changed state (a note may now exist, or its old passage may already be gone).
-          const execute =
-            tool.effect !== "read"
-              ? run.reader
-                  .RolloutToolReceipt({ userId: request.userId, rolloutId, toolCallId: scopedCallId(toolCallId) })
-                  .pipe(
-                    Effect.flatMap((receipt) =>
-                      receipt !== null ? Effect.succeed<ToolOutput>({ ...receipt, replayed: true }) : permitted
-                    )
-                  )
-              : permitted
           // A stop interrupts the tool; its result says so, and a resume runs the call again.
-          const runToolEffect = prepareTool(tool, toolCallId).pipe(preparation.withPermits(1), Effect.andThen(execute))
-          const guardedToolEffect =
-            tool.effect === "chat_state" && run.chatStateMutex
-              ? run.chatStateMutex.withPermits(1)(runToolEffect)
-              : runToolEffect
-          const exit = await runPromise(Effect.exit(guardedToolEffect), {
-            signal
-          }).catch(() => undefined)
+          const exit = await runPromise(Effect.exit(attempt), { signal }).catch(() => undefined)
+          const inside = insideMark(toolCallId)
           if (signal?.aborted || exit === undefined || Exit.isFailure(exit))
             return {
               content: [{ type: "text", text: signal?.aborted ? "Stopped." : "The tool failed." }],
-              details: signal?.aborted ? INTERRUPTED : null,
+              details: signal?.aborted ? { ...INTERRUPTED, ...inside } : inside,
               isError: true
             }
           // Only the read itself overlaps. Publish and charge results in provider order.
           return async () => {
             const own = exit.value
-            if (tool.id === "agent" && !own.isError && own.subagent?.detached) refusalAttemptIndex = 0
             // A capability turned Off answers as an unknown tool: that call loads nothing.
             const selfLoads = autoLoad() && own.text !== missingTool(tool.id)
             const raw = selfLoads && own.isError ? { ...own, text: `${own.text}\n\n${selfLoaded(tool.id)}` } : own
-            // Skills are the intentionally approved instruction channel; loading returns app-owned
-            // frozen definitions. Every other fresh workshop result crosses the same data boundary.
-            // An MCP server's result is quoted data in a story too (spec/MCP.md §9).
-            const serverData = workshopData || tool.mcp !== undefined
-            const quote =
-              serverData &&
-              !(["tool_search", "load_skill"].includes(tool.id) && !raw.isError && !raw.dataOnly) &&
-              !raw.replayed &&
-              ![BAD_ARGS, missingTool(tool.id)].includes(own.text)
-            const result =
-              quote && !raw.dataOnly && cache.get(`tool-data:${toolCallId}`) !== raw.text
-                ? { ...raw, text: toolData(raw.text, raw.frame), dataOnly: true as const }
-                : raw
-            // A story's MCP call keeps its receipt too, so Resume answers from it (spec/MCP.md §8.2).
-            if (tool.effect !== "read" && (run.allowsOutside === true || tool.mcp !== undefined)) {
-              await runPromise(
-                writer.RecordRolloutEffects({
-                  userId: request.userId,
-                  rolloutId,
-                  toolCallId: scopedCallId(toolCallId),
-                  result: result.text,
-                  isError: result.isError === true,
-                  ...(result.effects ? { effects: result.effects } : {})
-                })
-              )
-            }
-            if (tool.effect === "chat_state" && !result.isError) run.onState?.()
-            if (tool.effect === "library" && !result.isError && !raw.replayed) run.onLibraryChanged?.()
+            const { result, serverData, quote } = await runPromise(executor.settle({ tool, id: toolCallId, own, raw }))
             // Keep the complete original in the transcript. Only its model projection is bounded.
             const fullText = serverData ? result.text : budgetResult(result.text)
             const resultRef = workshopData ? newResultRef(rolloutId) : undefined
@@ -1947,6 +1902,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 resultRef ||
                 sentText !== fullText ||
                 selfLoads ||
+                inside ||
                 result.loaded?.length ||
                 result.presentation ||
                 result.subagent ||
@@ -1959,6 +1915,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                         : result.loaded?.length && !result.isError
                           ? { loaded: [...result.loaded] }
                           : {}),
+                      ...inside,
                       ...(result.presentation ? { presentation: result.presentation } : {}),
                       // The subagent this call started, kept with its result (never sent to a model).
                       ...(result.subagent ? { subagent: result.subagent } : {}),
@@ -2610,9 +2567,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             const clarification =
               step.kind === "tool" && step.status === "running" ? clarifications.get(step.id) : undefined
             if (clarification && step.kind === "tool") return { ...step, status: "waiting" as const, clarification }
-            const approval = step.kind === "tool" ? waiting.get(step.id) : undefined
-            const child = step.kind === "tool" ? children.get(step.id) : undefined
-            const progress = step.kind === "tool" && step.status === "running" ? progressOf.get(step.id) : undefined
+            const approval = step.kind === "tool" ? liveOf(waiting, step.id) : undefined
+            const child =
+              step.kind === "tool" ? liveOf(children, step.id, (row) => row.status === "waiting") : undefined
+            const progress = step.kind === "tool" && step.status === "running" ? liveOf(progressOf, step.id) : undefined
             const withChild = child && step.kind === "tool" ? { ...step, subagent: child } : step
             const shown = progress !== undefined && withChild.kind === "tool" ? { ...withChild, progress } : withChild
             const enriched =
@@ -2773,6 +2731,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     )
                   )
           if (receipt) receipts.set(call.id, receipt)
+          // What it did before the stop isn't in the transcript, and the mark its result had went with
+          // that result. So a refusal's redo keeps it, however it is answered now.
+          if (tools.find((t) => t.id === call.name)?.[nestedCaller]) irreversibleInside.add(call.id)
         }
         for (const call of dangling) {
           const tool = agentTools.find((t) => t.name === call.name)
@@ -2816,7 +2777,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               toolCallId: call.id,
               toolName: call.name,
               content: result.content,
-              details: result.details,
+              details: insideMark(call.id) ? { ...result.details, ...insideMark(call.id) } : result.details,
               isError: result.isError === true,
               timestamp: Date.now()
             }

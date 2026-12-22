@@ -1,6 +1,6 @@
 import { characterIds } from "@dreamspan/shared/agentAudience.ts"
 import { dataEnvelope, escapeToolData } from "../toolData.ts"
-import { line } from "./historyPart.ts"
+import { line, messageData } from "./historyPart.ts"
 import {
   searchChat as searchChatPart,
   readMessages as readMessagesPart,
@@ -688,8 +688,18 @@ interface SummaryNode {
   readonly joined?: JoinedSummary
 }
 
+const MESSAGE_FIELDS = "message:number, address?, speaker?, joined?:{title, from, to, summary}"
+const SUMMARY_FIELDS = "id, level, from, to, joined?:{title, message}"
+const RETURNS = {
+  search_chat: `{matches:[{${MESSAGE_FIELDS}, excerpt}]}`,
+  read_messages: `{messages:[{${MESSAGE_FIELDS}, content}]}`,
+  expand_summary: `{summary:{${SUMMARY_FIELDS}}, messages?:[{${MESSAGE_FIELDS}, content}], summaries?:[{${SUMMARY_FIELDS}, content}], leftOut:number}`,
+  search_summaries: `{matches:[{${SUMMARY_FIELDS}, excerpt}]}`
+}
+
 const wrapHistory = <A>(part: import("../../../../plugin-api/src/server.ts").StoryToolV1<A>): RolloutTool<A> => ({
   ...part,
+  returns: RETURNS[part.id],
   parameters: part.parameters as RolloutTool["parameters"],
   snapshot: historySnapshot,
   [parallelRead]: true,
@@ -910,6 +920,9 @@ const overStory = <A>(
         return {
           ...output,
           ...(!output.isError ? { dataOnly: true as const } : {}),
+          // The page is cut for the model; the data beside it is the whole read.
+          ...(more ? { truncated: true as const } : {}),
+          plain: { text: page, ...(more ? { next: { offset: end } } : {}) },
           text: (output.isError ? page : wrapStory(story.place, page)) + more
         }
       })
@@ -956,7 +969,7 @@ const readStory = overStory<{ readonly from?: number; readonly count?: number }>
               : `The story's messages end at message ${messages.at(-1)!.n}.`,
           isError: true
         }
-      return { text: read.map(line).join("\n\n") }
+      return { text: read.map(line).join("\n\n"), data: { messages: read.map(messageData) } }
     })
 )
 

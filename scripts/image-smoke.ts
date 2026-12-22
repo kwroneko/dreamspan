@@ -155,6 +155,19 @@ assert(builtinPreset.prompts.length > 0, 'missing built-in preset');
 console.log(JSON.stringify({font:'/'+font.slice(dist.length),asset:'/'+asset.slice(dist.length),externals:[...externals]}));
 `
 
+// The script runtime as the image runs it: its helper process, WebAssembly file and packages.
+const IMAGE_JAVASCRIPT = String.raw`
+const { javaScriptReadiness, runJavaScript } = await import('/app/packages/server/src/agent/javascript/runtime.ts');
+const config = { memoryMb: 256, totalMemoryMb: 512, activeSeconds: 15 };
+const ready = await javaScriptReadiness(config);
+if (!ready.available) throw Error(ready.reason);
+const result = await runJavaScript({
+  config, code: 'return (await tools.double({ n: 21 })).data + typeof process',
+  signal: new AbortController().signal, names: ['double'], call: async (_name, args) => ({ data: args.n * 2 })
+});
+if (result.value !== '42undefined') throw Error(result.error ?? 'wrong script result');
+`
+
 const TOKENIZER_FILES = [
   ...LOCAL_ENCODINGS.filter((e) => !["o200k_base", "cl100k_base", "llama3"].includes(e)).map((e) => `${e}.json.gz`),
   "APACHE-LICENSE.txt",
@@ -265,6 +278,9 @@ export const smoke = async (base: string, container: string, password: string) =
     pass(
       `image exclusions, worker bundles, tokenizer data/licences, bundle externals (${manifest.externals.join(", ")}), built-in preset, no client dev markers`
     )
+    step = "agent JavaScript runtime"
+    await docker("exec", container, "node", "--input-type=module", "-e", IMAGE_JAVASCRIPT)
+    pass("agent JavaScript helper runs a script and one tool call")
     step = "client routes and assets"
     const index = await served("/", /text\/html/)
     requireThat(

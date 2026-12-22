@@ -907,6 +907,12 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
           const rpc = WriteOps.requests.get(input.operation as never)
           if ((!rpc && input.operation !== "SetAgentSetting") || !value || value.userId !== input.userId)
             return yield* refuseOperation("Invalid operation owner.")
+          // The user's own choice (spec/JAVASCRIPT.md §3), so its write has no undo recipe either.
+          if (
+            input.operation === "ChangeGenerationDefaults" &&
+            (value.change as { javaScript?: unknown } | undefined)?.javaScript !== undefined
+          )
+            return yield* refuseOperation("Only the user can change how agents call their tools.")
           const payload = yield* Schema.decodeUnknownEffect(
             rpc?.payloadSchema ??
               Schema.Struct({

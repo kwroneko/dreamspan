@@ -25,6 +25,16 @@ export const isIrreversibleTool = (
   return tool === undefined || tool.effect !== "read"
 }
 
+/** Calls whose result says something irreversible was done inside them, whatever their own tool is. */
+const irreversibleInside = (messages: ReadonlyArray<AgentMessage>): ReadonlySet<string> =>
+  new Set(
+    messages.flatMap((m) =>
+      m.role === "toolResult" && (m.details as { irreversible?: unknown } | null | undefined)?.irreversible === true
+        ? [m.toolCallId]
+        : []
+    )
+  )
+
 export interface ForkResult {
   readonly keep: Array<AgentMessage>
   readonly discarded: Array<AgentMessage>
@@ -42,6 +52,7 @@ export const findRefusalForkPoint = (
   refusedToolCallId?: string
 ): ForkResult => {
   const start = Math.max(0, historical)
+  const inside = irreversibleInside(messages.slice(start))
   // Find the refused assistant message (either containing `refusedToolCallId`, or the last assistant turn).
   let refusedAssistantIndex = -1
   if (refusedToolCallId !== undefined) {
@@ -67,7 +78,7 @@ export const findRefusalForkPoint = (
     const toolCalls = msg.content.filter((p) => p.type === "toolCall")
     const siblingCalls = toolCalls.filter((p) => p.id !== refusedToolCallId)
     const hasIrreversibleSibling =
-      siblingCalls.some((p) => isIrreversibleTool(p.name, tools)) ||
+      siblingCalls.some((p) => inside.has(p.id) || isIrreversibleTool(p.name, tools)) ||
       messages
         .slice(refusedAssistantIndex + 1)
         .some(
@@ -121,7 +132,7 @@ export const findRefusalForkPoint = (
     }
     if (m.role === "assistant") {
       const calls = m.content.filter((p) => p.type === "toolCall")
-      if (calls.some((p) => isIrreversibleTool(p.name, tools))) {
+      if (calls.some((p) => inside.has(p.id) || isIrreversibleTool(p.name, tools))) {
         // Include all toolResult messages belonging to this assistant turn.
         const ids = new Set(calls.map((p) => p.id))
         let end = i + 1

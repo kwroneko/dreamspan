@@ -22,6 +22,7 @@ import {
   DEFAULT_JUDGE,
   JUDGE_ENDINGS,
   DEFAULT_LCM,
+  DEFAULT_JAVASCRIPT,
   DEFAULT_THINKING,
   DEFAULT_MODEL,
   DEFAULT_SPLIT_MODE,
@@ -47,7 +48,7 @@ import { makeTokenCountingWriteHandlers } from "./tokenCounting.ts"
 import type { WriteOps } from "./ops.ts"
 import { LcmSettingsInvalid } from "@dreamspan/shared/lcm.ts"
 import { orderProblem } from "./lcmEnableWrites.ts"
-import { reconcileScripts } from "./scriptJournal.ts"
+import { reconcileEveryRun } from "./scriptJournal.ts"
 import { transaction } from "./tx.ts"
 import { commitStageRun } from "./thinkingPreservation.ts"
 import { authorizeAutoRequest, refuseBrokenTurn } from "./autoGuard.ts"
@@ -586,10 +587,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
         const rows = yield* sql`UPDATE rollouts SET status = 'interrupted', updated_at = ${Date.now()}
           WHERE status IN ('created', 'running') AND kind IN ('generation', 'workshop', 'decision') RETURNING id`
         // What their scripts did is settled now, while the MCP ledger and receipts say it best.
-        const open = yield* sql<{ rollout_id: string }>`SELECT DISTINCT rollout_id FROM script_runs
-          WHERE status = 'running'`
-        for (const { rollout_id } of open) yield* reconcileScripts(sql, rollout_id)
-        return { interrupted: rows.length }
+        return { interrupted: rows.length, unsettledScripts: yield* reconcileEveryRun(sql) }
       }).pipe(transaction(sql, "InterruptRollouts")),
 
     SetGenerationDefaults: ({ userId, defaults }) =>
@@ -645,6 +643,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
         if (defaults.lcm !== undefined) yield* putSetting(userId, DEFAULT_LCM, defaults.lcm)
         if (defaults.thinkingDefaults !== undefined)
           yield* putSetting(userId, DEFAULT_THINKING, defaults.thinkingDefaults)
+        if (defaults.javaScript !== undefined) yield* putSetting(userId, DEFAULT_JAVASCRIPT, defaults.javaScript)
         if (defaults.judge !== undefined) yield* putSetting(userId, DEFAULT_JUDGE, defaults.judge)
         if (defaults.judgeEndings !== undefined) yield* putSetting(userId, JUDGE_ENDINGS, defaults.judgeEndings)
         return yield* readDefaults(sql, userId)
@@ -706,6 +705,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
         if (change.judge !== undefined) yield* putSetting(userId, DEFAULT_JUDGE, change.judge)
         if (change.judgeEndings !== undefined) yield* putSetting(userId, JUDGE_ENDINGS, change.judgeEndings)
         if (change.thinkingDefaults !== undefined) yield* putSetting(userId, DEFAULT_THINKING, change.thinkingDefaults)
+        if (change.javaScript !== undefined) yield* putSetting(userId, DEFAULT_JAVASCRIPT, change.javaScript)
         if (
           change.tail !== undefined ||
           change.fallback !== undefined ||

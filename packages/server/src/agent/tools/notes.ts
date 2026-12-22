@@ -241,8 +241,13 @@ const wrapNotes = <A>(part: import("../../../../plugin-api/src/server.ts").NoteT
         : part.execute(notesContextV1(context), args)
     )
 })
-export const listNotes = { ...wrapNotes(listNotesPart), [parallelRead]: true as const }
-export const switchNote = wrapNotes(switchNotePart)
+const NOTE_FIELDS = "id, title, owner, active, editable, hidden, hud, summary?"
+export const listNotes = {
+  ...wrapNotes(listNotesPart),
+  returns: `{notes:[{${NOTE_FIELDS}}]}; with note: {note:{${NOTE_FIELDS}, content}}`,
+  [parallelRead]: true as const
+}
+export const switchNote = { ...wrapNotes(switchNotePart), returns: "{note:{id, title, active}}" }
 
 /** The card named `character` among the chat's cast, by its in-chat name. */
 export const castMember = (context: ToolContext, state: ChatState, character: string) =>
@@ -295,6 +300,7 @@ export const writeNote: RolloutTool<{
     hud: Type.Optional(Type.Boolean({ description: "Show in player's live HUD bar." })),
     summary: Type.Optional(Type.String({ description: "Short 1-line HUD pill status (≤40 chars)." }))
   }),
+  returns: "{note:{id?, title, active:true}}",
   summarize: ({ title }) => `“${title}”`,
   execute: (context, args) =>
     safely(
@@ -344,7 +350,16 @@ export const writeNote: RolloutTool<{
             `Wrote ${args.hidden === true ? "hidden DM note " : hud ? "HUD note " : ""}“${title}”: it's on from the next message on.`
           )
         })
-        return { text: result }
+        // Its id is made in the transaction: found again by its title, which was free. The note is
+        // written whatever this read does.
+        const written = yield* notesAt(context).pipe(
+          Effect.map((at) => at.notes.find((n) => n.title.trim().toLowerCase() === title.toLowerCase())),
+          Effect.orElseSucceed(() => undefined)
+        )
+        return {
+          text: result,
+          data: { note: { ...(written ? { id: written.entity } : {}), title, active: true } }
+        }
       })
     )
 }
@@ -433,6 +448,7 @@ export const editNote: RolloutTool<{
     hud: Type.Optional(Type.Boolean({ description: "Set live HUD bar flag." })),
     summary: Type.Optional(Type.String({ description: "1-line HUD pill status (≤40 chars; empty clears)." }))
   }),
+  returns: "{note:{id, title, active}, changed:boolean}",
   summarize: ({ note, section }) => (section ? `“${note}” (${section})` : `“${note}”`),
   execute: (context, args) =>
     safely(
@@ -444,6 +460,7 @@ export const editNote: RolloutTool<{
         if ("isError" in target) return target
         const refused = noteRefusal(target)
         if (refused) return { text: refused, isError: true }
+        const data = { note: { id: target.entity, title: target.title, active: target.active } }
         const hasTextEdit =
           args.section !== undefined ||
           args.content !== undefined ||
@@ -477,7 +494,7 @@ export const editNote: RolloutTool<{
           nextHud === target.hud &&
           nextSummary === target.summary
         )
-          return { text: `“${target.title}” already says that.` }
+          return { text: `“${target.title}” already says that.`, data: { ...data, changed: false } }
         const { hidden: _prevHidden, hud: _prevHud, summary: _prevSummary, ...restDoc } = target.doc
         const nextDoc: Doc = {
           ...restDoc,
@@ -495,7 +512,7 @@ export const editNote: RolloutTool<{
           notes: [{ revise: { note: target.entity, parent: target.revision, doc: nextDoc } }],
           result: savedToolResult(context, `Changed “${target.title}” from the next message on.`)
         })
-        return { text: result }
+        return { text: result, data: { ...data, changed: true } }
       })
     )
 }

@@ -14,6 +14,13 @@ export const registerCalls = (seen: Set<string>, messages: ReadonlyArray<AgentMe
   return true
 }
 
+/** Takes an id for a call the app makes itself, from the same set the model's own ids are checked against. */
+export const claimCall = (seen: Set<string>, id: string) => {
+  if (seen.has(id)) return false
+  seen.add(id)
+  return true
+}
+
 export const DUPLICATE_CALL =
   "The model reused a tool call ID in this run. Regenerate the reply to avoid replaying the wrong action."
 

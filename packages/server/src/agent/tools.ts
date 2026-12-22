@@ -39,6 +39,10 @@ export interface ToolContext {
   readonly versionId: VersionId
   readonly rolloutId: string
   readonly toolCallId: string
+  /** A nested call's: the call in the transcript it is made inside. Absent: `toolCallId` is the transcript's own. */
+  readonly parentCallId?: string
+  /** Makes calls of this one's own (`nestedCaller` tools only), through the run's executor. */
+  readonly nested?: import("./toolExecutor.ts").NestedCalls
   /** Active workflow's working-context token budget, if set (spec/WORKFLOWS.md §5.2). */
   readonly workingBudget?: number
   /** The current run only, for recovering compacted steps. */
@@ -223,8 +227,34 @@ interface SubagentHost {
   readonly dangled?: Effect.Effect<void>
 }
 
+/** What the app knows of a result's image besides its bytes. */
+export interface ToolImageInfo {
+  /** Where it is saved, for the tools that take a `media_id`. */
+  readonly mediaId?: string
+  readonly width?: number
+  readonly height?: number
+}
+
 /** What a tool returns to the model: text, or a failure the model can correct. */
 export interface ToolOutput {
+  /**
+   * The same result as plain JSON, for scripts (spec/JAVASCRIPT.md §4; agent/javascript/results.ts):
+   * never sent to a model, stored or parsed back out of `text`, and holding nothing a call of the
+   * tool wouldn't show. Its shape is the tool's `returns`. A replayed receipt has none.
+   */
+  readonly data?: unknown
+  /** The result had structured data that couldn't be passed on whole, so none of it is. */
+  readonly dataOmitted?: import("./structuredData.ts").DataOmission
+  /** A limit of the tool's own left something out; `plain.next` asks for the rest where it can be. */
+  readonly truncated?: true
+  /** What is known of each of `images`, by index; apart from them, since the session sends those as they are. */
+  readonly imageInfo?: ReadonlyArray<ToolImageInfo>
+  /**
+   * For scripts, `text` as it was before its producer paged and quoted it, where the app couldn't
+   * take the quote off again: a page followed by its More line, a story excerpt. `next`: the
+   * arguments that read on, over the same call's. Never sent to a model or stored.
+   */
+  readonly plain?: { readonly text: string; readonly next?: { readonly offset: number } }
   /** App-owned assertion from a result builder, never inferred from returned text. */
   readonly dataOnly?: true
   /** Re-page the original result so shortening preserves its continuation. */
@@ -256,11 +286,14 @@ export type WorkshopStoryRead = "positioned" | "conversation" | "library" | "acc
 
 /** Host-only opt-in. Plugin descriptors and frozen model offers cannot supply symbol keys. */
 export const parallelRead = Symbol("parallelRead")
+/** Host-only, as `parallelRead`: the tool is given `ToolContext.nested`. No nested call can reach it. */
+export const nestedCaller = Symbol("nestedCaller")
 
 export interface RolloutTool<A = never> {
   /** Independent, repeatable, no metered work or dependency on sibling results.
    * Snapshot and permit run serially. The body must not ask for approval. */
   readonly [parallelRead]?: boolean
+  readonly [nestedCaller]?: boolean
   /** Shipped implementation, used only by the authenticated editable-copy catalog. */
   readonly source?: string
   /** Declares how a workshop tool reads story facts; deliberately not sent to the model. */
@@ -319,6 +352,11 @@ export interface RolloutTool<A = never> {
   /** Model-facing, with its usage guidance: when to call it and when not to. */
   readonly description: string
   readonly parameters: TSchema
+  /**
+   * The shape of `ToolOutput.data`, in the notation of a script's help: "{total:number}". Not part
+   * of the definition a model is sent. Absent: the tool gives text alone, or an MCP server's data.
+   */
+  readonly returns?: string
   /** Additional checks on the original arguments, before asking for approval or running the tool. */
   readonly validateArguments?: (args: unknown) => string | undefined
   /**
