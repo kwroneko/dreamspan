@@ -748,7 +748,7 @@ const saveLibraryFunction: FunctionTool<SaveLibraryArgs> = {
       Effect.gen(function* () {
         const change = yield* libraryChange(args)
         // A body that can't be saved is refused before the user is asked.
-        yield* checkChange(change)
+        yield* checkChange(change, ctx.userId)
         const { name } = change.definition
         const after = shownFields(change.definition)
         const target =

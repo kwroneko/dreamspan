@@ -164,7 +164,7 @@ const setup = Effect.gen(function* () {
 
 standalone.effect("refuses a new body when no validator is installed", () =>
   Effect.gen(function* () {
-    assert.strictEqual(yield* outcome(checkChange(save("test"))), "FunctionRefused:unavailable")
+    assert.strictEqual(yield* outcome(checkChange(save("test"), uuidv7() as UserId)), "FunctionRefused:unavailable")
   })
 )
 

@@ -10,20 +10,22 @@ import type {
   FunctionRevisionId
 } from "@dreamspan/shared/functions.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
+import type { UserId } from "@dreamspan/shared/domain.ts"
 import { WRITER_AGENT } from "@dreamspan/shared/noteAudience.ts"
 import { Context, Effect } from "effect"
 import type { ToolContext } from "../agent/tools.ts"
 import type { LibrarySightPosition } from "../db/ops.ts"
 
 /**
- * Checks a definition before any revision of it is written: the JavaScript runtime provides one
- * that parses the body as a strict async function's, without running it, and fails with
- * `FunctionRefused` reason `invalid`, its message giving line and column. It runs on the main
- * thread before the storage operation, so never inside a transaction, and must hand real parsing to
- * the runtime's helper process. Without a checker, writes of new bodies fail.
+ * Checks a definition of this user's before any revision of it is written. The server provides
+ * `functionBodyCheckLayer` (functionBodyCheck.ts) where JavaScript is on: it parses the body as a
+ * strict async function's, without running it, and fails with `FunctionRefused` reason `invalid`,
+ * its message giving line and column, or `unavailable` when it couldn't tell. It runs before the
+ * storage operation, so never inside a transaction, and leaves the parsing to the runtime's helper
+ * process. Without a checker, writes of new bodies fail.
  */
 export const FunctionBodyCheck = Context.Reference<
-  (definition: FunctionDefinition) => Effect.Effect<void, FunctionRefused>
+  (definition: FunctionDefinition, userId: UserId) => Effect.Effect<void, FunctionRefused>
 >("rp/functions/FunctionBodyCheck", {
   defaultValue: () => () =>
     Effect.fail(
@@ -35,11 +37,11 @@ export const FunctionBodyCheck = Context.Reference<
 })
 
 /** Runs the body check on the definition a change carries, if it carries one. */
-export const checkChange = (change: object) =>
+export const checkChange = (change: object, userId: UserId) =>
   Effect.gen(function* () {
     if (!("definition" in change)) return
     const check = yield* FunctionBodyCheck
-    yield* check(change.definition as FunctionDefinition)
+    yield* check(change.definition as FunctionDefinition, userId)
   })
 
 /** The parts of a tool's context these take: whose run it is, where it writes, and as which agent. */
@@ -117,7 +119,7 @@ export const agentFunctions = (
     /** Saves, removes, archives or restores one of the branch's own functions. */
     change: (change: AgentFunctionChange) =>
       Effect.andThen(
-        checkChange(change),
+        checkChange(change, ctx.userId),
         ctx.writer.ApplyFunctionEffect({
           userId: ctx.userId,
           rolloutId: ctx.rolloutId,
@@ -150,7 +152,7 @@ export const agentFunctions = (
        */
       change: (change: AgentLibraryFunctionChange, position?: LibrarySightPosition) =>
         Effect.andThen(
-          checkChange(change),
+          checkChange(change, ctx.userId),
           ctx.writer.AgentChangeLibraryFunction({
             userId: ctx.userId,
             rolloutId: ctx.rolloutId,
