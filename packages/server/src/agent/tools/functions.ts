@@ -53,14 +53,17 @@ export interface FunctionToolAccess {
   readonly workshop: boolean
 }
 
-/** Only this module can set these: a script, a plugin or a server's result can't claim a change. */
+/** Only this module can set these: a script, a plugin or a server's result can't claim a change or a code. */
 const functionChange = Symbol("functionChange")
+const functionFailure = Symbol("functionFailure")
 const changesFunctions = Symbol("changesFunctions")
 
 /** `data` is the result as JSON for scripts, and `returns` its shape. */
 interface FunctionToolOutput extends ToolOutput {
   readonly data?: unknown
   readonly [functionChange]?: FunctionChanged
+  /** Why it failed. */
+  readonly [functionFailure]?: string
 }
 export interface FunctionTool<A = never> extends RolloutTool<A> {
   /** Its receipts hold a change of the branch's functions. */
@@ -109,13 +112,12 @@ export const functionTableAfter = (
   return changed === undefined ? table : advanceFunctionTable(table, changed)
 }
 
-/** Why a call of these tools failed, as the code a script catches ("stale", "exists", …). */
-export const functionErrorCode = (output: ToolOutput): string | undefined => {
-  const reason = output.isError
-    ? ((output as FunctionToolOutput).data as { reason?: unknown } | undefined)?.reason
-    : null
-  return typeof reason === "string" ? reason : undefined
-}
+/**
+ * Why a call of these tools failed, as the code a script catches ("stale", "exists", …). Undefined for
+ * any other output, whatever its `data` says: safe to ask of every tool's.
+ */
+export const functionErrorCode = (output: ToolOutput): string | undefined =>
+  output.isError ? (output as FunctionToolOutput)[functionFailure] : undefined
 
 const MAX_ERROR_CHARS = 1_500
 /** One page of a list as JSON in UTF-8 bytes, whatever the functions in it say. */
@@ -137,7 +139,8 @@ const refusal = (error: unknown): FunctionToolOutput => {
   const answer = (reason: string, text: string, currentRevision?: string | null) => ({
     text: shortenLines(text),
     isError: true,
-    data: { reason, ...(currentRevision === undefined ? {} : { currentRevision }) }
+    data: { reason, ...(currentRevision === undefined ? {} : { currentRevision }) },
+    [functionFailure]: reason
   })
   if (error instanceof ToolInputRefused) return answer("invalid", error.message)
   switch (failure._tag) {

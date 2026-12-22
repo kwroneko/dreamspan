@@ -79,6 +79,7 @@ import {
   type OfferContext,
   type RolloutTool,
   type ToolContext,
+  ToolInputRefused,
   type ToolOutput
 } from "./tools.ts"
 
@@ -900,9 +901,14 @@ const approveCopy =
           ],
           uncertain: false
         },
-        onWaiting: host.wait
+        onWaiting: host.wait,
+        callerEnded: ctx.callerEnded
       }
-    ).pipe(Effect.map((answer) => answer.allow))
+    ).pipe(
+      Effect.flatMap(({ allow, callerEnded }) =>
+        callerEnded === undefined ? Effect.succeed(allow) : Effect.fail(new ToolInputRefused(callerEnded))
+      )
+    )
 
 /** A copy made for a subagent that didn't start: removed, since nothing worked in it. */
 const dropCopy = (userId: string, copy: SubagentCopyRecord) =>
@@ -1488,9 +1494,12 @@ const prepareCarry = (
               uncertain: false,
               restart: { handle: prior.handle, effects: effects.map((e) => e.title) }
             },
-            onWaiting: host.wait
+            onWaiting: host.wait,
+            callerEnded: ctx.callerEnded
           }
         )
+        // Nobody chose to leave it, so nothing is recorded of it.
+        if (asked.callerEnded !== undefined) return refuse(asked.callerEnded)
         if (!asked.allow)
           return yield* answer(
             "not_resumed",
