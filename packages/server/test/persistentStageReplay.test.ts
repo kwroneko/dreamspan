@@ -117,7 +117,7 @@ describe("a stage's part of a turn's transcript", () => {
         result("b", "roll_dice"),
         said("partial", "aborted")
       ]),
-      tools: [],
+      tools: () => [],
       versionId: "synthetic",
       newCallId: "edited",
       signed: false,
