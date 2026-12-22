@@ -813,13 +813,20 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
     })
   )
 
+const genuine = new WeakSet<RolloutTool<never>["execute"]>()
+/**
+ * Whether a tool is this one, made here, and not another tool of its name. It does nothing by
+ * itself: whoever lets it run still decides on each call its script makes.
+ */
+export const isJavaScriptTool = (tool: RolloutTool<never>) => genuine.has(tool.execute)
+
 /**
  * `run_js` for one run. Its result comes unquoted, with the host's notice as its `frame`: the
  * executor quotes both once, into exactly the bytes the journal has.
  */
 export const javaScriptTool = (host: JavaScriptHost): RolloutTool<{ readonly code: string }> => {
   const { name, label, description, parameters, effect } = runJavaScriptDefinition(host.catalog)
-  return {
+  const tool: RolloutTool<{ readonly code: string }> = {
     source: import.meta.url,
     id: name,
     label,
@@ -832,4 +839,6 @@ export const javaScriptTool = (host: JavaScriptHost): RolloutTool<{ readonly cod
         ? invoke(host, context, context.nested, code)
         : Effect.succeed({ text: "JavaScript can't be run from here.", isError: true })
   }
+  genuine.add(tool.execute)
+  return tool
 }

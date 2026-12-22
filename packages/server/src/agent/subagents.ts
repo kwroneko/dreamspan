@@ -19,6 +19,7 @@ import type { ChildStep, RolloutStep, SubagentRow } from "@dreamspan/shared/agen
 import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
+import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
 import { makeRegistry } from "@dreamspan/shared/registry.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import { READ_RESULT } from "./tools/mcp.ts"
@@ -52,6 +53,7 @@ import { forkCapabilities, inheritContext, inheritanceParameters, type Inheritan
 import { LOAD_SKILL, TOOL_SEARCH, loadSkillDescription, skillsFor, type Skill } from "./toolLoading.ts"
 import { loadingWireFor } from "./loadingPlan.ts"
 import { makeControlTools } from "./subagentControls.ts"
+import { enterPlace } from "./subagentPlaces.ts"
 import { detachedAllowed, detachedGrant, detachedStarted } from "./detachedWork.ts"
 import { Mailbox } from "./mailbox.ts"
 import { codeType, generalType, researchType } from "./subagentTypesPart.ts"
@@ -61,6 +63,9 @@ import { danglingCalls, planResume } from "./resume.ts"
 import { runFunctions } from "./javascript/runFunctions.ts"
 import { scriptJournal } from "./scriptJournal.ts"
 import { runAgent, type AgentRun } from "./session.ts"
+import { type WaitLink, waitLink } from "./javascript/admission.ts"
+import { isJavaScriptTool } from "./javascript/runTool.ts"
+import type { JavaScriptInvocation } from "./javascript/runtime.ts"
 import {
   childJavaScript,
   freezeJavaScript,
@@ -76,6 +81,7 @@ import { PROGRESS } from "../db/subagents.ts"
 import {
   frozenTool,
   type FrozenTool,
+  type KeptScriptCall,
   type OfferContext,
   type RolloutTool,
   type ToolContext,
@@ -323,6 +329,8 @@ const running = new Map<
     readonly stop: (byParent?: boolean) => void
     readonly detachedRow?: () => SubagentRow
     readonly mailbox: Mailbox
+    /** What waits for it, for its scripts' memory: a later reply's script may too. */
+    readonly scripts: WaitLink
     readonly done: Deferred.Deferred<void>
   }
 >()
@@ -334,61 +342,6 @@ export const stopSubagent = (userId: string, rolloutId: string, byParent = false
   child.stop(byParent)
   return true
 }
-
-/**
- * Running subagents' places (§6.3), by key: a reply's (its rollout id) and an account's (its
- * user id). More than a key's limit wait, queued, in the order they started.
- */
-interface Gate {
-  active: number
-  readonly waiting: Array<{ readonly limit: number; readonly wake: Deferred.Deferred<void> }>
-}
-const gates = new Map<string, Gate>()
-
-const pump = (key: string) => {
-  const gate = gates.get(key)
-  if (!gate) return
-  while (gate.waiting.length > 0 && gate.active < gate.waiting[0]!.limit) {
-    gate.active++
-    Deferred.doneUnsafe(gate.waiting.shift()!.wake, Effect.void)
-  }
-  if (gate.active === 0 && gate.waiting.length === 0) gates.delete(key)
-}
-
-const leave = (key: string) => {
-  const gate = gates.get(key)
-  if (!gate) return
-  gate.active--
-  pump(key)
-}
-
-/** Takes a place under `key` for the scope, waiting in line for one (`onWait` first) while all are taken. */
-const enter = (key: string, limit: number, onWait: () => void) =>
-  Effect.uninterruptibleMask((restore) =>
-    Effect.gen(function* () {
-      let gate = gates.get(key)
-      if (!gate) gates.set(key, (gate = { active: 0, waiting: [] }))
-      if (gate.waiting.length === 0 && gate.active < limit) gate.active++
-      else {
-        const waiter = { limit, wake: Deferred.makeUnsafe<void>() }
-        gate.waiting.push(waiter)
-        onWait()
-        yield* restore(Deferred.await(waiter.wake)).pipe(
-          Effect.onInterrupt(() =>
-            Effect.sync(() => {
-              const at = gate.waiting.indexOf(waiter)
-              // Still in line: out of it. Already woken: the place it was given goes back.
-              if (at >= 0) {
-                gate.waiting.splice(at, 1)
-                pump(key)
-              } else leave(key)
-            })
-          )
-        )
-      }
-      yield* Effect.addFinalizer(() => Effect.sync(() => leave(key)))
-    })
-  )
 
 interface AgentArgs extends Inheritance {
   readonly type: string
@@ -433,6 +386,8 @@ interface ChildStart {
   }
   /** Messages it takes before its first request: the parent's message to a continuation (§4). */
   readonly inbox?: ReadonlyArray<AgentMessage>
+  /** What its report says of its parent's messages that can't be delivered again (§4). */
+  readonly missed?: string
   /** It runs in the background: its progress reaches the parent too (§3.2, §4). */
   readonly background?: boolean
   /** Called once it's in `running`, where a message to it is delivered. */
@@ -485,6 +440,33 @@ const childScriptAccess = (host: Host, type: Pick<SubagentType, "tools"> | undef
     allows: (tool) => type !== undefined && mayUse(type, tool) && parents.has(tool.id)
   }
 }
+
+/**
+ * What waits for each subagent of a reply (javascript/admission.ts), by the call that started it: a
+ * run carried on under the same call keeps it, and a wait may begin before that run does.
+ */
+const scriptLinks = new WeakMap<Host["children"], Map<string, WaitLink>>()
+const scriptLink = (host: Host, callId: string): WaitLink => {
+  const links = scriptLinks.get(host.children) ?? new Map<string, WaitLink>()
+  scriptLinks.set(host.children, links)
+  const link = links.get(callId) ?? waitLink()
+  links.set(callId, link)
+  return link
+}
+
+/** `effect` waits for a subagent, for `script` where a script's call makes it. */
+const waitingFor = <A, E, R>(
+  link: WaitLink,
+  script: JavaScriptInvocation | undefined,
+  effect: Effect.Effect<A, E, R>
+): Effect.Effect<A, E, R> =>
+  script === undefined
+    ? effect
+    : Effect.acquireUseRelease(
+        Effect.sync(() => link.waitedBy(script)),
+        () => effect,
+        (over) => Effect.sync(over)
+      )
 
 /** The child's tools now: those it may have (`names`) among the parent's, less what's Off (§6.1). */
 const childTools = (
@@ -1442,14 +1424,16 @@ const prepareCarry = (
     // Finished before the reply stopped, its report unsaved in the reply: the report answers.
     if (prior.status === "completed") {
       const body = (prior.partial ?? "").slice(0, REPORT_CHARS)
-      const unread = undelivered(
+      const { unread, missed } = undelivered(
         (ctx.transcript?.() ?? []).slice(host.run.resume?.historical ?? 0),
         prior.handle,
-        saved()
+        saved(),
+        yield* host.scriptCalls ?? Effect.succeed([])
       )
       const notes = [
         body === "" ? "It wrote no report." : "",
-        unread.length > 0 ? unreadNote(unread.map((message) => message.text)) : ""
+        unread.length > 0 ? unreadNote(unread.map((message) => message.text)) : "",
+        missed
       ]
       return yield* answer("done", body, notes.filter((n) => n !== "").join(" "), false)
     }
@@ -1527,10 +1511,11 @@ const prepareCarry = (
         }
       } else plan = { ...plan, transcript: kept }
     }
-    const unread = undelivered(
+    const { unread, missed } = undelivered(
       (ctx.transcript?.() ?? []).slice(host.run.resume?.historical ?? 0),
       prior.handle,
-      plan.transcript
+      plan.transcript,
+      yield* host.scriptCalls ?? Effect.succeed([])
     )
     const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at, entry)
     if (!prepared.ok)
@@ -1593,6 +1578,7 @@ const prepareCarry = (
           },
           // The parent's messages the stop kept it from reading reach it first (§4).
           ...(unread.length > 0 ? { inbox: unread.map(fromParent) } : {}),
+          ...(missed ? { missed } : {}),
           ...(carry ? { onRunning: carry.onRunning, background: true } : {}),
           ...(carry?.ready ? { ready: carry.ready } : {}),
           ...(prepared.fork ? { fork: prepared.fork } : {}),
@@ -1767,6 +1753,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     // A fork's deferred tools are carried as its parent's were, on its (the parent's) model.
     const forkLoading = start.fork ? loadingWireFor(execution, generation.model ?? null) : undefined
     host.show(row)
+    const scripts = scriptLink(host, ctx.toolCallId)
     // What its parent sends it while it runs (§4), and a continuation's first message.
     const mailbox = new Mailbox()
     if (start.fork && (start.row.resumed || start.row.continued))
@@ -1896,6 +1883,8 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
                 if (
                   (yield* authorize) &&
                   (input.tool === progressTool ||
+                    // Its own scripts: every call they make is asked about here in turn.
+                    isJavaScriptTool(input.tool) ||
                     (detachedFileRead(input.tool) && (yield* detachedGrant(ctx, execution, true))))
                 )
                   return { run: true } as const
@@ -1925,6 +1914,8 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
           : {})
       },
       mailbox,
+      // Its scripts go before others while a script waits for it.
+      scriptHost: { parent: scripts.holding },
       ...(start.resume ? { resume: { ...start.resume, historical: start.resume.historical ?? 0 } } : {})
     }
     let report = start.resume?.continuation ?? ""
@@ -2084,6 +2075,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       row = { ...row, status: "queued" }
       host.show(row)
     }
+    const enter = (key: string, limit: number) => enterPlace(key, limit, scripts, queued)
     const child = Effect.gen(function* () {
       // Carried on with its resumed reply: a dangling message to it is in its mailbox first (§8).
       if (start.ready) yield* start.ready
@@ -2106,10 +2098,10 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
         // Reserve room for joined work where possible. Wait outside the shared
         // gates, so a detached waiter cannot block the joined queue's head.
         const expiry = yield* Effect.forkScoped(Effect.sleep("1 minute").pipe(Effect.andThen(Effect.sync(stopAtLimit))))
-        yield* enter("detached:" + ctx.rolloutId, Math.max(1, runConcurrent - 1), queued)
-        yield* enter("detached:" + userId, Math.max(1, accountConcurrent - 1), queued)
-        yield* enter(ctx.rolloutId, runConcurrent, queued)
-        yield* enter(userId, accountConcurrent, queued)
+        yield* enter("detached:" + ctx.rolloutId, Math.max(1, runConcurrent - 1))
+        yield* enter("detached:" + userId, Math.max(1, accountConcurrent - 1))
+        yield* enter(ctx.rolloutId, runConcurrent)
+        yield* enter(userId, accountConcurrent)
         if (!(yield* writer.AdmitDetachedSubagent({ userId, rolloutId })))
           return yield* new GenerationFailed({
             class: "unavailable",
@@ -2117,8 +2109,8 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
           })
         yield* Fiber.interrupt(expiry)
       } else {
-        yield* enter(ctx.rolloutId, runConcurrent, queued)
-        yield* enter(userId, accountConcurrent, queued)
+        yield* enter(ctx.rolloutId, runConcurrent)
+        yield* enter(userId, accountConcurrent)
       }
       if (row.status === "queued") {
         row = { ...row, status: "running" }
@@ -2170,6 +2162,13 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     )
     let cancelled = false
     let stopped = false
+    // The call waits for it to its end, so a script that made the call does.
+    const script = start.background || start.row.detached ? undefined : host.invocation?.()
+    if (script)
+      yield* Effect.acquireRelease(
+        Effect.sync(() => scripts.waitedBy(script)),
+        (over) => Effect.sync(over)
+      )
     const forked = yield* Effect.forkChild(child)
     live.fiber = forked
     const done = Deferred.makeUnsafe<void>()
@@ -2182,6 +2181,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
         forked.interruptUnsafe()
       },
       mailbox,
+      scripts,
       done
     })
     start.onRunning?.()
@@ -2250,6 +2250,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       body === "" ? "It wrote no report." : "",
       body.length < partial.length ? `The report was cut at ${REPORT_CHARS} characters.` : "",
       unread.length > 0 ? unreadNote(unread) : "",
+      start.missed ?? "",
       copyNote
     ].filter((note) => note !== "")
     const text = format(
@@ -2467,6 +2468,8 @@ const resumeBackground = (ctx: ToolContext, tool: RolloutTool<never>, args: unkn
       .FindSubagent({ userId, rolloutId: ctx.rolloutId, toolCallId: ctx.toolCallId })
       .pipe(Effect.orElseSucceed(() => null))
     if (prior === null || prior.row.detached) return
+    // A script's call is found by its journal, which doesn't tell how its subagent ran.
+    if (ctx.parentCallId !== undefined && !prior.row.background) return
     const receipt = yield* reader
       .RolloutToolReceipt({ userId, rolloutId: ctx.rolloutId, toolCallId: ctx.toolCallId })
       .pipe(Effect.orElseSucceed(() => null))
@@ -2564,12 +2567,16 @@ export const controlTools = makeControlTools(
     if (!child?.detachedRow || child.userId !== userId) return undefined
     return {
       row: child.detachedRow(),
-      finish: (cancel) =>
+      finish: (cancel, script) =>
         Effect.gen(function* () {
           if (cancel) child.stop(true)
-          yield* Deferred.await(child.done)
+          yield* waitingFor(child.scripts, script, Deferred.await(child.done))
         })
     }
+  },
+  (ctx, callId, join) => {
+    const host = ctx.subagentHost
+    return host ? waitingFor(scriptLink(host, callId), host.invocation?.(), join) : join
   }
 )
 
@@ -2623,26 +2630,57 @@ const readBy = (transcript: string | null, call: ParentMessage["call"]) => {
 const unreadNote = (messages: ReadonlyArray<string>) =>
   `It ended before reading ${messages.length === 1 ? "your message" : `${messages.length} of your messages`}: ${messages.map((m) => `“${m.slice(0, 200)}”`).join(", ")}. Send ${messages.length === 1 ? "it" : "them"} again with message_agent if it still matters.`
 
+/** What the parent learns of messages its scripts sent whose text is gone. They can't be delivered again. */
+const missedNote = (count: number) =>
+  count === 0
+    ? ""
+    : `It never read ${count === 1 ? "a message" : `${count} messages`} your script sent it, and the text was too long to keep. Send ${count === 1 ? "it" : "them"} again with message_agent if it still matters.`
+
+const UNSURE_NOTE =
+  "The app couldn't read what your scripts sent it, so it may have missed messages from them. Send again with message_agent what still matters."
+
 /**
  * The parent's messages that were delivered to this subagent (its `message_agent` calls answered
- * "Delivered to …") but that its run never read: the reply stopped first (§4, §8).
+ * "Delivered to …") but that its run never read: the reply stopped first (§4, §8). `scripted`:
+ * what the reply's scripts did, whose messages count as sent in the turn that ran the script; null
+ * when it couldn't be read. `missed`: what the parent must be told of messages that can't be
+ * delivered again, "" when there are none.
  */
 const undelivered = (
   parent: ReadonlyArray<AgentMessage>,
   handle: string,
-  child: ReadonlyArray<AgentMessage>
-): ReadonlyArray<ParentMessage> => {
+  child: ReadonlyArray<AgentMessage>,
+  scripted: ReadonlyArray<KeptScriptCall> | null
+): { readonly unread: ReadonlyArray<ParentMessage>; readonly missed: string } => {
   const sent: Array<ParentMessage> = []
+  /** A script's messages whose text the journal had no room for. */
+  const lost: Array<ParentMessage["call"]> = []
+  let unsure = false
+  const answer = `Delivered to ${handle}.`
   let turn: Extract<AgentMessage, { role: "assistant" }> | undefined
   for (const m of parent) {
-    if (m.role === "assistant") turn = m
+    if (m.role === "assistant") {
+      turn = m
+      for (const part of m.content) {
+        if (part.type !== "toolCall") continue
+        if (scripted === null && part.name === RUN_JS) unsure = true
+        for (const { outerCallId, callId, tool, status, args, text } of scripted ?? []) {
+          if (outerCallId !== part.id || tool !== "message_agent" || status !== "completed") continue
+          if (!text?.includes(answer)) continue
+          const said = (args as { message?: unknown } | null | undefined)?.message
+          const call = { id: callId, turn: m.timestamp }
+          if (typeof said === "string") sent.push({ text: said.trim(), call })
+          else lost.push(call)
+        }
+      }
+    }
     if (
       turn === undefined ||
       m.role !== "toolResult" ||
       m.toolName !== "message_agent" ||
       m.isError ||
       // As the tool said it, inside the run's data envelope where it has one.
-      !m.content.some((p) => p.type === "text" && p.text.includes(`Delivered to ${handle}.`))
+      !m.content.some((p) => p.type === "text" && p.text.includes(answer))
     )
       continue
     const part = turn.content.find((p) => p.type === "toolCall" && p.id === m.toolCallId)
@@ -2651,13 +2689,15 @@ const undelivered = (
   }
   // Older saved inboxes have only text. Each such entry accounts for one completed delivery.
   const left = child.filter(isFromParent)
-  return sent.filter(({ text, call }) => {
+  const unread = sent.filter(({ text, call }) => {
     const at = left.findIndex((m) => sameParentCall(m.parentCall, call))
     const seen = at >= 0 ? at : left.findIndex((m) => m.parentCall === undefined && parentText(m) === text)
     if (seen < 0) return true
     left.splice(seen, 1)
     return false
   })
+  const missing = lost.filter((call) => !left.some((m) => sameParentCall(m.parentCall, call)))
+  return { unread, missed: unsure ? UNSURE_NOTE : missedNote(missing.length) }
 }
 
 const selectionChanged = (name: string) =>

@@ -8,6 +8,7 @@ import { Effect, Stream } from "effect"
 import type { Chat, VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { Reader } from "../../src/db/Database.ts"
+import { responses } from "./acceptanceWires.ts"
 import { client, posted } from "./config.ts"
 import { eventually, generateReply } from "./generation.ts"
 import { fixtureSql } from "./lcmFixtures.ts"
@@ -35,6 +36,23 @@ const CHILD = "You are a subagent"
 
 export const isChild = (body: Body) => JSON.stringify(body.messages[0]?.content ?? "").includes(CHILD)
 export const text = (m: Message) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? ""))
+/** A request's messages, a Responses one's read as Chat Completions has them. */
+const bodyOf = (request: Recorded): Body => {
+  const body = request.body as unknown as Body & {
+    readonly instructions?: string
+    readonly input?: ReadonlyArray<{ readonly role?: string; readonly type?: string; readonly output?: unknown }>
+  }
+  if (!body.input) return body
+  return {
+    messages: [
+      ...(body.instructions ? [{ role: "system", content: body.instructions }] : []),
+      ...body.input.map((item): Message => {
+        if (item.type === "function_call_output") return { role: "tool", content: item.output }
+        return item.role ? (item as Message) : { role: "assistant", content: item }
+      })
+    ]
+  }
+}
 /** The reply's messages since the last task. */
 const sinceTask = (messages: ReadonlyArray<Message>) =>
   messages.slice(messages.findLastIndex((m) => m.role === "user" && text(m).includes(TRIGGER)))
@@ -75,36 +93,44 @@ export const toolCall = (call: Call, usage: Record<string, unknown>) => [
 
 /**
  * A loopback provider. `parent(messages)`: the reply's next turn, from its messages since the task
- * (a promise waits); `child(messages)`: a subagent's. `holdChild(at)` holds a subagent's request
- * after `at` of its results until `holdChild(null)`; `usage`: what each subagent answer reports.
+ * (a promise waits); `child(messages)`: a subagent's, the same way. `holdChild(at)` holds a
+ * subagent's request after `at` of its results until `holdChild(null)`; `usage`: what each
+ * subagent answer reports.
+ * `responses`: it answers as a Responses API, for a `workshop` on that wire.
  * `isChild` tells a subagent's request by something else than its own prompt, which a fork hasn't.
  */
 export const scripted = (options: {
   readonly parent: (messages: ReadonlyArray<Message>) => Reply | Promise<Reply>
-  readonly child: (messages: ReadonlyArray<Message>) => Reply
+  readonly child: (messages: ReadonlyArray<Message>) => Reply | Promise<Reply>
   readonly usage?: Record<string, unknown>
   readonly isChild?: (body: Body) => boolean
+  readonly responses?: boolean
 }) => {
   let holdAt: number | null = null
   let held = false
   let release: (() => void) | null = null
   const usage = options.usage ?? {}
-  const send = (res: ServerResponse, r: Reply, u: Record<string, unknown>) => {
+  const send = async (res: ServerResponse, reply: Reply | Promise<Reply>, u: Record<string, unknown>) => {
+    const r = await reply
     if (res.destroyed || res.writableEnded) return
+    if (options.responses)
+      return typeof r === "string"
+        ? responses.say(res, r)
+        : responses.call(res, [{ ...r.call, args: r.call.args as Readonly<Record<string, unknown>> }])
     sse(res, typeof r === "string" ? completionChunks([r], u) : toolCall(r.call, u))
   }
   const handler = (request: Recorded, res: ServerResponse) => {
-    const body = request.body as unknown as Body
+    const body = bodyOf(request)
     if ((options.isChild ?? isChild)(body)) {
       if (holdAt === toolsDone(body.messages)) {
         held = true
-        release = () => send(res, options.child(body.messages), usage)
+        release = () => void send(res, options.child(body.messages), usage)
         return
       }
-      return send(res, options.child(body.messages), usage)
+      return void send(res, options.child(body.messages), usage)
     }
-    if (!JSON.stringify(body.messages).includes(TRIGGER)) return sse(res, completionChunks(["Ready."], {}))
-    void Promise.resolve(options.parent(sinceTask(body.messages))).then((r) => send(res, r, {}))
+    if (!JSON.stringify(body.messages).includes(TRIGGER)) return void send(res, "Ready.", {})
+    void send(res, options.parent(sinceTask(body.messages)), {})
   }
   return {
     handler,
@@ -134,13 +160,22 @@ export const mockProvider = (handler: (request: Recorded, res: ServerResponse) =
     (m) => Effect.promise(() => m.close())
   )
 
-/** A workshop on the scripted provider, its chat's events collected, and a story to read. */
-export const workshop = (handler: (request: Recorded, res: ServerResponse) => void) =>
+/**
+ * A workshop on the scripted provider, its chat's events collected, and a story to read.
+ * `wire`: the API its connection speaks. A Responses request shows only part of a call's id.
+ */
+export const workshop = (
+  handler: (request: Recorded, res: ServerResponse) => void,
+  wire: "chat" | "responses" = "chat"
+) =>
   Effect.gen(function* () {
     const mock = yield* mockProvider(handler)
     const api = yield* client()
     const story = yield* generateReply(api, {
-      connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1`, providerSettings: { toolLoading: "every" } },
+      connection:
+        wire === "responses"
+          ? { kind: "openai-responses", baseUrl: `${mock.url}/v1`, apiKey: "made-up-for-tests-0000" }
+          : { kind: "openai-chat", baseUrl: `${mock.url}/v1`, providerSettings: { toolLoading: "every" } },
       model: {}
     })
     const chat = yield* api.CreateWorkshop({ grants: OPEN_LIBRARY })
@@ -247,7 +282,7 @@ export const childRollouts = (dataDir: string) =>
   )
 
 export const completions = (requests: ReadonlyArray<Recorded>) =>
-  requests.filter((r) => r.path === "/v1/chat/completions").map((r) => r.body as unknown as Body)
+  requests.filter((r) => r.path === "/v1/chat/completions" || r.path === "/v1/responses").map(bodyOf)
 export const parents = (requests: ReadonlyArray<Recorded>) =>
   completions(requests).filter((b) => !isChild(b) && JSON.stringify(b.messages).includes(TRIGGER))
 export const children = (requests: ReadonlyArray<Recorded>) => completions(requests).filter(isChild)
