@@ -1029,6 +1029,8 @@ Tools that “change a card” during RP create notes replacing its fields, incl
 
 ### 7.1 Timeline vs. rollouts
 
+**[D] Inline JavaScript (2026-12-22).** [Inline JavaScript and programmatic tool calls](JAVASCRIPT.md) is the next core agent feature, ahead of maps. Agents can call tools including MCP from JavaScript. Each workflow stage and Workshop has an inherited setting. JavaScript-only mode routes work through code and keeps native controls such as `send_message` and `finish_stage`. The linked draft proposes the runtime, permission and replay contracts, stored functions and delivery units.
+
 **Persistent workflow agents (2026-12-21).** [Independent summaries and the agent history browser](PERSISTENT-AGENTS.md) records the owner's decisions. The implementation is documented in ARCHITECTURE under Persistent workflow summary planning and Agent history. A newly persistent agent inherits the per-turn story history, including applicable LCM summaries. Agents reuse summaries over identical inputs and compact independently, keeping story and private work together where their histories diverge. The story remains common, with a choice of whose summary coverage to display.
 
 - **[D]** (owner, 2026-11-06, on “Narrator with tools”) “That's just how things work by default?” The modes leave This chat in favour of independent Context, Tools, Cards and Who replies settings. **Built** for shared context (chatsettings); ARCHITECTURE §16. Separate contexts remain unbuilt.
