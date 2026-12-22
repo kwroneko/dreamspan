@@ -51,7 +51,7 @@ const definitionsOf = (run: NextRunOffer | undefined) => {
   const sent = run?.toolDeclarations
   return sent ? sent.attempts[sent.latest]!.map((id) => bare(sent.definitions[id]!)) : undefined
 }
-const names = (run: NextRunOffer | undefined) => definitionsOf(run)?.map((t) => t.name)
+const names = (run: NextRunOffer | undefined) => definitionsOf(run)?.map((t) => t.name) ?? []
 const runOf = (request: DraftRequest | null, id?: string) =>
   request!.runs!.find((run) => id === undefined || run.stage?.id === id)
 

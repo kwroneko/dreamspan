@@ -4900,6 +4900,21 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         )
       })
   },
+  // This server has scripts off. functionTestRpc.test.ts checks the same foreign branch with scripts on.
+  RunFunctionTest: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.RunFunctionTest({
+          target: { kind: "branch", chatId: owner.quiet.chatId, forkId: null },
+          definition: functionDefinition("check"),
+          revisionId: owner.functions.check,
+          agent: null,
+          input: {},
+          tools: []
+        }),
+        "FunctionTestRefused"
+      )
+  },
   ListBranchFunctionHistory: {
     probe: (actor, owner) =>
       refused(
