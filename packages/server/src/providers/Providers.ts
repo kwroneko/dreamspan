@@ -593,15 +593,84 @@ const PUBLIC_HEADERS = new Set([
   "openai-beta"
 ])
 
-/** A scrubber for the given credentials: every occurrence of each (4+ characters) becomes "[redacted]". */
+/** One escape of a JSON string. Matched left to right, it never starts at an escaped backslash. */
+const JSON_ESCAPE = /\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})/g
+const SHORT_ESCAPES: Readonly<Record<string, string>> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" }
+/**
+ * What a JSON writer may escape: quotes, backslashes and control characters always; by common
+ * defaults also `/`, the characters HTML minds, and everything outside ASCII.
+ */
+const JSON_ESCAPED = /["\\/<>&'\u0000-\u001f\u007f-\uffff]/
+
+/** The character an escape stands for; a plain one written as `\uXXXX` stays as it is. */
+const unescaped = (escape: string) => {
+  const letter = escape[1]!
+  if (letter !== "u") return SHORT_ESCAPES[letter] ?? letter
+  const char = String.fromCharCode(Number.parseInt(escape.slice(2), 16))
+  return JSON_ESCAPED.test(char) ? char : escape
+}
+
+type Span = readonly [start: number, end: number]
+
+const spansOf = (text: string, pattern: RegExp) =>
+  Array.from(text.matchAll(pattern), (match): Span => [match.index, match.index + match[0].length])
+
+/**
+ * Where ascending spans of `text`, or of `text` unescaped, are in `text`. One that starts or ends
+ * inside an escape takes in all of it, so that no half of an escape is left behind.
+ */
+const wholeEscapes = (text: string, spans: ReadonlyArray<Span>, decoded: boolean) => {
+  const escapes = new RegExp(JSON_ESCAPE)
+  let escape = escapes.exec(text)
+  /** How much shorter the spans' text is than `text` before the current escape. */
+  let shorter = 0
+  const place = (at: number, end: boolean) => {
+    while (escape) {
+      const { index, 0: written } = escape
+      const from = index - shorter
+      const length = decoded ? unescaped(written).length : written.length
+      if (at <= from) break
+      if (at < from + length) return end ? index + written.length : index
+      shorter += written.length - length
+      escape = escapes.exec(text)
+    }
+    return at + shorter
+  }
+  return spans.map(([start, end]): Span => [place(start, false), place(end, true)])
+}
+
+const literalPattern = (values: ReadonlyArray<string>) =>
+  values.length ? new RegExp(values.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null
+
+/**
+ * A scrubber for the given credentials: every occurrence of each (4+ characters), as it is or
+ * escaped once as in a JSON string, becomes "[redacted]". The text is searched as written and
+ * unescaped rather than with a pattern of alternatives, which could start inside an escape and
+ * takes exponential time over runs of backslashes.
+ */
 export const makeScrub = (secrets: ReadonlyArray<string | null | undefined>) => {
   const values = [...new Set(secrets.filter((v): v is string => typeof v === "string" && credentialLike(v)))].sort(
     (a, b) => b.length - a.length
   )
-  const pattern = values.length
-    ? new RegExp(values.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g")
-    : null
-  return (text: string) => (pattern ? text.replace(pattern, "[redacted]") : text)
+  const written = literalPattern(values)
+  const escapable = literalPattern(values.filter((value) => JSON_ESCAPED.test(value)))
+  return (text: string) => {
+    if (!written) return text
+    if (!text.includes("\\")) return text.replace(written, "[redacted]")
+    const plain = spansOf(text, written)
+    const inner = escapable ? spansOf(text.replace(JSON_ESCAPE, unescaped), escapable) : []
+    if (plain.length + inner.length === 0) return text
+    const spans = [...wholeEscapes(text, plain, false), ...wholeEscapes(text, inner, true)].sort((a, b) => a[0] - b[0])
+    const parts: Array<string> = []
+    let done = 0
+    for (const [start, end] of spans) {
+      // Both searches can find the same one, and two can share an escape.
+      if (start >= done) parts.push(text.slice(done, start), "[redacted]")
+      done = Math.max(done, end)
+    }
+    parts.push(text.slice(done))
+    return parts.join("")
+  }
 }
 
 /**

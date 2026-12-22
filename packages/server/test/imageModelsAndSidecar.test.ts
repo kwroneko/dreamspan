@@ -37,6 +37,7 @@ import {
   openRouterImageAdapter
 } from "../src/providers/imageGen.ts"
 import { modelListers } from "../src/providers/modelLists.ts"
+import { makeScrub } from "../src/providers/Providers.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
@@ -783,6 +784,26 @@ describe("Unit 2: Story assets, state folding & manifest", () => {
     assert.include(meta.mcpArgsJson!, "[omitted inline image]")
     assert.notInclude(meta.mcpArgsJson!, "AAAA1234")
     assert.notInclude(meta.mcpArgsJson!, "SECRET_TOKEN")
+  })
+
+  it("extractMcpImageGeneration scrubs argument names, nested ones and numbers too", () => {
+    const secret = 'na"me\\secret'
+    const args = JSON.parse(
+      JSON.stringify({ prompt: "A pier.", seed: 7, [secret]: "one", other: { [`x ${secret}`]: 55667788 } })
+    ) as Record<string, unknown>
+    const meta = extractMcpImageGeneration({
+      exposedTool: "mcp_imagen_image",
+      toolName: "image",
+      args: { ...args, [`${secret}${secret}`]: "two", "[redacted]": "same name" },
+      text: "Done.",
+      scrub: makeScrub([secret, "55667788"])
+    })
+    assert.strictEqual(
+      meta.mcpArgsJson,
+      '{"prompt":"A pier.","seed":7,"[redacted]":"one","other":{"x [redacted]":"[redacted]"},"[redacted][redacted]":"two"}'
+    )
+    assert.strictEqual(meta.seed, 7)
+    assert.strictEqual(meta.prompt, "A pier.")
   })
 
   it.live("MCP tool returning an image persists media_generations and surfaces it in inspect_image", () => {

@@ -184,4 +184,85 @@ describe("a request's secret inventory", () => {
     assert.isFalse(incidentalSecret("Organization-Settings"))
     assert.isFalse(incidentalSecret("CONTENT_FILTER"))
   })
+
+  it("scrubs a credential escaped as in JSON, however the writer escapes", () => {
+    const secrets = ['quo"te-key', "back\\slash-key\\", "a/b+c==/d", "<tag>&'key", "line\nkey\u0001", "schlüssel-ñ"]
+    const scrub = makeScrub(secrets)
+    const ascii = (json: string) =>
+      json.replace(/[\u007f-\uffff]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    const html = (json: string) =>
+      json.replace(/[<>&']/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`)
+    for (const secret of secrets) {
+      assert.strictEqual(scrub(`x ${secret} y`), "x [redacted] y")
+      const json = JSON.stringify({ [secret]: `x ${secret}` })
+      for (const written of [json, ascii(json), html(json), json.replaceAll("/", "\\/")]) {
+        // Still the same JSON, with nothing of the credential's escapes left.
+        assert.strictEqual(scrub(written), '{"[redacted]":"x [redacted]"}', written)
+      }
+    }
+  })
+
+  it("leaves ordinary escaped text alone, and treats a credential's characters literally", () => {
+    const inventory = requestSecrets()
+    inventory.add('p.a*s"s\\w/d')
+    const text = JSON.stringify({ path: "C:\\w/d", quote: 'p.a*s "s" pxaas\\w/d', url: "https://acme.example/w/d" })
+    assert.strictEqual(inventory.scrub(text), text)
+    assert.strictEqual(inventory.scrub(JSON.stringify('is p.a*s"s\\w/d ok')), '"is [redacted] ok"')
+    // The longer of two still goes whole, and a plain credential matches only as it is.
+    assert.strictEqual(makeScrub(['ab"cd', 'ab"cd-ef'])('ab\\"cd-ef ab\\"cd'), "[redacted] [redacted]")
+    assert.strictEqual(makeScrub(["plain-key"])("plain\\u002dkey plain-key"), "plain\\u002dkey [redacted]")
+  })
+
+  it("takes whole escapes or none, whatever comes before and after a credential", () => {
+    const cases: ReadonlyArray<readonly [secret: string, text: string, scrubbed: string]> = [
+      // After an escaped backslash: the slash is no escape's.
+      ["/abcd", "C:\\/abcd", "C:\\[redacted]"],
+      ["/abcd", "\\\\/abcd x", "\\\\[redacted] x"],
+      ['"quoted', 'a\\"quoted', "a\\[redacted]"],
+      ["\\abc", "C:\\\\abc", "C:\\[redacted]"],
+      ["\n-key", "\\\n-key", "\\[redacted]"],
+      // As written, it starts or ends inside an escape: in raw text it is the credential.
+      ["night-key", "x\night-key", "x[redacted]"],
+      ["abc\\", 'abc" d', "[redacted] d"]
+    ]
+    for (const [secret, value, scrubbed] of cases) {
+      const written = JSON.stringify({ v: value })
+      assert.deepStrictEqual(JSON.parse(makeScrub([secret])(written)), { v: scrubbed }, written)
+    }
+    assert.strictEqual(makeScrub(["/abcd"])('{"v":"\\\\\\/abcd"}'), '{"v":"\\\\[redacted]"}')
+    assert.strictEqual(makeScrub(["0041-key"])('"x\\u0041-key"'), '"x[redacted]"')
+    assert.strictEqual(makeScrub(["Tail\\"])("D:\\Tail\\ and"), "D:\\[redacted] and")
+  })
+
+  it("leaves JSON well-formed and nothing of a credential in it", () => {
+    let seed = 7
+    const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below
+    const word = (alphabet: string, length: number) =>
+      Array.from({ length }, () => alphabet[random(alphabet.length)]!).join("")
+    for (let i = 0; i < 4000; i++) {
+      // A quote as written could also be the JSON's own, so only the texts hold any.
+      const secret = word("\\\\/nu0é\b", 4 + random(3))
+      const text = () => `${word('\\\\/"nu0é\b', random(8))}${random(2) ? secret : ""}${word('\\/"n0', random(5))}`
+      const json = JSON.stringify([text(), { [text()]: text() }])
+      const escaped = [json, json.replaceAll("/", "\\/"), json.replaceAll("é", "\\u00E9")][random(3)]!
+      const scrubbed = makeScrub([secret])(escaped)
+      assert.notInclude(scrubbed, secret)
+      const [first, rest] = JSON.parse(scrubbed) as [string, Record<string, string>]
+      for (const value of [first, ...Object.entries(rest).flat()]) assert.notInclude(value, secret, escaped)
+    }
+  })
+
+  it("reads runs of backslashes and long text in time that grows with their length", () => {
+    const slashes = "\\".repeat(4 * 1024 * 1024)
+    const mostly = JSON.stringify('\\"/\n'.repeat(700_000))
+    const secrets = [`${"\\".repeat(40)}x`, `${'\\"'.repeat(30)}x`, "/abcd"]
+    const started = performance.now()
+    const scrub = makeScrub(secrets)
+    assert.strictEqual(scrub(slashes), slashes)
+    assert.strictEqual(scrub(mostly), mostly)
+    // A match at every place.
+    assert.strictEqual(makeScrub(["\\".repeat(4)])(slashes), "[redacted]".repeat(512 * 1024))
+    // The pattern this replaced didn't finish at all.
+    assert.isBelow(performance.now() - started, 10_000)
+  })
 })

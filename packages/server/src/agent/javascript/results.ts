@@ -18,7 +18,7 @@
 // `images`, all of them or none.
 import { boundedJson, type DataOmission, isCheckedJson, type JsonValue, MAX_DATA_BYTES } from "../structuredData.ts"
 import { toolDataBody } from "../toolData.ts"
-import type { ToolImageInfo, ToolOutput } from "../tools.ts"
+import type { NextArguments, ToolImageInfo, ToolOutput } from "../tools.ts"
 
 const MAX_TEXT_BYTES = 8 * 1024 * 1024
 const MAX_ERROR_CHARS = 2_000
@@ -42,7 +42,7 @@ export interface ScriptToolResult {
   /** A limit left something out: of the text, the images, the data, or what the tool looked at. */
   readonly truncated?: true
   /** `text` is one page: the same call with these arguments over its own gives the next. */
-  readonly next?: { readonly offset: number }
+  readonly next?: NextArguments
 }
 
 /** What it rejects with. */
