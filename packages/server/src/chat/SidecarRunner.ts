@@ -81,7 +81,12 @@ export interface SidecarLaunchInput {
   readonly slotId: SlotId
   readonly versionId: VersionId
   readonly parentRolloutId: string
-  readonly checkpoint?: { readonly rolloutId: string; readonly transcript: ReadonlyArray<AgentMessage> }
+  readonly checkpoint?: {
+    readonly rolloutId: string
+    readonly transcript: ReadonlyArray<AgentMessage>
+    /** The server had stopped under it. */
+    readonly restarted?: boolean
+  }
   readonly leafSlotId: SlotId | null
   readonly stageId: string
   readonly stageName: string
@@ -601,7 +606,9 @@ export class SidecarRunner extends Context.Service<
                 },
                 mode: "default",
                 ...frozen.run,
-                ...(seed?.length ? { resume: { transcript: seed } } : {}),
+                ...(seed?.length
+                  ? { resume: { transcript: seed, ...(input.checkpoint?.restarted ? { restarted: true } : {}) } }
+                  : {}),
                 recentPrefix: assembledSnapshot.lcm?.measure?.recentNow,
                 ...(input.stageContinuity === "persistent"
                   ? {

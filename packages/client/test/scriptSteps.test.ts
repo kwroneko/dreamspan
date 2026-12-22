@@ -348,6 +348,9 @@ describe("the rows", () => {
       "Cleared because the server restarted. Everything kept before was lost."
     )
     expect(clearedText({ reason: "ended", keys: 0 })).toBe("Cleared because the agent finished.")
+    expect(clearedText({ reason: "forked", keys: null }, "Cleared earlier")).toBe(
+      "The subagent started without what the assistant kept."
+    )
   })
 
   it("names the function a call comes from, and shows it beside a question", () => {

@@ -22,9 +22,13 @@ const RESETS = {
   resumed: "the run was resumed",
   edited: "an earlier step was edited",
   permissions: "what this agent may use was reduced",
-  restarted: "the server restarted"
+  restarted: "the server restarted",
+  forked: "a subagent starts with its own"
 } as const
 export type ScratchResetReason = keyof typeof RESETS
+
+/** What a store that starts empty comes after: scripts its agent can see, whose scratch it hasn't. */
+export type ScratchLost = Extract<ScratchResetReason, "resumed" | "restarted" | "ended" | "forked">
 
 export interface ScratchReset {
   readonly reason: ScratchResetReason
@@ -126,11 +130,11 @@ export class ScratchStore {
   /** The model hasn't been told of the reset yet. */
   #untold = false
 
-  /** `after`: this store replaces one that went with the process or with an earlier run. */
+  /** `after`: scripts before this store's kept what they did in another one, which went or isn't shared. */
   constructor(options: {
     readonly config: JavaScriptConfig
     readonly maxBytes?: number
-    readonly after?: "resumed" | "restarted"
+    readonly after?: ScratchLost
   }) {
     this.maxBytes = options.maxBytes ?? SCRATCH_BYTES
     this.#memory = retainJavaScriptMemory(options.config)
@@ -376,6 +380,8 @@ const named = (keys: ReadonlyArray<string>, nameable: (key: string) => boolean) 
 /** Tells the model of a reset, or undefined when it lost nothing. */
 export const scratchResetNote = ({ reason, keys }: ScratchReset): string | undefined => {
   if (keys === 0) return undefined
+  // Nothing went: its parent still has it, or had when it ended.
+  if (reason === "forked") return "scratch starts empty. What scripts kept before your task isn't shared with you."
   const lost =
     keys === null ? "Anything kept before is gone" : `${keys} kept ${keys === 1 ? "key is" : "keys are"} gone`
   return `scratch was cleared because ${RESETS[reason]}. ${lost}.`

@@ -64,11 +64,13 @@ import { runAgent, type AgentRun } from "./session.ts"
 import {
   childJavaScript,
   freezeJavaScript,
+  frozenChildOffer,
   type JavaScriptActor,
   priorChildJavaScript,
   resumedScriptTools,
   type RunJavaScript,
-  type ScriptAccess
+  type ScriptAccess,
+  usesJavaScript
 } from "./javaScript.ts"
 import { countSteps } from "./steps.ts"
 import { escapeToolData, toolData, TOOL_RESULT_CHARS } from "./toolData.ts"
@@ -431,6 +433,8 @@ interface ChildStart {
     /** Messages before this run's own (a continuation's): its turn cap counts from here. */
     readonly historical?: number
     readonly receiptStart?: number
+    /** The server had stopped under the run it carries on. */
+    readonly restarted?: boolean
   }
   /** Messages it takes before its first request: the parent's message to a continuation (§4). */
   readonly inbox?: ReadonlyArray<AgentMessage>
@@ -1600,7 +1604,8 @@ const prepareCarry = (
             ...(plan.continuation === undefined ? {} : { continuation: plan.continuation }),
             // Its limits count what it spends from here on (§8), its turns included.
             historical: plan.transcript.length,
-            receiptStart: snapshot.subagent?.receiptStart ?? forkStart(plan.transcript)
+            receiptStart: snapshot.subagent?.receiptStart ?? forkStart(plan.transcript),
+            ...(prior.status === "interrupted" ? { restarted: true } : {})
           },
           // The parent's messages the stop kept it from reading reach it first (§4).
           ...(unread.length > 0 ? { inbox: unread.map(fromParent) } : {}),
@@ -1656,7 +1661,7 @@ const preparePriorSubagent = (
       yield* Effect.addFinalizer(() => (dropOnExit ? dropCopy(ctx.userId, copy) : Effect.void))
     }
     const given = new Set((snapshot.agent?.tools ?? []).map((t) => t.name))
-    const { tools, frozen, skills } = yield* childTools(
+    const now = yield* childTools(
       ctx,
       host,
       (t) =>
@@ -1665,7 +1670,17 @@ const preparePriorSubagent = (
       !fork,
       snapshot.agent?.cardSkills ?? []
     )
-    const now = at.limits
+    const { skills } = now
+    // One resumed with JavaScript sends what its plan froze, whatever changed since. It can still
+    // call only those of its tools that it may use now, and none that its plan hasn't.
+    const planOffer =
+      planned && keep && !fork && usesJavaScript(planned.javaScript)
+        ? frozenChildOffer(planned.javaScript, snapshot.agent?.tools ?? [])
+        : undefined
+    const frozen = planOffer ?? now.frozen
+    const planTools = planOffer && new Set(planOffer.map((t) => t.name))
+    const tools = planTools ? now.tools.filter((t) => planTools.has(t.id)) : now.tools
+    const limits = at.limits
     const kind = continuation ?? (yield* registeredType(snapshot.subagent?.type))
     const actor = yield* scriptActor(ctx, host)
     const access = childScriptAccess(host, kind)
@@ -1709,7 +1724,7 @@ const preparePriorSubagent = (
     const request = system === undefined ? snapshot.request! : withSystem(snapshot.request!, system)
     // A follow-up gets a new budget on the still-allowed model. Resume keeps
     // the budget frozen when that particular run started (§8).
-    const caps = continuation || !snapshot.subagent?.caps ? capsFor(kind, now, entry.caps) : snapshot.subagent.caps
+    const caps = continuation || !snapshot.subagent?.caps ? capsFor(kind, limits, entry.caps) : snapshot.subagent.caps
     return {
       ok: true as const,
       fork,
@@ -1719,12 +1734,12 @@ const preparePriorSubagent = (
       skills,
       scriptRun,
       kind,
-      now,
+      now: limits,
       limits: {
         caps,
-        runCost: runCostFor(kind, now),
-        runConcurrent: now.runConcurrent,
-        accountConcurrent: now.accountConcurrent
+        runCost: runCostFor(kind, limits),
+        runConcurrent: limits.runConcurrent,
+        accountConcurrent: limits.accountConcurrent
       },
       generation: childGeneration(host, request, model, host.input.generation.leafSlotId),
       ...(system === undefined ? {} : { system }),
@@ -2887,7 +2902,12 @@ const continueChild = (
       ...prepared.scriptRun,
       ...(javaScript ? { javaScript: { ...javaScript, ...(appliedScripts ? { appliedScripts } : {}) } } : {}),
       // Its run so far is the start of this one: its limits count from here.
-      resume: { transcript, historical: transcript.length, receiptStart },
+      resume: {
+        transcript,
+        historical: transcript.length,
+        receiptStart,
+        ...(prior.status === "interrupted" ? { restarted: true } : {})
+      },
       inbox: [fromParent(message)],
       ...(background ? { background: true } : {}),
       ...(prepared.fork ? { fork: prepared.fork } : {}),

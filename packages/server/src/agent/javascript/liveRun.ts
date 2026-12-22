@@ -138,12 +138,30 @@ export const liveFunctions = (run: {
   }
 }
 
-/** Whether a kept transcript has a script in it, whose scratch went with the run that made it. */
-export const ranScript = (messages: ReadonlyArray<AgentMessage>): boolean =>
+const ranScript = (messages: ReadonlyArray<AgentMessage>): boolean =>
   messages.some(
     (message) =>
       message.role === "assistant" && message.content.some((part) => part.type === "toolCall" && part.name === RUN_JS)
   )
+
+/**
+ * Why a run's scratch starts empty though its transcript has scripts that may have kept something, or
+ * undefined where it has none. `own`: where its own work starts, after what a fork was given of its
+ * parent's. `receiptStart`: where this run's does, after what a follow-up carries on from.
+ */
+export const scratchAfter = (
+  transcript: ReadonlyArray<AgentMessage>,
+  at: { readonly own: number; readonly receiptStart: number; readonly restarted: boolean }
+): "resumed" | "restarted" | "ended" | "forked" | undefined =>
+  ranScript(transcript.slice(at.receiptStart))
+    ? at.restarted
+      ? "restarted"
+      : "resumed"
+    : ranScript(transcript.slice(at.own))
+      ? "ended"
+      : ranScript(transcript)
+        ? "forked"
+        : undefined
 
 /** A call's arguments as they are recorded: `scrub` run on every key, string and number in them. */
 export const scrubbedArgs = (args: unknown, scrub: (text: string) => string): unknown => {

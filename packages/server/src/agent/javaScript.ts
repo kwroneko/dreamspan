@@ -735,6 +735,29 @@ export const replannedJavaScript = (
   }
 }
 
+/**
+ * The direct offer a resumed subagent's plan was frozen with, by its own definitions. Its requests go
+ * on with that wire: a tool it has lost since is still named there, and a call to it is unavailable.
+ * `saved`: its snapshot's tools, which after a follow-up can be more than its plan has. Never for a
+ * fork, whose offer is its parent's.
+ */
+export const frozenChildOffer = (
+  { mode, wire, offer, catalog }: RunJavaScript,
+  saved: ReadonlyArray<FrozenTool>
+): ReadonlyArray<FrozenTool> => {
+  const controls = new Set(wire?.controls)
+  const callable = new Map(catalog?.tools.map((tool) => [tool.name, tool]))
+  const sent = mode === "mixed" ? new Set(offer?.tools.map((tool) => tool.name)) : undefined
+  const direct = saved.flatMap((tool) => (controls.has(tool.name) ? [tool] : (callable.get(tool.name) ?? [])))
+  if (!sent) return direct
+  // Mixed says itself what was direct, a tool its snapshot doesn't list included.
+  const listed = new Set(direct.map((tool) => tool.name))
+  return [
+    ...direct.filter((tool) => sent.has(tool.name)),
+    ...[...callable.values()].filter((tool) => sent.has(tool.name) && !listed.has(tool.name))
+  ]
+}
+
 /** A new subagent's: its parent's mode, less anything the parent froze for its own offer. */
 export const childJavaScript = (parent: RunJavaScript | undefined): RunJavaScript | undefined =>
   parent && {

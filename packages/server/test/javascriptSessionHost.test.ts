@@ -10,6 +10,7 @@ import type { BranchFunctionChange, FunctionRevisionId } from "@dreamspan/shared
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Fiber } from "effect"
 import type { RunJavaScript } from "../src/agent/javaScript.ts"
+import { missingTool } from "../src/agent/dispatcher.ts"
 import { toolDataParts } from "../src/agent/toolData.ts"
 import { Reader } from "../src/db/Database.ts"
 import { client, serverLayer } from "./support/config.ts"
@@ -27,10 +28,13 @@ import {
   edit,
   changeRuns
 } from "./support/javascriptSession.ts"
+import { fixtureSql } from "./support/lcmFixtures.ts"
 import { completionChunks, type Recorded, sse } from "./support/mockProvider.ts"
 import {
   type Api,
   type Body,
+  childRollouts,
+  children,
   gate,
   mockProvider,
   parents,
@@ -426,6 +430,62 @@ describe("a run's scripts", () => {
       assert.notInclude(kept, key)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
   })
+
+  for (const restarted of [false, true])
+    it.live(`carries a subagent on after ${restarted ? "a restart" : "Stop"} as frozen, less a tool it lost`, () => {
+      const settings = config()
+      return Effect.gen(function* () {
+        const look = `
+          let chats
+          try { chats = (await tools.list_chats({})).text } catch (error) { chats = "refused: " + error.message }
+          const found = (await tools.list_library({ kind: "card" })).text.includes("Assistant")
+          return chats + "; found " + found + "; kept " + JSON.stringify(scratch.get("rows"))`
+        const flow = scripted({
+          parent: (messages) =>
+            toolsDone(messages) > 0
+              ? "Done."
+              : { call: { name: "agent", args: { type: "research", task: "Look." }, id: "spawn" } },
+          child: (messages) =>
+            [
+              run(`scratch.set("rows", [1, 2])`, "keep"),
+              run(look, "look"),
+              { call: { name: "list_chats", args: {}, id: "direct" } }
+            ][toolsDone(messages)] ?? "Looked."
+        })
+        flow.holdChild(1)
+        const { api, chat, events, mock } = yield* workshop(flow.handler)
+        yield* chosen(api, "mixed")
+        const versionId = yield* task(api, chat, "look")
+        yield* eventually(() => flow.isHeld())
+        yield* api.StopGeneration({ versionId })
+        yield* outcome(events, versionId)
+        flow.holdChild(null)
+        const [child] = yield* childRollouts(settings.dataDir)
+        // As the next start of the server marks what was running.
+        if (restarted)
+          yield* fixtureSql(settings.dataDir, [
+            { sql: "UPDATE rollouts SET status = 'interrupted' WHERE id = ?", params: [String(child!["id"])] }
+          ])
+        const before = children(mock.requests()).at(-1)!
+        assert.include(names(before), "list_chats")
+        yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "chats.read", mode: "off" })
+
+        const resumed = yield* resume(api, chat, versionId)
+        assert.strictEqual((yield* outcome(events, resumed)).status, "complete")
+        const after = children(mock.requests()).at(-1)!
+        const [, script, direct] = toolResults(after.messages)
+        assert.include(script!, `refused: ${missingTool("list_chats")}`)
+        assert.include(script!, "found true; kept undefined")
+        assert.include(
+          script!,
+          `scratch was cleared because ${restarted ? "the server restarted" : "the run was resumed"}`
+        )
+        assert.include(direct!, missingTool("list_chats"))
+        // What it was sent before goes again as it was: its tools and its conversation.
+        assert.deepStrictEqual(after.tools, before.tools)
+        assert.deepStrictEqual(after.messages.slice(0, before.messages.length), before.messages)
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+    })
 
   for (const mode of MODES)
     for (const fork of [false, true])
