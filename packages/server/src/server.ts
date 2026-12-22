@@ -789,7 +789,7 @@ const StorageLive = Layer.effect(
   Database.Writer,
   Effect.gen(function* () {
     const { accessChanged } = yield* ScratchActors
-    return watchAccessWrites(yield* Database.Writer, accessChanged)
+    return watchAccessWrites(yield* Database.Writer, accessChanged, yield* Effect.scope)
   })
 ).pipe(Layer.provideMerge(ScratchActors.layer), Layer.provideMerge(DatabaseLive))
 
