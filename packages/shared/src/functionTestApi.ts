@@ -36,15 +36,31 @@ export const testDataTooDeep = (value: unknown, left = MAX_TEST_DATA_DEPTH): boo
   value !== null &&
   (left === 0 || Object.values(value).some((child) => testDataTooDeep(child, left - 1)))
 
+/**
+ * Whether a tool's `data` has a key `__proto__`, which the runtime refuses in all data. Not asked of
+ * the input: there the test reports it, like any argument the function can't be given. For data
+ * that isn't too deep.
+ */
+export const testDataHasProto = (value: unknown): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  Object.entries(value).some(([key, child]) => key === "__proto__" || testDataHasProto(child))
+
 const ShallowJson = Schema.Json.check(
   Schema.makeFilter((value) => !testDataTooDeep(value), {
     expected: `JSON nested at most ${MAX_TEST_DATA_DEPTH} levels`
   })
 )
 
+const ResultData = ShallowJson.check(
+  Schema.makeFilter((value) => testDataTooDeep(value) || !testDataHasProto(value), {
+    expected: 'JSON without a key "__proto__"'
+  })
+)
+
 /** One answer of a tool: what `await tools.x()` resolves to, without its call id, or rejects with. */
 const TestResult = Schema.Union([
-  Schema.Struct({ _tag: Schema.tag("Returns"), text: Schema.String, data: Schema.optionalKey(ShallowJson) }),
+  Schema.Struct({ _tag: Schema.tag("Returns"), text: Schema.String, data: Schema.optionalKey(ResultData) }),
   Schema.Struct({
     _tag: Schema.tag("Fails"),
     code: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
@@ -155,8 +171,16 @@ const TestOutcome = Schema.Union([
     message: Message,
     at: Schema.NullOr(TestPlace)
   }),
-  /** Its `call`th call of `tool` had no result. This ends the test, even if the code catches errors. */
-  Schema.Struct({ _tag: Schema.tag("MissingResult"), tool: CalledName, call: Schema.Natural })
+  /**
+   * Its `call`th call of `tool` had no result. This ends the test, even if the code catches errors.
+   * `cut`: `tool` is only the start of a name too long for a fixture.
+   */
+  Schema.Struct({
+    _tag: Schema.tag("MissingResult"),
+    tool: CalledName,
+    call: Schema.Natural,
+    cut: Schema.optionalKey(Schema.Literal(true))
+  })
 ])
 
 export const FunctionTestResult = Schema.Struct({

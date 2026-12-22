@@ -103,8 +103,11 @@ export const testFunction = async (test: FunctionTest): Promise<FunctionTestRun>
   let root: { readonly id: number; readonly at: number } | undefined
   let ended: number | undefined
   let rootFailure: TracedFailure | undefined
-  /** The first call without a result. The test is over there: what was still on its way counts no more. */
-  let missing: { readonly tool: string; readonly call: number } | undefined
+  /**
+   * The first call without a result, which ends the test: no later call is listed. Those before it
+   * may still be on their way then, and what they come to until it's answered or dropped counts.
+   */
+  let missing: { readonly tool: string; readonly call: number; readonly cut?: true } | undefined
   const stop = new AbortController()
 
   const trace: JavaScriptTrace = {
@@ -133,7 +136,7 @@ export const testFunction = async (test: FunctionTest): Promise<FunctionTestRun>
       // Past the most calls a script may make, that's what ends it.
       if (++toolCalls > mostCalls || (fixture && (call <= fixture.results.length || fixture.repeatLast))) return
       draft.status = "missing"
-      missing = { tool: fields.name, call }
+      missing = { tool: fields.name, call, ...(called.length > MAX_TOOL_NAME && { cut: true }) }
     },
     ended: (id, outcome) => {
       if (id === root?.id) {
@@ -147,9 +150,8 @@ export const testFunction = async (test: FunctionTest): Promise<FunctionTestRun>
         // Dropped, as the code that made it was over: `answer` never hears of it, and its result is nobody's.
         waiting.splice(waiting.indexOf(draft), 1)
         // The test is over all the same, though nothing else would end it now.
-        if (draft.status === "missing") stop.abort()
+        if (draft.status === "missing") return stop.abort()
       }
-      if (missing) return
       if (outcome.ok)
         Object.assign(draft, { status: "returned", result: outcome.result ? shown(outcome.result) : null })
       else
@@ -168,7 +170,7 @@ export const testFunction = async (test: FunctionTest): Promise<FunctionTestRun>
     const { results } = fixtures.get(draft.name)!
     const fixture = results[Math.min(draft.call, results.length) - 1]!
     const fail = (code: string, text: string) => {
-      if (!missing) Object.assign(draft, { status: "failed", error: message(text) })
+      Object.assign(draft, { status: "failed", error: message(text) })
       return new JavaScriptCallError(code, text, { callId })
     }
     const callId = `test-${[...draft.name].slice(0, 100).join("")}-${draft.call}`

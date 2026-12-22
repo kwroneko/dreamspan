@@ -203,6 +203,25 @@ describe("a call without a result", () => {
     ])
   })
 
+  it("says what the calls before it came to, though they were still queued when it was made", async () => {
+    // Loading `hold` blocks the server until all twelve are there: eight start, and the last has no result.
+    const results = Array.from({ length: 11 }, (_, i) => (i % 2 ? fails("busy", `no ${i}`) : returns(`yes ${i}`)))
+    const { outcome, calls } = await run(
+      define("fn.hold(); for (let i = 0; i < 12; i++) tools.look({ i }).catch(() => {}); await new Promise(() => {})"),
+      {
+        tools: [tool("look", ...results)],
+        others: { hold: "" },
+        load: async () => (Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500), "")
+      }
+    )
+    expect(outcome).toEqual({ _tag: "MissingResult", tool: "look", call: 12 })
+    const looks = calls.filter(({ name }) => name === "look")
+    expect(looks.map(({ status, error }) => [status, error])).toEqual([
+      ...results.map((_, i) => (i % 2 ? ["failed", `no ${i}`] : ["returned", null])),
+      ["missing", null]
+    ])
+  })
+
   /**
    * `burst` ends with a hundred calls made, of which eight can run at once. All of them and its end
    * are there before the server goes on, since loading `hold` blocks it: so most never start.
@@ -247,7 +266,35 @@ describe("a call without a result", () => {
     )
     expect(outcome).toEqual({ _tag: "MissingResult", tool: "look", call: 96 })
     expect(calls.at(-1)).toMatchObject({ name: "look", call: 96, status: "missing", result: null, error: null })
+    // Each before it either started or was dropped with it.
+    const before = calls.filter(({ name }) => name === "look").slice(0, -1)
+    expect(before).toHaveLength(95)
+    expect(before.filter(({ status }) => status === "failed").length).toBeGreaterThan(8)
+    for (const look of before)
+      expect([look.status, look.error]).toEqual(
+        look.status === "failed" ? ["failed", "look: fn.burst ended before this could begin"] : ["returned", null]
+      )
     expect(logs.text).toBe("")
+  })
+
+  it("shows the uses of functions that were refused while they waited their turn, too", async () => {
+    const outer = "fn.hold(); for (let i = 0; i < 12; i++) tools.look(); fn.late(); throw new Error('over')"
+    const loaded: Array<string> = []
+    const { calls } = await run(define("try { await fn.outer() } catch {} return 1"), {
+      tools: [{ ...tool("look", returns("")), repeatLast: true }],
+      others: { outer, hold: "", late: "" },
+      load: async ({ name }) => {
+        loaded.push(name)
+        if (name === "hold") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500)
+        return name === "outer" ? outer : ""
+      }
+    })
+    expect(calls.at(-1)).toMatchObject({
+      name: "late",
+      status: "failed",
+      error: "fn.late: fn.outer ended before this could begin"
+    })
+    expect(loaded).toEqual(["outer", "hold"])
   })
 
   /** Each hides the failure of a call that no text of `tools.x` or `fn.x` gives away. */
@@ -288,7 +335,8 @@ describe("a call without a result", () => {
     expect(await called(`${long}y`, [tool(long, returns("no"))])).toEqual({
       _tag: "MissingResult",
       tool: long,
-      call: 1
+      call: 1,
+      cut: true
     })
     expect(await called(long, [tool(long, returns("yes"))])).toEqual({ _tag: "Returned", value: small(1) })
   })

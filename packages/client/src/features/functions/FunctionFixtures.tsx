@@ -142,7 +142,9 @@ function Fixtures({
   const names = new Set(values.tools.map(({ tool }) => toolName(tool)))
   const without = definition === null ? [] : functionUses(definition).tools.filter((tool) => !names.has(tool))
   const missing = ran?.result.outcome._tag === "MissingResult" ? ran.result.outcome : null
-  const given = missing && values.tools.find(({ tool }) => toolName(tool) === missing.tool)
+  // A name that was cut is no fixture's, though one may be called what's left of it.
+  const given =
+    missing === null || missing.cut ? undefined : values.tools.find(({ tool }) => toolName(tool) === missing.tool)
   const supplied = missing !== null && !!given && (given.repeatLast || given.results.length >= missing.call)
   // The result added for a missing call, which may be further down than those shown.
   const [added, setAdded] = useState<AddedResult | null>(null)
@@ -272,7 +274,12 @@ function Fixtures({
           outdated={ran.of !== (request && JSON.stringify(request))}
           supplied={supplied}
           addResult={
-            missing !== null && !supplied && isToolName(missing.tool) && edit && !(given ? full : toolsFull)
+            missing !== null &&
+            !missing.cut &&
+            !supplied &&
+            isToolName(missing.tool) &&
+            edit &&
+            !(given ? full : toolsFull)
               ? () => addMissing(missing.tool)
               : undefined
           }

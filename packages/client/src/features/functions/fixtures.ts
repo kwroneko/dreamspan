@@ -8,6 +8,7 @@ import {
   MAX_TOOL_NAME,
   type TestCall,
   testDataBytes,
+  testDataHasProto,
   testDataTooDeep,
   type TestExcerpt,
   type TestTool
@@ -123,8 +124,9 @@ export const readFixtures = (
       if (result.fails) return { _tag: "Fails", code: result.code.trim() || USUAL_CODE, message: result.message }
       if (result.data.trim() === "") return { _tag: "Returns", text: result.text }
       const data = readJson(result.data)
-      if ("value" in data) return { _tag: "Returns", text: result.text, data: data.value }
-      problems.set(`data:${at}:${index}`, data.problem)
+      if ("value" in data && !testDataHasProto(data.value))
+        return { _tag: "Returns", text: result.text, data: data.value }
+      problems.set(`data:${at}:${index}`, "problem" in data ? data.problem : "A key in this can’t be “__proto__”.")
       return { _tag: "Returns", text: result.text }
     })
     return { tool, results, repeatLast: one.repeatLast }
