@@ -41,8 +41,9 @@ export interface JavaScriptFunctions {
     signal: AbortSignal
   ) => Promise<{ readonly frame: number | null }>
   /**
-   * Records its end before the caller goes on. All its calls have ended by then. Uses still open
-   * when the script's result is there were cut off with it, and get no `end`.
+   * Records its end before the caller goes on. All its calls have ended by then. It doesn't wait for
+   * the `begin` of a use that is still behind calls that can't start yet. Uses still open when the
+   * script's result is there were cut off with it, and get no `end`.
    */
   readonly end: (
     frame: number,
@@ -73,6 +74,8 @@ interface Use {
   readonly parent: Use | undefined
   /** What `begin` answered. Undefined until it has. */
   frame: number | undefined
+  /** Whether its turn to be loaded came. Until then the end of its caller's code refuses it at once. */
+  reached: boolean
   /** Calls and uses its code began that haven't been answered. */
   running: number
   /** Its code is over, though what it began may still be running. */
@@ -83,8 +86,8 @@ interface Use {
 interface Conversation {
   readonly signal: AbortSignal
   readonly over: () => boolean
-  /** Until no call made before this request waits to start, or `ended` answers. One at a time. */
-  readonly earlierStarted: (id: number, ended: () => string | undefined) => Promise<void>
+  /** The id of the earliest call that still waits to start. `advance` is to be called when it changes. */
+  readonly firstQueued: () => number | undefined
   readonly source: (name: string, source: FunctionSource) => void
   readonly grant: (id: number) => void
   /** The script's own error, where that's what it is, or `otherwise`. */
@@ -109,7 +112,7 @@ const UNRECORDED = "The script was ended because the use of a saved function cou
 export const serveFunctions = (
   functions: JavaScriptFunctions | undefined,
   limits: JavaScriptLimits,
-  { signal, over, earlierStarted, source, grant, refuse, fail }: Conversation
+  { signal, over, firstQueued, source, grant, refuse, fail }: Conversation
 ) => {
   const table = new Map(functions?.table.map((fn) => [fn.name, fn]))
   /** By the id of the request that began it, until it ends. */
@@ -117,7 +120,12 @@ export const serveFunctions = (
   const sent = new Set<string>()
   let count = 0
   let scriptClosed = false
-  /** Uses begin and end in the order the script made them, one record at a time. */
+  /** Uses that wait for the calls made before them to start, in the script's order. */
+  const waiting: Array<{ readonly id: number; readonly use: Use }> = []
+  /**
+   * One record at a time. Ends join when they're asked for, uses once the calls before them have
+   * started: that can take as long as an approval, and no other function's end may wait for it.
+   */
   let records: Promise<void> = Promise.resolve()
   const record = (step: () => Promise<void>) => {
     records = records.then(async () => {
@@ -157,32 +165,36 @@ export const serveFunctions = (
       : undefined
   }
 
+  /** Answers a use that never began. */
+  const drop = (id: number, error: unknown, otherwise: { readonly code: string; readonly message: string }) => {
+    const { parent } = uses.get(id)!
+    uses.delete(id)
+    if (parent) parent.running--
+    refuse(id, error, otherwise)
+  }
+  /** Drops it if its caller's code is over. */
+  const abandoned = (id: number, { fn, parent }: Use) => {
+    const ended = endedOf(parent)
+    if (ended) drop(id, undefined, { code: "caller_ended", message: `fn.${fn.name}: ${ended} ${CALLER_ENDED}` })
+    return ended !== undefined
+  }
+
   const open = async (id: number, use: Use) => {
+    // Refused while it waited its turn.
+    if (!uses.has(id)) return
+    use.reached = true
     const { fn, parent } = use
-    const drop = (error: unknown, otherwise: { readonly code: string; readonly message: string }) => {
-      uses.delete(id)
-      if (parent) parent.running--
-      refuse(id, error, otherwise)
-    }
     const refused = (error: unknown, message: string) =>
-      drop(error, { code: "function_unavailable", message: `fn.${fn.name} ${message}` })
-    /** Its caller may have ended while this waited its turn, or while it was loaded. */
-    const abandoned = () => {
-      const ended = endedOf(parent)
-      if (ended) drop(undefined, { code: "caller_ended", message: `fn.${fn.name}: ${ended} ${CALLER_ENDED}` })
-      return ended !== undefined
-    }
-    await earlierStarted(id, () => endedOf(parent))
-    if (over() || abandoned()) return
+      drop(id, error, { code: "function_unavailable", message: `fn.${fn.name} ${message}` })
     const problem = callProblem(fn, parent)
-    if (problem) return drop(undefined, problem)
+    if (problem) return drop(id, undefined, problem)
     let loaded: Awaited<ReturnType<JavaScriptFunctions["load"]>>
     try {
       loaded = await functions!.load(fn, signal)
     } catch (error) {
       return over() ? undefined : refused(error, "isn't available")
     }
-    if (over() || abandoned()) return
+    if (over() || abandoned(id, use)) return
     // Whatever it answered, only a body of this very revision is one.
     const { body, function: found } = (loaded ?? {}) as Partial<typeof loaded>
     if (typeof body !== "string" || !found) return refused(undefined, "isn't available")
@@ -201,7 +213,16 @@ export const serveFunctions = (
     grant(id)
   }
 
+  /** Gives their turn, in order, to the uses with no call before them left to start. */
+  const advance = () => {
+    while (waiting.length > 0 && waiting[0]!.id < (firstQueued() ?? Infinity)) {
+      const { id, use } = waiting.shift()!
+      record(() => open(id, use))
+    }
+  }
+
   return {
+    advance,
     /** False when no such code is running, which only a helper that lies can say. */
     called: (frame: number): CallingCode | false => {
       const use = caller(frame)
@@ -209,12 +230,16 @@ export const serveFunctions = (
       if (use) use.running++
       return { frame: use?.frame, ended: () => endedOf(use), settled: () => void (use && use.running--) }
     },
-    /** This code is over: nothing it or its callees asked for may start any more. False as for `called`, or twice. */
+    /**
+     * This code is over: nothing it or its callees asked for may start any more. Refuses their uses
+     * whose turn hasn't come, whatever those wait behind. False as for `called`, or twice.
+     */
     close: (id: number): boolean => {
       const use = caller(id)
       if (use === null || (use ? use.closed : scriptClosed)) return false
       if (use) use.closed = true
       else scriptClosed = true
+      for (const [waitingId, waitingUse] of uses) if (!waitingUse.reached) abandoned(waitingId, waitingUse)
       return true
     },
     begin: (id: number, name: string, from: number): boolean => {
@@ -225,10 +250,11 @@ export const serveFunctions = (
         fail(undefined, `The script used saved functions more than ${limits.functionCalls} times`)
         return true
       }
-      const use: Use = { fn, parent, frame: undefined, running: 0, closed: false }
+      const use: Use = { fn, parent, frame: undefined, reached: false, running: 0, closed: false }
       uses.set(id, use)
       if (parent) parent.running++
-      record(() => open(id, use))
+      waiting.push({ id, use })
+      advance()
       return true
     },
     end: (id: number, from: number, ok: boolean, payload: string): boolean => {

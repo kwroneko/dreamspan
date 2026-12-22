@@ -460,8 +460,6 @@ const converse = (
       args: Record<string, unknown>
       by: CallingCode
     }> = []
-    /** The use that waits for the calls before it to start. */
-    let waiting: { readonly id: number; readonly ended: () => string | undefined; readonly go: () => void } | undefined
     const launchedAt = performance.now()
     let over = false
     let ready = false
@@ -482,7 +480,6 @@ const converse = (
       over = true
       Object.assign(result, outcome)
       queue.length = 0
-      wake()
       calls.abort()
       child.kill("SIGKILL")
     }
@@ -543,21 +540,11 @@ const converse = (
         : otherwise
       reply(id, false, JSON.stringify(failure))
     }
-    const wake = () => {
-      // In the order they were made, so the first is the earliest.
-      const next = queue[0]
-      if (!waiting || (next && next.id < waiting.id && waiting.ended() === undefined)) return
-      waiting.go()
-      waiting = undefined
-    }
     const functions = serveFunctions(options.functions, limits, {
       signal: calls.signal,
       over: () => over,
-      earlierStarted: (id, ended) =>
-        new Promise((go) => {
-          waiting = { id, ended, go }
-          wake()
-        }),
+      // In the order they were made, so the first is the earliest.
+      firstQueued: () => queue[0]?.id,
       source: (name, source) => {
         const payload = JSON.stringify(source)
         if (bridge(Buffer.byteLength(payload))) write({ type: "source", name }, payload)
@@ -618,7 +605,7 @@ const converse = (
     /** In the order the script made them, a few at a time. */
     const dispatch = () => {
       while (!over && running < limits.concurrentCalls && queue.length > 0) void perform(queue.shift()!)
-      wake()
+      functions.advance()
     }
 
     const receive = (header: unknown, payload: string) => {
@@ -650,7 +637,7 @@ const converse = (
         case "closed":
           if (!functions.close(message.frame)) return distrust()
           refuseEnded()
-          return wake()
+          return functions.advance()
         case "log":
           logged += payload.length
           if (logged > limits.logBytes + 100 || result.logs.length >= 1000) return distrust()

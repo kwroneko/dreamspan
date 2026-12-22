@@ -843,6 +843,219 @@ describe("what is over", () => {
     expect(started).toEqual(Array.from({ length: 20 }, (_, i) => i))
   })
 
+  /** Ends a script that would wait for ever. */
+  const soon = () => AbortSignal.timeout(10_000)
+
+  it("tells the script of a failure while other calls wait for approval and a use waits for those", async () => {
+    const table = library({ a: { body: "throw new Error('no')" }, b: { body: "return 1" } })
+    const started: Array<unknown> = []
+    const result = await table.run(
+      "await Promise.all([fn.a(), ...Array.from({ length: 9 }, (_, i) => tools.write({ i })), fn.b()])",
+      {
+        names: ["write"],
+        signal: soon(),
+        // Held until the script is over.
+        call: async (_name, args, { signal }) => {
+          started.push(args.i)
+          await new Promise((resolve) => signal.addEventListener("abort", resolve))
+        }
+      }
+    )
+    expect(result.error).toMatch(/^FunctionError: Error: no \(fn\.a line 1/)
+    expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    expect(table.loaded).toEqual(["a"])
+    expect(table.events).toEqual(["begin 100 a in null", "end 100 failed function_failed"])
+  })
+
+  it("lets ends pass the uses that wait, and begins those in order", async () => {
+    const table = library({ a: { body: "throw new Error('no')" }, b: { body: "return 1" }, c: { body: "return 2" } })
+    const { events, functions } = table
+    let release!: () => void
+    const approved = new Promise<void>((resolve) => (release = resolve))
+    let running = 0
+    let most = 0
+    const result = await table.run(
+      `const a = fn.a().catch((e) => e.code)
+       const early = Array.from({ length: 9 }, (_, i) => tools.write({ i }))
+       const b = fn.b()
+       const late = Array.from({ length: 9 }, (_, i) => tools.write({ i: 9 + i }))
+       const c = fn.c()
+       return [await a, await b, await c, (await Promise.all([...early, ...late])).length]`,
+      {
+        names: ["write"],
+        signal: soon(),
+        call: async (_name, args) => {
+          most = Math.max(most, ++running)
+          events.push(`write ${args.i}`)
+          await approved
+          running--
+        },
+        functions: {
+          ...functions,
+          end: async (frame, ...rest) => {
+            await functions.end(frame, ...rest)
+            if (frame === 100) release()
+          }
+        }
+      }
+    )
+    expect(result).toEqual({ value: ["function_failed", 1, 2, 18], logs: [], images: [] })
+    expect(most).toBe(8)
+    const at = (event: string) => events.indexOf(event)
+    // Only eight had started when it was recorded, and the ninth starts before `b`.
+    expect(events.slice(0, at("end 100 failed function_failed")).filter((e) => e.startsWith("write"))).toHaveLength(8)
+    expect(at("end 100 failed function_failed")).toBeLessThan(at("write 8"))
+    expect(at("write 8")).toBeLessThan(at("begin 101 b in null"))
+    expect(at("write 17")).toBeLessThan(at("begin 102 c in null"))
+    expect(at("begin 101 b in null")).toBeLessThan(at("begin 102 c in null"))
+  })
+
+  it("refuses at once, and once, what an ended function's code asked for behind another use that waits", async () => {
+    const table = library({
+      outer: {
+        body: `
+          fn.middle().catch(() => {})
+          await tools.hold({ by: "outer" })
+          fn.late().catch((e) => console.log(e.code, e.message))
+          throw new Error("gave up")`
+      },
+      middle: {
+        body: `await tools.hold({ by: "middle" })
+          try { await fn.deep() } catch (e) { console.log(e.code, e.message) }`
+      },
+      late: { body: "return 1" },
+      deep: { body: "return 1" },
+      b: { body: "return 'b'" }
+    })
+    const { events, functions } = table
+    const gate = () => {
+      let open!: () => void
+      return { passed: new Promise<void>((resolve) => (open = resolve)), open: () => open() }
+    }
+    const [middleRuns, middle, outer, approved] = [gate(), gate(), gate(), gate()]
+    const started: Array<unknown> = []
+    let running = 0
+    let most = 0
+    const result = await table.run(
+      `const outer = fn.outer().catch((e) => e.code)
+       await tools.ready()
+       const own = Array.from({ length: 10 }, (_, i) => tools.write({ i }))
+       const b = fn.b()
+       return [await outer, (await Promise.all(own)).length, await b]`,
+      {
+        names: ["hold", "ready", "write"],
+        signal: soon(),
+        call: async (name, args) => {
+          most = Math.max(most, ++running)
+          try {
+            if (name === "ready") return await middleRuns.passed
+            if (name === "write") {
+              // The two that hold and these take every place, so `b` waits before either goes on.
+              if (started.push(args.i) === 6) middle.open()
+              return await approved.passed
+            }
+            if (args.by === "outer") return await outer.passed
+            middleRuns.open()
+            await middle.passed
+            // Its answer goes first, so `deep` is asked for before `outer` fails.
+            setTimeout(outer.open, 20)
+          } finally {
+            running--
+          }
+        },
+        functions: {
+          ...functions,
+          end: async (frame, ...rest) => {
+            await functions.end(frame, ...rest)
+            if (frame !== 100) return
+            events.push(`${started.length} started`)
+            approved.open()
+          }
+        }
+      }
+    )
+    expect(result.value).toEqual(["function_failed", 10, "b"])
+    expect(result.logs.sort()).toEqual(
+      ["deep", "late"].map((name) => `caller_ended fn.${name}: fn.outer ended before this could begin`)
+    )
+    expect(most).toBe(8)
+    expect(table.loaded).toEqual(["outer", "middle", "b"])
+    expect(events).toEqual([
+      "begin 100 outer in null",
+      "begin 101 middle in 100",
+      "end 101 completed",
+      "end 100 failed function_failed",
+      "8 started",
+      "begin 102 b in null",
+      "end 102 completed"
+    ])
+  })
+
+  it("refuses at once what waits only for another use to load", async () => {
+    const stop = new AbortController()
+    const table = library({
+      outer: {
+        body: `
+          await tools.wait({ for: "load" })
+          fn.late().catch((e) => console.log(e.code))
+          tools.wait({ for: "end" }).catch(() => {})
+          throw new Error("gave up")`
+      },
+      late: { body: "return 1" },
+      b: { body: "return 1" }
+    })
+    let asked!: () => void
+    const loading = new Promise<void>((resolve) => (asked = resolve))
+    const { load } = table.functions
+    const result = await table.run("await Promise.all([fn.outer(), fn.b()])", {
+      signal: stop.signal,
+      call: async (_name, args, context) => {
+        if (args.for === "load") return loading
+        await untilEnded(context)
+        // `b` is still loading, so only what was said by now is in the result.
+        setTimeout(() => stop.abort(), 200)
+      },
+      functions: {
+        ...table.functions,
+        load: async (fn, signal) => {
+          const loaded = await load(fn, signal)
+          if (fn.name === "b") await new Promise(() => asked())
+          return loaded
+        }
+      }
+    })
+    expect(result).toEqual({ logs: ["caller_ended"], images: [], error: "The script was stopped" })
+    expect(table.loaded).toEqual(["outer", "b"])
+    expect(table.events).toEqual(["begin 100 outer in null"])
+  })
+
+  it("loads no use that waits when the script is stopped", async () => {
+    const stop = new AbortController()
+    const table = library({
+      outer: { body: "await fn.late()" },
+      late: { body: "return 1" },
+      b: { body: "return 1" }
+    })
+    const started: Array<unknown> = []
+    const result = await table.run(
+      "await Promise.all([fn.outer(), ...Array.from({ length: 9 }, (_, i) => tools.write({ i })), fn.b()])",
+      {
+        names: ["write"],
+        signal: stop.signal,
+        call: async (_name, args, { signal }) => {
+          if (started.push(args.i) === 8) setTimeout(() => stop.abort(), 100)
+          await new Promise((resolve) => signal.addEventListener("abort", resolve))
+        }
+      }
+    )
+    // Whatever the stop let go would have gone on by now.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(result).toEqual({ logs: [], images: [], error: "The script was stopped" })
+    expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    expect(table.loaded).toEqual(["outer"])
+    expect(table.events).toEqual(["begin 100 outer in null"])
+  })
+
   /** A function that fails once this step of `fn.late` was asked for, and before it's answered. */
   const failsDuring = async (step: "load" | "begin") => {
     const table = library({
