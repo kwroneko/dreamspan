@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { encodeFrame, type FromHelper } from "../src/agent/javascript/protocol.ts"
-import { type JavaScriptOptions, runJavaScript } from "../src/agent/javascript/runtime.ts"
+import { javaScriptReadiness, type JavaScriptOptions, runJavaScript } from "../src/agent/javascript/runtime.ts"
 
 /** What the process does, in order. `result`: waits for the server's next frame after the first. */
 type Step =
@@ -111,4 +111,17 @@ it("stops the clock only for a call it still owes a result", async () => {
     call: second(1500)
   })
   expect(waited).toEqual({ logs: [], images: [] })
+})
+
+it("answers that scripts can't run when the helper is missing its files, and tries again after a while", async () => {
+  const config = { memoryMb: 64, totalMemoryMb: 1024, activeSeconds: 15 }
+  const now = vi.spyOn(performance, "now")
+  steps = [{ stderr: "Error: Cannot find module ERR MODULE_NOT_FOUND" }, { exit: 1 }]
+  expect(await javaScriptReadiness(config)).toEqual({ available: false, reason: UNAVAILABLE })
+  expect(logged).toContain("a file or package is missing")
+  steps = [ready, send({ type: "done", outcome: "value" }, "1")]
+  // Held for a while, so a broken install isn't tried for every reply.
+  expect(await javaScriptReadiness(config)).toMatchObject({ available: false })
+  now.mockReturnValue(performance.now() + 60_000)
+  expect(await javaScriptReadiness(config)).toMatchObject({ available: true })
 })

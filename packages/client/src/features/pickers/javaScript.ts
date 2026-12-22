@@ -1,6 +1,8 @@
 // The JavaScript tool-call choices (spec/JAVASCRIPT.md §3) as the account, stage and chat
 // settings word them, and what each reads.
 import {
+  type InheritedJavaScript,
+  inheritedJavaScript,
   JAVASCRIPT_MODE_LABELS,
   JAVASCRIPT_RELEASE_DEFAULT,
   type JavaScriptChatChoice,
@@ -20,12 +22,16 @@ import { referenceTools } from "./workflowSelection.ts"
 
 const settingsAtom = AppClient.query("GetJavaScriptSettings", {}, { timeToLive: "5 minutes" })
 
-/** Whether the JavaScript settings show, and the account default; `account` is undefined until it's read. */
+/**
+ * Whether the JavaScript settings show, why scripts can't run on this server (undefined when they
+ * can), and the account default; `account` is undefined until it's read.
+ */
 export function useJavaScriptSettings() {
   const settings = useAtomValue(settingsAtom)
   const defaults = useAtomValue(defaultsAtom)
   return {
     enabled: AsyncResult.isSuccess(settings) && settings.value.enabled,
+    unavailable: AsyncResult.isSuccess(settings) ? settings.value.unavailable : undefined,
     account: AsyncResult.isSuccess(defaults) ? (defaults.value.javaScript ?? null) : undefined
   }
 }
@@ -65,9 +71,20 @@ export const inheritedSource = (source: "chat" | "account" | "release") =>
       ? "your account default"
       : "the standard default"
 
-/** The same as a sentence, for Inherit's explanation. */
-export const inheritedHelp = (source: "chat" | "account" | "release") =>
-  source === "chat" ? `Uses Off: ${inheritedSource(source)}.` : `Uses ${inheritedSource(source)}.`
+/** What Inherit gives here, by the resolver runs use. */
+export const inheritedHere = (
+  chat: JavaScriptChatChoice,
+  account: JavaScriptMode | null,
+  unavailable: string | undefined
+) => inheritedJavaScript({ available: unavailable === undefined, unavailable, chat, account })
+
+/** The same as a sentence, for Inherit's explanation, with why it isn't the mode that was chosen. */
+export const inheritedHelp = ({ source, withheld }: InheritedJavaScript, unavailable: string | undefined) =>
+  withheld !== undefined
+    ? `Uses Off instead of ${JAVASCRIPT_MODE_LABELS[withheld]}, ${inheritedSource(source)}. ${unavailable}.`
+    : source === "chat"
+      ? `Uses Off: ${inheritedSource(source)}.`
+      : `Uses ${inheritedSource(source)}.`
 
 /** The choices with Inherit first, naming what it means now. */
 export const inheritedModes = (
@@ -138,6 +155,8 @@ export const stageJavaScript = (input: {
   /** The story the workflow is edited beside; null when it's edited on its own. */
   readonly chat: JavaScriptChatChoice | null
   readonly account: JavaScriptMode | null
+  /** Why scripts can't run on this server; undefined when they can. */
+  readonly unavailable: string | undefined
 }): {
   readonly inherited: JavaScriptMode
   readonly inheritHelp: string
@@ -148,19 +167,23 @@ export const stageJavaScript = (input: {
   // Edited on its own, the workflow is shown as a new chat would run it.
   const resolved = (mode: JavaScriptMode | undefined, withTools: boolean) =>
     resolveStageJavaScript({
-      available: true,
+      available: input.unavailable === undefined,
+      unavailable: input.unavailable,
       stage: { javaScript: mode },
       hasTools: withTools,
       chat: input.chat ?? { javaScriptFollowsAccount: true },
       account: input.account
-    }) as Extract<JavaScriptResolution, { _tag: "Resolved" }>
-  const inherit = resolved(undefined, hasTools !== false)
+    })
+  // Only a stage's own mode is ever refused.
+  const inherit = resolved(undefined, hasTools !== false) as Extract<JavaScriptResolution, { _tag: "Resolved" }>
   const inheritHelp =
     inherit.source === "no_tools"
       ? `${reason}. There is nothing to call.`
-      : inheritedHelp(inherit.source as "chat" | "account" | "release") + (hasTools === null ? ` ${reason}.` : "")
+      : inheritedHelp(inherit as InheritedJavaScript, input.unavailable) + (hasTools === null ? ` ${reason}.` : "")
   const shown = { inherited: inherit.mode, inheritHelp }
-  if (resolved(input.mode, hasTools === true).addsToolRun)
+  const own = resolved(input.mode, hasTools === true)
+  if (own._tag === "Unavailable") return { ...shown, warn: true, note: own.message }
+  if (own.addsToolRun)
     return {
       ...shown,
       warn: true,

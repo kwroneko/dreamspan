@@ -73,6 +73,7 @@ export const testConfig = (overrides: Partial<AppConfigShape> = {}): AppConfigSh
   secretKeyFile: Option.none(),
   mcpLocalPrograms: false,
   javaScriptTools: false,
+  javaScriptDisabled: false,
   ...overrides
 })
 
