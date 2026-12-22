@@ -320,6 +320,27 @@ export const standingForSwipe = (effect: RolloutEffect) =>
   !effect.swipe?.autoBinned &&
   !(effect.reversion && effect.reversion.of.every((field) => effect.reversion!.fields.includes(field)))
 
+/**
+ * The changes with the chat each made note belongs to, for Open (`chatNote`). A creation keeps it
+ * with its branch (`creation`); one recorded before it did has only the chat its note names.
+ */
+export const withNoteChats = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  effects: ReadonlyArray<RolloutEffect>
+) {
+  const older = effects.filter((e) => e.kind === "library.create" && e.undo !== null && !("chatNote" in e.undo))
+  if (older.length === 0) return effects
+  const rows = yield* sql<{ id: string; chat: string }>`
+    SELECT e.id, json_extract(h.doc_json, '$.owner.chat') AS chat FROM entities e
+      JOIN entity_refs r ON r.entity_id = e.id JOIN entity_revisions h ON h.id = r.head_revision_id
+    WHERE e.id IN ${sql.in(older.map((e) => e.targetId))} AND e.kind = 'note' AND chat IS NOT NULL`
+  const chats = new Map(rows.map((row) => [row.id, row.chat]))
+  return effects.map((effect) => {
+    const chatId = older.includes(effect) ? chats.get(effect.targetId) : undefined
+    return chatId === undefined ? effect : { ...effect, undo: { ...effect.undo, chatNote: { chatId } } }
+  })
+})
+
 /** Read the live heads with the effects, so the warning and Restore use the same provenance. */
 export const withSwipeState = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -936,7 +957,8 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
       yield* markWorkshopMediaCharged(sql, userId, [portrait.sha256])
       return { avatar_media_id, addedBytes }
     })
-    const creation = (refId: RefId) =>
+    /** `forkId`: the branch a chat's own note was made on, where its row opens it. */
+    const creation = (refId: RefId, forkId?: unknown) =>
       Effect.gen(function* () {
         const ref = (yield* lib.refsWhere("r.id = ?", [refId]))[0]!
         const [meta] = yield* sql<{
@@ -944,7 +966,10 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
           tags: string
           lineage: string
           draftStamp: string
+          chat: string | null
         }>`SELECT e.archived_at,
+      (SELECT json_extract(doc_json, '$.owner.chat') FROM entity_revisions
+        WHERE id = ${ref.head_revision_id} AND e.kind = 'note') AS chat,
       (SELECT coalesce(json_group_array(tag), '[]') FROM (SELECT tag FROM entity_tags WHERE entity_id = e.id ORDER BY tag)) AS tags,
       json_array(e.forked_from_entity_id, e.forked_from_revision_id, e.forked_in_chat_id, e.forked_at) AS lineage,
       (SELECT coalesce(json_group_array(json_array(id, row_version)), '[]') FROM (SELECT id, row_version FROM drafts WHERE target_kind = 'entity_field' AND target_id = ${refId} ORDER BY id)) AS draftStamp
@@ -969,7 +994,10 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
             tags: meta!.tags,
             lineage: meta!.lineage,
             draftStamp: meta!.draftStamp,
-            notes: notes.map((note) => note.id)
+            notes: notes.map((note) => note.id),
+            ...(meta!.chat === null
+              ? {}
+              : { chatNote: { chatId: meta!.chat, ...(typeof forkId === "string" ? { forkId } : {}) } })
           }
         }
       })
@@ -1260,7 +1288,7 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
                     input.userId,
                     chargedMedia.map((file) => file.sha256)
                   )
-                  const first = yield* creation(made.id)
+                  const first = yield* creation(made.id, value.forkId)
                   const effects = [first]
                   // A card's Undo answers for the notes that came with it (`createUndoer`).
                   for (const note of input.operation === "ImportFile" ? first.undo.notes : []) {

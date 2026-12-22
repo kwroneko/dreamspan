@@ -133,6 +133,31 @@ describe("a workshop change", () => {
         note: "note1"
       })
       expect(openHint(note)).toBe("Opens this note in the chat's Notes tab.")
+      // One it made opens at the branch it was made on, keeping the side chat; one from before the
+      // branch was kept, as a restored one does.
+      const made = effect({
+        kind: "library.create",
+        undo: { refId: "note3", chatNote: { chatId: "story", forkId: "original" } }
+      })
+      expect(searchOf(made, "/chats/w1", { panel: "cast" })).toEqual({
+        fork: "original",
+        panel: "notes",
+        note: "note3"
+      })
+      expect(searchOf(made, "/chats/story", { ...beside, fork: "other", slot: "x" })).toEqual({
+        ...beside,
+        fork: "original",
+        panel: "notes",
+        note: "note3"
+      })
+      expect(openHint(made)).toBe("Opens this note in the chat's Notes tab.")
+      const older = { ...made, undo: { refId: "note3", chatNote: { chatId: "story" } } }
+      expect(searchOf(older, "/chats/story", { fork: "other" })).toEqual({
+        fork: "other",
+        panel: "notes",
+        note: "note3"
+      })
+      expect(openTarget({ ...made, undo: { refId: "note3" } })).toMatchObject({ to: "/library/$refId" })
       // A library note's delete still opens the note itself.
       const library = effect({
         kind: "library.delete",

@@ -57,8 +57,18 @@ export const changedAt = (effect: RolloutEffect): Pick<StoryAt, "chatId" | "fork
     : undefined
 }
 
-/** A chat's own note, deleted here: its chat lists it, the library has no page for its use. */
-const chatNoteOf = (effect: RolloutEffect) => {
+/**
+ * A chat's own note, deleted or made here: its chat lists it, the library has no page for its use.
+ * `forkId`: the branch a made one was made on, absent on rows from before it was kept.
+ */
+const chatNoteOf = (effect: RolloutEffect): { chatId: string; refId: string; forkId?: string } | null => {
+  if (effect.kind === "library.create") {
+    const { chatNote, refId } = (effect.undo ?? {}) as {
+      chatNote?: { chatId: string; forkId?: string }
+      refId?: string
+    }
+    return chatNote && refId !== undefined ? { ...chatNote, refId } : null
+  }
   if (effect.undo?.operation !== "DeleteChatNote") return null
   const { chatId, refId } = effect.undo.input as { chatId: string; refId: string }
   return { chatId, refId }
@@ -105,7 +115,14 @@ export const openTarget = (effect: RolloutEffect, pathname = ""): OpenTarget | n
     return {
       to: "/chats/$chatId",
       params: { chatId: note.chatId },
-      search: (page) => ({ ...(showsChat(pathname, note.chatId) ? page : {}), panel: "notes", note: note.refId })
+      search: (page) => {
+        const shown = showsChat(pathname, note.chatId) ? page : {}
+        return {
+          ...(note.forkId === undefined ? shown : atBranch(shown, note.forkId)),
+          panel: "notes",
+          note: note.refId
+        }
+      }
     }
   const refId = effect.undo?.refId
   return typeof refId === "string"

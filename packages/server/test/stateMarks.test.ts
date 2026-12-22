@@ -158,6 +158,29 @@ describe("the timeline's change markers' read", () => {
       assert.deepStrictEqual((yield* api.GetStateMarks({ ...at, keys: ["workflow.binding"] })).names, {})
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(), Generator.none)))
   )
+  it.live("names a stage's own model", () =>
+    Effect.gen(function* () {
+      const { api, chatId, forkId, second } = yield* twoMessages
+      const connection = yield* api.CreateConnection({
+        kind: "openai-chat",
+        settings: {
+          name: "Synthetic",
+          baseUrl: "http://127.0.0.1:1/v1",
+          compat: {},
+          cacheTtlS: null,
+          maxConcurrent: null,
+          presetOverrideRefId: null
+        }
+      })
+      const model = yield* api.AddUserModel({ connectionId: connection.id, key: "vendor/stage-1", overrides: {} })
+      const at = { chatId, forkId, slotId: second }
+      const picks = [`${connection.id} ${model.id}`]
+      yield* api.ChangeCast({ ...at, change: { _tag: "SlotModel", scopeKey: "builtin:model:agent", picks } })
+      const marks = yield* api.GetStateMarks({ ...at, keys: ["slot.model.binding"] })
+      assert.lengthOf(marks.events, 1)
+      assert.deepStrictEqual(marks.names, { [model.id]: "vendor/stage-1" })
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(), Generator.none)))
+  )
   it.live("lists the named keys' events where they were written, with the names of what they name", () =>
     Effect.gen(function* () {
       const { api, mira, tobin, wren, chatId, forkId, first, second } = yield* twoMessages

@@ -234,6 +234,14 @@ describe("the timeline's change markers", () => {
     expect(texts(marks, "s2")).toEqual(["Workflow: a deleted workflow", "Agent preset: a deleted preset"])
   })
 
+  it("names a stage's own model, and says so when it was removed", () => {
+    const pick = (slot: string, model: string) =>
+      event(slot, "slot.model.binding", { scopeKey: "builtin:model:agent", picks: [`c1 ${model}`] })
+    const marks = marksOf({ ...data([pick("s1", "m9"), pick("s2", "gone")]), names: { m9: "vendor/stage-1" } }, kinds())
+    expect(texts(marks, "s1")[0]).toMatch(/ model: vendor\/stage-1$/)
+    expect(texts(marks, "s2")[0]).toMatch(/ model: a deleted model$/)
+  })
+
   it("shows the net change of a message: a change taken back there is no marker", () => {
     const marks = marksOf(
       data([

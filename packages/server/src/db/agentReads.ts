@@ -9,7 +9,7 @@ import {
 } from "./rolloutPayloadCodec.ts"
 import { rolloutBudget } from "../agent/rolloutBudget.ts"
 import { recoveredOperationText } from "./operationReceipts.ts"
-import { continuityEffectsReason, toRolloutEffect } from "./workshopEffects.ts"
+import { continuityEffectsReason, toRolloutEffect, withNoteChats } from "./workshopEffects.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
 import type { AssembledRequest, ModelInput, StageWire, WireContext } from "../assembler/types.ts"
@@ -698,7 +698,8 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         WHERE r.chat_id = ${chatId} AND ${before ? sql`(e.created_at, e.rollout_id, e.tool_call_id, e.seq) < (${before.createdAt}, ${before.rolloutId}, ${before.toolCallId}, ${before.seq})` : sql`1`}
         ORDER BY e.created_at DESC, e.rollout_id DESC, e.tool_call_id DESC, e.seq DESC LIMIT ${Math.max(1, Math.min(200, limit ?? 50))}`
         // A subagent's change is listed with the reply that started it (spec/SUBAGENTS.md §8).
-        return yield* withReversions(sql, yield* markSubagentEffects(sql, rows.map(toRolloutEffect)))
+        const effects = yield* markSubagentEffects(sql, rows.map(toRolloutEffect))
+        return yield* withNoteChats(sql, yield* withReversions(sql, effects))
       }).pipe(query("ListRolloutEffects")),
     RolloutToolReceipt: ({ userId, rolloutId, toolCallId }) =>
       Effect.gen(function* () {
