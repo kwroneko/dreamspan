@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, it, vi } from "vitest"
+import { runNpm } from "../src/updates/checkout.ts"
 import { makeUpdates } from "../src/updates/service.ts"
 import { tempDir } from "./support/tempDir.ts"
 
@@ -230,4 +231,46 @@ it("reinstalls previous dependencies after a failed npm ci", async () => {
   expect(git(root, "status", "--porcelain")).toBe("")
   expect(readFileSync(join(root, "package-lock.json"), "utf8")).toBe("{}\n")
   expect(restart).not.toHaveBeenCalled()
+})
+
+it("passes --include=dev to npm ci under NODE_ENV=production so the build keeps devDependencies", async () => {
+  const dir = tempDir("updates-npm")
+  const cli = join(dir, "npm-cli.js")
+  const log = join(dir, "calls.jsonl")
+  writeFileSync(
+    cli,
+    `const { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } = require("node:fs")
+const { join } = require("node:path")
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(log)}, JSON.stringify([args, process.env.NODE_ENV]) + "\\n")
+const vite = join(process.cwd(), "node_modules", "vite", "package.json")
+if (args[0] === "ci") {
+  rmSync(join(process.cwd(), "node_modules"), { recursive: true, force: true })
+  if (process.env.NODE_ENV !== "production" || args.includes("--include=dev")) {
+    mkdirSync(join(process.cwd(), "node_modules", "vite"), { recursive: true })
+    writeFileSync(vite, "{}")
+  }
+} else if (args[0] === "run" && args[1] === "build") {
+  if (!existsSync(vite)) process.exit(1)
+}
+`
+  )
+  const env = { ...process.env, NODE_ENV: "production", npm_execpath: cli }
+  const { updates, root, push, restart } = fixture({
+    npm: (cwd, command) => runNpm(cwd, command, env)
+  })
+  const target = push(true)
+  await updates.check()
+  expect(await updates.apply()).toEqual({ started: true, targetCommit: target })
+  expect(git(root, "rev-parse", "HEAD")).toBe(target)
+  expect(
+    readFileSync(log, "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+  ).toEqual([
+    [["ci", "--include=dev"], "production"],
+    [["run", "build"], "production"]
+  ])
+  await vi.waitFor(() => expect(restart).toHaveBeenCalledExactlyOnceWith(75))
 })

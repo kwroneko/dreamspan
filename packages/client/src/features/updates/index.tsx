@@ -130,7 +130,9 @@ function IncomingCommits({ status }: { status: UpdateStatus }) {
 
 function ManualUpdate({ reason }: { reason: NonNullable<UpdateStatus["autoUpdateReason"]> }) {
   const command =
-    reason === "not_git" ? "git pull --ff-only && docker compose up -d --build" : "git pull --ff-only && npm run build"
+    reason === "not_git"
+      ? "git pull --ff-only && docker compose up -d --build"
+      : "git pull --ff-only && npm ci --include=dev && npm run build"
   const [copied, setCopied] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
   return (

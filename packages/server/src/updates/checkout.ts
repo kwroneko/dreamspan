@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process"
+import { existsSync } from "node:fs"
 import { cp, mkdir, mkdtemp, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -21,16 +22,27 @@ export const git = (cwd: string, args: ReadonlyArray<string>, timeout = 5_000) =
 
 export type RunNpm = (cwd: string, command: "ci" | "build") => Promise<void>
 
-export const runNpm: RunNpm = (cwd, command) =>
+const bundledNpmCli = (execPath = process.execPath, platform = process.platform) => {
+  const candidate =
+    platform === "win32"
+      ? join(dirname(execPath), "node_modules", "npm", "bin", "npm-cli.js")
+      : join(dirname(execPath), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js")
+  return existsSync(candidate) ? candidate : undefined
+}
+
+export const runNpm = (cwd: string, command: "ci" | "build", env: NodeJS.ProcessEnv = process.env): Promise<void> =>
   new Promise<void>((resolve, reject) => {
-    const cli = process.env.npm_execpath
-    const useNode = cli !== undefined && /(?:^|[/\\])npm-cli\.js$/.test(cli)
+    const envCli = env.npm_execpath
+    const cli = envCli !== undefined && /(?:^|[/\\])npm-cli\.js$/.test(envCli) ? envCli : bundledNpmCli()
     const windows = process.platform === "win32"
-    const args = command === "ci" ? ["ci"] : ["run", "build"]
+    // Supervised servers run with NODE_ENV=production; npm ci omits devDependencies
+    // (Vite and the client build toolchain) unless --include=dev is passed explicitly.
+    const args = command === "ci" ? ["ci", "--include=dev"] : ["run", "build"]
     // The Windows shell sees only the fixed npm.cmd command and fixed arguments.
-    const child = spawn(useNode ? process.execPath : windows ? "npm.cmd" : "npm", useNode ? [cli, ...args] : args, {
+    const child = spawn(cli ? process.execPath : windows ? "npm.cmd" : "npm", cli ? [cli, ...args] : args, {
       cwd,
-      shell: !useNode && windows,
+      env,
+      shell: !cli && windows,
       stdio: "ignore",
       windowsHide: true
     })

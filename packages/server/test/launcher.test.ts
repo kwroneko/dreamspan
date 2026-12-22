@@ -45,8 +45,10 @@ const mockNpm = (root: string) => {
 const { dirname } = require("node:path")
 const args = process.argv.slice(2)
 appendFileSync("build-log", JSON.stringify([args, process.env.MIMALLOC_ALLOW_THP, process.env.LAUNCHER_TEST]) + "\\n")
-if (args[0] === "ci") mkdirSync("node_modules")
-else {
+if (args[0] === "ci") {
+  if (process.env.LAUNCHER_TEST === "fail-ci") process.exit(23)
+  mkdirSync("node_modules", { recursive: true })
+} else {
   if (process.env.LAUNCHER_TEST === "fail") process.exit(19)
   const output = args[3] === "@dreamspan/client" ? "packages/client/dist/index.html" : "packages/server/dist/workers/stamp.json"
   mkdirSync(dirname(output), { recursive: true })
@@ -145,5 +147,65 @@ describe("workspace build launcher", () => {
     })
     expect(result.status, result.stderr).toBe(code)
     expect(buildCalls(root)).toEqual(workspaces.map((workspace) => [["run", "build", "-w", workspace], "0", marker]))
+  })
+
+  it("reinstalls devDependencies before building when workspace build dependencies are missing", () => {
+    const root = fixture("", true)
+    writeFileSync(join(root, "package-lock.json"), "{}\n")
+    mkdirSync(join(root, "packages/client"), { recursive: true })
+    writeFileSync(
+      join(root, "packages/client/package.json"),
+      JSON.stringify({ name: "@dreamspan/client", devDependencies: { vite: "8.3.2" } })
+    )
+    const result = run(root, "build", {
+      npm_execpath: mockNpm(root),
+      NODE_ENV: "production",
+      MIMALLOC_ALLOW_THP: "1"
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(buildCalls(root)).toEqual([
+      [["ci", "--include=dev"], "0", null],
+      [["run", "build", "-w", "@dreamspan/client"], "0", null],
+      [["run", "build", "-w", "@dreamspan/server"], "0", null]
+    ])
+  })
+
+  it("skips npm ci when declared workspace build dependencies are already installed", () => {
+    const root = fixture("", true)
+    writeFileSync(join(root, "package-lock.json"), "{}\n")
+    mkdirSync(join(root, "packages/client"), { recursive: true })
+    writeFileSync(
+      join(root, "packages/client/package.json"),
+      JSON.stringify({ name: "@dreamspan/client", devDependencies: { vite: "8.3.2" } })
+    )
+    mkdirSync(join(root, "node_modules/vite"), { recursive: true })
+    writeFileSync(join(root, "node_modules/vite/package.json"), JSON.stringify({ name: "vite", version: "8.3.2" }))
+    const result = run(root, "build", {
+      npm_execpath: mockNpm(root),
+      NODE_ENV: "production",
+      MIMALLOC_ALLOW_THP: "1"
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(buildCalls(root)).toEqual([
+      [["run", "build", "-w", "@dreamspan/client"], "0", null],
+      [["run", "build", "-w", "@dreamspan/server"], "0", null]
+    ])
+  })
+
+  it("propagates exit status when restoring missing build dependencies fails", () => {
+    const root = fixture("", true)
+    writeFileSync(join(root, "package-lock.json"), "{}\n")
+    mkdirSync(join(root, "packages/client"), { recursive: true })
+    writeFileSync(
+      join(root, "packages/client/package.json"),
+      JSON.stringify({ name: "@dreamspan/client", devDependencies: { vite: "8.3.2" } })
+    )
+    const result = run(root, "build", {
+      npm_execpath: mockNpm(root),
+      NODE_ENV: "production",
+      LAUNCHER_TEST: "fail-ci"
+    })
+    expect(result.status, result.stderr).toBe(23)
+    expect(buildCalls(root)).toEqual([[["ci", "--include=dev"], "0", "fail-ci"]])
   })
 })

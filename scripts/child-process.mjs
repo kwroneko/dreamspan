@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
+import { existsSync } from "node:fs"
 import { constants } from "node:os"
 import { dirname, join } from "node:path"
 import process from "node:process"
@@ -25,13 +26,22 @@ export async function runChild(command, args, options) {
   }
 }
 
+function findNpmCli(env = process.env) {
+  if (env.npm_execpath) return env.npm_execpath
+  const bundled =
+    process.platform === "win32"
+      ? join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")
+      : join(dirname(process.execPath), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js")
+  return existsSync(bundled) ? bundled : null
+}
+
 export function runNpm(args, options) {
   // npm.cmd needs a shell on Windows. Use the JS CLI shipped with Node for
   // direct launches, including when the install directory contains spaces.
-  const cli =
-    process.env.npm_execpath ||
-    (process.platform === "win32" ? join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js") : null)
-  return cli ? runChild(process.execPath, [cli, ...args], options) : runChild("npm", args, options)
+  const cli = findNpmCli(options?.env ?? process.env)
+  if (cli) return runChild(process.execPath, [cli, ...args], options)
+  if (process.platform === "win32") return runChild("npm.cmd", args, { ...options, shell: true })
+  return runChild("npm", args, options)
 }
 
 export function setExitStatus({ code, signal }) {

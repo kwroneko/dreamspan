@@ -199,7 +199,9 @@ export const makeUpdates = (options: UpdateOptions) => {
         const recovery = [
           reset ? "The checkout was rolled back." : "Git rollback failed.",
           buildRestored ? null : "The previous build could not be restored.",
-          dependenciesRestored ? null : "Dependencies may be incomplete. Run npm ci from the previous checkout."
+          dependenciesRestored
+            ? null
+            : "Dependencies may be incomplete. Run npm ci --include=dev from the previous checkout."
         ]
           .filter(Boolean)
           .join(" ")
