@@ -7,6 +7,7 @@ import {
   changedStageJavaScript,
   javaScriptAvailable,
   refusedStageChoice,
+  replannedJavaScript,
   resumedJavaScript,
   type RunJavaScript,
   savedStageJavaScript,
@@ -375,9 +376,10 @@ const agentVersionResumer = Effect.gen(function* () {
         })
       // A stage goes on as it was frozen, or not at all, before a new version is made for it. One a
       // rerun never got to plan is a new run: the generator plans it, and only its own choice is known here.
-      const checkJavaScript = (id: string, own: unknown) => {
+      const checkJavaScript = (id: string, own: unknown, started: boolean) => {
         const stage = graph.byId[id]?.stage
-        const planned = own === null ? stage && refusedStageChoice(stage, scripts) : resumedJavaScript(own, scripts)
+        const planned =
+          own === null ? stage && refusedStageChoice(stage, scripts) : resumedJavaScript(own, scripts, { started })
         return planned?._tag === "Refused"
           ? refuse(`Stage “${graph.byId[id]?.stage.name ?? id}”: ${planned.message}`)
           : Effect.void
@@ -397,7 +399,7 @@ const agentVersionResumer = Effect.gen(function* () {
               ? undefined
               : (JSON.parse(sc.javaScript) as unknown)
         // One that had finished only has its end recorded: nothing more is sent.
-        if (!stageFinished(transcript)) yield* checkJavaScript(sc.stageId, javaScript)
+        if (!stageFinished(transcript)) yield* checkJavaScript(sc.stageId, javaScript, transcript.length > 0)
         backgrounds.push({
           stageId: sc.stageId,
           sourceId: sc.rolloutId,
@@ -425,7 +427,8 @@ const agentVersionResumer = Effect.gen(function* () {
         ...(plan.replied && reply !== undefined ? [reply] : [])
       ])
       for (const { id, blocking } of stages)
-        if (blocking && !kept.has(id)) yield* checkJavaScript(id, stageJavaScript?.[id])
+        if (blocking && !kept.has(id))
+          yield* checkJavaScript(id, stageJavaScript?.[id], (unfinished[id]?.length ?? 0) > 0)
       if (plan.replied && graph.upstreamWaves.flat().some((s) => !kept.has(s.stage.id)))
         return yield* refuse("An upstream stage has no reliable checkpoint for the written reply.")
       if (at.completed) {
@@ -756,6 +759,17 @@ const agentVersionResumer = Effect.gen(function* () {
               ]
             }
           } as ContextSnapshot
+        }
+        // Its tools or its model changed, so its JavaScript plan follows: its settings stay as frozen.
+        if ((modelChanged || tools) && javaScript && frozenAgent?.tools) {
+          const agent = (rebuilt as Frozen).agent
+          const replanned = replannedJavaScript(javaScript.javaScript, frozenAgent.tools, {
+            offered: agent?.tools ?? [],
+            loadingWire: loadingWireFor(execution, model),
+            images: model.vision !== false
+          })
+          if (replanned._tag === "Refused") return yield* refuse(replanned.message)
+          rebuilt = { ...rebuilt, agent: { ...agent, javaScript: replanned.javaScript } } as ContextSnapshot
         }
         if (modelChanged || tools) snapshot = JSON.stringify(rebuilt)
         if (modelChanged) chosen = { connection: model.connectionId as ConnectionId, model: model.modelId as ModelId }

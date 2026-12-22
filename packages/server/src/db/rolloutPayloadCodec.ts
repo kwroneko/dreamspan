@@ -225,7 +225,11 @@ export const extractSnapshotMeta = (parsed: unknown): string => {
     if (parsed.agent.tools !== undefined) agent.tools = parsed.agent.tools
     if (parsed.agent.contract !== undefined) agent.contract = parsed.agent.contract
     if (parsed.agent.turnCap !== undefined) agent.turnCap = parsed.agent.turnCap
-    if (parsed.agent.javaScript !== undefined) agent.javaScript = parsed.agent.javaScript
+    if (isRecord(parsed.agent.javaScript)) {
+      // Its settings alone. What it froze of its offer and catalog is read from the snapshot.
+      const { mode, source, apiVersion, withheld } = parsed.agent.javaScript
+      agent.javaScript = { mode, source, apiVersion, withheld }
+    }
     if (Object.keys(agent).length > 0) meta.agent = agent
   }
 
@@ -316,8 +320,16 @@ export const extractSentMeta = (parsed: unknown): string => {
   if (parsed.historyCheckpointSent !== undefined) {
     meta.historyCheckpointSent = parsed.historyCheckpointSent
   }
+  if (Object.keys(parsed).length > 0 && !wasSent(parsed)) meta.unsent = true
   return JSON.stringify(meta)
 }
+
+/** Whether a sent context holds a request, rather than only what was saved for a turn before its first one. */
+const wasSent = (sent: object) => "messages" in sent || "stages" in sent || "phases" in sent
+
+/** A sent context as its readers take it: null until a request was recorded in it. */
+export const sentWire = <T extends object>(sent: T | null | undefined): T | null =>
+  sent && wasSent(sent) ? sent : null
 
 /**
  * Counts counted rollout steps (tool calls + refusal branches) per stage ID from a persisted

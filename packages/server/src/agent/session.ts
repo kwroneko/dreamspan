@@ -152,6 +152,8 @@ export interface AgentRun {
   readonly mode: string
   /** How it calls its tools from JavaScript, as frozen with it (javaScript.ts); absent: not at all. Not read here yet. */
   readonly javaScript?: RunJavaScript
+  /** What only its scripts can call, beside `tools`: in the frozen catalog, never offered. Not read here yet. */
+  readonly scriptTools?: ReadonlyArray<RolloutTool<never>>
   readonly tools: ReadonlyArray<RolloutTool<never>>
   readonly reader: Reader["Service"]
   readonly writer: Writer["Service"]

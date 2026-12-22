@@ -10,7 +10,7 @@ import { inFork } from "./forkState.ts"
 import { selectSummaryLayer } from "./lcmLayer.ts"
 import { tokensOf } from "../assembler/st.ts"
 import { contextImage, wireImages } from "../assembler/imageTokens.ts"
-import { hydratePayloadValue, sqlHasSnapshot } from "./rolloutPayloadCodec.ts"
+import { hydratePayloadValue, sentWire, sqlHasSnapshot } from "./rolloutPayloadCodec.ts"
 // The request inspector's reads (DESIGN §7.4; ARCHITECTURE §15): a version's context as it
 // was sent, from its rollout's stored snapshot, with each piece's source named for the user.
 import { createHash } from "node:crypto"
@@ -598,7 +598,9 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
     Effect.gen(function* () {
       const chatId = row.chat_id as ChatId
       const allRequests = yield* rolloutUsage(sql, userId, row.rollout_id)
-      const rootWire = yield* hydratePayloadValue<WireContext>(sql, row.sent_context_json, row.sent_context_blob)
+      const rootWire = sentWire(
+        yield* hydratePayloadValue<WireContext>(sql, row.sent_context_json, row.sent_context_blob)
+      )
 
       // Multi-stage workflow runs and legacy split-model runs have separate contexts per stage/phase.
       let activePhase: SplitPhase | undefined
