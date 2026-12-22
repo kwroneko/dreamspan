@@ -5124,9 +5124,31 @@ A stage's handoff counts what its `run_js` calls did as if the stage had made th
 - **`include_call_ids`** takes the outer call's id or a child's `callId`, only for calls of that stage. Repeated ids and rolls already in the summary are left out. A chosen hidden roll is labelled, and so is the outer result of a script that made one. The text is quoted whole as tool data, even if it looks like the app's own framing, since code can write that too. A child's `data` follows as JSON where it says more than the text. Both share 24,000 characters. Notes about anything cut, here or by the journal, stand outside the quote. A heading never holds code.
 - **Tests:** `packages/server/test/scriptHandoffs.test.ts`.
 
-### Call ids a model gives back (`spec/JAVASCRIPT.md` §§4, 7)
+### Call ids a model gives back (`spec/JAVASCRIPT.md` §§2, 4, 6–7)
 
-A call on OpenAI Responses is kept as `<call_id>|<item id>`, and its model is shown `call_id` alone. `callsNamed` (`agent/callIdentity.ts`) finds the call a model means by an id: the one with exactly that id, else the Responses call (by its turn's `api`) whose part before the `|` it is. On any other API an id counts whole, even one with a `|` in it. When several calls share the short id, `read_result` refuses and names their whole ids, which it takes, and `include_call_ids` hands on none of them. `nameOfCall` gives the id for a shortened result's notice: the short one, or the whole one where the short one wouldn't find that call. `include_call_ids` is resolved in `handoffParts` (`agent/workflowEngine.ts`), so the journal read and the handoff use the same call, only among the stage's own messages; a script's own calls (`dsjs_…`) are matched exactly. Only ids a model gave go through this. Transcripts, receipts, script records and replayed requests keep the whole id, and a saved first page is sent again as it was. `pin_context` still takes only the whole id. Tests: `packages/server/test/responsesCallIds.test.ts`.
+The id a model sees for a call isn't always the id the run keeps. `agent/callIdentity.ts` maps one to the other for `read_result` (an MCP server's or a script's result), the notice under a shortened result, and a stage's `include_call_ids`. Only ids a model gave go through it: transcripts, signed turns, receipts, script records and replayed requests keep the whole id, and a saved first page is sent again as it was.
+
+- **What a request shows (`wireCallId`).** A Responses call is kept as `<call_id>|<item id>` and shown as `call_id`. pi-ai also rewrites the ids of turns another model made (another API, provider or model key):
+
+  | Request to | Its own turns | Another model's turns |
+  |---|---|---|
+  | Responses, pi provider `openai`, `openai-codex` or `opencode` | the part before the `\|` | that part, other characters than letters, digits, `_` and `-` made `_`, at most 64, trailing `_` dropped |
+  | Responses, any other provider | the part before the `\|` | the same done to the whole id (`call_1\|fc_1` is `call_1_fc_1`) |
+  | Anthropic Messages, Google | whole | the same characters and 64, trailing `_` kept |
+  | Chat Completions | whole | whole, also with a `\|`: the app writes these messages itself (`completionsMessage`) |
+
+  Older Gemini models are shown no id and have only the notice's. The table is checked against the installed pi-ai in the tests, so an update that changes it fails there.
+- **Which call an id means (`callsNamed`).** The calls with exactly that id, and those shown under it to the model of their own turn or of any later one. Later turns count because notices and earlier arguments keep the names of their time. An id no reader was shown isn't one.
+- **Ids several calls share.** None is picked, also when one call has exactly that id: `call_1` could be an older `call_1` or a later `call_1|fc_1`. `sharedCallId` names the whole ids that mean one call. `read_result` refuses with that text.
+- **`finish_stage`** is sent back once with the same text when an `include_call_ids` entry is shared, if the stage still has a request with tools after it. Unknown ids are passed over as before. If the model insists, or stops without finishing again, its brief is handed on and the shared ids hand on nothing. `handoffParts` (`agent/workflowEngine.ts`) resolves the ids among the stage's own messages, so the journal read and the handoff use the same calls, also from a saved run.
+- **A script's own calls (`dsjs_…`)** are matched exactly and never through this mapping, also when a rewritten provider id would begin that way.
+- **`nameOfCall`** gives the id for a notice: the one the next request shows, or the whole one where that wouldn't find the call.
+- **Limits.**
+  - A call whose whole id is also another call's shown id can't be named once both exist, so the rest of its result can't be paged and a handoff can't choose it. Its first page stays in the transcript.
+  - A stage resumed after `finish_stage` was sent back doesn't remember that: it may be sent back once more, and if it then ends in plain text, that text is its brief.
+  - `pin_context` matches the kept id exactly. The short or rewritten id finds nothing, or an older call that has exactly that id. A shortened result's notice doesn't help on Responses, as it gives the short id. Passing `content` works.
+  - `read_run` also matches kept ids exactly, for this and earlier runs. Its own listing shows whole ids and cursors, which work, so reading a message without `call` first finds them. A short id matches no step, or an older step that has exactly that id.
+- **Tests:** `packages/server/test/responsesCallIds.test.ts`.
 
 ### Script details for Steps (`spec/JAVASCRIPT.md` §§4, 7–9)
 

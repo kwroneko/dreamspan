@@ -1,5 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { ToolResultMessage } from "@earendil-works/pi-ai"
+import { SCRIPT_CALL_PREFIX } from "@dreamspan/shared/scriptJournal.ts"
+import { anthropicId } from "../providers/toolLoading.ts"
 
 /** A receipt belongs to one rollout and call ID. Check the entire turn before dispatch. */
 export const registerCalls = (seen: Set<string>, messages: ReadonlyArray<AgentMessage>) => {
@@ -21,39 +23,95 @@ export const claimCall = (seen: Set<string>, id: string) => {
   return true
 }
 
-/**
- * A call's id as its model knows it. On Responses pi-ai keeps `<call_id>|<item id>` and the wire
- * shows `call_id` alone. Any other API's id is shown as it is, even one with a `|` in it.
- */
-const shownId = (api: string | undefined, id: string) =>
-  api === "openai-responses" && id.includes("|") ? id.slice(0, id.indexOf("|")) : id
+/** The model a turn is from, or a request goes to, as pi-ai compares them. A saved turn has all three. */
+export interface ServingModel {
+  readonly api?: string | undefined
+  readonly provider?: string | undefined
+  readonly model?: string | undefined
+}
+const sameModel = (a: ServingModel, b: ServingModel) =>
+  a.api === b.api && a.provider === b.provider && a.model === b.model
+
+/** The Responses providers whose replayed calls pi-ai shows by `call_id` alone (`OPENAI_TOOL_CALL_PROVIDERS`). */
+const SPLIT_ID_PROVIDERS = new Set(["openai", "openai-codex", "opencode"])
 
 /**
- * The transcript's calls a model means by `named`: the call with exactly that id, else each
- * Responses call the wire shows under it. More than one can't be told apart, and callers must
- * refuse rather than pick. Only for ids a model gave: records keep and match the whole id.
+ * The id a request to `to` shows for a call `from` made. pi-ai keeps a Responses call as
+ * `<call_id>|<item id>` and sends `call_id` alone, and it rewrites the ids of another model's
+ * turns to what the wire allows (`transformMessages` and each API's `normalizeToolCallId`). Chat
+ * Completions gets the app's own messages (`completionsMessage`), with every id whole. Older
+ * Gemini models are shown no id, so for them this is only the name a notice uses.
  */
-export const callsNamed = (messages: ReadonlyArray<AgentMessage>, named: string): ReadonlyArray<string> => {
-  const shown = new Set<string>()
-  for (const message of messages) {
-    if (message.role !== "assistant") continue
-    for (const part of message.content) {
-      if (part.type !== "toolCall") continue
-      if (part.id === named) return [named]
-      if (shownId(message.api, part.id) === named) shown.add(part.id)
-    }
+export const wireCallId = (id: string, from: ServingModel, to: ServingModel): string => {
+  const same = sameModel(from, to)
+  if (to.api === "openai-responses") {
+    const callId = id.split("|")[0]!
+    if (same) return callId
+    return anthropicId(SPLIT_ID_PROVIDERS.has(to.provider ?? "") ? callId : id).replace(/_+$/, "")
   }
-  return [...shown]
+  if (!same && (to.api === "anthropic-messages" || to.api === "google-generative-ai")) return anthropicId(id)
+  return id
 }
 
-/** The id to give a model for a call of the transcript: as the wire shows it, or whole where that isn't enough to find it. */
-export const nameOfCall = (messages: ReadonlyArray<AgentMessage>, id: string) => {
-  const turn = messages.findLast(
+/**
+ * The transcript's calls a model may mean by `named`, in order: those with exactly that id, and
+ * those a request showed under it. That is what the model of the call's own turn, of any turn
+ * after it or `reader` (the next request's) was shown, since notices and earlier arguments keep
+ * the names of their time. More than one can't be told apart, also when one has exactly that id,
+ * and callers must refuse rather than pick. A script's own calls are only ever named exactly. Only
+ * for ids a model gave: records keep and match the whole id.
+ */
+export const callsNamed = (
+  messages: ReadonlyArray<AgentMessage>,
+  named: string,
+  reader?: ServingModel
+): ReadonlyArray<string> => {
+  if (named === "") return []
+  const exact = named.startsWith(SCRIPT_CALL_PREFIX)
+  const readers: Array<ServingModel> = reader ? [reader] : []
+  const found = new Set<string>()
+  for (const message of messages.toReversed()) {
+    if (message.role !== "assistant") continue
+    if (!readers.some((known) => sameModel(known, message))) readers.push(message)
+    for (const part of message.content.toReversed()) {
+      if (part.type !== "toolCall") continue
+      if (part.id === named || (!exact && readers.some((to) => wireCallId(part.id, message, to) === named)))
+        found.add(part.id)
+    }
+  }
+  return [...found].reverse()
+}
+
+/**
+ * The id to give `reader` (absent: the model of the last turn) for a call of the transcript: as its
+ * request shows it, or whole where that isn't enough to find it.
+ */
+export const nameOfCall = (messages: ReadonlyArray<AgentMessage>, id: string, reader?: ServingModel) => {
+  const from = messages.findLast(
     (m) => m.role === "assistant" && m.content.some((part) => part.type === "toolCall" && part.id === id)
   )
-  const shown = turn?.role === "assistant" ? shownId(turn.api, id) : id
-  const found = callsNamed(messages, shown)
-  return found.length === 1 && found[0] === id ? shown : id
+  const last = messages.findLast((m) => m.role === "assistant")
+  const to = reader ?? (last?.role === "assistant" ? last : undefined)
+  if (from?.role !== "assistant" || to === undefined) return id
+  const shown = wireCallId(id, from, to)
+  return callsNamed(messages, shown, reader).length === 1 ? shown : id
+}
+
+/**
+ * A provider's call id, shown back to the model only when it is plain (they're source text). A
+ * whole Responses id has its item id after a `|`, which can be long and in base64.
+ */
+export const plainCallId = (call: string) => /^[A-Za-z0-9_.:-]{1,128}(?:\|[A-Za-z0-9_.:+/=-]{1,512})?$/.test(call)
+
+/** Why `named` can't be used, where it could mean several calls, with the whole ids that mean one; else null. */
+export const sharedCallId = (messages: ReadonlyArray<AgentMessage>, named: string): string | null => {
+  const calls = callsNamed(messages, named)
+  if (calls.length < 2) return null
+  const own = calls.filter((id) => plainCallId(id) && callsNamed(messages, id).length === 1)
+  const which = plainCallId(named) ? `the id "${named}"` : "that id"
+  const use = own.length > 0 ? ` Use the whole id: ${own.map((id) => `"${id}"`).join(" or ")}.` : ""
+  const rest = own.length < calls.length ? ` ${own.length > 0 ? "Any other" : "They"} can't be told apart by id.` : ""
+  return `More than one call here goes by ${which}.${use}${rest}`
 }
 
 export const DUPLICATE_CALL =

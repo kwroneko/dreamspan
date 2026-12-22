@@ -10,7 +10,7 @@ import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { McpConnection } from "@dreamspan/shared/mcp.ts"
-import { RUN_JS, SCRIPT_CALL_PREFIX } from "@dreamspan/shared/scriptJournal.ts"
+import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
 import { HANDOFF_RESULT_CHARS, type ScriptHandoff } from "@dreamspan/shared/scriptHandoffs.ts"
 import { foldState, type ChatState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
@@ -465,11 +465,10 @@ export const parseFinishStageArgs = (
 }
 
 /**
- * A chosen id as the stage's records have it. A script's own calls are named exactly. An id that
- * could mean several calls chooses none, so no result is handed on that wasn't asked for.
+ * A chosen id as the stage's records have it. One that could mean several calls chooses none, so
+ * no result is handed on that wasn't asked for.
  */
 const chosenIds = (messages: ReadonlyArray<AgentMessage>, id: string): ReadonlyArray<string> => {
-  if (id.startsWith(SCRIPT_CALL_PREFIX)) return [id]
   const named = callsNamed(messages, id)
   return named.length > 1 ? [] : [named[0] ?? id]
 }
