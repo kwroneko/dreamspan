@@ -235,7 +235,7 @@ describe("a Game Master with maps", () => {
       const last = t.seen.gm.at(-1)!
       assert.notInclude(toolNames(last), "edit_board")
       const [result] = toolResults(last.messages as never)
-      assert.include(result, '"blockers":["door"]')
+      assert.include(result, "&quot;blockers&quot;:[&quot;door&quot;]")
       assert.include(result, OFFSTAGE)
       assert.include(textOf(last), "data:image/png;base64,")
       const told = textOf(t.seen.writer[0]!)
