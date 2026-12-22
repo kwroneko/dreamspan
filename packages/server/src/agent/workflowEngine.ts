@@ -28,6 +28,7 @@ import type { Reader } from "../db/Database.ts"
 import type { ExecutionRegistry } from "../execution.ts"
 import { toolForKind } from "../execution.ts"
 import type { McpConnectionsShape } from "../mcp/McpConnections.ts"
+import { callsNamed } from "./callIdentity.ts"
 import { outsideEffect } from "./effects.ts"
 import { type RecordedCall, withScriptCalls } from "./scriptJournal.ts"
 import { storyWorkflowInput } from "./setupInUse.ts"
@@ -463,6 +464,15 @@ export const parseFinishStageArgs = (
   }
 }
 
+/**
+ * A chosen id as the stage's records have it. One that could mean several calls chooses none, so
+ * no result is handed on that wasn't asked for.
+ */
+const chosenIds = (messages: ReadonlyArray<AgentMessage>, id: string): ReadonlyArray<string> => {
+  const named = callsNamed(messages, id)
+  return named.length > 1 ? [] : [named[0] ?? id]
+}
+
 /** What a finished stage's handoff to `targetStage` takes from it, by its brief, the mode and the ids it chose. */
 export const handoffParts = (
   targetStage: PlannedStage,
@@ -475,7 +485,14 @@ export const handoffParts = (
     summary: src.includeAutoSummary && (inbound.mode !== "optional" || brief.length > 0),
     callIds:
       src.outboundHandoffs.length === 1 || brief.length > 0
-        ? [...new Set((src.handoff.includeCallIds ?? []).map((id) => id.trim()).filter(Boolean))]
+        ? [
+            ...new Set(
+              (src.handoff.includeCallIds ?? [])
+                .map((id) => id.trim())
+                .filter(Boolean)
+                .flatMap((id) => chosenIds(src.messages, id))
+            )
+          ]
         : []
   }
 }

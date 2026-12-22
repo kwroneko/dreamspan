@@ -5126,6 +5126,32 @@ A stage's handoff counts what its `run_js` calls did as if the stage had made th
 - **`include_call_ids`** takes the outer call's id or a child's `callId`, only for calls of that stage. Repeated ids and rolls already in the summary are left out. A chosen hidden roll is labelled, and so is the outer result of a script that made one. The text is quoted whole as tool data, even if it looks like the app's own framing, since code can write that too. A child's `data` follows as JSON where it says more than the text. Both share 24,000 characters. Notes about anything cut, here or by the journal, stand outside the quote. A heading never holds code.
 - **Tests:** `packages/server/test/scriptHandoffs.test.ts`.
 
+### Call ids a model gives back (`spec/JAVASCRIPT.md` §§2, 4, 6–7)
+
+The id a model sees for a call isn't always the id the run keeps. `agent/callIdentity.ts` maps one to the other for `read_result` (an MCP server's or a script's result), the notice under a shortened result, and a stage's `include_call_ids`. Only ids a model gave go through it: transcripts, signed turns, receipts, script records and replayed requests keep the whole id, and a saved first page is sent again as it was.
+
+- **What a request shows (`wireCallId`).** A Responses call is kept as `<call_id>|<item id>` and shown as `call_id`. pi-ai also rewrites the ids of turns another model made (another API, provider or model key):
+
+  | Request to | Its own turns | Another model's turns |
+  |---|---|---|
+  | Responses, pi provider `openai`, `openai-codex` or `opencode` | the part before the `\|` | that part, other characters than letters, digits, `_` and `-` made `_`, at most 64, trailing `_` dropped |
+  | Responses, any other provider | the part before the `\|` | the same done to the whole id (`call_1\|fc_1` is `call_1_fc_1`) |
+  | Anthropic Messages, Google | whole | the same characters and 64, trailing `_` kept |
+  | Chat Completions | whole | whole, also with a `\|`: the app writes these messages itself (`completionsMessage`) |
+
+  Older Gemini models are shown no id and have only the notice's. The table is checked against the installed pi-ai in the tests, so an update that changes it fails there.
+- **Which call an id means (`callsNamed`).** The calls with exactly that id, and those shown under it to the model of their own turn or of any later one. Later turns count because notices and earlier arguments keep the names of their time. An id no reader was shown isn't one.
+- **Ids several calls share.** None is picked, also when one call has exactly that id: `call_1` could be an older `call_1` or a later `call_1|fc_1`. `sharedCallId` names the whole ids that mean one call. `read_result` refuses with that text.
+- **`finish_stage`** is sent back once with the same text when an `include_call_ids` entry is shared, if the stage still has a request with tools after it. Unknown ids are passed over as before. If the model insists, or stops without finishing again, its brief is handed on and the shared ids hand on nothing. `handoffParts` (`agent/workflowEngine.ts`) resolves the ids among the stage's own messages, so the journal read and the handoff use the same calls, also from a saved run.
+- **A script's own calls (`dsjs_…`)** are matched exactly and never through this mapping, also when a rewritten provider id would begin that way.
+- **`nameOfCall`** gives the id for a notice: the one the next request shows, or the whole one where that wouldn't find the call.
+- **Limits.**
+  - A call whose whole id is also another call's shown id can't be named once both exist, so the rest of its result can't be paged and a handoff can't choose it. Its first page stays in the transcript.
+  - A stage resumed after `finish_stage` was sent back doesn't remember that: it may be sent back once more, and if it then ends in plain text, that text is its brief.
+  - `pin_context` matches the kept id exactly. The short or rewritten id finds nothing, or an older call that has exactly that id. A shortened result's notice doesn't help on Responses, as it gives the short id. Passing `content` works.
+  - `read_run` also matches kept ids exactly, for this and earlier runs. Its own listing shows whole ids and cursors, which work, so reading a message without `call` first finds them. A short id matches no step, or an older step that has exactly that id.
+- **Tests:** `packages/server/test/responsesCallIds.test.ts`.
+
 ### Script details for Steps (`spec/JAVASCRIPT.md` §§4, 7–9)
 
 What Steps can show of a script beside its journal: console output, scratch activity and the stored functions it ran. **Only storage and the server API exist**; no session writes these records and no page shows them. Code: `packages/shared/src/scriptDetails.ts`, `packages/server/src/db/{migrationScriptDetails,scriptDetails,scriptDetailOps}.ts`, and the same `scriptJournal(run)` the journal has.
@@ -5185,6 +5211,19 @@ A `run_js` step is one folded row with its call counts, time and the start of it
 - **Without the settings** nothing of the feature shows, except where a stage or a workshop has a mode of its own other than Off, which is refused. Then its Tool calls control, with Reset in a workshop, and the warnings show, but not the account default, the chat's choice to follow it, or a file's suggestion (`useJavaScriptControl`). After a reset the control stays until its page closes.
 - **Asked again.** While a view shows the answer, the client asks again when the connection comes back, when the user returns to the page, and every 15 s while the settings are there and scripts can't run (`settingsAtom` in `pickers/javaScript.ts`). Opening such a view asks again when the answer is older than 15 s. The last answer stays on screen meanwhile, also when asking fails.
 - **Tests:** `packages/server/test/javaScriptAvailability.test.ts`, `packages/server/test/javaScriptSettings.test.ts`, `packages/server/test/javascriptHelperFaults.test.ts`, `packages/server/test/javaScriptPlanner.test.ts` (reasons, and a choice made before the switch went off), `packages/client/test/javaScriptAvailability.test.ts`, `packages/client/test/javaScriptSettings.test.ts`, `packages/shared/test/javaScriptMode.test.ts`.
+
+### The JavaScript offer in the Request Inspector (`spec/JAVASCRIPT.md` §§3, 7, 10 JS3)
+
+`JavaScriptOffer` (`@dreamspan/shared/javaScriptOffer.ts`) is what pages show of a run's JavaScript: the mode, its source and what was withheld, the tools and saved functions scripts could call, the native controls, the direct tools that waited to be loaded, and the declared names the actor couldn't call. It holds names only: no function source or description, no tool schema. The definitions sent are `RequestTools`, by attempt, with estimated tokens. `GetRunContext` and `GetSubagentRun` return it as `javaScript`, to the chat's owner as before.
+
+- **From the record alone.** `recordedJavaScript` (`agent/javascript/recordedOffer.ts`) reads the frozen record and the names captured with the run's requests, never settings, grants or functions as they are now. It checks each part by itself: a missing catalog or control list is null ("Not recorded"), and an unknown mode is unreadable. Without a control list, controls are the built-in ones among the definitions declared or captured. `withheld` is an inherited mode that couldn't be used; the record doesn't say why, and neither does the page. A run without a record has no `javaScript` and its page is unchanged.
+- **Which record.** In a turn of several stages, the viewed stage's from `savedStageJavaScript`, so a rerun shows what it resolved. A background stage, single-stage turn, Workshop or subagent uses `agent.javaScript` of its own snapshot. A background stage without a snapshot has no `javaScript`, and no definitions are worked out for it from its turn's tools.
+- **Saved but not sent.** A rerun saves its stages' records in its sent context before its first request. `frozenJavaScript` reads that context as stored; everything else in `inspect` reads it through `sentWire` (`db/rolloutPayloadCodec.ts`), which is null until it holds a request. So a rerun that stopped before sending shows its own mode, not its source's, for the stage asked for or else the Reply, with nothing captured.
+- **Subagents.** `actor` says whose offer it is. A fork's requests repeat its parent's definitions, so `refused` lists those outside the frozen `offer.native`, or outside its own tools in Mixed or without a frozen offer. Its controls and `loading` leave those out, so its parent's endings and deferred tools never show as its own. Callable names come from the child's own catalog.
+- **Definitions.** `attemptsOf` lists the run's requests after any that only its captured definitions name: a stage kept by a rewrite, or carried on by Resume, has no usage rows for the requests it was sent before. The record's `offered` and `wire.tool` only add labels and servers to captured definitions. With scripts on, a request that wasn't captured shows none, since the frozen direct tools may not be what was sent.
+- **Page** (`chat/agent/JavaScriptOffer.tsx`). `JavaScriptModeRow` is a row of the request's facts. An Off with nothing withheld has none while the JavaScript settings are hidden. `JavaScriptOfferCard` shows the rest for Mixed and Only, with names folded until opened. A blind chat's page stays hidden whole. Both take only props, `attempts` and `RequestTools` included, so a preview can pass a planned offer and a single entry. No preview uses them yet.
+- **Waiting for the planners.** They freeze only the mode and source today, so callable names read "Not recorded". The reader already takes `wire`, `offer`, `offered`, `catalog` and `functions` from the record. A stage's must be saved with `FreezeStageJavaScript`.
+- **Tests:** `packages/server/test/javascriptRecordedOffer.test.ts`, `packages/server/test/inspectorJavaScript.test.ts`, `packages/client/test/javaScriptOffer.test.ts`.
 
 ### Agent history (`spec/PERSISTENT-AGENTS.md` §6)
 

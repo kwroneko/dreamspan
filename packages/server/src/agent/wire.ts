@@ -11,6 +11,8 @@ import {
   isSignedSummaryModelKey,
   isUnsignedThinkingSignature
 } from "../providers/thinkingBinding.ts"
+import type { ServingModel } from "./callIdentity.ts"
+
 const piProviders: Readonly<Record<string, string>> = {
   "openai-chat": "openai",
   "openai-responses": "openai",
@@ -40,6 +42,14 @@ const piProviderOf = (target: {
   if (target.api === "anthropic-messages") return "anthropic"
   if (target.api === "google-generative-ai") return "google"
   return target.kind ? piProviders[target.kind] : undefined
+}
+
+/** The model a request goes to, as the turns it answers with name it; absent where its provider isn't known. */
+export const servingModel = (
+  target: Pick<ModelInput, "api" | "kind" | "key"> & { readonly provider?: string | undefined }
+): ServingModel | undefined => {
+  const provider = piProviderOf(target)
+  return provider === undefined ? undefined : { api: target.api, provider, model: target.key }
 }
 
 /** A suffix message as Chat Completions takes it: assistant `tool_calls`, `role: "tool"` results. */
