@@ -7,13 +7,14 @@ const MiB = 2 ** 20
 
 /**
  * What a helper may use besides its guest's heap, held for it (admission.ts) and enforced on Linux
- * (runtime.ts). Node with an empty guest takes about 66 MiB, and the guest's WebAssembly memory
- * can grow 96 MiB past its heap limit. The rest is for copies of text on its way in or out: with
- * a full heap, the largest bootstrap and 8 MiB results it came to 236 MiB in all.
+ * (runtime.ts). Node with an empty guest takes about 70 MiB. The rest is for copies of text on its
+ * way in or out: with a full heap, the largest bootstrap and 10 MiB results it came to 158 MiB.
  */
-const OVERHEAD_MB = 256
+const OVERHEAD_MB = 192
 export const HELPER_OVERHEAD_BYTES = OVERHEAD_MB * MiB
 const MEMORY_MB = { least: 16, most: 1024, usual: 256 }
+/** For one usual script, and some room for what's kept between scripts. */
+const USUAL_TOTAL_MB = 512
 
 /** The operator's part, `AppConfig.javaScript`. */
 export interface JavaScriptConfig {
@@ -23,7 +24,7 @@ export interface JavaScriptConfig {
 }
 
 export interface JavaScriptLimits {
-  /** The guest's heap. */
+  /** The guest's heap: its script's data, the bootstrap, and text on its way in or out. */
   readonly memoryBytes: number
   /** All helpers together: scripts past it wait for their turn. */
   readonly totalMemoryBytes: number
@@ -56,7 +57,7 @@ export const serverMemoryBytes = (constrained = process.constrainedMemory(), mac
 
 /**
  * Both memory settings, each as set or else to suit the other and the server: a quarter of its
- * memory up to 2 GiB for all scripts, or up to half where that's what one needs. Undefined when
+ * memory up to 2 GiB for all scripts, or up to half where a quarter is little. Undefined when
  * one script can never fit.
  */
 export const fitMemory = (
@@ -64,7 +65,7 @@ export const fitMemory = (
   serverBytes: number
 ): { readonly memoryMb: number; readonly totalMemoryMb: number } | undefined => {
   const serverMb = serverBytes / MiB
-  const share = Math.max(Math.min(2048, serverMb / 4), Math.min(MEMORY_MB.usual + OVERHEAD_MB, serverMb / 2))
+  const share = Math.max(Math.min(2048, serverMb / 4), Math.min(USUAL_TOTAL_MB, serverMb / 2))
   const totalMemoryMb =
     set.totalMemoryMb ?? Math.max(Math.floor(share), (set.memoryMb ?? MEMORY_MB.least) + OVERHEAD_MB)
   const memoryMb = set.memoryMb ?? Math.min(MEMORY_MB.usual, totalMemoryMb - OVERHEAD_MB)

@@ -3,7 +3,7 @@
 // Whatever the helper sends is checked as if the script had written it.
 import { readFile } from "node:fs/promises"
 import type { ChildProcess } from "node:child_process"
-import { admit, type Holding, type Refusal } from "./admission.ts"
+import { admit, type Holding, type Refusal, retain, type Retained } from "./admission.ts"
 import { DATA_SHAPE, type DataLimits, makeEncoder, withinShape } from "./data.ts"
 import { errorCode, findProtection, type JavaScriptProtection, launchHelper, report } from "./launch.ts"
 import { HELPER_OVERHEAD_BYTES, type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./limits.ts"
@@ -175,6 +175,17 @@ export const javaScriptReadiness = async (config: JavaScriptConfig): Promise<Jav
     if (!available) check.until = performance.now() + RECHECK_MS
   }
   return readiness.result
+}
+
+/**
+ * Charges data kept on the server between scripts, such as a run's scratch, to the memory scripts
+ * share. Take one for each owner and `release` it when the data goes. It never waits: `resize`
+ * says no when running scripts leave no room, or when one script would no longer fit beside all
+ * that's kept.
+ */
+export const retainJavaScriptMemory = (config: JavaScriptConfig): Retained => {
+  const { memoryBytes, totalMemoryBytes } = resolveLimits(config)
+  return retain(totalMemoryBytes, memoryBytes + HELPER_OVERHEAD_BYTES)
 }
 
 const startFailed = (cause: string) => {

@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { ConfigProvider, Effect } from "effect"
 import { afterEach, describe, expect, it } from "vitest"
 import { makeEncoder, withinShape } from "../src/agent/javascript/data.ts"
-import { admit, type Holding } from "../src/agent/javascript/admission.ts"
+import { admit, type Holding, retain } from "../src/agent/javascript/admission.ts"
 import { fitMemory, javaScriptConfig, serverMemoryBytes } from "../src/agent/javascript/limits.ts"
 import { encodeFrame, FrameReader, fromHelper } from "../src/agent/javascript/protocol.ts"
 import {
@@ -490,6 +490,55 @@ describe("limits", () => {
     )
   })
 
+  it("holds typed arrays and objects to the limit too, however small", async () => {
+    // Emptied before returning, or there'd be no room to.
+    const kept = async (item: string, memory: number) => {
+      const result = await run(
+        `let all = [], n = 0; try { for (;;) { all.push(${item}); n++ } } catch {} all = null; return n`,
+        { limits: { memoryBytes: memory * MiB } }
+      )
+      return result.value as number
+    }
+    const [small, large, pieces] = await Promise.all([
+      kept("new Uint8Array(2 ** 20).fill(1)", 32),
+      kept("new Uint8Array(2 ** 20).fill(1)", 64),
+      kept("new Uint8Array(2 ** 10).fill(1)", 32)
+    ])
+    expect(small).toBeGreaterThan(24)
+    expect(small).toBeLessThanOrEqual(32)
+    expect(large).toBeGreaterThan(50)
+    expect(large).toBeLessThanOrEqual(64)
+    expect(pieces).toBeLessThanOrEqual(32 * 1024)
+  })
+
+  it("never calls or returns with text it had no room to read", async () => {
+    const text = "é".repeat(200_000)
+    // How much is free decides which step fails: building the text, reading it, or none.
+    const outcomes = await Promise.all(
+      [2, 3, 4, 5, 6, 12, 60].flatMap((free) =>
+        ["return (await tools.echo({ text })).data.text.length", "return text.length > 0 && text.slice(0, 30000)"].map(
+          async (end) => {
+            const seen: Array<unknown> = []
+            const { value, error } = await run(
+              `const text = "é".repeat(200_000), all = []
+               for (const size of [2 ** 20, 2 ** 16]) try { for (;;) all.push(new Uint8Array(size)) } catch {}
+               all.length = Math.max(0, all.length - ${free})
+               ${end}`,
+              {
+                limits: { memoryBytes: 32 * MiB },
+                call: async (_name, args) => (seen.push(args.text), { data: args })
+              }
+            )
+            expect(seen.every((sent) => sent === text)).toBe(true)
+            return error ?? value
+          }
+        )
+      )
+    )
+    const memory = "The script ran out of memory (limit 32 MiB)"
+    expect(new Set(outcomes)).toEqual(new Set([memory, 200_000, text.slice(0, 30_000)]))
+  })
+
   it("has room for the sizes maps need (spec §5)", async () => {
     const result = await run(`
       const tiles = Array.from({ length: 512 ** 2 }, (_, i) => ({ x: i % 512, y: i >> 9, terrain: "grass", cost: 1, blocked: false }))
@@ -655,9 +704,30 @@ describe("memory for all scripts", () => {
     one.release()
   })
 
+  it("counts what's kept between scripts, leaving room for one", async () => {
+    const scratch = retain(100, 60)
+    const other = retain(100, 60)
+    expect([scratch.resize(30), other.resize(20), other.resize(10)]).toEqual([true, false, true])
+    expect(scratch.resize(NaN)).toBe(false)
+    const script = await granted(ask(60))
+    expect(other.resize(11)).toBe(false)
+    // Kept data doesn't come free by waiting, so it counts against a script inside another.
+    expect(await ask(20, { parent: script.holding })).toBe("nested")
+    const next = ask(60)
+    script.release()
+    ;(await granted(next)).release()
+    const large = ask(80)
+    expect(await waits(large)).toBe(true)
+    scratch.release()
+    expect(scratch.resize(1)).toBe(false)
+    ;(await granted(large)).release()
+    other.release()
+    ;(await granted(ask(100))).release()
+  })
+
   it.runIf(linux)("holds for the processes themselves, when scripts grow after waiting", async () => {
     // Two of 128 MiB and their overhead at a time.
-    const limits = { memoryBytes: 128 * MiB, totalMemoryBytes: 900 * MiB }
+    const limits = { memoryBytes: 128 * MiB, totalMemoryBytes: 700 * MiB }
     let most = { helpers: 0, bytes: 0 }
     const timer = setInterval(() => {
       const sizes = helpers().map((pid) => {
@@ -693,7 +763,7 @@ describe("memory for all scripts", () => {
     expect(results[4]).toEqual({ logs: [], images: [], error: "The script was stopped" })
     expect(most.helpers).toBe(2)
     expect(most.bytes).toBeGreaterThan(300 * MiB)
-    expect(most.bytes).toBeLessThan(900 * MiB)
+    expect(most.bytes).toBeLessThan(700 * MiB)
   })
 
   it("runs a script inside another, or says at once that there's no room", async () => {
@@ -707,12 +777,12 @@ describe("memory for all scripts", () => {
         }
       })
     }
-    expect((await outer(640)).value).toBe("inner")
+    expect((await outer(512)).value).toBe("inner")
     const began = performance.now()
-    expect((await outer(600)).value).toMatch(/^This script can't run while the script that started this work waits/)
+    expect((await outer(500)).value).toMatch(/^This script can't run while the script that started this work waits/)
     expect(performance.now() - began).toBeLessThan(15_000)
     // Side by side, each inner one short of room while both outer ones wait: one gives way.
-    const both = (await Promise.all([outer(700), outer(700)])).map(({ value }) => value as string)
+    const both = (await Promise.all([outer(600), outer(600)])).map(({ value }) => value as string)
     expect(both).toContain("inner")
     expect((await run("return 1", { config: { ...config, totalMemoryMb: 300 } })).error).toMatch(
       /has no room for one script$/
@@ -787,11 +857,11 @@ it("reads the operator's limits", () => {
     value: { memoryMb: 64, activeSeconds: 5, totalMemoryMb: 900 }
   })
   expect(read({})).toMatchObject({ _tag: "Success", value: { activeSeconds: 15 } })
-  expect(read({ JAVASCRIPT_TOTAL_MEMORY_MB: "400" })).toMatchObject({ value: { memoryMb: 144, totalMemoryMb: 400 } })
+  expect(read({ JAVASCRIPT_TOTAL_MEMORY_MB: "400" })).toMatchObject({ value: { memoryMb: 208, totalMemoryMb: 400 } })
   expect(read({ JAVASCRIPT_MEMORY_MB: "9000" })._tag).toBe("Failure")
   expect(read({ JAVASCRIPT_TOTAL_MEMORY_MB: "200" })._tag).toBe("Failure")
   const impossible = read({ JAVASCRIPT_MEMORY_MB: "256", JAVASCRIPT_TOTAL_MEMORY_MB: "400" })
-  expect(JSON.stringify(impossible)).toContain("JAVASCRIPT_MEMORY_MB=256 needs 512")
+  expect(JSON.stringify(impossible)).toContain("JAVASCRIPT_MEMORY_MB=256 needs 448")
 })
 
 it("sizes memory by what the server has, container limits included", () => {
@@ -803,9 +873,9 @@ it("sizes memory by what the server has, container limits included", () => {
     { memoryMb: 256, totalMemoryMb: 2048 },
     { memoryMb: 256, totalMemoryMb: 1024 },
     { memoryMb: 256, totalMemoryMb: 512 },
-    { memoryMb: 128, totalMemoryMb: 384 },
-    { memoryMb: 16, totalMemoryMb: 272 }
+    { memoryMb: 192, totalMemoryMb: 384 },
+    { memoryMb: 16, totalMemoryMb: 208 }
   ])
-  expect(fitMemory({ memoryMb: 1024 }, GiB)).toEqual({ memoryMb: 1024, totalMemoryMb: 1280 })
-  expect(fitMemory({ memoryMb: 256, totalMemoryMb: 511 }, 64 * GiB)).toBeUndefined()
+  expect(fitMemory({ memoryMb: 1024 }, GiB)).toEqual({ memoryMb: 1024, totalMemoryMb: 1216 })
+  expect(fitMemory({ memoryMb: 256, totalMemoryMb: 447 }, 64 * GiB)).toBeUndefined()
 })

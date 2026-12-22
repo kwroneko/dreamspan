@@ -35,7 +35,9 @@ interface Granted {
   readonly release: () => void
 }
 
+/** All of it: running scripts and what's kept between them. */
 let held = 0
+let retained = 0
 const waiters: Array<Waiter> = []
 
 const ancestors = ({ parent }: Pick<Holding, "parent">): Array<Holding> => {
@@ -67,7 +69,7 @@ const review = () => {
   // Scripts with a waiting descendant end only after it. When everything else has ended and still
   // none of the waiting ones fits, they wait for each other: the newest gives way.
   for (let nested = nestedWaiters(); nested.length > 0; nested = nestedWaiters()) {
-    const kept = sum(new Set(nested.flatMap(ancestors)))
+    const kept = retained + sum(new Set(nested.flatMap(ancestors)))
     if (nested.some((waiter) => kept + waiter.bytes <= waiter.total)) break
     nested.at(-1)!.settle("nested")
   }
@@ -82,7 +84,8 @@ export const admit = (request: Request): Promise<Granted | Refusal> =>
   new Promise((resolve) => {
     if (request.signal.aborted) return resolve("stopped")
     if (request.bytes > request.total) return resolve("too_large")
-    if (sum(ancestors(request)) + request.bytes > request.total) return resolve("nested")
+    const kept = sum(ancestors(request))
+    if (kept > 0 && retained + kept + request.bytes > request.total) return resolve("nested")
     const waiter: Waiter = {
       ...request,
       settle: (result) => {
@@ -102,3 +105,39 @@ export const admit = (request: Request): Promise<Granted | Refusal> =>
     waiters.push(waiter)
     review()
   })
+
+/** Memory kept on the server between scripts. */
+export interface Retained {
+  /**
+   * Changes how much this counts for, at once: false, and unchanged, when there's no room to grow.
+   * Call it before making the copy it pays for, and after dropping one.
+   */
+  readonly resize: (bytes: number) => boolean
+  /** Gives all of it back, for good. */
+  readonly release: () => void
+}
+
+/** `script`: one script's largest size, for which there's always room left. */
+export const retain = (total: number, script: number): Retained => {
+  let bytes = 0
+  let open = true
+  const change = (next: number) => {
+    held += next - bytes
+    retained += next - bytes
+    bytes = next
+    review()
+  }
+  return {
+    resize: (next) => {
+      const more = next - bytes
+      if (!open || !(next >= 0)) return false
+      if (more > 0 && (held + more > total || retained + more + script > total)) return false
+      change(next)
+      return true
+    },
+    release: () => {
+      open = false
+      change(0)
+    }
+  }
+}

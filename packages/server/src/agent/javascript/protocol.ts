@@ -14,8 +14,8 @@ const MAX_HEADER = 16_384
 export const GUEST_STACK_BYTES = process.platform === "win32" ? 192 * 1024 : 512 * 1024
 export const V8_STACK_KB = process.platform === "win32" ? 984 : 3900
 
-/** WebAssembly memory above the guest's heap limit: the interpreter, and text on its way in or out. */
-export const WASM_HEADROOM_BYTES = 96 * 2 ** 20
+/** What the interpreter's own data and stack take of its WebAssembly memory, before any guest's. */
+export const INTERPRETER_BYTES = 5 * 2 ** 20
 
 export interface Frame {
   readonly header: unknown
