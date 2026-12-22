@@ -3003,9 +3003,16 @@ export const makeFileTools = (deps: FileToolDeps) => {
   /**
    * Runs one of the copies' scripts in the sandbox: its output lines; a failure says why. It is a
    * running command like any other (files4afix): Reset waits for it, and it stops with the app or
-   * when the account, or the workshop's Run commands (`chatId`), is taken away.
+   * when the account, or the workshop's Run commands (`chatId`), is taken away. `start` runs once it
+   * has its turn, right before the script, which doesn't run where it fails.
    */
-  const copyScript = (env: AccountEnv, script: string, timeoutMs: number, chatId: string | null) =>
+  const copyScript = (
+    env: AccountEnv,
+    script: string,
+    timeoutMs: number,
+    chatId: string | null,
+    start: Effect.Effect<void, unknown> = Effect.void
+  ) =>
     Effect.gen(function* () {
       const selected = yield* sandboxFor()
       if (typeof selected === "string")
@@ -3026,9 +3033,10 @@ export const makeFileTools = (deps: FileToolDeps) => {
         Semaphore.withPermit(instance)(
           Semaphore.withPermit(accountPermits(env.userId))(
             Effect.suspend(() => {
+              // Before `start`, so a recheck can stop it even while that reads storage.
               live.add(entry)
               let runningCommand: Promise<RunResult> | undefined
-              return attempt((signal) => {
+              const command = attempt((signal) => {
                 signal.addEventListener("abort", () => entry.controller.abort(), { once: true })
                 if (signal.aborted) entry.controller.abort()
                 return (runningCommand = selected.run(
@@ -3043,6 +3051,11 @@ export const makeFileTools = (deps: FileToolDeps) => {
                   entry.controller.signal
                 ))
               }).pipe(Effect.ensuring(Effect.promise(async () => void (await runningCommand?.catch(() => undefined)))))
+              return Effect.flatMap(start, () =>
+                entry.controller.signal.aborted
+                  ? Effect.fail(new ToolInputRefused("The copy was stopped before it was made."))
+                  : command
+              )
             })
           )
         )
@@ -3068,7 +3081,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
 
   /**
    * Whether the workshop lets the app make a copy: its files and commands aren't Off. Where
-   * either is Ask first, making it asks the user (`approve`), saying what's copied and where.
+   * either is Ask first, making it asks the user, saying what's copied and where.
    */
   const copyMode = (ctx: ToolContext) =>
     Effect.gen(function* () {
@@ -3087,11 +3100,56 @@ export const makeFileTools = (deps: FileToolDeps) => {
         )
       return modes.every((mode) => mode === "allow") ? ("allow" as const) : ("ask" as const)
     })
-  const allowedCopy = (mode: "allow" | "ask", approve: ApproveCopy | undefined, copy: Parameters<ApproveCopy>[0]) =>
+
+  /**
+   * `making` a copy, where the workshop lets the app make one. When it fails and one of the two
+   * permissions is off by then, the user withdrew it: a nested call's caller ends with it
+   * (`ToolContext.userDenied`), whatever the failure was. Off from the start is only a refusal.
+   */
+  const whilePermitted = <A>(ctx: ToolContext, making: Effect.Effect<A, unknown>): Effect.Effect<A, unknown> =>
+    Effect.flatMap(copyMode(ctx), () =>
+      making.pipe(
+        Effect.tapError(() =>
+          copyMode(ctx).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => void (error instanceof ToolInputRefused && ctx.userDenied?.("revoked")))
+            )
+          )
+        )
+      )
+    )
+
+  /** The copy's script had its turn, and making the copy has to ask by now. */
+  class CopyMustAsk extends Error {}
+
+  /**
+   * Runs `work`, the script that makes `copy`, as both permissions are now, not as they were before
+   * the probe: under Ask first only once the user allowed it (`approve`), and with neither Off when
+   * the script starts. `work` passes `start` to `copyScript`, as the script may wait for its turn.
+   * Turned to Ask first during that wait, it gives its turn up, asks, and waits again.
+   */
+  const withConsent = <A>(
+    ctx: ToolContext,
+    approve: ApproveCopy | undefined,
+    copy: Parameters<ApproveCopy>[0],
+    work: (start: Effect.Effect<void, unknown>) => Effect.Effect<A, unknown>
+  ): Effect.Effect<A, unknown> =>
     Effect.gen(function* () {
-      if (mode === "allow") return
-      if (!approve || !(yield* approve(copy)))
-        return yield* Effect.fail(new ToolInputRefused("The user didn't allow making the copy."))
+      let allowed = false
+      const ask = Effect.gen(function* () {
+        if (!approve || !(yield* approve(copy)))
+          return yield* Effect.fail(new ToolInputRefused("The user didn't allow making the copy."))
+        allowed = true
+      })
+      const start = Effect.flatMap(copyMode(ctx), (mode) =>
+        mode === "ask" && !allowed ? Effect.fail(new CopyMustAsk()) : Effect.void
+      )
+      if ((yield* copyMode(ctx)) === "ask") yield* ask
+      return yield* work(start).pipe(
+        Effect.catch((error) =>
+          error instanceof CopyMustAsk ? Effect.flatMap(ask, () => work(start)) : Effect.fail(error)
+        )
+      )
     })
 
   /** The copy made: checked to be a folder of the user's Files, and its bytes measured. */
@@ -3131,14 +3189,16 @@ export const makeFileTools = (deps: FileToolDeps) => {
   /**
    * A copy of `from` for a subagent at /files/.subagents/<name>: a git worktree on the new branch
    * subagent/<name> when `from` is in a repository with a commit, else a file copy (the copies
-   * folder left out). Within the Files quota, checked before it's made; under Ask first, only
-   * once the user allows it. A branch of that name that's already there is the user's: refused,
+   * folder left out). Within the Files quota, checked before it's made; only with the permissions
+   * it has by then (`withConsent`). A branch of that name that's already there is the user's: refused,
    * never touched.
    */
   const makeCopy = (ctx: ToolContext, name: string, from: string, approve?: ApproveCopy) =>
+    !/^[a-z0-9][a-z0-9_-]{0,80}$/.test(name)
+      ? Effect.fail(new ToolInputRefused("Bad copy name."))
+      : whilePermitted(ctx, newCopy(ctx, name, from, approve))
+  const newCopy = (ctx: ToolContext, name: string, from: string, approve?: ApproveCopy) =>
     Effect.gen(function* () {
-      if (!/^[a-z0-9][a-z0-9_-]{0,80}$/.test(name)) return yield* Effect.fail(new ToolInputRefused("Bad copy name."))
-      const mode = yield* copyMode(ctx)
       const env = accountEnv(deps, ctx.userId)
       yield* attempt(() => prepareAccount(env))
       const source = yield* folderAt(env, from)
@@ -3182,25 +3242,22 @@ export const makeFileTools = (deps: FileToolDeps) => {
         )
       if (deps.quota && Number.isFinite(bytes))
         yield* deps.quota.check(env.userId, bytes, "copy a folder for a subagent")
-      yield* allowedCopy(mode, approve, { path, from: source, ...(isGit ? { branch } : {}) })
-      const made = yield* copyScript(
-        env,
-        isGit
-          ? [
-              SAFE_GIT,
-              `top=${q(top)}; branch=${q(branch)}`,
-              `safe_git "$top"`,
-              // Made only now, so a branch made meanwhile is never taken over (or removed below).
-              `if ${GIT} -C "$top" rev-parse --verify -q "refs/heads/$branch" >/dev/null; then echo taken; exit 1; fi`,
-              `mkdir -p ${q(`${FILES_MOUNT}/${COPIES}`)} && ${GIT} -C "$top" worktree add --quiet -b "$branch" ${q(path)} ${q(base)}`
-            ].join("\n")
-          : [
-              "set -o pipefail",
-              `mkdir -p ${q(path)} && tar -C ${q(source)} --exclude=./${COPIES} -cf - . | tar -C ${q(path)} -xf - || exit 1`,
-              `fingerprint=$(${copyFingerprint(path)}) && printf 'fingerprint:%s\\n' "\${fingerprint%% *}" || :`
-            ].join("\n"),
-        600_000,
-        ctx.chatId
+      const script = isGit
+        ? [
+            SAFE_GIT,
+            `top=${q(top)}; branch=${q(branch)}`,
+            `safe_git "$top"`,
+            // Made only now, so a branch made meanwhile is never taken over (or removed below).
+            `if ${GIT} -C "$top" rev-parse --verify -q "refs/heads/$branch" >/dev/null; then echo taken; exit 1; fi`,
+            `mkdir -p ${q(`${FILES_MOUNT}/${COPIES}`)} && ${GIT} -C "$top" worktree add --quiet -b "$branch" ${q(path)} ${q(base)}`
+          ].join("\n")
+        : [
+            "set -o pipefail",
+            `mkdir -p ${q(path)} && tar -C ${q(source)} --exclude=./${COPIES} -cf - . | tar -C ${q(path)} -xf - || exit 1`,
+            `fingerprint=$(${copyFingerprint(path)}) && printf 'fingerprint:%s\\n' "\${fingerprint%% *}" || :`
+          ].join("\n")
+      const made = yield* withConsent(ctx, approve, { path, from: source, ...(isGit ? { branch } : {}) }, (start) =>
+        copyScript(env, script, 600_000, ctx.chatId, start)
       )
       if (!made.ok) {
         // The branch goes only where this made it: one that was there before is the user's.
@@ -3273,7 +3330,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
   /**
    * A copy for a run that carries a subagent on: the same folder when it's still there, else made
    * again at the same place (a worktree on its branch when that's still there, keeping its commits),
-   * within the quota and, under Ask first, once the user allows it.
+   * within the quota and with the permissions it has by then (`withConsent`).
    */
   const ensureCopy = (ctx: ToolContext, copy: SubagentCopyRecord, approve?: ApproveCopy, start = copy.path) =>
     Effect.gen(function* () {
@@ -3288,7 +3345,19 @@ export const makeFileTools = (deps: FileToolDeps) => {
         const name = copy.path.slice(`${FILES_MOUNT}/${COPIES}/`.length)
         return yield* makeCopy(ctx, name, copy.from, approve)
       }
-      const mode = yield* copyMode(ctx)
+      return yield* whilePermitted(
+        ctx,
+        worktreeAgain(ctx, env, { ...copy, top: copy.top, branch: copy.branch }, approve, start)
+      )
+    })
+  const worktreeAgain = (
+    ctx: ToolContext,
+    env: AccountEnv,
+    copy: SubagentCopyRecord & { readonly top: string; readonly branch: string },
+    approve: ApproveCopy | undefined,
+    wanted: string
+  ) =>
+    Effect.gen(function* () {
       // What it takes: its branch's files where the branch is still there, else its base's.
       const size = yield* copyScript(
         env,
@@ -3305,25 +3374,25 @@ export const makeFileTools = (deps: FileToolDeps) => {
       if (!size.ok || !Number.isFinite(bytes))
         return yield* Effect.fail(new ToolInputRefused("The copy couldn't be made again."))
       if (deps.quota) yield* deps.quota.check(env.userId, bytes, "copy a folder for a subagent")
-      yield* allowedCopy(mode, approve, { path: copy.path, from: copy.from, branch: copy.branch, again: true })
-      const made = yield* copyScript(
-        env,
-        [
-          SAFE_GIT,
-          `top=${q(copy.top)}; dest=${q(copy.path)}; branch=${q(copy.branch)}`,
-          `safe_git "$top"`,
-          `mkdir -p ${q(`${FILES_MOUNT}/${COPIES}`)} && ${GIT} -C "$top" worktree prune || exit 1`,
-          `if ${GIT} -C "$top" rev-parse --verify -q "refs/heads/$branch" >/dev/null; then ${GIT} -C "$top" worktree add --quiet "$dest" "$branch" || exit 1; echo kept`,
-          `else ${GIT} -C "$top" worktree add --quiet -b "$branch" "$dest" ${q(copy.base ?? "HEAD")} || exit 1; echo made; fi`
-        ].join("\n"),
-        600_000,
-        ctx.chatId
+      const script = [
+        SAFE_GIT,
+        `top=${q(copy.top)}; dest=${q(copy.path)}; branch=${q(copy.branch)}`,
+        `safe_git "$top"`,
+        `mkdir -p ${q(`${FILES_MOUNT}/${COPIES}`)} && ${GIT} -C "$top" worktree prune || exit 1`,
+        `if ${GIT} -C "$top" rev-parse --verify -q "refs/heads/$branch" >/dev/null; then ${GIT} -C "$top" worktree add --quiet "$dest" "$branch" || exit 1; echo kept`,
+        `else ${GIT} -C "$top" worktree add --quiet -b "$branch" "$dest" ${q(copy.base ?? "HEAD")} || exit 1; echo made; fi`
+      ].join("\n")
+      const made = yield* withConsent(
+        ctx,
+        approve,
+        { path: copy.path, from: copy.from, branch: copy.branch, again: true },
+        (start) => copyScript(env, script, 600_000, ctx.chatId, start)
       )
       if (!made.ok || !made.lines.some((line) => line === "kept" || line === "made"))
         return yield* Effect.fail(new ToolInputRefused("The copy couldn't be made again."))
       const { kept: _kept, ...again } = copy
       yield* madeCopy(env, again)
-      return { copy: again, start: yield* copyStart(env, copy.path, start) }
+      return { copy: again, start: yield* copyStart(env, copy.path, wanted) }
     })
 
   const workspaces: SubagentWorkspaces = {
