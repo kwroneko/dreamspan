@@ -205,6 +205,8 @@ export const isUserDraftForm = (targetId: string, field: string): boolean => {
       return targetId === "source-cache-cap"
     case "Function": // A stored function's boxes, in the Functions panel.
       return targetId.startsWith("function:")
+    case "Function test": // Its test input and its tools' results.
+      return targetId.startsWith("function-test:")
     case "Changed meanwhile":
       return targetId.startsWith("save-conflict:")
     default:

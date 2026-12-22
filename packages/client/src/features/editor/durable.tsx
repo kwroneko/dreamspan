@@ -59,6 +59,11 @@ export function useDurableForm<T extends object>(key: string, field: string, sav
       draft.commit(draft.text, () => save(values), rebase && ((text) => JSON.stringify(rebase(parse(text, saved))))),
     /** Ends the workspace without saving: the text stays recoverable in the bin. An untouched form ends nothing. */
     discard: () => (draft.text === JSON.stringify(saved) ? Promise.resolve(true) : draft.discard()),
+    /** What the server has once all that was typed is sent: null when the workspace ended, undefined when it isn't all there. */
+    kept: async (): Promise<T | null | undefined> => {
+      const kept = await draft.settled()
+      return kept?.status === "active" ? parse(kept.content, saved) : kept && null
+    },
     /**
      * "Use this tab's version" while this tab's form was refused as out of date (owner,
      * 2026-11-24), nothing otherwise. Dialogs put it before Cancel in their horizontal Save

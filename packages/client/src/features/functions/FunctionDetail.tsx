@@ -19,6 +19,7 @@ import { InlinePanel, pressedButtonClass } from "../../ui/InlinePanel.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { Alert, Badge, Disclosure, EmptyState } from "../../ui/Surface.tsx"
 import { useOnce, useWhileHere } from "./acting.ts"
+import { useFunctionCreated } from "./created.ts"
 import {
   agentName,
   type Branch,
@@ -230,6 +231,7 @@ const putBackProblem = (error: AppError | null, where: "branch" | "library"): Ap
 function NewLocal({ ctx, open, branch }: DetailProps & { branch: Branch }) {
   const create = createLocal(ctx, branch)
   const openMade = useWhileHere(open)
+  const created = useFunctionCreated()
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <Heading
@@ -246,7 +248,10 @@ function NewLocal({ ctx, open, branch }: DetailProps & { branch: Branch }) {
         saveHint="Saves the function. Agents can call it from their next reply."
         onSave={async (run, definition) => {
           const made = await create(run, definition)
-          if (made) openMade(made)
+          if (made) {
+            created({ kind: "branch", ...branch.at }, definition.name)
+            openMade(made)
+          }
           return made?.revisionId ?? null
         }}
       />
@@ -257,6 +262,7 @@ function NewLocal({ ctx, open, branch }: DetailProps & { branch: Branch }) {
 function NewLibraryFunction({ ctx, open }: DetailProps) {
   const create = createInLibrary(ctx)
   const openMade = useWhileHere(open)
+  const created = useFunctionCreated()
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <Heading title="New library function" meta="Nothing uses it until you attach it to a chat." />
@@ -270,7 +276,10 @@ function NewLibraryFunction({ ctx, open }: DetailProps) {
         saveHint="Adds the function to your library."
         onSave={async (run, definition) => {
           const made = await create(run, definition)
-          if (made) openMade(made)
+          if (made?.item?.source === "library") {
+            created({ kind: "library", functionId: made.item.functionId }, definition.name)
+            openMade(made)
+          }
           return made?.revisionId ?? null
         }}
       />

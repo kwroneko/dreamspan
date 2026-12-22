@@ -1,6 +1,7 @@
 // Errors as the user reads them. Each tag the server sends (@dreamspan/shared/errors.ts) gets a
 // sentence; the server's own messages are shown as given, since they name the problem.
 import { FunctionRefused } from "@dreamspan/shared/functions.ts"
+import { FunctionTestRefused } from "@dreamspan/shared/functionTestApi.ts"
 import { McpRefused } from "@dreamspan/shared/mcp.ts"
 import { PluginRejected } from "@dreamspan/shared/plugins.ts"
 import { LcmEstimateChanged } from "@dreamspan/shared/lcm.ts"
@@ -233,6 +234,7 @@ const describeError = (error: unknown): AppError => {
   // MCP servers: what to fix, in the server's words for the user.
   if (error instanceof McpRefused) return make("McpRefused", sentence(error.message))
   if (error instanceof FunctionRefused) return functionRefused(error)
+  if (error instanceof FunctionTestRefused) return make("FunctionTestRefused", sentence(error.message), error.reason)
   // Editors
   if (error instanceof InvalidDocument) {
     return make("InvalidDocument", "These changes wouldn't make a valid document:", null, error.problems)
