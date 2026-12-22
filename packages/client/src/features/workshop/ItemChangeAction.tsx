@@ -43,7 +43,7 @@ const actionHint = (item: ItemChange) =>
 const muted = "shrink-0 rounded-sm px-2 text-xs text-muted outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
 /** "Ove Brekke was changed since and is still in use: your default persona, “Ledger”." */
-const askText = (name: string, changed: boolean, uses: ReadonlyArray<string>) => {
+export const askText = (name: string, changed: boolean, uses: ReadonlyArray<string>) => {
   const inUse = `is still in use: ${uses.join(", ")}`
   if (changed && uses.length > 0) return `${name} was changed since and ${inUse}.`
   return changed ? `${name} was changed since.` : `${name} ${inUse}.`
