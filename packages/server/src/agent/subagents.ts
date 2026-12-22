@@ -878,7 +878,8 @@ const wantsCopyOf = (type: Pick<SubagentType, "isolation">, copy: boolean | unde
 
 /**
  * Under Ask first (Change your files or Run commands, §3.3), making a copy asks on the call's
- * step, saying what's copied, where to, and on which new branch.
+ * step, saying what's copied, where to, and on which new branch. Declined or withdrawn, no copy is
+ * made, and a nested call's caller ends with it (`ToolContext.userDenied`).
  */
 const approveCopy =
   (ctx: ToolContext, host: Host): ApproveCopy =>
@@ -905,6 +906,7 @@ const approveCopy =
         callerEnded: ctx.callerEnded
       }
     ).pipe(
+      Effect.tap(({ denied }) => Effect.sync(() => denied && ctx.userDenied?.(denied))),
       Effect.flatMap(({ allow, callerEnded }) =>
         callerEnded === undefined ? Effect.succeed(allow) : Effect.fail(new ToolInputRefused(callerEnded))
       )

@@ -745,6 +745,75 @@ test("a use is recorded after every call made before it, however many are still 
     assert.strictEqual(uses[0]!.callsBefore, 20)
   }))
 
+for (const looking of ["ask", "off"] as const)
+  test(`saving under an unseen library function's name is an error the script goes on from, with looking on ${looking}`, (t) =>
+    Effect.gen(function* () {
+      const { userId, chatId, rolloutId } = t.context
+      const definition = {
+        name: "taken",
+        description: "The user's own.",
+        parameters: { type: "object" },
+        body: "return 0"
+      }
+      const theirs = yield* t.writer.ChangeLibraryFunction({ userId, change: { _tag: "Create", definition } })
+      const registries = yield* ExecutionRegistry
+      const save = functionTools({ read: true, write: true, workshop: true }).find(
+        (each) => each.id === "save_library_function"
+      ) as unknown as AnyTool
+      // Offered here, so that its permissions can be set.
+      const workshop = registries.orchestrationModes.get("workshop")!
+      yield* registries.rolloutTools.register(save)
+      yield* registries.orchestrationModes.register({
+        ...workshop,
+        plan: (input) => ({ ...workshop.plan(input), tools: [save.id] })
+      })
+      yield* t.api.SetWorkshopGrant({ chatId, capability: "library.functions", mode: looking })
+      yield* t.api.SetWorkshopGrant({ chatId, capability: "library.write", mode: "ask" })
+      const deps = {
+        registries,
+        reader: t.reader,
+        writer: t.writer,
+        userId,
+        chatId,
+        rolloutId
+      }
+      const permit = makePermit(deps)
+      const prompts: Array<ApprovalPrompt> = []
+      yield* Effect.forkScoped(
+        Effect.gen(function* () {
+          yield* eventually(() => prompts.length > 0)
+          const { toolCallId, digest } = prompts[0]!
+          yield* t.api.AnswerToolApproval({ rolloutId, toolCallId, digest, answer: "allow" })
+        })
+      )
+      const made = yield* runJs(
+        t,
+        `let code
+         try {
+           await tools.save_library_function({
+             name: "taken", description: "Mine.", expectedRevision: null, parameters: { type: "object" }, body: "return 1"
+           })
+         } catch (error) { code = error.code }
+         await tools.set_note({ n: 7 })
+         return code`,
+        {
+          tools: [read, remember(), save],
+          sight: makeLibrarySight(deps),
+          permit: (input) => (input.tool.id === save.id ? permit(input) : Effect.succeed<PermitResult>({ run: true })),
+          onWaiting: (prompt) => void (prompt && prompts.push(prompt))
+        }
+      )
+      assert.isUndefined(made.result.isError, made.result.text)
+      assert.strictEqual(made.text, "name_conflict")
+      assert.deepStrictEqual(yield* t.notes, [7])
+      // Asked about the change alone, never about looking, and told nothing of what has the name.
+      assert.deepStrictEqual(
+        prompts.map((prompt) => prompt.capability),
+        ["library.write"]
+      )
+      assert.notInclude(JSON.stringify([prompts, made.script]), theirs!.functionId)
+    }))
+
 describe("a removal", () => {
   test("holds for each use checked after it was saved, not for one checked before", (t) =>
     Effect.gen(function* () {

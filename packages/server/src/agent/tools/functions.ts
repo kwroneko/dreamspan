@@ -624,7 +624,10 @@ const openLibrary = (ctx: ToolContext, id: string, revision?: string) =>
     // As it is now: the question may have waited a while.
     return yield* read
   })
-/** Another function in the library with this name, where the reply may know of it without asking. */
+/**
+ * Another function in the library with this name, where the reply may know of it without asking. Only
+ * looked up: `sight.gate` would answer an unseen one as access refused, which ends a script.
+ */
 const visibleNamesake = (ctx: ToolContext, name: string, except: string | undefined) =>
   Effect.gen(function* () {
     const { library } = agentFunctions(ctx)
@@ -633,8 +636,8 @@ const visibleNamesake = (ctx: ToolContext, name: string, except: string | undefi
       const one = items.find((item) => item.name === name && item.functionId !== except)
       if (one === undefined) continue
       if (yield* library.inView(one.functionId, one.revisionId)) return one
-      const allowed = ctx.sight && (yield* ctx.sight.gate(LIBRARY_CLASSES.function, "", "current"))
-      return allowed?.ok ? one : undefined
+      const allowed = yield* ctx.sight?.allows?.(LIBRARY_CLASSES.function) ?? Effect.succeed(false)
+      return allowed ? one : undefined
     }
     return undefined
   })
