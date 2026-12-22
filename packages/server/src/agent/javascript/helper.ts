@@ -194,6 +194,7 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
   const text = (handle: QuickJSHandle) => context.getString(handle)
   let logged = 0
   let logs = 0
+  let logsEnded = false
   /** JSON is never empty, unless there was no room to read it. */
   const jsonOf = (handle: QuickJSHandle | undefined) => {
     const json = text(handle!)
@@ -219,14 +220,12 @@ const start = async ({ code, bootstrap, names, limits, scratchBytes }: Start, en
       send({ type: "call", id: context.getNumber(id!), name: tool }, payload)
     },
     log: (line) => {
-      if (logs >= MAX_LOGS || logged >= limits.logBytes) return
-      let payload = Buffer.from(text(line!))
-      if (++logs === MAX_LOGS || logged + payload.length > limits.logBytes) {
-        payload = Buffer.from(`${payload.toString("utf8", 0, limits.logBytes - logged)}${LOGS_DROPPED}`)
-        logs = MAX_LOGS
-      }
-      logged += payload.length
-      send({ type: "log" }, payload.toString())
+      if (logsEnded) return
+      const payload = text(line!)
+      logged += Buffer.byteLength(payload)
+      // A line the guest had to cut is `logBytes` long, so it never fits either.
+      logsEnded = ++logs === MAX_LOGS || logged > limits.logBytes - LOGS_DROPPED.length
+      send({ type: "log" }, logsEnded ? LOGS_DROPPED : payload)
     },
     image: (handle) => {
       const chosen = text(handle!)

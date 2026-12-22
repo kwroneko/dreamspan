@@ -46,6 +46,7 @@ export interface JavaScriptLimits {
   /** All calls' arguments and results together. */
   readonly bridgeBytes: number
   readonly returnBytes: number
+  /** Console output in whole lines, with the marker that says some was dropped. */
   readonly logBytes: number
   readonly images: number
 }

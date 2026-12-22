@@ -57,7 +57,7 @@ export interface ScratchReport {
   readonly changes: ReadonlyArray<ScratchChange>
   /** A list left some keys out. */
   readonly truncated?: true
-  /** The script was ended from outside, so this is what it had done by its last tool call or wait, and maybe not all. */
+  /** The script was ended from outside while it ran, so this is what it had done by its last tool call or wait, and maybe not all. */
   readonly partial?: true
   /** Set after a reset, also one while the script ran, until a report with it is acknowledged. */
   readonly reset?: ScratchReset
@@ -78,8 +78,11 @@ export interface ScratchSession {
   readonly write: (key: string, text: string | undefined) => boolean
   /** Whether all of it is in and the store could hold the result. For a script that succeeded. */
   readonly settled: () => boolean
-  /** Once the script's process has ended. `script`: what that held. */
-  readonly finish: (succeeded: boolean, script?: Holding) => ScratchReport
+  /**
+   * Once the script's process has ended. `script`: what that held. `seen`: it ran nothing after what
+   * `observe` was last given, so that is all it did.
+   */
+  readonly finish: (succeeded: boolean, ended?: { readonly script?: Holding; readonly seen?: boolean }) => ScratchReport
 }
 
 /** Reports waiting to be published at once. One actor's scripts take turns, so this many means some were forgotten. */
@@ -298,19 +301,20 @@ export class ScratchStore {
         for (const size of next.values()) bytes += size
         return next.size <= SCRATCH_KEYS && bytes <= this.maxBytes
       },
-      finish: (succeeded, script) => {
+      finish: (succeeded, { script, seen = false } = {}) => {
+        const all = complete || seen
         const changes = succeeded
           ? Array.from(written, ([key, value]) => changeOf(key, value ? scratchEntryBytes(key, value) : null))
           : activity.changed.map(([key, bytes]) => changeOf(key, bytes))
         const truncated = activity.truncated || changes.length > SCRATCH_LISTED
         const report: ScratchReport = {
-          // Without its last word, whether it changed nothing isn't known.
-          outcome: changes.length === 0 && complete ? "none" : "pending",
+          // Ended while it ran, whether it changed nothing isn't known.
+          outcome: changes.length === 0 && all ? "none" : "pending",
           read: activity.read.map((key) => ({ key, bytes: kept.get(key)! })),
           missing: activity.missing,
           changes: changes.slice(0, SCRATCH_LISTED),
           ...(truncated && { truncated }),
-          ...(!complete && { partial: true }),
+          ...(!all && { partial: true }),
           // As of now: one that came while the script ran is why its changes went.
           ...(this.#untold && { reset: this.#reset! })
         }
@@ -386,6 +390,12 @@ const DISCARDED: Record<ScratchDiscardReason, string> = {
   foreign: "because it isn't the scratch this script used"
 }
 
+/** Of a script that was ended while it ran, no known change doesn't mean that there was none. */
+const notKept = (whose: "This" | "An earlier", { changes }: ScratchReport, why: string) =>
+  changes.length > 0
+    ? `${whose} script's changes to scratch weren't kept, ${why}.`
+    : `If ${whose === "This" ? "this" : "an earlier"} script changed scratch, that wasn't kept, ${why}.`
+
 /**
  * What the model must know beside the script's result. Undefined when nothing went missing. A
  * `pending` report's note says nothing of its changes: they aren't kept yet.
@@ -403,7 +413,6 @@ export const scratchNote = (
   // One the script then set isn't news. A cut list may leave that out, so the wording is of the past.
   const now = new Set(report.outcome === "discarded" ? [] : report.changes.map(({ key }) => key))
   const missing = report.missing.filter((key) => !now.has(key))
-  const changes = report.changes.length > 0 ? "This script's changes" : "Any changes this script made"
   const lines = [
     report.reset &&
       (scratchResetNote(report.reset) ??
@@ -412,9 +421,14 @@ export const scratchNote = (
           ? `scratch was cleared because ${RESETS[report.reset.reason]}.`
           : undefined)),
     earlier?.discarded &&
-      `An earlier script's changes to scratch weren't kept, ${earlier.discarded === "failed" ? "because it was interrupted" : DISCARDED[earlier.discarded]}.`,
+      notKept(
+        "An earlier",
+        earlier,
+        // It may have failed, been cut off or finished with its result lost: this is what holds for all.
+        earlier.discarded === "failed" ? "because it wasn't confirmed to have completed" : DISCARDED[earlier.discarded]
+      ),
     missing.length > 0 ? `Not in scratch when this script asked: ${named(missing, nameable)}.` : undefined,
-    report.discarded && `${changes} to scratch weren't kept, ${DISCARDED[report.discarded]}.`
+    report.discarded && notKept("This", report, DISCARDED[report.discarded])
   ].filter((line) => line !== undefined)
   return lines.length > 0 ? lines.join("\n") : undefined
 }

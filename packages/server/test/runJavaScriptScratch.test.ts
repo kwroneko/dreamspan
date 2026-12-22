@@ -11,7 +11,12 @@ import type { HttpServer } from "effect/http"
 import type { PermitResult } from "../src/agent/approvals.ts"
 import { capabilityDefaults, workshopCapabilities } from "../src/agent/capabilities.ts"
 import { javaScriptCatalog } from "../src/agent/javascript/catalog.ts"
-import { type JavaScriptHost, javaScriptTool, type ScriptEndReport } from "../src/agent/javascript/runTool.ts"
+import {
+  type JavaScriptHost,
+  javaScriptTool,
+  type ScriptAccessRevoked,
+  type ScriptEndReport
+} from "../src/agent/javascript/runTool.ts"
 import { type ScratchActor, ScratchActors } from "../src/agent/javascript/scratchActors.ts"
 import { scriptJournal } from "../src/agent/scriptJournal.ts"
 import { toolDataParts } from "../src/agent/toolData.ts"
@@ -28,6 +33,10 @@ const SECRET = "sk-synthetic-secret"
 const scrub = (text: string) => text.replaceAll(SECRET, "[redacted]")
 const KEEP = "scratch.set('rows', [1, 2, 3]); return 'kept'"
 const LOOK = "return scratch.get('rows') ?? null"
+const EARLIER = "An earlier script's changes to scratch weren't kept, because it wasn't confirmed to have completed."
+const MARK = "[more output was dropped]"
+/** Room for one script (with its process's 192 MiB) and 2 MiB kept beside it. */
+const SMALL = { memoryMb: 16, totalMemoryMb: 16 + 192 + 2, activeSeconds: 15 }
 const REDUCED = "scratch was cleared because what this agent may use was reduced."
 
 /** A shipped read, so that what an interruption proves of it is known. */
@@ -183,10 +192,11 @@ const test = (
   name: string,
   body: (
     t: Setup
-  ) => Effect.Effect<void, unknown, Reader | Writer | ScratchActors | HttpServer.HttpServer | Scope.Scope>
+  ) => Effect.Effect<void, unknown, Reader | Writer | ScratchActors | HttpServer.HttpServer | Scope.Scope>,
+  overrides: Parameters<typeof testConfig>[0] = {}
 ) =>
   it.live(name, () => {
-    const config = testConfig()
+    const config = testConfig(overrides)
     return Effect.flatMap(setup(config.dataDir), body).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 const logged = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
@@ -299,7 +309,7 @@ describe("a result that isn't recorded as the script's own", () => {
       assert.strictEqual(
         next.frame,
         "scratch was cleared because the run was resumed. Anything kept before is gone.\n" +
-          "An earlier script's changes to scratch weren't kept, because it was interrupted."
+          "An earlier script's changes to scratch weren't kept, because it wasn't confirmed to have completed."
       )
       assert.strictEqual((yield* runJs(t, actor, "return 1", { outer: "third" })).frame, "")
     }))
@@ -319,6 +329,46 @@ describe("a result that isn't recorded as the script's own", () => {
       assert.strictEqual(text, "earlier")
       assert.deepStrictEqual(yield* t.keys(actor), [])
       assert.deepInclude((yield* t.recorded()).details!.scratch, { outcome: "discarded" })
+    }))
+
+  test("doesn't leave changes waiting when neither recording nor closing it was answered", (t) =>
+    Effect.gen(function* () {
+      const actor = yield* t.acquire()
+      const finish = t.writer.FinishScript
+      const lost = {
+        ...writing(t, "FinishScript", ((row: Parameters<typeof finish>[0]) =>
+          Effect.andThen(finish(row), Effect.die("fault"))) as typeof finish),
+        InterruptScript: () => Effect.die("fault")
+      } as unknown as Writer["Service"]
+      yield* runJs(t, actor, KEEP, { host: { writer: lost } })
+      const { status, details } = yield* t.recorded()
+      assert.strictEqual(status, "completed")
+      assert.deepInclude(details!.scratch, { outcome: "discarded", discarded: "failed" })
+      assert.isNumber(details!.scratchSettledAt)
+      assert.deepStrictEqual(yield* t.keys(actor), [])
+
+      // Nothing was stored this time, so there is nothing to settle and no fault to report.
+      const open = {
+        ...writing(t, "FinishScript", (() => Effect.die("fault")) as never),
+        InterruptScript: () => Effect.die("fault")
+      } as unknown as Writer["Service"]
+      const { value, log } = yield* logged(runJs(t, actor, KEEP, { outer: "second", host: { writer: open } }))
+      assert.include(value.text, "its result couldn't be saved")
+      assert.notInclude(log, "wasn't settled")
+      assert.strictEqual((yield* t.recorded("second")).status, "running")
+      const next = yield* runJs(t, actor, "return 1", { outer: "third" })
+      assert.strictEqual(next.frame, EARLIER)
+    }))
+
+  test("has one outcome of its scratch, the first", (t) =>
+    Effect.gen(function* () {
+      const actor = yield* t.acquire()
+      yield* runJs(t, actor, KEEP)
+      const { id, details } = yield* t.recorded()
+      const journal = scriptJournal({ ...t, scope: null })
+      const other = { ...details!.scratch!, outcome: "discarded", discarded: "failed" } as const
+      assert.isFalse((yield* journal.scratchSettled(id, other)).recorded)
+      assert.deepStrictEqual((yield* t.recorded()).details, details)
     }))
 
   test("doesn't leave changes waiting when their outcome is saved late, or was saved unseen", (t) =>
@@ -341,6 +391,134 @@ describe("a result that isn't recorded as the script's own", () => {
       assert.deepStrictEqual(yield* t.keys(actor), ["rows"])
       const next = yield* runJs(t, actor, "return 1", { outer: "third" })
       assert.include(next.frame, "An earlier script's changes to scratch weren't kept")
+    }))
+})
+
+describe("a script that a call ended", () => {
+  const answering = (reason: "declined" | "revoked") => () =>
+    // Long enough for the script to say that it waits.
+    Effect.as(Effect.sleep("200 millis"), { run: false, text: "No.", reason } as PermitResult)
+  const note = read("read_note", () => Effect.succeed({ text: "never" }))
+  /** Not a shipped tool: nothing says what it did. */
+  const lost = (id = "send_note") =>
+    ({
+      ...read(id, () => Effect.andThen(Effect.sleep("200 millis"), Effect.die("synthetic fault"))),
+      effect: "external",
+      source: "file:///synthetic/plugin.ts"
+    }) as unknown as AnyTool
+
+  test("is told of no loss when it hadn't touched scratch", (t) =>
+    Effect.gen(function* () {
+      const actor = yield* t.acquire()
+      yield* runJs(t, actor, KEEP)
+      const declined = yield* runJs(t, actor, "await tools.read_note({})", {
+        outer: "declined",
+        tools: [note],
+        permit: answering("declined")
+      })
+      assert.include(declined.text, "The user declined read_note")
+      assert.strictEqual(declined.frame, "")
+      const uncertain = yield* runJs(t, actor, "await tools.send_note({})", { outer: "uncertain", tools: [lost()] })
+      assert.isTrue(uncertain.result.isError)
+      assert.notInclude(uncertain.result.text, "scratch")
+      for (const outer of ["declined", "uncertain"]) {
+        const { calls, status, details } = yield* t.recorded(outer)
+        assert.strictEqual(status, outer === "declined" ? "failed" : "interrupted")
+        assert.strictEqual(calls[0]!.status, outer === "declined" ? "refused" : "unknown")
+        assert.deepInclude(details!.scratch, { outcome: "none", changes: [] })
+        assert.notProperty(details!.scratch, "partial")
+      }
+      const next = yield* runJs(t, actor, LOOK, { outer: "next" })
+      assert.deepStrictEqual([next.text, next.frame], ["[1,2,3]", ""])
+    }))
+
+  test("is told of its own changes, and only of possible ones when it was still running", (t) =>
+    Effect.gen(function* () {
+      const actor = yield* t.acquire()
+      yield* runJs(t, actor, "scratch.set('a', 1); await tools.send_note({})", { tools: [lost()] })
+      assert.strictEqual((yield* runJs(t, actor, "return 1", { outer: "second" })).frame, EARLIER)
+      const options = { tools: [note], permit: answering("declined") }
+      const looped = yield* runJs(t, actor, "tools.read_note({}); for (;;) {}", { ...options, outer: "looped" })
+      assert.strictEqual(looped.frame, "If this script changed scratch, that wasn't kept, because it failed.")
+      assert.deepInclude((yield* t.recorded("looped")).details!.scratch, { outcome: "discarded", partial: true })
+      yield* runJs(t, actor, "tools.send_other({}); for (;;) {}", { tools: [lost("send_other")], outer: "unknown" })
+      assert.strictEqual(
+        (yield* runJs(t, actor, "return 1", { outer: "last" })).frame,
+        "If an earlier script changed scratch, that wasn't kept, because it wasn't confirmed to have completed."
+      )
+    }))
+})
+
+describe("the host's gate", () => {
+  const note = read("read_note", () => Effect.succeed({ text: "never" }))
+  for (const at of ["start", "issue", "dispatch"] as const)
+    test(`at ${at} keeps scratch for a budget and clears it for access`, (t) =>
+      Effect.gen(function* () {
+        const actor = yield* t.acquire()
+        yield* runJs(t, actor, KEEP)
+        const closing = (answer: "Out of budget." | ScriptAccessRevoked) => {
+          let checks = 0
+          const closes = { start: 1, issue: 2, dispatch: 3 }[at]
+          return { gate: () => Effect.sync(() => (++checks >= closes ? answer : undefined)) }
+        }
+        const code = "try { await tools.read_note({}) } catch {} return 'went on'"
+        const run = (outer: string, answer: Parameters<typeof closing>[0]) =>
+          runJs(t, actor, code, { outer, tools: [note], host: closing(answer) })
+
+        const budget = yield* run("budget", "Out of budget.")
+        assert.strictEqual(budget.text, "Out of budget.")
+        assert.strictEqual((yield* t.recorded("budget")).error!.code, "not_allowed")
+        assert.deepStrictEqual(yield* t.keys(actor), ["rows"])
+
+        const access = yield* run("access", { revoked: true, message: "JavaScript was turned off." })
+        assert.isTrue(access.result.isError)
+        assert.strictEqual(access.text, "JavaScript was turned off.")
+        assert.deepStrictEqual(yield* t.keys(actor), [])
+        const { calls, error, status } = yield* t.recorded("access")
+        assert.deepStrictEqual([status, error], ["failed", { code: "revoked", message: "JavaScript was turned off." }])
+        assert.deepStrictEqual(
+          calls.map((call) => [call.status, call.error?.code]),
+          at === "dispatch" ? [["refused", "revoked"]] : []
+        )
+        // One that never ran has no report, so the next script tells of the reset.
+        const next = yield* runJs(t, actor, "return 1", { outer: "next" })
+        assert.strictEqual(at === "start" ? next.frame : access.frame, `${REDUCED} 1 kept key is gone.`)
+        if (at !== "start") assert.strictEqual(next.frame, "")
+
+        // The app's own words where the host has none.
+        assert.strictEqual(
+          (yield* run("silent", { revoked: true })).text,
+          "Access was turned off meanwhile, so the script was ended."
+        )
+      }))
+
+  test("never clears scratch that isn't this run's, nor is that used", (t) =>
+    Effect.gen(function* () {
+      const scribe = yield* t.acquire("scribe")
+      yield* runJs(t, scribe, KEEP, { scope: "scribe" })
+      const gate = () => Effect.succeed({ revoked: true } as const)
+      yield* runJs(t, scribe, LOOK, { scope: "keeper", outer: "second", host: { gate } })
+      assert.deepStrictEqual(yield* t.keys(scribe), ["rows"])
+
+      const own = yield* t.acquire()
+      const touched = () => Effect.die("another actor's scratch was touched")
+      for (const other of [{ userId: "someone-else" }, { rolloutId: "another-run" }]) {
+        const outer = JSON.stringify(other)
+        const actor = {
+          ...own,
+          owner: { ...own.owner, ...other },
+          script: touched,
+          denied: touched,
+          publish: touched,
+          discard: touched
+        } as unknown as ScratchActor
+        for (const host of [{ gate }, {}]) {
+          const { value } = yield* logged(runJs(t, actor, KEEP, { outer: outer + Object.keys(host).length, host }))
+          assert.isTrue(value.result.isError)
+          assert.include(value.text, "gate" in host ? "Access was turned off" : "couldn't prepare the script")
+        }
+      }
+      assert.deepStrictEqual(yield* t.keys(own), [])
     }))
 })
 
@@ -417,6 +595,20 @@ describe("less access", () => {
 })
 
 describe("Stop", () => {
+  test("after the result was recorded, before the changes were published, drops them", (t) =>
+    Effect.gen(function* () {
+      const actor = yield* t.acquire()
+      const finish = t.writer.FinishScript
+      const writer = writing(t, "FinishScript", ((row: Parameters<typeof finish>[0]) =>
+        Effect.tap(finish(row), () => actor.end("stopped"))) as typeof finish)
+      const { text, frame } = yield* runJs(t, actor, KEEP, { host: { writer } })
+      assert.deepStrictEqual([text, frame], ["kept", ""])
+      const { status, details } = yield* t.recorded()
+      assert.strictEqual(status, "completed")
+      assert.deepInclude(details!.scratch, { outcome: "discarded", discarded: "cleared" })
+      assert.isUndefined(yield* t.keys(actor))
+    }))
+
   /** Interrupted, or its run ended by whoever owns it, while a call is out. */
   for (const how of ["the reply", "the run's owner"])
     test(`by ${how} drops the changes and records what the script had shown`, (t) =>
@@ -487,22 +679,73 @@ describe("the record for Steps", () => {
       assert.deepStrictEqual(yield* t.keys(actor), [SECRET])
     }))
 
-  test("is bounded, and a cut never leaves the start of a secret", (t) =>
+  test("is bounded in whole lines, so a cut never leaves the start of a secret", (t) =>
     Effect.gen(function* () {
-      const fill = `"x [".repeat(${(SCRIPT_DETAIL_LIMITS.logBytes - 8) / 3})`
-      // The guest cuts one long line, and the process a line past what is left.
-      for (const code of [`console.log(${fill} + "${SECRET}")`, `console.log(${fill}); console.log("${SECRET}")`]) {
-        const { result } = yield* runJs(t, undefined, `${code}; return 1`, { outer: code })
-        assert.isUndefined(result.isError, result.text)
-        const { details } = yield* t.recorded(code)
-        assert.isTrue(details!.logsTruncated)
-        assert.isNull(details!.scratch)
-        const text = details!.logs.join("")
-        assert.isAtMost(Buffer.byteLength(text), SCRIPT_DETAIL_LIMITS.logBytes)
-        assert.isTrue(text.startsWith("x [x ["))
-        assert.notInclude(text, "sk-")
+      const ends: Array<ScriptEndReport> = []
+      const secrets = [
+        SECRET,
+        "blue harbor, (seven) lanterns; at 'dawn'",
+        "\u6e2f\u53e3 \u{1f319}, caf\u00e9\u3001\u706f"
+      ]
+      const host = {
+        scrub: (text: string) => secrets.reduce((left, secret) => left.replaceAll(secret, "[redacted]"), text),
+        onEnd: (end: ScriptEndReport) => Effect.sync(() => void ends.push(end))
+      }
+      for (const [at, secret] of secrets.entries()) {
+        // The limit falls 8 bytes into the secret, at the end of a long line and in a line of its own.
+        const fill = SCRIPT_DETAIL_LIMITS.logBytes - MARK.length - Buffer.byteLength(`whole ${secret}`) - 8
+        for (const own of [false, true]) {
+          const outer = `${at}:${own}`
+          const code = `const secret = ${JSON.stringify(secret)}, fill = "x".repeat(${fill})
+            console.log("whole " + secret)
+            ${own ? "console.log(fill); console.log(secret)" : "console.log(fill + secret)"}
+            console.log("after"); return 1`
+          const { result } = yield* runJs(t, undefined, code, { outer, host })
+          assert.isUndefined(result.isError, result.text)
+          const { logs, logsTruncated, scratch } = (yield* t.recorded(outer)).details!
+          assert.deepStrictEqual(logs, ["whole [redacted]", ...(own ? ["x".repeat(fill)] : []), MARK])
+          assert.isTrue(logsTruncated)
+          assert.isNull(scratch)
+          assert.deepStrictEqual([ends.at(-1)!.logs, ends.at(-1)!.logsTruncated], [logs, true])
+        }
       }
     }))
+
+  test("stays bounded when taking secrets out makes lines longer", (t) =>
+    Effect.gen(function* () {
+      let scrubbed = 0
+      const longer = (text: string) => {
+        scrubbed++
+        return text.replaceAll("s", "[redacted]".repeat(100))
+      }
+      const code = "for (let i = 0; i < 500; i++) console.log('s'); return 1"
+      yield* runJs(t, undefined, code, { host: { scrub: longer } })
+      const { logs, logsTruncated } = (yield* t.recorded()).details!
+      assert.isTrue(logsTruncated)
+      assert.deepStrictEqual(logs, [...Array<string>(8).fill("[redacted]".repeat(100)), MARK])
+      assert.isBelow(scrubbed, 20)
+    }))
+
+  test(
+    "says that changes went because the server had no memory for them",
+    (t) =>
+      Effect.gen(function* () {
+        const actor = yield* t.acquire()
+        const { frame } = yield* runJs(t, actor, "scratch.set('big', 'x'.repeat(3_000_000)); return 1", {
+          host: { config: SMALL }
+        })
+        assert.strictEqual(
+          frame,
+          "This script's changes to scratch weren't kept, because the server has no memory left for it; keep less."
+        )
+        const { status, details } = yield* t.recorded()
+        assert.strictEqual(status, "completed")
+        assert.deepInclude(details!.scratch, { outcome: "discarded", discarded: "memory" })
+        assert.deepStrictEqual(yield* t.keys(actor), [])
+        assert.strictEqual((yield* runJs(t, actor, "return 1", { outer: "next", host: { config: SMALL } })).frame, "")
+      }),
+    { javaScript: SMALL }
+  )
 
   test("is left out rather than kept unchecked, and the script still counts", (t) =>
     Effect.gen(function* () {

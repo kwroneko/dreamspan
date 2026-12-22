@@ -569,7 +569,13 @@ describe("limits", () => {
     const bytes = Buffer.byteLength(noisy.logs.join(""))
     expect(bytes).toBeGreaterThan(8000)
     expect(bytes).toBeLessThan(8300)
-    expect(noisy.logs.at(-1)).toContain("[more output was dropped]")
+    expect(noisy.logs.at(-1)).toBe("[more output was dropped]")
+    // Whole lines or nothing, wherever the limit falls, and none after the first that didn't fit.
+    for (const cut of ["'é'.repeat(4096)", "'x' + '\u{1f319}'.repeat(3000)", "'x'.repeat(8192)", "'x'.repeat(8180)"])
+      expect((await run(`console.log('one'); console.log(${cut}); console.log('two')`)).logs).toEqual([
+        "one",
+        "[more output was dropped]"
+      ])
     expect((await run("for (let i = 0; i < 5000; i++) console.log(''); return 1")).logs).toHaveLength(1000)
   })
 
