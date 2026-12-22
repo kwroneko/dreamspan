@@ -305,7 +305,26 @@ describe("an image that may not be seen now", () => {
       const cases = [
         [{ vision: false }, tools, [], "The 2 images this script chose aren't shown now: this model does not accept"],
         [{ host: { imageAllowed: () => Effect.succeed(false) } }, tools, [], "The 2 images"],
-        [{ host: { imageAllowed: () => Effect.die("synthetic") } }, tools, [], "The 2 images"],
+        // Access that can't be read shows nothing, and doesn't say that anything is gone.
+        ...[Effect.fail("synthetic"), Effect.die("synthetic")].map(
+          (failing) =>
+            [
+              { host: { imageAllowed: () => failing } },
+              tools,
+              [],
+              "The 2 images this script chose aren't shown now: they couldn't be loaded."
+            ] as const
+        ),
+        [
+          {
+            host: {
+              imageAllowed: ({ tool: name }) => (name === "camera" ? Effect.fail("synthetic") : Effect.succeed(true))
+            }
+          },
+          tools,
+          [portrait],
+          "Of the 2 images this script chose, image 1 isn't shown now: it couldn't be loaded."
+        ],
         [
           { host: { imageAllowed: ({ tool: name }) => Effect.succeed(name === "camera") } },
           tools,
@@ -363,6 +382,38 @@ describe("an image that may not be seen now", () => {
       )
       // The record itself never changed.
       assert.strictEqual((yield* t.scripts())[0]!.result!.text, live.result.text)
+    }))
+
+  test("isn't first shown where that can't be read, and is called gone only when it is", (t) =>
+    Effect.gen(function* () {
+      const [photo, portrait] = yield* Effect.all([picture("blue"), picture("green")])
+      yield* inLibrary(t, "portrait", portrait)
+      const code = `
+        const held = await tools.inspect_image({ media_id: "portrait" })
+        const shots = await tools.camera({})
+        showImage(held.images[0].handle)
+        showImage(shots.images[0].handle)
+        return "two"`
+      const unread = "No image is shown. An image couldn't be loaded."
+      const gone = "No image is shown. An image handle is unknown, expired or no longer available."
+      const failing = Effect.fail("synthetic")
+      const cases: ReadonlyArray<readonly [Effect.Effect<boolean, string>, Effect.Effect<boolean, string>, string]> = [
+        [failing, Effect.succeed(true), unread],
+        [Effect.succeed(true), Effect.die("synthetic"), unread],
+        [failing, Effect.succeed(false), gone]
+      ]
+      for (const [at, [library, shot, why]] of cases.entries()) {
+        const host = {
+          imageAllowed: ({ tool: name }: { readonly tool: string }) => (name === "camera" ? shot : library)
+        }
+        const out = yield* runJs(t, code, [camera(photo), inspect], seeing(t, { outer: `live-${at}`, host }))
+        assert.isUndefined(out.result.images, why)
+        assert.isUndefined(out.result.isError)
+        assert.strictEqual(out.text, "two")
+        assert.include(out.frame, why)
+      }
+      // Nothing was shown, so nothing was recorded as shown.
+      assert.isEmpty(yield* kept(t))
     }))
 
   test("is pruned as a run's other images are, once the run is over", (t) =>

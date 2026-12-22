@@ -1823,8 +1823,8 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
           timestamp: Date.now()
         })
     }
-    const readStoryMcp = run.storyMcpLive
-      ? run.storyMcpLive.choicesNow.pipe(Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>))
+    const storyMcpNow: Effect.Effect<Readonly<Record<string, boolean>>, unknown> = run.storyMcpLive
+      ? run.storyMcpLive.choicesNow
       : run.storyHelperMcpIds !== undefined
         ? Effect.succeed(
             Object.fromEntries([...run.storyHelperMcpIds].map((id) => [id, true])) as Readonly<Record<string, boolean>>
@@ -1837,8 +1837,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
               ...(input.request.forkId ? { forkId: input.request.forkId } : {})
             })
             return foldState(events).agentMcp ?? {}
-          }).pipe(Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>))
-    const storyMcpChoices = run.allowsOutside === true ? undefined : yield* readStoryMcp
+          })
     const permit = makePermit({
       registries: execution,
       reader: run.reader,
@@ -1846,11 +1845,12 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       userId,
       chatId,
       rolloutId,
-      ...(storyMcpChoices !== undefined
+      ...(run.allowsOutside !== true
         ? {
             story: {
-              mcpChoices: storyMcpChoices,
-              choicesNow: readStoryMcp,
+              // Where the live ones can't be read, its calls get no server.
+              mcpChoices: {},
+              choicesNow: storyMcpNow,
               ...(run.storyMcpLive?.workflowBindingsNow
                 ? { workflowBindingsNow: run.storyMcpLive.workflowBindingsNow }
                 : {})

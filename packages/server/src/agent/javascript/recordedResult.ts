@@ -125,8 +125,11 @@ export const recoverScriptResult = (input: {
   readonly recorded: ScriptResult
   /** The model given the result now accepts images. */
   readonly vision: boolean
-  /** Whether an image of this tool may be seen here now: its tool, server or permission may be gone. */
-  readonly allowed: (image: ScriptImageAccess) => Effect.Effect<boolean>
+  /**
+   * Whether an image of this tool may be seen here now: its tool, server or permission may be gone.
+   * Where it fails, nobody knows: the image is left out as one that couldn't be loaded.
+   */
+  readonly allowed: (image: ScriptImageAccess) => Effect.Effect<boolean, unknown>
 }): Effect.Effect<ToolOutput> =>
   Effect.gen(function* () {
     const { reader, media, userId, rolloutId, scope, outerCallId, recorded, vision, allowed } = input

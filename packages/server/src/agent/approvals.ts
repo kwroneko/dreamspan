@@ -210,6 +210,49 @@ export const makePermit = ({ reader, writer, ...access }: PermitDeps): Permit =>
   Object.assign(permitWith({ reader, writer, ...access }), { access })
 
 /**
+ * What a story allows now, read once. Fails where it can't be read: a call then goes by no servers
+ * or by the frozen choices (`readMcpAccess`), neither of which says what is so now.
+ */
+const storyNow = (story: NonNullable<PermitDeps["story"]>) =>
+  Effect.gen(function* () {
+    const bindings = story.workflowBindingsNow ? yield* story.workflowBindingsNow : null
+    if (bindings !== null) return { mcpChoices: story.mcpChoices, workflowBindingsNow: Effect.succeed(bindings) }
+    return { mcpChoices: story.choicesNow ? yield* story.choicesNow : story.mcpChoices }
+  })
+
+/**
+ * Whether what this tool gave earlier may still be seen, by the access its calls go by now: the same
+ * grants, servers and live bindings, where a permit would refuse the call outright. It never asks the
+ * user anything, and a grant that asks first counts unless `asks` is false (a run that can't ask).
+ * Fails where the access can't be read.
+ */
+export const stillAllowed = (
+  deps: Omit<PermitDeps, "writer">,
+  tool: Pick<RolloutTool<never>, "capability" | "requiredCapabilities" | "effect" | "mcp">,
+  { asks = true }: { readonly asks?: boolean } = {}
+) =>
+  Effect.gen(function* () {
+    const { capability, requiredCapabilities = [], effect, mcp } = tool
+    // As `resolveMode` has it: what leaves the reply without a capability is off.
+    if (capability === undefined && !IN_REPLY.has(effect)) return false
+    const needed = capability === undefined ? requiredCapabilities : [capability, ...requiredCapabilities]
+    if (needed.length > 0) {
+      const grants = new Map<string, CapabilityMode>(
+        (yield* deps.reader.WorkshopGrants({
+          userId: deps.userId as never,
+          chatId: deps.chatId as never,
+          now: Date.now()
+        })).map((g) => [g.capability, g.mode])
+      )
+      const modes = needed.map((id) => resolveMode(deps.registries, grants, id, effect))
+      if (modes.some((mode) => mode === "off" || (mode === "ask" && !asks))) return false
+    }
+    if (mcp === undefined) return true
+    const story = deps.story && (yield* storyNow(deps.story))
+    return (yield* readMcpAccess({ ...deps, ...(story ? { story } : {}) }))(mcp).standing === "allowed"
+  })
+
+/**
  * Interrupting it (Stop) while it waits cancels the approval, and the call's result says it was
  * stopped, as for any running tool.
  */

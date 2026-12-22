@@ -5,7 +5,7 @@ import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { Effect } from "effect"
 import type { RunJavaScript } from "../../src/agent/javaScript.ts"
 import type { AgentRun } from "../../src/agent/session.ts"
-import type { FrozenTool } from "../../src/agent/tools.ts"
+import type { FrozenTool, RolloutTool } from "../../src/agent/tools.ts"
 import { ExecutionRegistry } from "../../src/execution.ts"
 import { testConfig } from "./config.ts"
 import { eventually, finished } from "./generation.ts"
@@ -39,6 +39,20 @@ export const description = (api: Api) =>
 export const edit = (text: string) => ({ card: "Assistant", changes: [{ field: "description", text }] })
 export const editCode = (text: string) => `return (await tools.edit_card(${JSON.stringify(edit(text))})).text`
 
+/** Offers a synthetic tool in workshops. */
+export const offerTool = (tool: RolloutTool) =>
+  Effect.gen(function* () {
+    const registry = yield* ExecutionRegistry
+    yield* registry.rolloutTools.register(tool)
+    const planner = registry.orchestrationModes.get("workshop")!
+    yield* registry.orchestrationModes.register({
+      ...planner,
+      plan: (input) => {
+        const plan = planner.plan(input)
+        return { ...plan, tools: [...plan.tools, tool.id] }
+      }
+    })
+  })
 /** Changes every agent run a planner starts, as a later planner would, and keeps them. */
 export const changeRuns = (change: (agent: AgentRun) => Partial<AgentRun>) =>
   Effect.gen(function* () {
