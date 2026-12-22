@@ -8852,8 +8852,9 @@ const ReadOpsOwn = RpcGroup.make(
         })
       ),
       /**
-       * JavaScript only is asked for and what the reply is told of it was guessed: what planning it
-       * needs (`NextRun`, chat/nextOffer.ts), as JSON; never published.
+       * What the reply is told was guessed where only its plan knows: JavaScript only is asked for, or
+       * its listed tools dropped the prefill. What planning it needs (`NextRun`, chat/nextOffer.ts), as
+       * JSON; never published.
        */
       run: Schema.optionalKey(Schema.String)
     }),

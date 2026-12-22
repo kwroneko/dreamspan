@@ -65,7 +65,7 @@ export const sentReplyJavaScript = <E>(
 
 /** How the next reply's prompt is told it calls tools. */
 export interface ToldRun {
-  /** It's a tool run, so it sends no prefill. */
+  /** It's a tool run, so it sends no prefill. Guessed from the tools listed, which may all resolve to none. */
   readonly toolRun: boolean
   readonly javaScript: JavaScriptAssembly | null
 }

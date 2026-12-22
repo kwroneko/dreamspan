@@ -359,6 +359,51 @@ describe("a preview's messages", () => {
   })
 })
 
+describe("the context chip", () => {
+  for (const mode of ["mixed", "off"] as const)
+    it.live(`counts the prefill of a reply whose listed tools resolve to none (${mode})`, () => {
+      const dataDir = tempDir("javascript-preview")
+      return Effect.gen(function* () {
+        const mock = yield* provider({ answer: plainAnswer })
+        const api = yield* client()
+        yield* account(api, mode)
+        // A reference tool, and no reference folder.
+        const workflow = yield* api.CreateWorkflow({
+          label: "Synthetic",
+          doc: {
+            schema_version: WORKFLOW_SCHEMA_VERSION,
+            slots: { models: [builtinModelSlot("main")], presets: [builtinPresetSlot("main")], tools: [] },
+            stages: [stage({ id: "reply", builtinTools: ["ref_read_file"] })]
+          }
+        })
+        const { chat } = yield* generateReply(api, {
+          connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1`, providerSettings: { toolLoading: "every" } },
+          model: { tools: true, prefill: "assistant" },
+          preset: { assistant_prefill: "SYNTHETIC_PREFILL" },
+          state: [followsAccount(true)],
+          before: (chat) =>
+            api.ChangeCast({
+              chatId: chat.id,
+              forkId: chat.currentForkId,
+              slotId: chat.activeLeafSlotId,
+              change: { _tag: "Workflow", ref: workflow.id }
+            })
+        })
+        const sent = mock.requests().at(-1)
+        assert.isEmpty(sentTools(sent))
+        assert.include(JSON.stringify(sent!.body), "SYNTHETIC_PREFILL")
+        const leafSlotId = (yield* api.GetChat({ chatId: chat.id })).activeLeafSlotId
+        const next = yield* preview(api, chat.id, leafSlotId)
+        assert.include(JSON.stringify(next!.messages), "SYNTHETIC_PREFILL")
+        const { size } = yield* api.GetNextContext({ chatId: chat.id, leafSlotId })
+        assert.strictEqual(
+          size!.tokens,
+          next!.messages.reduce((sum, message) => sum + message.tokens, 0)
+        )
+      }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
+    })
+})
+
 describe("a workflow's preview", () => {
   it.live("plans each stage as the turn does, in its order", () => {
     const dataDir = tempDir("javascript-preview")
