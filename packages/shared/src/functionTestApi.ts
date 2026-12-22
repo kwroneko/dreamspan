@@ -2,8 +2,7 @@
 // editor sends, and what comes back. The only RPC that runs a function for the user. It writes
 // nothing and reaches no real tool: `tools.x` answers from the request's own results, in order.
 //
-// Not part of `AppApi` yet: the server has no handler for it. ARCHITECTURE.md, "Fixture tests of
-// stored functions", has what a handler must do and how to mount both sides.
+// ARCHITECTURE.md, "Fixture tests of stored functions", has what the server does with it.
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { ChatId, ForkId } from "./chatPosition.ts"
@@ -20,12 +19,12 @@ const MAX_TEST_DATA_DEPTH = 64
 /** The name of a tool, or of a function as it's called. */
 export const MAX_TOOL_NAME = 200
 /** Calls a trace lists, from the first. */
-const MAX_TEST_CALLS = 256
+export const MAX_TEST_CALLS = 256
 /** One call's arguments or result, as shown. */
-const MAX_CALL_TEXT = 2 * 1024
-const MAX_VALUE_TEXT = 64 * 1024
-const MAX_LOG_TEXT = 8 * 1024
-const MAX_MESSAGE = 2000
+export const MAX_CALL_TEXT = 2 * 1024
+export const MAX_VALUE_TEXT = 64 * 1024
+export const MAX_LOG_TEXT = 8 * 1024
+export const MAX_MESSAGE = 2000
 
 const utf8 = new TextEncoder()
 export const testDataBytes = (value: unknown) => utf8.encode(JSON.stringify(value)).length

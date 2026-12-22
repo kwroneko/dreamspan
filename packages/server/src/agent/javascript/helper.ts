@@ -26,7 +26,9 @@ import {
   GUEST_STACK_BYTES,
   INTERPRETER_BYTES,
   type Start,
-  type ToHelper
+  startOf,
+  type ToHelper,
+  type TracedFailure
 } from "./protocol.ts"
 import { type Checker, makeChecker, makeSchemas } from "./schemaGuest.ts"
 
@@ -87,12 +89,14 @@ interface Failure {
   readonly code: string
   readonly message: string
   readonly callId?: string | undefined
+  /** For a trace. */
+  readonly traced: TracedFailure
 }
 /** `value`: JSON text, or undefined when nothing was returned. */
 type Outcome = { readonly value: QuickJSHandle | undefined } | Failure
 
 const start = async (
-  { code, bootstrap, names, limits, scratchBytes, functions, check }: Start,
+  { code, bootstrap, names, limits, scratchBytes, functions, check, trace }: Start,
   entries: Map<string, Buffer>
 ) => {
   // This maximum is the heap limit. QuickJS's own can't be: compiled to WebAssembly it counts a
@@ -393,11 +397,22 @@ const start = async (
     // What it left running is over now, so it is.
     if (!actor.open) tasks.push(() => conclude(actor))
   }
-  const answerFailure = (actor: Actor, id: number, failure: Failure & { readonly function?: string }) => {
+  const answerFailure = (
+    actor: Actor,
+    id: number,
+    failure: Omit<Failure, "traced"> & { readonly function?: string }
+  ) => {
     const text = newText(JSON.stringify(failure))
     if (!text) return
     answer(actor, id, false, text)
     text.dispose()
+  }
+
+  /** What a trace shows of data, or "" of none. The script is over when there was no room to read it. */
+  const tracedJson = (data: QuickJSHandle | undefined): string => {
+    if (data === undefined) return ""
+    const json = jsonOf(data)
+    return json === "" ? "" : JSON.stringify(startOf(json, trace!))
   }
 
   /** Reports a use's end once its own calls are settled. The caller goes on when that's recorded. */
@@ -406,17 +421,27 @@ const start = async (
     if (done || !outcome || use.waiting > 0) return
     use.outcome = undefined
     const failure = "code" in outcome ? outcome : undefined
+    const gave = failure || trace === undefined ? undefined : tracedJson((outcome as Exclude<Outcome, Failure>).value)
+    if (done) return
     const id = request(() => {
-      if (failure) answerFailure(caller!, use.id, { ...failure, function: use.name! })
-      else {
+      if (failure) {
+        const { code, message, callId } = failure
+        answerFailure(caller!, use.id, { code, message, callId, function: use.name! })
+      } else {
         const { value } = outcome as Exclude<Outcome, Failure>
         answer(caller!, use.id, true, value)
         value?.dispose()
       }
       if (use.realm) over.push(use.realm)
     })
-    const error = failure && JSON.stringify({ code: failure.code, message: failure.message })
-    send({ type: "end", id, frame: use.id, ok: !failure }, error)
+    const error =
+      failure &&
+      JSON.stringify({
+        code: failure.code,
+        message: failure.message,
+        ...(trace !== undefined && { traced: { ...failure.traced, cause: failure.traced.cause.slice(0, 4000) } })
+      })
+    send({ type: "end", id, frame: use.id, ok: !failure }, error ?? gave)
   }
   const endUse = (use: Actor, outcome: Outcome) => {
     use.open = false
@@ -490,6 +515,8 @@ const start = async (
     use: (name, args) => {
       const chosen = text(name!)
       if (chosen === "") return outOfMemory()
+      const shown = trace === undefined ? undefined : tracedJson(args)
+      if (done) return
       waiting++
       actor.waiting++
       // Kept as the guest's own string, so it counts as the script's memory.
@@ -499,7 +526,7 @@ const start = async (
         else answerFailure(actor, id, JSON.parse(payload) as Failure)
         data.dispose()
       })
-      send({ type: "begin", id, name: chosen, caller: actor.id })
+      send({ type: "begin", id, name: chosen, caller: actor.id }, shown)
       return realm.newNumber(id)
     },
     log: (line) => {
@@ -556,8 +583,14 @@ const start = async (
       if (result.error) return { error: result.error }
       result.value.dispose()
     },
-    badValue: (problem) => {
-      endUse(actor, { code: "invalid_result", message: `${whatOf(actor)}: ${text(problem!)}` })
+    badValue: (handle) => {
+      const problem = text(handle!)
+      const why = /^result is larger than \d/.test(problem) ? "size" : "result"
+      endUse(actor, {
+        code: "invalid_result",
+        message: `${whatOf(actor)}: ${problem}`,
+        traced: { why, cause: problem, passed: false }
+      })
     },
     value: (value) => {
       const empty = realm.typeof(value!) === "undefined"
@@ -567,7 +600,16 @@ const start = async (
           const problem = checked(actor.name!, "result", kept)
           if (done) return
           if (problem) kept?.dispose()
-          endUse(actor, problem ? { code: "invalid_result", message: `${whatOf(actor)}: ${problem}` } : { value: kept })
+          endUse(
+            actor,
+            problem
+              ? {
+                  code: "invalid_result",
+                  message: `${whatOf(actor)}: ${problem}`,
+                  traced: { why: "result", cause: problem, passed: false }
+                }
+              : { value: kept }
+          )
         })
         return
       }
@@ -581,9 +623,11 @@ const start = async (
     unfinished: () => {
       if (!actor.caller)
         return finishError("Error", withCancelled(`The script ended before all its ${CALLS} did; await every call`), "")
+      const cause = "it ended before all its calls did; await every call"
       endUse(actor, {
         code: "unfinished_calls",
-        message: `${whatOf(actor)}: it ended before all its calls did; await every call`
+        message: `${whatOf(actor)}: ${cause}`,
+        traced: { why: "unfinished", cause, passed: false }
       })
     },
     error: (name, message, stack, code, callId) => {
@@ -595,12 +639,18 @@ const start = async (
       const nothing = cause === `${what} threw null` ? ", usually because the script ran out of memory" : ""
       const at = /fn\.\w{1,64}:(\d{1,9})(?::(\d{1,9}))?/.exec(trace)
       // The body starts on the second line of what was compiled.
-      const place = at ? ` line ${Math.max(1, Number(at[1]) - 1)}${at[2] ? `, column ${at[2]}` : ""}` : ""
+      const line = at ? Math.max(1, Number(at[1]) - 1) : undefined
+      const column = at?.[2] ? Number(at[2]) : undefined
+      const place = line === undefined ? "" : ` line ${line}${column === undefined ? "" : `, column ${column}`}`
+      const passed = kind === "FunctionError"
+      const whole = `${passed ? "" : `${kind}: `}${cause}${nothing}`
+      const why = kind === "InternalError" && cause.startsWith("out of memory") ? "memory" : "thrown"
       endUse(actor, {
         code: given(code) ?? "function_failed",
         // The cause first, then each function it passed through.
-        message: `${kind === "FunctionError" ? "" : `${kind}: `}${cause}${nothing} (${what}${place})`,
-        callId: given(callId)
+        message: `${whole} (${what}${place})`,
+        callId: given(callId),
+        traced: { why, cause: whole, passed, line, column }
       })
     }
   })
@@ -667,14 +717,23 @@ const start = async (
   const begin = (use: Actor, args: QuickJSHandle) => {
     const name = use.name!
     const what = whatOf(use)
-    const refuse = (code: string, message: string) => endUse(use, { code, message: `${what}: ${message}` })
+    const refuse = (
+      code: string,
+      why: TracedFailure["why"],
+      message: string,
+      place: Pick<TracedFailure, "line" | "column"> = {}
+    ) => endUse(use, { code, message: `${what}: ${message}`, traced: { why, cause: message, passed: false, ...place } })
     const closed = closedOf(use.caller!)
-    if (closed) return refuse("caller_ended", `${whatOf(closed)} ended before this could begin`)
+    if (closed) return refuse("caller_ended", "refused", `${whatOf(closed)} ended before this could begin`)
     const { body, problem } = definitions.get(name)!
-    if (problem) return refuse("invalid_function", problem)
+    if (problem) {
+      const at = / \(line (\d+), column (\d+)\)$/.exec(problem)
+      const place = at ? { line: Number(at[1]), column: Number(at[2]) } : {}
+      return refuse("invalid_function", problem.startsWith("SyntaxError") ? "syntax" : "schema", problem, place)
+    }
     const wrong = checked(name, "args", args)
     if (done) return
-    if (wrong) return refuse("invalid_arguments", wrong)
+    if (wrong) return refuse("invalid_arguments", "arguments", wrong)
     use.realm = newRealm(use)
     if (!use.realm) return
     const { context, guest } = use.realm
