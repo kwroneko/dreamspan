@@ -24,6 +24,10 @@ describe("the maps in the story library", () => {
     expect(boardSvg(publicBoard(chapel))).not.toContain("Guard")
     expect(boardSvg(chapel)).toContain("Guard")
   })
+  it("picks the bridge drawn over the river and keeps taps beyond a token in the next cell", () => {
+    expect(piecesAt(newScene("crossing", "bridge"), [8, 6])[0]?.kind).toBe("rect")
+    expect(piecesAt(chapel, [6.51, 11]).some((t) => t.label === "Bram")).toBe(false)
+  })
   it("translates an entire wall", () => {
     expect(
       relocate(

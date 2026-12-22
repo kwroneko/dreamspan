@@ -212,6 +212,7 @@ export function MapSurface({
           }}
           onPointerLeave={() => setCursor(null)}
           onKeyDown={(e) => {
+            if (e.ctrlKey || e.altKey || e.metaKey) return
             const p = cursor ?? point ?? [0, 0]
             if (e.key === "Enter" || e.key === " ") onPick(p, p)
             else if (e.key === "+" || e.key === "=") zoom(1.4)

@@ -220,7 +220,15 @@ export function boardArt(board: Board, prefix: string, options: BoardArtOptions 
       images.set(mediaId, key)
       defs.push({
         tag: "image",
-        attrs: { id: key, href: src, x: 0, y: 0, width: 1, height: 1, preserveAspectRatio: "none" }
+        attrs: {
+          id: key,
+          href: src,
+          x: 0,
+          y: 0,
+          width: 1,
+          height: 1,
+          preserveAspectRatio: mediaId === board.background?.mediaId ? "none" : "xMidYMid slice"
+        }
       })
     }
     return { tag: "use", attrs: { href: "#" + key } }

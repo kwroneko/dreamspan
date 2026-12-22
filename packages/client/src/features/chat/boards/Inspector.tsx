@@ -120,7 +120,7 @@ export function Setup({ board, set, upload }: { board: Board; set: (b: Board) =>
               hint="Fit the image to the whole map"
               onClick={() => change({ background: { mediaId: bg.mediaId } })}
             >
-              Reset alignment
+              Stretch to grid
             </Button>
             <Button
               variant="ghost"

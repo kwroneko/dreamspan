@@ -1468,6 +1468,17 @@ function ChatSurface({
     focused && !(open && (full || narrow))
   )
   const space = useRef<HTMLDivElement>(null)
+  const mapPanel = useRef<HTMLElement>(null)
+  const hadMap = useRef(false)
+  useLayoutEffect(() => {
+    if (open && focused) mapPanel.current?.focus({ preventScroll: true })
+    else if (hadMap.current && !panelOpen && focused) {
+      const chat = chatMain.current
+      const returnTo = chat?.querySelector<HTMLElement>("[data-map-toggle]") ?? chat
+      returnTo?.focus({ preventScroll: true })
+    }
+    hadMap.current = open
+  }, [open, focused, panelOpen, chatMain, mapPlace])
   useLayoutEffect(() => {
     if (!open || !space.current) return
     const node = space.current
@@ -1592,6 +1603,7 @@ function ChatSurface({
                   {maps && view.cast?.boards?.name && (
                     <Button
                       variant="secondary"
+                      data-map-toggle=""
                       hint="Show or hide the current map"
                       aria-pressed={open}
                       className="relative mx-auto mb-1 max-w-[90%] rounded-full!"
@@ -1608,8 +1620,17 @@ function ChatSurface({
                 </div>
                 {open && (
                   <aside
+                    ref={mapPanel}
+                    tabIndex={-1}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && !e.defaultPrevented && !mapPlace.startsWith("edit:")) {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setMapPlace(null)
+                      }
+                    }}
                     aria-label="Story maps"
-                    className={`@container/maps flex min-h-0 min-w-0 flex-col border-l border-border bg-surface ${full || narrow ? "absolute inset-0 z-20" : "w-[48%]"}`}
+                    className={`@container/maps flex min-h-0 min-w-0 flex-col border-l border-border bg-surface outline-none ${full || narrow ? "absolute inset-0 z-20" : "w-[48%]"}`}
                   >
                     <Suspense
                       fallback={

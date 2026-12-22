@@ -22,6 +22,7 @@ interface Props {
   target: string
   revision: string
   activate: boolean
+  creating: boolean
   wasActive: boolean
   missing: boolean
   save: (change: BoardChange) => Promise<boolean>
@@ -68,7 +69,7 @@ function make(kind: BoardKind, points: readonly BoardPoint[]): BoardItem {
 }
 export function Editor(props: Props) {
   const { target, revision, activate, cancel, done, save } = props
-  const [initial] = useState({ board: props.board, revision, activate })
+  const initial = { board: props.board, revision, activate }
   const form = useDurableForm(target, "Story map", initial)
   const { board } = form.values
   const [history, remember] = useState<readonly Board[]>([])
@@ -81,7 +82,7 @@ export function Editor(props: Props) {
   const [player, preview] = useState(false)
   const [tool, draw] = useState<Tool>("select")
   const [points, trace] = useState<readonly BoardPoint[]>([])
-  const conflict = revision !== form.values.revision || props.missing
+  const conflict = !props.creating && (revision !== form.values.revision || props.missing)
   if (!form.ready)
     return (
       <div className="p-3 text-sm">
@@ -153,7 +154,23 @@ export function Editor(props: Props) {
     try {
       const mediaId = await uploadImage(file)
       if (t) replace({ ...t, mediaId })
-      else set({ ...board, background: { mediaId } })
+      else {
+        const image = new Image()
+        const url = URL.createObjectURL(file)
+        try {
+          image.src = url
+          await image.decode()
+          const scale = Math.min(board.width / image.naturalWidth, board.height / image.naturalHeight)
+          const width = scale * image.naturalWidth,
+            height = scale * image.naturalHeight
+          set({
+            ...board,
+            background: { mediaId, width, height, x: (board.width - width) / 2, y: (board.height - height) / 2 }
+          })
+        } finally {
+          URL.revokeObjectURL(url)
+        }
+      }
     } catch (err) {
       warn(err instanceof Error ? err.message : "Image upload failed.")
     } finally {
@@ -164,7 +181,7 @@ export function Editor(props: Props) {
     lock(true)
     try {
       if (discard) {
-        if (await form.discard()) cancel()
+        if (await form.draft.discard()) cancel()
       } else if (
         await form.commit(async (values) => {
           const next = conflict
@@ -172,7 +189,7 @@ export function Editor(props: Props) {
             : values.board
           return save({
             board: next,
-            revision: conflict ? revision : values.revision,
+            revision: conflict || props.creating ? revision : values.revision,
             ...(conflict ? {} : values.activate ? { active: next.id } : props.wasActive ? { active: null } : {})
           })
         })
@@ -196,6 +213,7 @@ export function Editor(props: Props) {
     <>
       <div className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border px-2">
         <h2 className="min-w-0 flex-1 truncate font-semibold">{player ? "Player view" : "Edit map"}</h2>
+        <MapButton icon="close" label="Close and keep draft" run={cancel} disabled={busy} />
         <MapButton
           label="Undo map edit"
           icon="undo"
@@ -214,7 +232,6 @@ export function Editor(props: Props) {
           selected={player}
           run={() => preview(!player)}
         />
-        {form.refusedAction}
         <Button variant="ghost" hint="Discard this draft" disabled={busy} onClick={() => void finish(true)}>
           Discard
         </Button>
@@ -228,7 +245,7 @@ export function Editor(props: Props) {
         </Button>
       </div>
       <UserDraftStatus draft={form.draft} />
-      {conflict && (
+      {conflict && !busy && (
         <div role="status" className="px-3 py-1 text-sm">
           The story map changed while you were editing. Save a separate copy or discard your draft.
         </div>

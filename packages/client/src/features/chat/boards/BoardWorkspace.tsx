@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useState } from "react"
 import type { Board, BoardChange, BoardSet } from "@dreamspan/shared/board.ts"
 import { publicBoard } from "@dreamspan/shared/boardEngine.ts"
+import { useDurableForm } from "../../editor/durable.tsx"
 import { useAction } from "../../../actions.tsx"
 import { Button } from "../../../ui/Button.tsx"
 import { Icon } from "../../../ui/Icon.tsx"
@@ -34,9 +35,15 @@ function print(board: Board) {
 
 export default function BoardWorkspace({ session, view, userId, place, choose, wide, expanded, expand }: Props) {
   const [set, show] = useState<BoardSet | null>(null)
+  // One unfinished creation per branch. Its address survives losing the URL, even for a copy.
+  const newTarget = ["map", session.id, view.forkId, "new", "draft"].join(":")
+  const newMap = useDurableForm(newTarget, "Story map", { board: null as Board | null })
+  const pending = newMap.values.board
   const [undo, setUndo] = useState<BoardChange | null>(null)
   const [confirm, ask] = useState<string | null>(null)
-  const [error, warn] = useState("")
+  const [writeError, warn] = useState("")
+  const [readError, report] = useState("")
+  const error = writeError || readError
   const [reload, retry] = useState(0)
   const reader = useAction()
   const writer = useAction()
@@ -44,8 +51,10 @@ export default function BoardWorkspace({ session, view, userId, place, choose, w
   const read = useEffectEvent(async (cancelled: () => boolean) => {
     const response = await reader.run((api) => api("GetBoards", at))
     if (cancelled()) return
-    if (response.ok) show(response.value)
-    else warn(response.error.message)
+    if (response.ok) {
+      report("")
+      show(response.value)
+    } else report(response.error.message)
   })
   useEffect(() => {
     let cancelled = false
@@ -75,7 +84,10 @@ export default function BoardWorkspace({ session, view, userId, place, choose, w
       }
       show(response.value)
       ask(null)
-    } else warn(response.error.message)
+    } else {
+      if (response.error.reason === "stale") showToast({ title: response.error.message })
+      else warn(response.error.message)
+    }
     // Resolve any race with a notification, including a change on the next swipe.
     retry((r) => r + 1)
     return response.ok
@@ -162,7 +174,8 @@ export default function BoardWorkspace({ session, view, userId, place, choose, w
       ) : edit ? (
         <Editor
           key={place}
-          target={["map", session.id, view.forkId, id].join(":")}
+          target={mode === "existing" ? ["map", session.id, view.forkId, id].join(":") : newTarget}
+          creating={mode !== "existing" && !set.boards.some((b) => b.id === id)}
           board={seed}
           revision={set.revision}
           activate={mode !== "existing" || set.active === id}
@@ -173,7 +186,7 @@ export default function BoardWorkspace({ session, view, userId, place, choose, w
           cancel={back}
         />
       ) : !library ? (
-        <Explore key={active.id + ":" + set.revision} scene={active} insert={insert} />
+        <Explore key={[active.id, active.width, active.height].join(":")} scene={active} insert={insert} />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto bg-canvas">
           <div className="mx-auto flex max-w-3xl flex-col gap-5 p-4">
@@ -229,6 +242,7 @@ export default function BoardWorkspace({ session, view, userId, place, choose, w
                               run={() => choose("edit:existing:" + b.id)}
                             />
                             <MapButton
+                              disabled={!newMap.ready || !!pending}
                               icon="copy"
                               label={"Copy " + b.name + " including hidden pieces"}
                               run={() => choose("edit:copy:" + freshId() + ":" + b.id)}
@@ -242,30 +256,47 @@ export default function BoardWorkspace({ session, view, userId, place, choose, w
                 })}
               </section>
             )}
-            <section>
-              <h3 className="mb-1 text-lg font-semibold">Create a map</h3>
-              <p className="mb-4 text-sm text-muted">
-                Start with an image or a grid, or adapt a scene. The editor shows hidden pieces.
-              </p>
-              <div className="grid gap-3 @min-[29rem]/maps:grid-cols-3">
-                {templates.map((t) => {
-                  const sample = newScene(t, t)
-                  return (
-                    <button
-                      type="button"
-                      className="group flex items-center gap-3 rounded-lg border border-border bg-surface p-2 text-left hover:border-accent focus-visible:ring-2 focus-visible:ring-focus @min-[29rem]/maps:flex-col @min-[29rem]/maps:items-start"
-                      key={t}
-                      onClick={() => choose("edit:" + t + ":" + freshId())}
-                    >
-                      <span className="aspect-[4/3] w-28 shrink-0 @min-[29rem]/maps:w-full">{print(sample)}</span>
-                      <span className="px-1 pb-1 text-sm font-medium">
-                        {t === "blank" ? "Blank or image" : sample.name}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            </section>
+            {pending ? (
+              <section className="flex flex-col gap-2">
+                <h3 className="font-semibold">Unfinished map</h3>
+                <p className="text-sm text-muted">
+                  Save or discard this draft before starting another map. The editor shows hidden pieces.
+                </p>
+                <Button
+                  variant="secondary"
+                  hint="Open the unfinished map"
+                  onClick={() => choose("edit:blank:" + pending.id)}
+                >
+                  <span className="truncate">Continue editing {pending.name || "untitled map"}</span>
+                </Button>
+              </section>
+            ) : (
+              <section>
+                <h3 className="mb-1 text-lg font-semibold">Create a map</h3>
+                <p className="mb-4 text-sm text-muted">
+                  Start with an image or a grid, or adapt a scene. The editor shows hidden pieces.
+                </p>
+                <div className="grid gap-3 @min-[29rem]/maps:grid-cols-3">
+                  {templates.map((t) => {
+                    const sample = newScene(t, t)
+                    return (
+                      <button
+                        type="button"
+                        className="group flex items-center gap-3 rounded-lg border border-border bg-surface p-2 text-left hover:border-accent focus-visible:ring-2 focus-visible:ring-focus @min-[29rem]/maps:flex-col @min-[29rem]/maps:items-start"
+                        key={t}
+                        disabled={!newMap.ready}
+                        onClick={() => choose("edit:" + t + ":" + freshId())}
+                      >
+                        <span className="aspect-[4/3] w-28 shrink-0 @min-[29rem]/maps:w-full">{print(sample)}</span>
+                        <span className="px-1 pb-1 text-sm font-medium">
+                          {t === "blank" ? "Blank or image" : sample.name}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
           </div>
         </div>
       )}

@@ -134,7 +134,7 @@ const distanceTo = ([x, y]: BoardPoint, [ax, ay]: BoardPoint, [bx, by]: BoardPoi
 /** A tap selects the topmost piece. Repeated taps cycle through stacked objects. */
 export function piecesAt(board: Board, point: BoardPoint): BoardItem[] {
   const [x, y] = point
-  const layers = ["rect", "circle", "polygon", "line", "wall", "door", "prop", "text", "token"]
+  const layers = ["wall", "door", "prop", "text", "token"]
   return board.items
     .filter((t) => {
       const dx = x - (t.x ?? 0),
@@ -150,8 +150,9 @@ export function piecesAt(board: Board, point: BoardPoint): BoardItem[] {
         }
         return t.kind === "polygon" && inside
       }
+      if (t.kind === "door") return Math.abs(dx) <= 0.5 && Math.abs(dy) <= 0.5
       if (t.kind === "text") return Math.abs(dx) < Math.max(0.5, (t.label?.length ?? 0) * 0.13) && Math.abs(dy) < 0.5
-      return Math.hypot(dx, dy) <= Math.max(0.55, t.radius ?? 0)
+      return Math.hypot(dx, dy) <= (t.radius ?? 0.5)
     })
     .reverse()
     .sort((a, b) => layers.indexOf(b.kind) - layers.indexOf(a.kind))

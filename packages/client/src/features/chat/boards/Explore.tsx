@@ -12,17 +12,21 @@ export function Explore({ scene, insert }: { scene: Board; insert: (reference: s
   const [labels, setLabels] = useState(true)
   const [selected, select] = useState<{ point: BoardPoint; id?: string | undefined } | null>(null)
   const [measure, start] = useState(false)
-  const [diagonal, allow] = useState(true)
+  const [diagonal, allow] = useState(false)
   const [target, aim] = useState<BoardPoint | null>(null)
   const subject = board.items.find((t) => t.id === selected?.id)
-  const point = selected?.point ?? null
+  // Taps cycle at the hit cell, but measuring and referencing a token follows its exact centre.
+  const point = useMemo(
+    () => (subject?.kind === "token" ? piecePoint(subject) : (selected?.point ?? null)),
+    [selected, subject]
+  )
   function pick(p: BoardPoint, exact: BoardPoint) {
     if (measure && point) {
       aim(p)
       return
     }
     const stack = piecesAt(board, exact)
-    const index = point && sameCell(p, point) ? stack.findIndex((t) => t.id === selected?.id) + 1 : 0
+    const index = selected && sameCell(p, selected.point) ? stack.findIndex((t) => t.id === selected?.id) + 1 : 0
     select({ point: p, id: stack[index % stack.length]?.id })
   }
   const go = (t: BoardItem) => {
@@ -54,11 +58,23 @@ export function Explore({ scene, insert }: { scene: Board; insert: (reference: s
   const result = answer?.request === request ? answer.result : undefined
   const distance = (units: number) => Number(units.toFixed(2)) + " " + board.unit
   const tokens = board.items.filter((t) => t.kind === "token")
-  const name = subject?.label || subject?.mark || subject?.kind
+  const name =
+    subject?.label ||
+    subject?.mark ||
+    (subject && ["wall", "door", "token", "prop"].includes(subject.kind) ? subject.kind : null)
   const location = point ? [name, cellName(point)].filter(Boolean).join(" · ") : ""
   const path = result?.length == null ? "No route" : distance(result.length) + " by path"
   const sight = result?.clear ? "Clear sight" : "Sight blocked"
-  const route = target && result ? " → " + cellName(target) + " · " + path + " · " + sight : ""
+  const route =
+    target && result
+      ? " → " +
+        cellName(target) +
+        " · " +
+        path +
+        (diagonal ? " (diagonals allowed)" : " (orthogonal only)") +
+        " · " +
+        sight
+      : ""
   return (
     <>
       <MapSurface
