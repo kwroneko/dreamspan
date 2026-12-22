@@ -9,7 +9,7 @@ import { closePanel, openPanel } from "./support/panel.ts"
 import { loginCookie, withCookie } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
-const server = serverPerFile({ ...withAdmin, JAVASCRIPT_TOOLS: "on" })
+const server = serverPerFile(withAdmin)
 test.describe.configure({ mode: "parallel" })
 
 let cookie = ""

@@ -53,7 +53,7 @@ describe("the operator's switch", () => {
           Effect.provide(AppConfig.layer),
           Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env }))
         )
-      const unset = { javaScriptTools: false, javaScriptDisabled: false }
+      const unset = { javaScriptTools: true, javaScriptDisabled: false }
       assert.deepStrictEqual(yield* read({}), unset)
       assert.deepStrictEqual(yield* read({ JAVASCRIPT_TOOLS: "" }), unset)
       assert.deepStrictEqual(yield* read({ JAVASCRIPT_TOOLS: "on" }), {
@@ -61,7 +61,7 @@ describe("the operator's switch", () => {
         javaScriptDisabled: false
       })
       assert.deepStrictEqual(yield* read({ JAVASCRIPT_TOOLS: "off" }), {
-        javaScriptTools: false,
+        javaScriptTools: true,
         javaScriptDisabled: true
       })
     })
@@ -72,7 +72,10 @@ describe("availability", () => {
   it.effect("asks the runtime only where the feature is on", () =>
     Effect.gen(function* () {
       const off = { available: false, reason: "JavaScript tool calls are turned off on this server" } as const
-      for (const config of [testConfig(), testConfig({ javaScriptTools: true, javaScriptDisabled: true })]) {
+      for (const config of [
+        testConfig({ javaScriptTools: false }),
+        testConfig({ javaScriptTools: true, javaScriptDisabled: true })
+      ]) {
         assert.deepStrictEqual(yield* javaScriptAvailability(config), off)
         yield* Effect.scoped(checkJavaScriptAtStartup(config))
       }

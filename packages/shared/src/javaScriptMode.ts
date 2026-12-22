@@ -13,11 +13,11 @@ export const JAVASCRIPT_MODE_LABELS: Readonly<Record<JavaScriptMode, string>> = 
 }
 
 /**
- * The release switch. False until the runtime is wired: the settings are hidden, and new chats
- * aren't marked as following the account default, unless the server sets `JAVASCRIPT_TOOLS=on`.
- * Whether scripts can run on a server is another matter (`JavaScriptInputs.available`).
+ * The release switch: every server has the settings, and marks new chats as following the account
+ * default. Chats made before it was true have no mark and stay off. Whether scripts can run on a
+ * server is another matter (`JavaScriptInputs.available`).
  */
-export const JAVASCRIPT_RELEASED = false as boolean
+export const JAVASCRIPT_RELEASED = true as boolean
 
 /** What the account default is while the account has chosen nothing. */
 export const JAVASCRIPT_RELEASE_DEFAULT: JavaScriptMode = "mixed"
@@ -53,7 +53,7 @@ export type JavaScriptResolution =
     }
 
 export interface JavaScriptInputs {
-  /** Whether the runtime can run now: the feature is on, and the runtime is present and enabled. */
+  /** Whether the runtime can run now: the operator hasn't turned it off, and the runtime is present. */
   readonly available: boolean
   /** Why it can't, for `Unavailable`'s message: a sentence without its period. */
   readonly unavailable?: string | undefined

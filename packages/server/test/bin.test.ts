@@ -17,6 +17,9 @@ import { testWorkers } from "./support/bundles.ts"
 /** A chain of forks deeper than tests otherwise make: fork labels have no cap. */
 const DEEP = 70
 
+/** Bytes of a new chat's `agent.javascript_default` (db/javaScriptDefault.ts). */
+const FOLLOWS_JAVASCRIPT = JSON.stringify({ on: true }).length
+
 const database = (dataDir = tempDir("bin"), binLimits?: BinLimits) =>
   Database.layer({
     dataDir,
@@ -586,11 +589,12 @@ describe("recycle bin", () => {
       // The fork's messages that no other fork shows: "a" and "c", not "root".
       yield* append(root.slotId, "z", true)
       assert.strictEqual((yield* writer.DeleteFork({ userId, forkId: chat.currentForkId! })).byteSize, 2)
-      // "root" and "z", the participant join and the initial LCM setting (a copy of the default settings)
+      // "root" and "z", the participant join, the initial LCM setting (a copy of the default settings)
+      // and the mark that the chat follows the account's JavaScript default
       const joined = JSON.stringify({ entity: card.entityId }).length
       assert.strictEqual(
         (yield* writer.DeleteChat({ userId, chatId: chat.id })).byteSize,
-        5 + joined + JSON.stringify(newChatLcm(null)).length
+        5 + joined + JSON.stringify(newChatLcm(null)).length + FOLLOWS_JAVASCRIPT
       )
     }).pipe(Effect.provide(database()))
   )
@@ -609,7 +613,7 @@ describe("recycle bin", () => {
         VALUES ('r1', '{"a":1}', '["猫"]', '{"messages":[]}')`)
       db.prepare(
         `INSERT INTO state_events (id, chat_id, seq, key, value_json, origin, created_at)
-         VALUES ('e1', ?, 1, 'var.set', '"雨"', 'user', 0)`
+         VALUES ('e1', ?, 2, 'var.set', '"雨"', 'user', 0)`
       ).run(story.id)
       const [entityBytes] = db
         .prepare(
@@ -618,10 +622,10 @@ describe("recycle bin", () => {
         )
         .all(card.entityId)
       db.close()
-      // "oops", {"a":1}, ["猫"], {"messages":[]}, "雨" and the initial LCM setting
+      // "oops", {"a":1}, ["猫"], {"messages":[]}, "雨", the initial LCM setting and the JavaScript mark
       assert.strictEqual(
         (yield* writer.DeleteChat({ userId, chatId: story.id })).byteSize,
-        4 + 7 + 7 + 15 + 5 + JSON.stringify(newChatLcm(null)).length
+        4 + 7 + 7 + 15 + 5 + JSON.stringify(newChatLcm(null)).length + FOLLOWS_JAVASCRIPT
       )
       assert.strictEqual((yield* writer.DeleteEntity({ userId, entityId: card.entityId })).byteSize, entityBytes!.n)
     }).pipe(Effect.provide(database(dir)))
