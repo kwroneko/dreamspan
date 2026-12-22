@@ -253,11 +253,11 @@ const checkTurn = (
     return rolls
   })
 
-/** What the GM's last request has under the turn's call `n`: the quoted value, and all of the text. */
+/** What the GM's last request has under the turn's call `n`: the quoted value, all of the text, and any error mark. */
 const shownResult = (turn: AcceptanceTurn, n: number, wire = chatCompletions) => {
   const last = turn.requests.findLast((r) => r.from === "gm")!
-  const { text } = pairedResults(wire, last.recorded.body!).find((r) => r.id === turn.calls[n]!.id)!
-  return { text, value: unquoteToolData(text) }
+  const { text, failed } = pairedResults(wire, last.recorded.body!).find((r) => r.id === turn.calls[n]!.id)!
+  return { text, value: unquoteToolData(text), failed }
 }
 
 /** A failure says what is wrong in the script and nothing of the host: no path, no stack. */
@@ -404,17 +404,22 @@ return (await tools.${names.get}({ id: guard.id })).data`)
             assert.strictEqual(lookup!.value, "2")
             assert.match(syntax!.value, /^SyntaxError: .+ \(line 1, column \d+\)$/)
             // It called nothing, so nothing is said to stand.
-            assert.notMatch(syntax!.text, /already done|still in effect|Rolled|Not done/)
+            assert.notMatch(syntax!.text, /already done|still in effect|Answered by|Rolled|Not done/)
             assert.match(type!.value, /^TypeError: cannot read property of undefined \(line 2, column \d+\)$/)
             // As a tool that was never there.
             assert.match(
               revoked.value,
               new RegExp(`^ToolError: Tool ${names.get} not found \\(line 4, column \\d+\\)$`)
             )
-            const searched = `Done, and still in effect: ${names.search} (dsjs_`
+            // The search is only said to be answered: it may be made again, unlike a change or a roll.
+            const searched = `Answered by a server: ${names.search} (dsjs_`
             for (const { text } of [type!, revoked]) {
-              assert.include(text, "The script failed, but what it had already done stays. Don't repeat it.")
+              assert.include(
+                text,
+                "The script failed, but what it had already done stays. Don't repeat changes or rolls, but a lookup can be repeated if needed."
+              )
               assert.include(text, searched)
+              assert.notInclude(text, "still in effect")
             }
             assert.include(revoked.text, `Rolled: 1d20+4 = ${total(stands!)} (dsjs_`)
             assert.include(revoked.text, `Not done: ${names.get} (dsjs_`)
@@ -545,33 +550,43 @@ return { all: matches.length, humming: humming.length, loudest: loudest.name }`)
   })
 
 describe("the compendium story around a JavaScript GM", () => {
-  it.live("Only takes no work tool directly: nothing is looked up or rolled until a script does it", () =>
-    runStory(
-      Effect.gen(function* () {
-        const told = yield* story("only", {
-          gm: (view) => {
-            const { names, results } = view
-            const forged = [
-              { name: names.get, args: FETCH },
-              { name: "roll_dice", args: ATTACK },
-              { name: "call_tool", args: { name: names.search, arguments: SEARCH } }
-            ][results.length]
-            if (forged) return [forged]
-            return guardAttack({ ...view, results: results.slice(3) })
-          }
-        })
-        // Three refused calls, then the script's own four and no more.
-        const rolls = yield* checkTurn(told, told.first, {
-          mode: "only",
-          scripts: [{ calls: guardCalls(told.names) }]
-        })
-        assert.lengthOf(rolls, 2)
-        for (const [n, name] of [told.names.get, "roll_dice", "call_tool"].entries())
-          assert.strictEqual(shownResult(told.first, n).text, `Tool ${name} not found. ${ONLY_START}`)
-      }),
-      withJavaScript
+  for (const wire of acceptanceWires)
+    it.live(
+      `Only takes no work tool directly on ${wire.label}: nothing is looked up or rolled until a script does it`,
+      () =>
+        runStory(
+          Effect.gen(function* () {
+            const told = yield* story("only", {
+              wire,
+              gm: (view) => {
+                const { names, results } = view
+                const forged = [
+                  { name: names.get, args: FETCH },
+                  { name: "roll_dice", args: ATTACK },
+                  { name: "call_tool", args: { name: names.search, arguments: SEARCH } }
+                ][results.length]
+                if (forged) return [forged]
+                return guardAttack({ ...view, results: results.slice(3) })
+              }
+            })
+            // Three refused calls, none of them a script, then the script's own four and no more.
+            const rolls = yield* checkTurn(told, told.first, {
+              mode: "only",
+              wire,
+              scripts: [{ calls: guardCalls(told.names) }]
+            })
+            assert.lengthOf(rolls, 2)
+            const marks = MARKS_FAILURE.has(wire.label)
+            for (const [n, name] of [told.names.get, "roll_dice", "call_tool"].entries()) {
+              const { text, failed } = shownResult(told.first, n, wire)
+              assert.strictEqual(text, `Tool ${name} not found. ${ONLY_START}`)
+              assert.strictEqual(failed, marks ? true : undefined)
+            }
+            assert.strictEqual(shownResult(told.first, 3, wire).failed, marks ? false : undefined)
+          }),
+          withJavaScript
+        )
     )
-  )
 
   it.live("an account default changes the GM that inherits it from the next turn, and never the plain Writer", () =>
     runStory(

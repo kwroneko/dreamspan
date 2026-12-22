@@ -5695,27 +5695,28 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
   - The order and number of requests, and the exact tools of each GM request (Only: `run_js` and `finish_stage`; Mixed: those and today's direct tools) with unchanged definitions.
   - The guidance. In Only each GM request has the text frozen in the stage's plan, word for word and once. In Mixed and Off none of it is there.
   - Pairing. Each GM request has every call before it, in order, with that call's own result, and a result never changes once sent. A persistent GM's next turn starts with all of the last turn's calls and results, `finish_stage` included; a per-turn GM's has none of them.
-  - Failures. A failed script, or a direct call refused in Only, is an error in its step's status as well as in the script journal, and marked as one to the model on Anthropic and Gemini. The other two wires have no mark.
+  - Failures. A failed script, or a direct call refused in Only, is an error in its step's status, and marked as one to the model on Anthropic and Gemini. The other two wires have no mark. The script journal records a script's failure only: a refused direct call is no script and isn't in it.
   - The scripts' calls, in order, as `GetStepScript` gives them and as the server got them, with no approval question. No request may hold a record's secret or summary, or the server's label. The Writer gets one request without tools, with each roll once and the brief, and no line of a script or of the guidance.
 - **On all four wires:**
   - The §2 hit over two turns: one script, two GM requests, one Writer request.
-  - A persistent GM over two turns. The first has a lookup, a syntax error, a `TypeError` and then a correct script. In the second a tool is turned off while the script runs. What the model reads is checked: the error with its line and column and nothing of the host, what stands (the search, the roll with its number) and what wasn't done. The revoked tool reads as one that doesn't exist.
+  - A persistent GM over two turns. The first has a lookup, a syntax error, a `TypeError` and then a correct script. In the second a tool is turned off while the script runs. What the model reads is checked: the error with its line and column and nothing of the host, what stands (the roll with its number), that a server answered the search, which is never called done or in effect and may be repeated, and what wasn't done. The revoked tool reads as one that doesn't exist.
+  - Direct calls forged in Only: a fetch, a roll and `call_tool`. Each is refused with the same text, nothing is looked up or rolled, and the script after them works.
   - Stop after the script, the account's mode changed, then Resume. The resumed request is the stopped one byte for byte, nothing runs again, and the next turn has the new mode.
-- **On Chat Completions alone:** a miss, no guard, one pick from 1,500 records, direct calls forged in Only, and an account default switched between turns.
-- **Measured, 2026-12-22**, as in the table above and with the same limits: synthetic data, a local scripted provider and local token counts. Compare the §2 hit with Off's 5 + 1 requests and 5,612 to 6,163 tokens.
+- **On Chat Completions alone:** a miss, no guard, one pick from 1,500 records, and an account default switched between turns.
+- **Measured, 2026-12-22**, as in the table above and with the same limits: synthetic data, a local scripted provider and local token counts. Each row is a single run with the notice's present wording, and random call ids change "All requests" and "Results" a little from run to run. Compare the §2 hit with Off's 5 + 1 requests and 5,612 to 6,163 tokens.
 
 | Case and wire (tokenizer) | Mode | GM + Writer requests | All requests | Definitions | Arguments | Results |
 |---|---|---|---|---|---|---|
-| §2 hit, OpenAI-compatible (`o200k_base`) | Mixed | 2 + 1 | 2,419 | 583 | 170 | 194 |
-| §2 hit, Responses (`o200k_base`) | Mixed | 2 + 1 | 2,416 | 565 | 170 | 199 |
-| §2 hit, Anthropic (`o200k_base`) | Mixed | 2 + 1 | 2,573 | 622 | 170 | 200 |
-| §2 hit, Gemini (`gemma2`) | Mixed | 2 + 1 | 2,512 | 567 | 198 | 267 |
-| One of 1,500 records, OpenAI-compatible (`o200k_base`) | Mixed | 2 + 1 | 2,242 | 583 | 121 | 136 |
-| §2 hit, OpenAI-compatible (`o200k_base`) | Only | 2 + 1 | 2,446 | 281 | 170 | 204 |
-| §2 hit, Responses (`o200k_base`) | Only | 2 + 1 | 2,422 | 275 | 170 | 190 |
-| §2 hit, Anthropic (`o200k_base`) | Only | 2 + 1 | 2,592 | 324 | 170 | 191 |
-| §2 hit, Gemini (`gemma2`) | Only | 2 + 1 | 2,623 | 280 | 198 | 262 |
-| One of 1,500 records, OpenAI-compatible (`o200k_base`) | Only | 2 + 1 | 2,248 | 281 | 121 | 137 |
+| §2 hit, OpenAI-compatible (`o200k_base`) | Mixed | 2 + 1 | 2,422 | 583 | 170 | 206 |
+| §2 hit, Responses (`o200k_base`) | Mixed | 2 + 1 | 2,415 | 565 | 170 | 201 |
+| §2 hit, Anthropic (`o200k_base`) | Mixed | 2 + 1 | 2,575 | 622 | 170 | 202 |
+| §2 hit, Gemini (`gemma2`) | Mixed | 2 + 1 | 2,514 | 567 | 198 | 270 |
+| One of 1,500 records, OpenAI-compatible (`o200k_base`) | Mixed | 2 + 1 | 2,252 | 583 | 121 | 143 |
+| §2 hit, OpenAI-compatible (`o200k_base`) | Only | 2 + 1 | 2,428 | 281 | 170 | 201 |
+| §2 hit, Responses (`o200k_base`) | Only | 2 + 1 | 2,432 | 275 | 170 | 206 |
+| §2 hit, Anthropic (`o200k_base`) | Only | 2 + 1 | 2,605 | 324 | 170 | 204 |
+| §2 hit, Gemini (`gemma2`) | Only | 2 + 1 | 2,625 | 280 | 198 | 262 |
+| One of 1,500 records, OpenAI-compatible (`o200k_base`) | Only | 2 + 1 | 2,249 | 281 | 121 | 144 |
 
   Only's guidance is in "All requests", not in "Definitions". With four tools, what it saves in definitions its guidance costs again, so the two modes come out alike. In the case of 1,500 records the search answered with 509,704 characters of structured data and the fetch with 409, and no request had a twentieth as many.
 - **Not covered here:** stored functions, scratch, images, hidden rolls, parallel stages, preserved reasoning, cache reads, a tool turned off while a turn is stopped, a setting changed in the workflow rather than the account, and stopping inside a script. A scripted provider says nothing of whether a model would write such scripts.
