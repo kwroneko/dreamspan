@@ -19,6 +19,7 @@ import { findRevision } from "./versions.ts"
 import { changedUnits, pickedUnits, planReversal, unitName, unitPath } from "@dreamspan/shared/changeReversal.ts"
 import { workshopLimits as limits } from "../../workshopLimits.ts"
 import { classOfKind } from "../capabilities.ts"
+import { linkRefusal } from "../librarySight.ts"
 import type { PortraitMedia } from "../portraits.ts"
 
 const receiptFirst = <A>(tool: RolloutTool<A>): RolloutTool<A> => ({
@@ -648,6 +649,8 @@ const editLibraryDocument = (kind: "preset" | "lorebook", schema: Schema.Top): R
         catch: (error) => error as Error
       })
       const attachments: Array<{ label: string; value: string }> = []
+      const unlinkable = kind === "preset" ? yield* linkRefusal(ctx, saved.doc.lorebooks, doc.lorebooks) : null
+      if (unlinkable !== null) return yield* Effect.fail(new Error(unlinkable))
       if (kind === "preset")
         for (const book of (doc.lorebooks ?? []) as ReadonlyArray<{ id: string; enabled: boolean }>) {
           const linked = yield* ctx.reader.OpenEditor({ userId: ctx.userId, refId: book.id as LibraryRef["id"] })
@@ -785,9 +788,7 @@ const prepareLibraryNote = (ctx: ToolContext, args: LibraryNoteEdit) =>
     const saved = yield* ctx.reader.OpenEditor({ userId: ctx.userId, refId: found.ref.id })
     const owner = (saved.doc.owner ?? {}) as { readonly card?: string; readonly chat?: string }
     if (saved.ref.kind !== "note" || owner.chat !== undefined)
-      return yield* Effect.fail(
-        new ToolInputRefused("That note belongs to one chat. Change it in the chat's Notes, on the branch it is for.")
-      )
+      return yield* Effect.fail(new ToolInputRefused("That note belongs to one chat. Change it with edit_chat_note."))
     if (args.content !== undefined && saved.doc.link)
       return yield* Effect.fail(
         new ToolInputRefused("This note shows a shared note's text. Edit the shared note, or unlink this one first.")
@@ -816,7 +817,7 @@ const editLibraryNote: RolloutTool<LibraryNoteEdit> = {
   effect: "library",
   capability: "library.write",
   description:
-    "Edits a shared note's or a card note's text, or whether a card's note is on by default in chats. Read it first; placement and conditions are kept. A chat's own notes are changed in that chat.",
+    "Edits a shared note's or a card note's text, or whether a card's note is on by default in chats. Read it first; placement and conditions are kept. A chat's own notes take edit_chat_note.",
   parameters: Type.Object(
     { note: name, content: Type.Optional(text), on_by_default: Type.Optional(Type.Boolean()) },
     strict
@@ -888,6 +889,10 @@ const revertPatch = Effect.fnUntraced(function* (
     )
     if (!allowed.ok) return yield* Effect.fail(new ToolInputRefused(allowed.text))
   }
+  if (ref.kind === "preset" && fields.some((field) => unitPath(field)[0] === "lorebooks")) {
+    const refused = yield* linkRefusal(ctx, changed.lorebooks, original.lorebooks)
+    if (refused !== null) return yield* Effect.fail(new ToolInputRefused(refused))
+  }
   return { original, changed, fields }
 })
 
@@ -951,7 +956,7 @@ const revertChange: RolloutTool<RevertArgs> = {
         const ref = yield* findRef(ctx, args.kind, args.item)
         const found = yield* findRevision(ctx, ref, args.revision)
         if ("error" in found) return { text: found.error, isError: true }
-        if (ref.kind === "card" && ctx.sight) yield* revertPatch(ctx, ref, found.revision, args.fields)
+        if (ref.kind !== "lorebook" && ctx.sight) yield* revertPatch(ctx, ref, found.revision, args.fields)
         return {
           text: yield* ctx.writer.AgentRevertRevision({
             ...(yield* writeKey(ctx, ref)),

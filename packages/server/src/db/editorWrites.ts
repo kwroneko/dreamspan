@@ -173,7 +173,7 @@ export const makeEditorWriteHandlers = (steps: LibrarySteps, bin: Bin) => {
     doc: Doc,
     message: string | null,
     position: ChatNotePosition,
-    origin: "user" | "generation" = "user",
+    origin: "user" | "generation" | "agent" = "user",
     originRef: string | null = null,
     /** Where it's edited, as `noteHere` resolved it: its branch's latest message. */
     at: { readonly fork: string; readonly tip: string | null } | null = null
@@ -923,6 +923,23 @@ export const makeEditorWriteHandlers = (steps: LibrarySteps, bin: Bin) => {
           )
         return toLibraryRef(note)
       }).pipe(transaction(sql, "CreateCardNote")),
+
+    ReviseChatNote: ({ userId, chatId, forkId, slotId, refId, revisionId, content, message, agentOriginRef }) =>
+      Effect.gen(function* () {
+        const owned = yield* lib.ownedRef(userId, refId)
+        const position = { chatId, forkId, slotId }
+        const here = yield* noteHere(sql, lib, userId, owned, position)
+        if (here.ref.head_revision_id !== revisionId)
+          return yield* refused(owned, "The note changed since it was read. Read it again before editing.")
+        if ((yield* liveDrafts(userId, entityDraftTarget(refId, here.scope))).length > 0)
+          return yield* refused(owned, "The note has unsaved changes. Save or discard them in its editor first.")
+        const valid = validateDoc("note", { ...here.doc, content })
+        if (!valid.ok) return yield* new InvalidDocument({ problems: valid.problems })
+        const origin = agentOriginRef === undefined ? "user" : "agent"
+        const at = agentOriginRef ?? null
+        const text = message ?? null
+        return (yield* chatNoteEdit(userId, here.ref, valid.doc, text, position, origin, at, here)).ref
+      }).pipe(transaction(sql, "ReviseChatNote")),
 
     CreateChatNote: ({ userId, chatId, title, link, forkId, replaces, content, use, agentOriginRef }) =>
       Effect.gen(function* () {

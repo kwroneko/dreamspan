@@ -364,6 +364,19 @@ export const makeWorkshopSightReadHandlers = Effect.gen(function* () {
   return {
     LibraryGrants: ({ userId }) => libraryGrantsOf(sql, userId).pipe(query("LibraryGrants")),
     LibraryAccess: (input) => libraryAccess(sql, input).pipe(query("LibraryAccess")),
+    LorebooksOfPresets: ({ userId, presets }) =>
+      sql<{ id: string }>`SELECT DISTINCT json_extract(book.value, '$.id') AS id
+        FROM json_each(${JSON.stringify(presets)}) preset
+        JOIN entity_refs r ON r.id = json_extract(preset.value, '$.ref')
+        JOIN entities e ON e.id = r.entity_id
+        JOIN entity_revisions v ON v.entity_id = r.entity_id
+          AND v.id = coalesce(json_extract(preset.value, '$.revision'), r.head_revision_id)
+        JOIN json_each(v.doc_json, '$.lorebooks') book
+        WHERE e.owner_user_id = ${userId} AND e.kind = 'preset' AND e.deleted_at IS NULL
+          AND json_type(book.value, '$.id') = 'text'`.pipe(
+        Effect.map((rows) => rows.map((row) => row.id)),
+        query("LorebooksOfPresets")
+      ),
     LibraryFunctionSight: ({ userId, chatId, rolloutId, functionId, agent, forkId, leafSlotId }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql`SELECT 1 FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId}

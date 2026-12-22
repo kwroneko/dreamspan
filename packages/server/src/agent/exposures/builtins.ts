@@ -15,14 +15,22 @@ import { SubagentTypes } from "@dreamspan/shared/subagents.ts"
 import { executionRegistry } from "../../execution.ts"
 import { changesRegisteredInstructions, checkTypeList, subagentToolCatalog } from "../subagentTypeEdits.ts"
 import { type Cast, CastChange } from "@dreamspan/shared/chatSetupApi.ts"
-import { foldState } from "@dreamspan/shared/state.ts"
 import { type GenerationDefaults, GenerationDefaultsChange } from "@dreamspan/shared/generation.ts"
 import type { EntityKind, LibraryRef } from "@dreamspan/shared/library.ts"
 import type { ToolContext, WorkshopStoryRead } from "../tools.ts"
 import type { OperationExposure } from "../operations.ts"
+import { linkRefusal } from "../librarySight.ts"
+import type { ChatOptions } from "../chatOptions.ts"
 import { gateListing, resolveLibrary } from "../tools/library.ts"
 import { LIBRARY_CLASSES, documentClassIds } from "../capabilities.ts"
-import { setupFacts, setupInUse } from "../setupInUse.ts"
+import { pickerName, setupFacts } from "../setupInUse.ts"
+import {
+  adaptSetupChange,
+  describeSetupChange,
+  setupAt,
+  setupChangeSchemas,
+  type SetupPosition
+} from "./chatSetupChanges.ts"
 import { chatNotesAt } from "../../chat/chatNotesAt.ts"
 import type { ChatNote } from "@dreamspan/shared/chatSetupApi.ts"
 import type { SharedNote } from "@dreamspan/shared/editorApi.ts"
@@ -108,6 +116,7 @@ const storyReads: Readonly<Record<string, WorkshopStoryRead>> = {
   change_chat: "positioned",
   set_chat_pin: "positioned",
   get_cast: "positioned",
+  list_chat_options: "account",
   generate_reply: "positioned",
   history_rename: "positioned",
   history_search: "refused",
@@ -138,6 +147,8 @@ const storyReads: Readonly<Record<string, WorkshopStoryRead>> = {
   // A chat's notes are read and made where the tab shows its story.
   list_chat_notes: "positioned",
   create_chat_note: "positioned",
+  edit_chat_note: "positioned",
+  delete_chat_note: "positioned",
   // Import jobs name files from every chat of the account.
   list_imports: "refused",
   read_import: "refused"
@@ -169,6 +180,10 @@ const paged = <T>(rows: ReadonlyArray<T>, args: Record<string, unknown>, fallbac
 const provedChat = (ctx: ToolContext) =>
   (ctx.cache.get(`operation:proof:${ctx.toolCallId}`) as { chat?: { title?: string } } | undefined)?.chat?.title ??
   "this chat"
+const provedBranch = (ctx: ToolContext) => {
+  const proof = ctx.cache.get(`operation:proof:${ctx.toolCallId}`) as { branchLabel?: string } | undefined
+  return proof?.branchLabel === undefined ? "The chat's current branch" : `Branch “${proof.branchLabel}”`
+}
 const cut = (value: unknown, limit: number) => {
   const text = String(value ?? "")
   return text.length > limit ? { content: text.slice(0, limit), contentCut: true } : { content: text }
@@ -188,9 +203,35 @@ const libraryNote = (ctx: ToolContext, value: unknown) =>
     const saved = yield* ctx.reader.OpenEditor({ userId: ctx.userId, refId: ref.id })
     const owner = (saved.doc.owner ?? {}) as { card?: string; chat?: string; shared?: string }
     if (owner.chat !== undefined)
-      return yield* fail("That note belongs to one chat. Use list_chat_notes and the chat's own Notes.")
+      return yield* fail("That note belongs to one chat. Use list_chat_notes, edit_chat_note and delete_chat_note.")
     return { ref, saved, owner }
   })
+/** A note of the chat or of one of its cards, by id or by its one title there. */
+const noteOfChat = (ctx: ToolContext, position: SetupPosition, value: unknown) =>
+  Effect.gen(function* () {
+    const wanted = String(value)
+    const notes = yield* chatNotesAt(ctx.reader, ctx.userId, position)
+    const byId = notes.filter((n) => n.ref.id === wanted || n.ref.entityId === wanted)
+    const found = byId.length
+      ? byId
+      : notes.filter((n) => noteTitle(n).toLocaleLowerCase() === wanted.toLocaleLowerCase())
+    if (found.length !== 1) return yield* fail("Choose one note by its id from list_chat_notes.")
+    return found[0]!
+  })
+const noteTitle = (note: Pick<ChatNote, "doc" | "ref">) => String(note.doc.title ?? note.ref.label)
+/** A chat's own note, to change: a card's note and a note of a moved group are changed elsewhere. */
+const ownNoteOfChat = (ctx: ToolContext, args: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const position = yield* chatPayload(ctx, args)
+    const note = yield* noteOfChat(ctx, position, args.note)
+    if (note.card !== null)
+      return yield* fail("That is a card's note, not the chat's own. Use edit_library_note or delete_note.")
+    if (typeof note.doc.move_group === "string")
+      return yield* fail("This note is part of a moved group. Change it in the chat's Notes.")
+    ctx.cache.set(`note:title:${ctx.toolCallId}`, noteTitle(note))
+    return { position, note }
+  })
+const notedTitle = (ctx: ToolContext) => String(ctx.cache.get(`note:title:${ctx.toolCallId}`) ?? "")
 const exposure = (
   id: string,
   rpc: string,
@@ -237,8 +278,17 @@ const changeSchemas = [
   Schema.TaggedStruct("Note", {
     note: name.annotate({ description: "A note of this chat or of one of its cards, by id from list_chat_notes." }),
     active: Schema.Boolean
-  })
+  }),
+  ...setupChangeSchemas
 ]
+/** A chat's cast as the assistant reads it: what its replies use in place of its own choices, which may be none. */
+const castWithSetup = (cast: Cast, ctx: ToolContext, at: SetupPosition) =>
+  Effect.gen(function* () {
+    const { setup } = yield* setupAt(ctx, at)
+    const { preset: _preset, presetLocked: _locked, model: _model, ...rest } = cast
+    // First, so a long cast cut short never loses it.
+    return { ...(yield* setupFacts(ctx, setup)), ...rest }
+  })
 export const exposedCastChanges = changeSchemas.map((s) => s.fields._tag.ast.literal)
 
 export const builtinOperationExposures: readonly OperationExposure[] = [
@@ -248,35 +298,44 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
   }),
   exposure("change_chat", "ChangeCast", "chats.setup", "setup", "Change a chat's cast or settings", {
     parameters: Schema.Struct({ chat: name, change: Schema.Union(changeSchemas) }),
-    // A note's switch says which note and where; other changes keep the generic rows.
+    description:
+      "Changes a chat's cast or settings from the position shown on, on this branch only. Preset and Model lock one to the chat; DefaultPreset and DefaultModel unlock it, so it follows the default again. The result is the setup now in use, as get_cast tells it. Uses your saved items only. Ambiguous names must be replaced with an id. Changes have Undo.",
+    // A note's switch says which note and where, and the setup's changes name what they choose;
+    // other changes keep the generic rows.
     describe: (payload, ctx) => {
       const change = payload.change as { _tag: string; active?: boolean }
-      const note = String(ctx.cache.get(`note:title:${ctx.toolCallId}`) ?? "")
-      return Effect.succeed(
-        change._tag === "Note"
-          ? { title: `Switch ${change.active ? "on" : "off"} the note “${note}” in “${provedChat(ctx)}”`, rows: [] }
-          : null
-      )
+      const note = notedTitle(ctx)
+      return change._tag === "Note"
+        ? Effect.succeed({
+            title: `Switch ${change.active ? "on" : "off"} the note “${note}” in “${provedChat(ctx)}”`,
+            rows: []
+          })
+        : describeSetupChange(payload, ctx, provedChat(ctx))
+    },
+    // The change is saved by now: what can't be read again is left as the operation gave it.
+    enrich: (cast, ctx) => {
+      const at = ctx.cache.get(`cast:at:${ctx.toolCallId}`) as SetupPosition
+      return castWithSetup(cast as Cast, ctx, at).pipe(Effect.orElseSucceed(() => cast))
     },
     adapt: (args, ctx) =>
       Effect.gen(function* () {
         const position = yield* chatPayload(ctx, args)
+        ctx.cache.set(`cast:at:${ctx.toolCallId}`, position)
         const change = { ...(args.change as Record<string, unknown>) }
+        const setup = yield* adaptSetupChange(ctx, position, change, (kind, value) => library(ctx, kind, value))
+        if (setup !== null)
+          return {
+            ...position,
+            change: yield* Schema.decodeUnknownEffect(CastChange)(setup, { onExcessProperty: "error" })
+          }
         if (change._tag === "Note") {
           // The switch is this branch's, at the position shown: other branches keep theirs.
-          const notes = yield* chatNotesAt(ctx.reader, ctx.userId, position)
-          const wanted = String(change.note)
-          const byId = notes.filter((n) => n.ref.id === wanted || n.ref.entityId === wanted)
-          const found = byId.length
-            ? byId
-            : notes.filter((n) => String(n.doc.title ?? n.ref.label).toLocaleLowerCase() === wanted.toLocaleLowerCase())
-          if (found.length !== 1) return yield* fail("Choose one note by its id from list_chat_notes.")
-          const note = found[0]!
+          const note = yield* noteOfChat(ctx, position, change.note)
           if (typeof note.doc.move_group === "string")
             return yield* fail("This note is part of a moved group. Switch the group in the chat's Notes.")
           if (note.active === change.active)
             return yield* fail(`That note is already ${change.active ? "on" : "off"} at this position.`)
-          ctx.cache.set(`note:title:${ctx.toolCallId}`, String(note.doc.title ?? note.ref.label))
+          ctx.cache.set(`note:title:${ctx.toolCallId}`, noteTitle(note))
           return {
             ...position,
             change: yield* Schema.decodeUnknownEffect(CastChange)(
@@ -297,7 +356,9 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
           )
           if (matches.length !== 1)
             return yield* fail(
-              `Choose one connection by id: ${JSON.stringify(matches.map((c) => ({ id: c.id, name: c.name })))}`
+              matches.length === 0
+                ? "No connection matches that. Use list_chat_options for the models there are."
+                : `Choose one connection by id: ${JSON.stringify(matches.map((c) => ({ id: c.id, name: c.name })))}`
             )
           change.connection = matches[0]!.id
           const models = yield* ctx.reader.ListModels({
@@ -308,13 +369,15 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
           const matchesModel = models.filter(
             (m) =>
               m.id === change.model ||
-              [m.key, m.overrides.name, m.upstream.name].some(
+              [m.key, m.overrides.name, m.upstream.name, pickerName(m, matches[0]!)].some(
                 (value) => value?.toLocaleLowerCase() === String(change.model).toLocaleLowerCase()
               )
           )
           if (matchesModel.length !== 1)
             return yield* fail(
-              `Choose one model by id: ${JSON.stringify(matchesModel.map((m) => ({ id: m.id, name: m.key })))}`
+              matchesModel.length === 0
+                ? "No model there matches that. Use list_chat_options for the models there are."
+                : `Choose one model by id: ${JSON.stringify(matchesModel.map((m) => ({ id: m.id, name: m.key })))}`
             )
           change.model = matchesModel[0]!.id
         }
@@ -428,13 +491,18 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
   exposure("restore_revision", "RestoreRevision", "library.write", "library", "Restore a library revision", {
     parameters: Schema.Struct({ ...refArgs, revision: name, message: optional(label) }),
     adapt: (args, ctx) =>
-      refPayload(args, ctx).pipe(
-        Effect.map((ref) => ({
-          ...ref,
-          revisionId: args.revision,
-          ...(args.message === undefined ? {} : { message: args.message })
-        }))
-      ),
+      Effect.gen(function* () {
+        const ref = yield* refPayload(args, ctx)
+        const revisionId = String(args.revision) as RevisionId
+        if (args.kind === "preset" && ctx.sight) {
+          const read = { userId: ctx.userId, refId: ref.refId }
+          const { doc } = yield* ctx.reader.GetRef(read)
+          const old = yield* ctx.reader.GetRevisionDoc({ ...read, revisionId })
+          const refused = yield* linkRefusal(ctx, doc.lorebooks, old.lorebooks)
+          if (refused !== null) return yield* fail(refused)
+        }
+        return { ...ref, revisionId, ...(args.message === undefined ? {} : { message: args.message }) }
+      }),
     describe: (payload, ctx) =>
       Effect.gen(function* () {
         const { ref, doc } = yield* ctx.reader.OpenEditor({ userId: ctx.userId, refId: payload.refId as RefId })
@@ -520,7 +588,7 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
   }),
   exposure("get_cast", "GetCast", "chats.read", "read", "Read a chat's cast and settings", {
     description:
-      "Reads a chat's cast and settings. A chat has a prompt preset unless its workflow is gone: preset is the one its replies use now, with its library id and whether the chat chose it (from) or follows a default other chats share, and stagePresets are those of workflow stages using another. model is the model in use, told the same way. A preset you may not open yet comes without its name. Uses your saved items only. Ambiguous names must be replaced with an id.",
+      "Reads a chat's cast and settings. A chat has a prompt preset unless its workflow is gone: preset is the one its replies use now, with its library id and whether the chat chose it (from) or follows a default other chats share, and stagePresets are those of workflow stages using another. model is the model in use, told the same way, and workflow the one in use, with its stages and the preset each uses. A preset you may not open yet comes without its name. Uses your saved items only. Ambiguous names must be replaced with an id.",
     parameters: Schema.Struct({ chat: name }),
     adapt: (args, ctx) =>
       Effect.gen(function* () {
@@ -529,25 +597,52 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
         ctx.cache.set(`cast:at:${ctx.toolCallId}`, payload)
         return payload
       }),
-    enrich: (cast, ctx) =>
-      Effect.gen(function* () {
-        const at = ctx.cache.get(`cast:at:${ctx.toolCallId}`) as Effect.Success<ReturnType<typeof chatPayload>>
-        const proof = ctx.cache.get(`operation:proof:${ctx.toolCallId}`) as { storyAt?: unknown } | undefined
-        const chat = yield* ctx.reader.GetChat({ userId: ctx.userId, chatId: at.chatId })
-        // Where GetCast read it: a story beside the workshop at the reply's position, exactly.
-        const events = yield* ctx.reader.StateEventsAt({
-          userId: ctx.userId,
-          ...at,
-          ...(proof?.storyAt ? {} : { displayEnd: true })
-        })
-        const setup = yield* setupInUse(ctx.reader, ctx.userId, foldState(events), {
-          workflow: chatKinds.get(chat.kind)?.allowsOutside !== true
-        })
-        const { preset: _preset, presetLocked: _locked, model: _model, ...rest } = cast as Cast
-        // First, so a long cast cut short never loses it.
-        return { ...(yield* setupFacts(ctx, setup)), ...rest }
-      })
+    enrich: (cast, ctx) => castWithSetup(cast as Cast, ctx, ctx.cache.get(`cast:at:${ctx.toolCallId}`) as SetupPosition)
   }),
+  {
+    ...exposure("list_chat_options", "", "chats.setup", "read", "List the workflows or models a chat can use"),
+    operation: { command: "chat.options" },
+    label: "Looked up what a chat can use",
+    description:
+      "Lists the workflows (the app's and the user's own, with their stages) or models a chat can use, by the names the user sees and the ids change_chat takes. Search with query; page with offset. Sends nothing to a provider.",
+    parameters: Schema.Struct({
+      kind: Schema.Literals(["workflows", "models"]),
+      query: optional(label),
+      ...pageArgs
+    }),
+    adapt: (args, ctx) =>
+      Effect.gen(function* () {
+        const query = args.query === undefined ? undefined : String(args.query)
+        const { userId } = ctx
+        // The app's own workflows are no secret; the user's are read as their presets are.
+        const own =
+          args.kind === "workflows" &&
+          (yield* ctx.reader.ListLibrary({ userId, kind: "workflow", tag: null, archived: false })).length > 0
+        const refused = own ? yield* gateListing(ctx, "workflow", query) : null
+        ctx.cache.set(`options:refused:${ctx.toolCallId}`, refused)
+        return {
+          kind: args.kind,
+          query: query ?? "",
+          offset: args.offset ?? 0,
+          limit: args.limit ?? 20,
+          ownWorkflows: own && refused === null
+        }
+      }),
+    describe: (payload) =>
+      Effect.succeed({
+        title: payload.kind === "models" ? "List the models a chat can use" : "List the workflows a chat can use",
+        rows: payload.query ? [{ label: "Search", value: String(payload.query) }] : []
+      }),
+    summarize: (args) => String(args.query ?? args.kind),
+    enrich: (result, ctx) => {
+      const refused = ctx.cache.get(`options:refused:${ctx.toolCallId}`)
+      return Effect.succeed(
+        typeof refused === "string"
+          ? { note: `The user's own workflows aren't listed. ${refused}`, ...(result as ChatOptions) }
+          : result
+      )
+    }
+  },
   exposure("list_revisions", "ListRevisions", null, "read", "List a library entry's revisions", {
     gatedBy: documentClassIds,
     parameters: Schema.Struct(refArgs),
@@ -661,7 +756,7 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
         .filter((note) => one === null || note.ref.id === one || note.ref.entityId === one)
         .map((note) => ({
           ...savedRef(note.ref),
-          title: String(note.doc.title ?? note.ref.label),
+          title: noteTitle(note),
           card: note.card,
           active: note.active,
           showsSharedNote: note.linked !== null,
@@ -724,6 +819,73 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
     summarize: (args) => String(args.title),
     render: (result) => JSON.stringify(savedRef(result as LibraryRef))
   }),
+  {
+    ...exposure("edit_chat_note", "", "chats.setup", "setup", "Edit a chat's own note"),
+    operation: { command: "chat.note.revise" },
+    ownReach: true,
+    description:
+      "Replaces the text of one of a chat's own notes, on this branch from its latest message on; other branches keep theirs. Read it with list_chat_notes first and pass the revision it gave. Undo writes the earlier text back.",
+    parameters: Schema.Struct({ chat: name, note: name, revision: name, content: noteText }),
+    adapt: (args, ctx) =>
+      Effect.gen(function* () {
+        const { position, note } = yield* ownNoteOfChat(ctx, args)
+        const refId = note.ref.id
+        if (note.linked !== null || typeof note.doc.link === "string")
+          return yield* fail("This note shows a shared note's text. Edit the shared note with edit_library_note.")
+        if (note.doc.kind === "imported_summary")
+          return yield* fail("This note is an imported summary. Edit it in the chat's Notes.")
+        const revisionId = note.ref.headRevisionId
+        if (args.revision !== revisionId)
+          return yield* fail("The note changed since that revision. Read it again with list_chat_notes.")
+        // Where its editor would open it: the branch's latest message, with what the user has typed there.
+        const open = yield* ctx.reader.OpenEditor({ userId: ctx.userId, refId, chatNote: position })
+        if (open.ref.headRevisionId !== revisionId)
+          return yield* fail(
+            "The note has another text at a later message of this branch, where an edit would go. Ask the user to show the story's latest message, then read the note again."
+          )
+        if (open.drafts.some((draft) => draft.status === "active"))
+          return yield* fail(
+            "The user has unsaved changes to this note. Ask them to save or discard those in the chat's Notes first."
+          )
+        const before = String(open.doc.content ?? "")
+        if (before === args.content) return yield* fail("The note has that text already.")
+        ctx.cache.set(`note:before:${ctx.toolCallId}`, before)
+        return { ...position, refId, revisionId, content: args.content }
+      }),
+    describe: (payload, ctx) =>
+      Effect.succeed({
+        title: `Edit the note “${notedTitle(ctx)}” in “${provedChat(ctx)}”`,
+        rows: [{ label: "Applies", value: `${provedBranch(ctx)}, from its latest message on` }],
+        changes: [
+          {
+            field: "Text",
+            before: String(ctx.cache.get(`note:before:${ctx.toolCallId}`) ?? ""),
+            after: String(payload.content)
+          }
+        ]
+      }),
+    summarize: (args) => String(args.note),
+    render: (result) => JSON.stringify(savedRef(result as LibraryRef))
+  },
+  {
+    ...exposure("delete_chat_note", "", "chats.setup", "setup", "Move a chat's own note to the bin"),
+    operation: { command: "chat.note.delete" },
+    ownReach: true,
+    description:
+      "Moves one of a chat's own notes to the bin, out of every branch of the chat. To stop using it on this branch only, switch it off with change_chat. Undo takes it back out.",
+    parameters: Schema.Struct({ chat: name, note: name }),
+    adapt: (args, ctx) =>
+      ownNoteOfChat(ctx, args).pipe(
+        Effect.map(({ position, note }) => ({ chatId: position.chatId, refId: note.ref.id }))
+      ),
+    describe: (_payload, ctx) =>
+      Effect.succeed({
+        title: `Move the note “${notedTitle(ctx)}” of “${provedChat(ctx)}” to the bin`,
+        rows: [{ label: "Applies", value: "Every branch of the chat" }]
+      }),
+    summarize: (args) => String(args.note),
+    render: () => JSON.stringify({ inBin: true })
+  },
   exposure("unlink_note", "UnlinkNote", "library.write", "library", "Unlink a card's note from its shared note", {
     description: "Gives a card's note that shows a shared note its own copy of the text. The shared note is kept.",
     parameters: Schema.Struct({ note: name }),
@@ -757,7 +919,7 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
   }),
   exposure("delete_note", "DeleteNote", "library.write", "library", "Move a note to the bin", {
     description:
-      "Moves a card's note or a shared note to the bin; notes showing a binned shared note send nothing. A chat's own notes are deleted in that chat.",
+      "Moves a card's note or a shared note to the bin; notes showing a binned shared note send nothing. A chat's own notes take delete_chat_note.",
     parameters: Schema.Struct({ note: name }),
     adapt: (args, ctx) => libraryNote(ctx, args.note).pipe(Effect.map((note) => ({ noteRefId: note.ref.id }))),
     describe: (payload, ctx) =>

@@ -1,7 +1,7 @@
 import { backgroundSetup, backgroundUndo } from "./backgroundSetup.ts"
 import { functionUndoer, makeFunctionWrites } from "./functionWrites.ts"
 import { checkStoryWrite } from "./storyWriteScope.ts"
-import { displayEndOf } from "./displayPath.ts"
+import { displayEndOf, displayLength } from "./displayPath.ts"
 import type { ChatId, StoryAt } from "@dreamspan/shared/chat.ts"
 import { safeAgentDocument, validateAgentDocument } from "./agentDocuments.ts"
 import { historyCurrent, historyFork } from "./historyShared.ts"
@@ -13,6 +13,7 @@ import {
   previousLibraryDocument,
   operationSnapshotMatches,
   refuseOperation,
+  worded,
   type OperationHandlers
 } from "./operationPolicies.ts"
 import { settingsRegistry, USER_ONLY_SETTINGS, writeSetting } from "./settings.ts"
@@ -1285,8 +1286,19 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
                   // never pushes older items out of a full bin.
                   const itemId = yield* bin.deleteEntity(input.userId, String(value.entityId))
                   result = toBinItem(yield* bin.loadItem(input.userId, itemId))
-                } else result = yield* handler!(payload)
+                } else if (input.operation === "ReviseChatNote")
+                  result = yield* handler!({
+                    ...(payload as object),
+                    message: "Edited in the workshop",
+                    agentOriginRef: `${input.rolloutId}:${input.toolCallId}`
+                  }).pipe(worded)
+                else result = yield* handler!(payload)
                 const after = yield* policy!.before(sql, input.userId, value as never)
+                const label = policy!.title?.(value as never, after as never) ?? policy!.label
+                // The position its row names, if the change is one branch's.
+                const position = policy!.applies === "everywhere" ? undefined : storyPosition
+                const from =
+                  position && policy!.applies === "latest" ? displayLength(position.pieces) : (position?.upTo ?? 0)
                 const priorRef = before as { ref?: { id: string; head_revision_id: string; row_version: number } }
                 const nextRef = after as { ref?: { id: string; head_revision_id: string; row_version: number } }
                 return {
@@ -1296,23 +1308,14 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
                       kind: policy!.kind,
                       targetKind: policy!.targetKind,
                       targetId: policy!.target(value as never, after as never),
-                      title: storyPosition
-                        ? `${policy!.label} · ${storyPosition.label} · from message ${storyPosition.upTo}`
-                        : policy!.kind === "library.delete"
-                          ? `Moved the note ${(after as { label: string }).label} to the bin`
-                          : policy!.label,
+                      title: position ? `${label} · ${position.label} · from message ${from}` : label,
                       undo: {
                         operation: input.operation,
-                        ...(storyPosition
+                        ...(position
                           ? {
                               storyAt,
-                              storyScope: {
-                                branch: storyPosition.naming,
-                                first: storyPosition.upTo,
-                                last: storyPosition.upTo,
-                                from: true
-                              },
-                              scopeTitle: policy!.label
+                              storyScope: { branch: position.naming, first: from, last: from, from: true },
+                              scopeTitle: label
                             }
                           : {}),
                         input: value,

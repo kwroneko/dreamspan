@@ -50,6 +50,8 @@ export interface OperationExposure {
   /** The library classes its reads ask for what is outside view (`RolloutTool.gatedBy`). */
   readonly gatedBy?: ReadonlyArray<string>
   readonly effect: "read" | "library" | "setup" | "outside"
+  /** Its card names the change's reach itself: the story position it is made at isn't it. */
+  readonly ownReach?: true
   /** Asks every time, even where the capability is Allowed (as plugin_enable does). */
   readonly approval?: "always"
   /** Asks, even where the capability is Allowed, when the prepared payload says so (and only for this call). */
@@ -210,12 +212,13 @@ export const makeOperationTools = (capabilities: CapabilityRegistries, runtime: 
               value: `Branch “${proof.branchLabel}”; through message ${proof.upTo ?? 0}`
             })
           if (proof?.chat) rows.unshift({ label: "chat", value: proof.chat.title })
-          const position = proof?.storyAt
-            ? {
-                storyAt: proof.storyAt,
-                storyScope: { branch: proof.branchNaming!, first: proof.upTo!, last: proof.upTo!, from: true }
-              }
-            : {}
+          const position =
+            proof?.storyAt && !entry.ownReach
+              ? {
+                  storyAt: proof.storyAt,
+                  storyScope: { branch: proof.branchNaming!, first: proof.upTo!, last: proof.upTo!, from: true }
+                }
+              : {}
           if (entry.capability === "generate" && proof?.chat?.model) {
             const connection = yield* ctx.reader.GetConnection({
               userId: ctx.userId,

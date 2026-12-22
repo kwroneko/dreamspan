@@ -7,8 +7,13 @@ import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { BUILTIN_PRESET_LABEL } from "@dreamspan/shared/generation.ts"
 import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
+import { type Connection, type Model, resolveModel } from "@dreamspan/shared/providers.ts"
 import type { ChatState } from "@dreamspan/shared/state.ts"
-import type { ResolvedPresetSlot, ResolvedWorkflowSlots } from "@dreamspan/shared/workflowResolution.ts"
+import type {
+  ModelSlotChoice,
+  ResolvedPresetSlot,
+  ResolvedWorkflowSlots
+} from "@dreamspan/shared/workflowResolution.ts"
 import { Effect } from "effect"
 import type { Reader } from "../db/Database.ts"
 import type { LibrarySight } from "./librarySight.ts"
@@ -58,6 +63,17 @@ interface PresetInUse {
   readonly from: From
 }
 
+/** An enabled stage of the chat's workflow, as the app's stage settings show it. */
+interface StageInUse {
+  readonly name: string
+  /** Where its preset is chosen; stages with the same one share the choice. Null: it uses the chat's preset. */
+  readonly scopeKey: string | null
+  /** Its own preset; null while it follows the chat's. */
+  readonly preset: PresetInUse | null
+  /** The chat chose for it, if only to follow the chat's preset. */
+  readonly locked: boolean
+}
+
 /**
  * `workflow`: whether the chat's replies run its workflow, as a story's do. A workshop's, and a
  * story's in agent mode without a workflow, take the chat's preset or else the account's, and pass
@@ -90,7 +106,8 @@ export const setupInUse = (
       from: slot.source === "default" ? "app" : slot.source
     })
     const modelInUse = model ? { ...model, connectionName: connection?.name, from: slots.models["main"]!.source } : null
-    if (read === null) return { preset: null, stagePresets: [], model: modelInUse }
+    // No workflow of its own: a workshop's replies run none.
+    if (read === null) return { preset: null, stagePresets: [], model: modelInUse, workflow: null }
 
     const main = slots.presets["main"]
     const resolved: PresetInUse = main ? chosen(main) : { ref: DEFAULT_PRESET_REF, from: "app" }
@@ -105,24 +122,61 @@ export const setupInUse = (
     } else if (resolved.from === "account" && connection?.presetOverrideRefId === resolved.ref)
       preset = { ...resolved, from: "connection" }
 
+    const enabled = workflow ? found.doc.stages.filter((stage) => stage.enabled) : []
     const stages = new Map<string, { readonly preset: PresetInUse; readonly stages: Array<string> }>()
-    for (const stage of workflow ? found.doc.stages : []) {
+    for (const stage of enabled) {
       const slot = slots.presets[stage.presetSlot]
-      if (!stage.enabled || !slot || slot.slot.id === "main") continue
+      if (!slot || slot.slot.id === "main") continue
       if (slot.preset.ref === preset.ref && slot.preset.revision === preset.revision) continue
       const known = stages.get(slot.slot.id)
       if (known) known.stages.push(stage.name)
       else stages.set(slot.slot.id, { preset: chosen(slot), stages: [stage.name] })
     }
-    return { preset, stagePresets: [...stages.values()], model: modelInUse }
+    return {
+      preset,
+      stagePresets: [...stages.values()],
+      model: modelInUse,
+      workflow: workflow
+        ? {
+            ref: found.workflowRef,
+            /** The built-in's ref, or the library workflow's entity. */
+            key: found.workflowKey,
+            name: found.workflowLabel,
+            /** False: the chat chose none, so it is a plain chat, or an agent's in agent mode. */
+            chosen: found.explicit,
+            agentMode: !found.explicit && state.agentEnabled === true,
+            stages: enabled.map((stage): StageInUse => {
+              const slot = slots.presets[stage.presetSlot]
+              return {
+                name: stage.name,
+                scopeKey: !slot || slot.slot.id === "main" ? null : slot.scopeKey,
+                preset: !slot || slot.slot.id === "main" || slot.isFollowingMain ? null : chosen(slot),
+                locked: slot !== undefined && slot.slot.id !== "main" && slot.locked
+              }
+            })
+          }
+        : null
+    }
   })
 export type SetupInUse = Effect.Success<ReturnType<typeof setupInUse>>
 
-/** The library presets among them, by library id. */
-export const libraryPresetsOf = (setup: SetupInUse): ReadonlyArray<string> =>
-  [...(setup.preset ? [setup.preset] : []), ...setup.stagePresets.map((stage) => stage.preset)].flatMap(({ ref }) =>
-    isBuiltinRef(ref) ? [] : [ref]
+/** The library presets among them, each with the saved version it stays on, if any. */
+export const libraryPresetsOf = (setup: SetupInUse) =>
+  [...(setup.preset ? [setup.preset] : []), ...setup.stagePresets.map((stage) => stage.preset)].flatMap(
+    ({ ref, revision }) =>
+      isBuiltinRef(ref) ? [] : [{ ref: ref as RefId, ...(revision ? { revision: revision as RevisionId } : {}) }]
   )
+
+/** A model as the app's pickers name it, or nothing once it's gone. */
+export const modelName = (reader: Reader["Service"], userId: UserId, model: ModelSlotChoice) =>
+  Effect.gen(function* () {
+    const found = yield* reader.GetModel({ userId, modelId: model.model })
+    const connection = yield* reader.GetConnection({ userId, connectionId: model.connection })
+    return pickerName(found, connection)
+  }).pipe(Effect.catchTag("NotFound", () => Effect.succeed(undefined)))
+export const pickerName = (model: Model, connection: Connection) =>
+  resolveModel(model.key, model.upstream, model.overrides, connection.compat, connection.providerSettings, connection)
+    .name.value
 
 /** Whether the assistant may open this preset now without a question. Outside a workshop nothing limits it. */
 const mayOpen = (sight: LibrarySight | undefined, entityId: string) =>
@@ -151,7 +205,7 @@ const presetFacts = ({ reader, userId, sight }: FactsContext, preset: PresetInUs
         from,
         ...forStages,
         note: stages
-          ? "This is the app's built-in preset. It can't be edited in place, and change_chat doesn't choose a stage's preset: that is done in the app."
+          ? "This is the app's built-in preset. It can't be edited in place. change_chat with SlotPreset chooses another for these stages."
           : "This is the app's built-in preset. It can't be edited in place. To give this chat its own, create_preset makes an editable copy, then change_chat with Preset uses it here."
       }
     const ref = yield* reader
@@ -179,6 +233,36 @@ const presetFacts = ({ reader, userId, sight }: FactsContext, preset: PresetInUs
     }
   })
 
+/** A stage's own preset as its line names it: by name where the assistant may open it, else by id. */
+const stagePresetName = ({ reader, userId, sight }: FactsContext, { ref }: PresetInUse) =>
+  Effect.gen(function* () {
+    if (isBuiltinRef(ref)) return getBuiltinPreset(ref)?.label ?? BUILTIN_PRESET_LABEL
+    const found = yield* reader
+      .GetLibraryRef({ userId, refId: ref as RefId })
+      .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+    return found && (yield* mayOpen(sight, found.entityId)) ? found.label : ref
+  })
+
+const workflowFacts = (context: FactsContext, workflow: NonNullable<SetupInUse["workflow"]>) =>
+  Effect.gen(function* () {
+    const builtIn = isBuiltinRef(workflow.ref)
+    const named = builtIn || (yield* mayOpen(context.sight, workflow.key))
+    return {
+      id: workflow.ref,
+      ...(named ? { name: workflow.name } : {}),
+      ...(builtIn ? { builtIn } : {}),
+      from: workflow.chosen ? "this chat" : "the app, as nothing else is chosen",
+      ...(workflow.agentMode ? { note: "Agent mode is on, so its replies use tools without a workflow." } : {}),
+      stages: yield* Effect.forEach(workflow.stages, (stage) =>
+        Effect.gen(function* () {
+          const preset = stage.preset ? yield* stagePresetName(context, stage.preset) : "the chat's preset"
+          const from = stage.locked ? "this chat" : stage.preset ? "the account's choice for this stage" : null
+          return { stage: stage.name, preset, ...(from ? { from } : {}) }
+        })
+      )
+    }
+  })
+
 /**
  * What `get_cast` says in place of the chat's own choices, which are null while it follows a default.
  * It asks the user nothing: a preset the assistant couldn't open without a question goes unnamed.
@@ -187,12 +271,7 @@ export const setupFacts = (context: FactsContext, setup: SetupInUse) =>
   Effect.gen(function* () {
     const { reader, userId } = context
     const { model, stagePresets } = setup
-    const key = model
-      ? yield* reader.GetModel({ userId, modelId: model.model }).pipe(
-          Effect.map((found) => found.key),
-          Effect.catchTag("NotFound", () => Effect.succeed(undefined))
-        )
-      : undefined
+    const name = model ? yield* modelName(reader, userId, model) : undefined
     return {
       preset: setup.preset
         ? yield* presetFacts(context, setup.preset)
@@ -211,9 +290,14 @@ export const setupFacts = (context: FactsContext, setup: SetupInUse) =>
             connection: model.connection,
             ...(model.connectionName === undefined ? {} : { connectionName: model.connectionName }),
             model: model.model,
-            ...(key === undefined ? {} : { name: key }),
+            ...(name === undefined ? {} : { name }),
             from: model.from === "chat" ? "this chat" : "the account's current model"
           }
-        : { note: "No model is chosen for this chat or the account, so it can't write a reply yet." }
+        : { note: "No model is chosen for this chat or the account, so it can't write a reply yet." },
+      ...(setup.workflow
+        ? { workflow: yield* workflowFacts(context, setup.workflow) }
+        : setup.preset
+          ? {}
+          : { workflow: { note: "The workflow this chat chose is gone. change_chat with Workflow chooses another." } })
     }
   })

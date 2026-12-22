@@ -81,6 +81,15 @@ export const makeBinWriteHandlers = (bin: Bin, defaults: BinLimits = defaultBinL
           refusePendingOf(sql, "version", versionId).pipe(Effect.andThen(bin.deleteVersion(userId, versionId, forkId)))
         ),
       DeleteEntity: ({ userId, entityId }) => deleting("DeleteEntity", userId, bin.deleteEntity(userId, entityId)),
+      DeleteChatNote: ({ userId, chatId, refId }) =>
+        Effect.gen(function* () {
+          const [note] = yield* sql<{ entity_id: string }>`SELECT r.entity_id FROM entity_refs r
+            JOIN entities e ON e.id = r.entity_id JOIN entity_revisions h ON h.id = r.head_revision_id
+            WHERE r.id = ${refId} AND e.owner_user_id = ${userId} AND e.kind = 'note' AND e.deleted_at IS NULL
+              AND json_extract(h.doc_json, '$.owner.chat') = ${chatId}`
+          if (!note) return yield* new NotFound({ entity: "note", id: refId })
+          return toBinItem(yield* bin.loadItem(userId, yield* bin.deleteEntity(userId, note.entity_id)))
+        }).pipe(transaction(sql, "DeleteChatNote")),
       DeleteConnection: ({ userId, connectionId }) =>
         deleting("DeleteConnection", userId, bin.deleteConnection(userId, connectionId)),
       DeleteMcpConnection: ({ userId, connectionId }) =>

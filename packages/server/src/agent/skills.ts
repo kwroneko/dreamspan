@@ -90,13 +90,14 @@ export const builtinSkills: ReadonlyArray<Skill> = [
     label: "Chat setup",
     kinds: workshop,
     description:
-      "Start story chats, change a chat's cast, model or preset, rename or pin chats, change backgrounds, and write a reply in another chat.",
+      "Start story chats, change a chat's cast, model, preset or workflow, rename or pin chats, change backgrounds, and write a reply in another chat.",
     instructions:
-      "Look up chats with list_chats and read one's cast with get_cast before changing it. Use set_background to change a chat, workshop or main background, including from a supplied image file. Starting a chat never writes a reply; generate_reply does, and asks first.",
+      "Look up chats with list_chats and read one's cast with get_cast before changing it. list_chat_options lists the workflows and models it can use. Use set_background to change a chat, workshop or main background, including from a supplied image file. Starting a chat never writes a reply; generate_reply does, and asks first.",
     tools: [
       "start_chat",
       "list_chats",
       "get_cast",
+      "list_chat_options",
       "change_chat",
       "rename_chat",
       "set_chat_pin",
