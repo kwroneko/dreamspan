@@ -8684,7 +8684,10 @@ const ReadOpsOwn = RpcGroup.make(
             stageId: Schema.String,
             stageName: Schema.String,
             workflowKey: Schema.optionalKey(Schema.String),
-            /** How it called its tools (JSON, agent/javaScript.ts): null when it froze none, absent without a snapshot. */
+            /**
+             * How it called its tools (JSON, agent/javaScript.ts): null when it froze none, absent without a
+             * snapshot. A completed run's is its settings alone, without its plan.
+             */
             javaScript: Schema.optionalKey(Schema.NullOr(Schema.String)),
             /** The run's status: every attempt is listed, oldest first. */
             status: Schema.String,
