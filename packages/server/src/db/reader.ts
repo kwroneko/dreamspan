@@ -34,6 +34,7 @@ import { makeInspectorReadHandlers } from "./inspectorReads.ts"
 import { makeAgentReadHandlers } from "./agentReads.ts"
 import { makeDetachedReadHandlers } from "./detachedWork.ts"
 import { makeSubagentReadHandlers } from "./subagents.ts"
+import { makeBoardDraftReadHandlers } from "./boardDrafts.ts"
 import { makeSubagentSettingReadHandlers } from "./subagentSettings.ts"
 import { makeMessageSearchHandlers } from "./messageSearch.ts"
 import { makeCardTextSearchHandlers } from "./cardTextSearch.ts"
@@ -135,7 +136,8 @@ const serveReader = (
                 makeAgentTurnReadHandlers,
                 makeScriptJournalReadHandlers,
                 makeScriptHandoffReadHandlers,
-                makeScriptStepReadHandlers
+                makeScriptStepReadHandlers,
+                makeBoardDraftReadHandlers
               ]),
               ([
                 history,
@@ -180,7 +182,8 @@ const serveReader = (
                 agentTurns,
                 scripts,
                 scriptHandoffs,
-                scriptSteps
+                scriptSteps,
+                boardDrafts
               ]) =>
                 ReadOps.of(
                   stateModuleHandlers(
@@ -196,6 +199,7 @@ const serveReader = (
                         ...scripts,
                         ...scriptHandoffs,
                         ...scriptSteps,
+                        ...boardDrafts,
                         ...accounts,
                         ...imports,
                         ...chatSetup,

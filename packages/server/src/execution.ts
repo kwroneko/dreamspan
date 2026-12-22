@@ -1,5 +1,6 @@
 import { setChatBackground, setBackground } from "./agent/tools/backgrounds.ts"
 import { visualMediaTools } from "./agent/tools/visualMedia.ts"
+import { boardTools } from "./agent/tools/boards.ts"
 import { historyRenameTool, historySearchTool, rewriteTools } from "./agent/tools/rewrite.ts"
 import { makeOperationTools, type OperationRuntime } from "./agent/operations.ts"
 import { builtinOperationExposures } from "./agent/exposures/builtins.ts"
@@ -189,6 +190,8 @@ export class ExecutionRegistry extends Context.Service<
         setChatBackground,
         setBackground,
         ...visualMediaTools,
+        // The story's maps: opt-in like the TTRPG tools below, and part of the Game Master workflows.
+        ...boardTools,
         // spec/SUBAGENTS.md SA1: a workshop's child runs; never a story reply's tool.
         agentTool,
         // SA5: messages to the reply's subagents, running or finished.

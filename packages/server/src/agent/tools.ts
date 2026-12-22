@@ -152,6 +152,17 @@ export interface ToolContext {
       mediaId: string,
       opts?: { readonly maxBytes?: number }
     ) => Effect.Effect<{ readonly bytes: Uint8Array; readonly mime: string }, Error>
+    /**
+     * The story maps' heavy work, in the format workers: a picture of a map, already without what its
+     * viewer may not see, and a measurement on one. Absent where the server has no format workers.
+     */
+    readonly boards?: {
+      readonly render: (
+        board: import("@dreamspan/shared/board.ts").Board,
+        options: { readonly size: number; readonly grid: boolean }
+      ) => Effect.Effect<import("../importer/ops.ts").BoardImageResult, Error>
+      readonly query: import("../importer/Formats.ts").Formats["Service"]["queryBoard"]
+    }
     /** For `run_js` alone: the images its scripts' recorded results are given again with (javascript/recordedResult.ts). */
     readonly scriptImages: ScriptImageStore
   }

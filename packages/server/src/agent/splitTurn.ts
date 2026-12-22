@@ -3,6 +3,7 @@
 // tool filter for optional Phase 3 (Post-reply sync).
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { FrozenTool } from "./tools.ts"
+import { BOARD_TOOL_IDS, boardHandoffLine } from "./boardEdits.ts"
 import { toolDataParts } from "./toolData.ts"
 
 /** Structured handoff payload produced by Phase 1's `finish_prep` tool (or plain-text fallback). */
@@ -135,13 +136,17 @@ export const buildTurnPrep = (
   // 2. State mutations made in Phase 1
   const mutations = calls.filter((c) => !c.isError && toolByName.get(c.name)?.effect === "chat_state")
   if (mutations.length > 0) {
-    const lines = mutations.map((c) => {
+    const lines = mutations.flatMap((c) => {
+      if (c.name === "edit_board") {
+        const line = boardHandoffLine(c.result)
+        return line === null ? [] : [`- ${oneLine(line, 600)}`]
+      }
       const meta = toolByName.get(c.name)
       const label = argLabel(c.args, meta)
       const summary = oneLine(cleanToolOutput(c.result), 180)
       return label ? `- ${c.name} (${label}): ${summary}` : `- ${c.name}: ${summary}`
     })
-    sections.push(`State updated before this reply:\n${lines.join("\n")}`)
+    if (lines.length > 0) sections.push(`State updated before this reply:\n${lines.join("\n")}`)
   }
 
   // 3. Verbatim outputs requested via include_call_ids (zero copy tokens)
@@ -155,9 +160,13 @@ export const buildTurnPrep = (
       // Avoid duplicating roll_dice verbatim if already included above
       if (call.name === "roll_dice" && !call.isError) continue
       const meta = toolByName.get(call.name)
-      const label = argLabel(call.args, meta)
+      const label = BOARD_TOOL_IDS.has(call.name) ? "" : argLabel(call.args, meta)
       const header = label ? `${call.name} (${label})` : call.name
-      blocks.push(`[${header}]\n${cleanToolOutput(call.result)}`)
+      const text =
+        call.name === "edit_board" && !call.isError
+          ? (boardHandoffLine(call.result) ?? "No change the player can see.")
+          : cleanToolOutput(call.result)
+      blocks.push(`[${header}]\n${text}`)
     }
     if (blocks.length > 0) {
       sections.push(`Retrieved references:\n${blocks.join("\n\n")}`)

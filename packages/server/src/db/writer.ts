@@ -52,6 +52,7 @@ import { makeSubagentSettingWriteHandlers } from "./subagentSettings.ts"
 import { makeScriptJournalWriteHandlers } from "./scriptJournalOps.ts"
 import { makeScriptDetailWriteHandlers } from "./scriptDetailOps.ts"
 import { makeSubagentResumeHandlers } from "./subagentResume.ts"
+import { makeBoardDraftWriteHandlers } from "./boardDrafts.ts"
 import { makeDecisionWriteHandlers } from "./decisions.ts"
 import { makeLibraryWriteHandlers } from "./libraryWrites.ts"
 import { makeAdoptWriteHandlers } from "./cardOrigins.ts"
@@ -191,6 +192,7 @@ const makeHandlers = (binLimits: BinLimits, draftClock: SharedArrayBuffer | null
                 ...(yield* makeSubagentWriteHandlers),
                 ...(yield* makeSubagentSettingWriteHandlers),
                 ...(yield* makeSubagentResumeHandlers),
+                ...(yield* makeBoardDraftWriteHandlers),
                 ...adoption,
                 ...(yield* makeDecisionWriteHandlers(bin))
               },

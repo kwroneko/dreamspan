@@ -37,6 +37,7 @@ import type { BoundImageModel, FrozenTool, RolloutTool } from "./tools.ts"
 import { mcpEntriesForSlotItems, mcpOfferTools, readResultTool, type McpWorkshopEntry } from "./tools/mcp.ts"
 import { STORY_REF_TOOLS } from "./tools/storyFiles.ts"
 import { VISUAL_MEDIA_TOOL_IDS } from "./tools/visualMedia.ts"
+import { BOARD_TOOL_IDS, boardHandoffLine } from "./boardEdits.ts"
 
 /** Generalized terminal tool name ending any non-Reply workflow stage. */
 export const FINISH_STAGE = "finish_stage"
@@ -229,7 +230,7 @@ const plainLine = (text: string, max: number): string =>
  * definition: a stage run again from storage may not have it, and its brief must stay the same.
  */
 const callLabel = (call: RecordedCall, tool?: FrozenTool): string => {
-  if (call.name === RUN_JS) return ""
+  if (call.name === RUN_JS || BOARD_TOOL_IDS.has(call.name)) return ""
   if (changesFunction(call) || call.name === "read_function") return functionName(call.args.name)
   if (!call.child) return argLabel(call.args, tool)
   if (call.child.attached !== null) return plainLine(call.child.attached, 100)
@@ -259,7 +260,12 @@ const rollLine = (call: RecordedCall): string => {
   return `- ${text}${isHiddenRoll(call) ? ` ${HIDDEN_ROLL}` : ""}`
 }
 
-const stateLine = (call: RecordedCall, tool?: FrozenTool): string => {
+/** Null: nothing a later stage is told of (a map change the player can't see). */
+const stateLine = (call: RecordedCall, tool?: FrozenTool): string | null => {
+  if (call.name === "edit_board") {
+    const line = call.isError ? null : boardHandoffLine(call.result)
+    return line === null ? null : `- ${call.child ? plainLine(line, 600) : oneLine(line, 600)}`
+  }
   if (changesFunction(call)) return functionChange(call)
   const label = callLabel(call, tool)
   const head = label ? `- ${call.name} (${label})` : `- ${call.name}`
@@ -529,8 +535,8 @@ export const buildIncomingHandoffs = (
       if (diceCalls.length > 0) sections.push(`Dice rolls:\n${diceCalls.map(rollLine).join("\n")}`)
       // 2. Compact state mutations
       const mutations = calls.filter((c) => changedState(c, toolByName.get(c.name)))
-      if (mutations.length > 0) {
-        const lines = mutations.map((c) => stateLine(c, toolByName.get(c.name)))
+      const lines = mutations.map((c) => stateLine(c, toolByName.get(c.name))).filter((line) => line !== null)
+      if (lines.length > 0) {
         sections.push(`State updated before this stage:\n${lines.join("\n")}`)
       }
     }
@@ -547,11 +553,13 @@ export const buildIncomingHandoffs = (
           const label = callLabel(call, meta)
           const header = label ? `${call.name} (${label})` : call.name
           const formatted =
-            call.child !== undefined || call.name === RUN_JS
-              ? chosenScriptText(call, call.name === RUN_JS && hidden.has(call.id))
-              : meta?.mcp !== undefined && toolDataParts(call.result).frame === undefined
-                ? toolData(truncateText(call.result.trim()))
-                : cleanToolOutput(call.result)
+            call.name === "edit_board"
+              ? plainLine((call.isError ? null : boardHandoffLine(call.result)) ?? "No change the player can see.", 600)
+              : call.child !== undefined || call.name === RUN_JS
+                ? chosenScriptText(call, call.name === RUN_JS && hidden.has(call.id))
+                : meta?.mcp !== undefined && toolDataParts(call.result).frame === undefined
+                  ? toolData(truncateText(call.result.trim()))
+                  : cleanToolOutput(call.result)
           refBlocks.push(`[${header}]\n${formatted}`)
         }
       }

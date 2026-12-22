@@ -59,6 +59,32 @@ export const builtinToolDocs: Readonly<Record<string, ToolDoc>> = {
     note: "Every call rolls again.",
     aliases: ["random", "chance", "d20", "check"],
     example: { args: { expression: "1d20+4", reason: "Guard attack" }, then: ".data.total" }
+  },
+  read_board: {
+    brief: ["revision", "active", "board"],
+    note: "board has every item exactly; {help:true} returns the item format as text.",
+    aliases: ["map", "scene", "battlemap", "tokens"],
+    example: { args: {}, then: ".data.revision" }
+  },
+  edit_board: {
+    brief: ["revision"],
+    note: "Pass data.revision on to the next edit. Put many items in one call.",
+    aliases: ["map", "move token", "draw", "door", "reveal"],
+    example: {
+      args: { revision: "", patch: [{ id: "mira", x: 6, y: 5 }] },
+      then: ".data.revision"
+    }
+  },
+  preview_board: {
+    brief: ["draft"],
+    note: "To see it: showImage(result.images[0].handle). data.draft goes to edit_board. Models without vision get no image.",
+    aliases: ["map", "render", "see map"],
+    example: { args: { patch: [{ id: "door", open: true }] }, then: ".data.draft" }
+  },
+  query_board: {
+    brief: ["distance", "clear", "path", "length"],
+    aliases: ["map", "distance", "line of sight", "path", "route"],
+    example: { args: { from: "mira", to: "guard" }, then: ".data.clear" }
   }
 }
 
@@ -117,6 +143,12 @@ export const builtinToolGroups: ReadonlyArray<ToolGroup> = [
     label: "images",
     description: "Create, inspect, save and show images.",
     tools: ["list_assets", "inspect_image", "generate_image", "attach_image", "save_asset", "set_chat_background"]
+  },
+  {
+    id: "maps",
+    label: "maps",
+    description: "Read, make, preview and measure the story's maps.",
+    tools: ["read_board", "edit_board", "preview_board", "query_board"]
   },
   {
     id: "story",

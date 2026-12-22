@@ -36,7 +36,9 @@ const RESEARCH_TOOLS: ReadonlyArray<string> = [
 
 const DM_MUTATION_TOOLS: ReadonlyArray<string> = ["write_note", "edit_note", "switch_note", "set_presence", "edit_card"]
 
-const GM_ALL_TOOLS: ReadonlyArray<string> = ["roll_dice", ...RESEARCH_TOOLS, ...DM_MUTATION_TOOLS]
+const MAP_TOOLS: ReadonlyArray<string> = ["read_board", "edit_board", "preview_board", "query_board"]
+
+const GM_ALL_TOOLS: ReadonlyArray<string> = ["roll_dice", ...RESEARCH_TOOLS, ...DM_MUTATION_TOOLS, ...MAP_TOOLS]
 
 const SCRIBE_TOOLS: ReadonlyArray<string> = ["list_notes", ...DM_MUTATION_TOOLS, "unpin_context"]
 
@@ -51,7 +53,9 @@ const VISUAL_ASSET_TOOLS: ReadonlyArray<string> = [
 const RESEARCHER_INSTRUCTIONS =
   "You are a behind-the-scenes research librarian preparing context before another model writes the reply. Only look up lore, past events, notes, or reference files when the turn genuinely needs information not already in context. Do NOT write story prose, decide how the scene unfolds, or script NPC dialogue or reactions. Batch independent read calls in parallel. If this is routine dialogue or everything needed is already in context, finish immediately with an empty brief—doing nothing is the right default."
 
-const GAME_MASTER_ILLUSTRATED_INSTRUCTIONS = `${DEFAULT_PREP_PROMPT} If the turn introduces a major visual moment, new location, or atmosphere shift worth illustrating, you may also pass a brief visual cue to the Illustrator; leave the Illustrator handoff empty on routine turns.`
+const GAME_MASTER_INSTRUCTIONS = `${DEFAULT_PREP_PROMPT} Keep a map only when positions matter to play: update it when what is on it moves, opens or appears, and leave it alone on other turns. If your brief mentions something still hidden on the map, say that it is hidden.`
+
+const GAME_MASTER_ILLUSTRATED_INSTRUCTIONS = `${GAME_MASTER_INSTRUCTIONS} If the turn introduces a major visual moment, new location, or atmosphere shift worth illustrating, you may also pass a brief visual cue to the Illustrator; leave the Illustrator handoff empty on routine turns.`
 
 const defineWorkflow = (entry: {
   readonly id: string
@@ -238,7 +242,7 @@ export const BUILTIN_WORKFLOWS: ReadonlyArray<BuiltinWorkflow> = [
           presetSlot: "agent",
           builtinTools: [...GM_ALL_TOOLS],
           toolSlots: ["research"],
-          instructions: DEFAULT_PREP_PROMPT,
+          instructions: GAME_MASTER_INSTRUCTIONS,
           handoffs: [{ to: "reply", mode: "required" }],
           includeAutoSummary: true,
           allowPass: true,
@@ -324,7 +328,7 @@ export const BUILTIN_WORKFLOWS: ReadonlyArray<BuiltinWorkflow> = [
           blocking: true,
           modelSlot: "main",
           presetSlot: "main",
-          builtinTools: ["roll_dice", "list_notes", ...DM_MUTATION_TOOLS],
+          builtinTools: ["roll_dice", "list_notes", ...DM_MUTATION_TOOLS, ...MAP_TOOLS],
           toolSlots: [],
           instructions: "",
           handoffs: [],
