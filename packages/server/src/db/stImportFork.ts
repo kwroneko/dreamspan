@@ -1,6 +1,6 @@
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
-import { currentForkSql, replacedIn, selectedInSql } from "./forkState.ts"
+import { currentForkSql, eventApplies, replacedIn, selectedInSql } from "./forkState.ts"
 import type { SqlClient } from "effect/sql"
 import { contextExcludedIn } from "./lcmVisibility.ts"
 import { copyLibrary } from "./libraryAttachments.ts"
@@ -61,7 +61,9 @@ export const forkImportSlot = (sql: SqlClient.SqlClient, source: string, parent:
       parent_slot_id: parent,
       selected_version_id: ids.get(shown_version_id!)!
     })}`
-    const events = yield* sql<Row>`SELECT * FROM state_events WHERE slot_id = ${source}`
+    // One taken back on the branch the copy is for (Undo) stays taken back.
+    const events = yield* sql<Row>`SELECT e.* FROM state_events e
+      WHERE e.slot_id = ${source} AND ${eventApplies(sql, forkId, "e")}`
     for (const { slot_chain_id: _chain, slot_depth: _depth, ...event } of events) {
       // One on another fork's copy stays with that fork, at the slot its path keeps.
       if (event.version_id !== null && !ids.has(event.version_id as string)) continue

@@ -1222,3 +1222,141 @@ describe("Undo of the rest", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 })
+
+describe("“Undo the later … first” is said only where doing that lets this one be undone", () => {
+  const GRANTS = [...PRESETS, { capability: "library.write", mode: "allow" }] as const
+  const WENT_ON = "The story has gone on since. Change it back in the chat instead."
+  const ENTRY = "The library entry changed since. Open its history."
+
+  it.live("not where the story has gone on between the two changes, or since both", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const [a, b] = [yield* f.preset("Noir prose", "NOIR WORDS"), yield* f.preset("Pulp prose", "PULP WORDS")]
+      const workshop = yield* f.beside(PRESETS)
+      const to = (name: string) => `Changed the chat's preset to ${name}`
+      yield* run(f, workshop, [setup(f, { _tag: "Preset", ref: a.id })])
+      yield* f.storyReply
+      yield* run(f, workshop, [setup(f, { _tag: "Preset", ref: b.id })])
+      assert.strictEqual(yield* refusal(f, workshop, to("Noir prose")), WENT_ON)
+      assert.strictEqual((yield* cast(f)).preset, b.id)
+      // The later one can still be undone by itself, and the older one's reason stays true.
+      yield* undoNewest(f, workshop)
+      assert.strictEqual((yield* cast(f)).preset, a.id)
+      assert.strictEqual(yield* refusal(f, workshop, to("Noir prose")), WENT_ON)
+      const both = [setup(f, { _tag: "Preset", ref: b.id }), setup(f, { _tag: "Preset", ref: a.id })]
+      yield* run(f, workshop, both)
+      yield* f.storyReply
+      assert.strictEqual(yield* refusal(f, workshop, to("Pulp prose")), WENT_ON)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("not where the user's own rename or archive of the item came in between", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const { api } = f
+      const workshop = yield* f.beside(GRANTS)
+      const label = (id: RefId, name: string): Step => [
+        "rename_ref",
+        { kind: "preset", item: id, label: name, subtitle: "" }
+      ]
+      const archive = (id: RefId, archived = true): Step => ["set_ref_archived", { kind: "preset", item: id, archived }]
+      const rename = (id: RefId, name: string) =>
+        Effect.gen(function* () {
+          const { rowVersion } = (yield* api.OpenEditor({ refId: id })).ref
+          yield* api.RenameRef({ refId: id, label: name, subtitle: "", expectedRowVersion: rowVersion })
+        })
+      const older = Effect.gen(function* () {
+        const [, effect] = yield* pending(f, workshop)
+        return ((yield* Effect.flip(api.UndoRolloutEffect(effect!))) as { message: string }).message
+      })
+      const p = yield* f.preset("Noir prose", "NOIR WORDS")
+      yield* run(f, workshop, [label(p.id, "One")])
+      yield* rename(p.id, "Mine")
+      yield* run(f, workshop, [label(p.id, "Two")])
+      assert.strictEqual(yield* older, ENTRY)
+      // Named back to what the assistant's first left: still the user's own in between.
+      const q = yield* f.preset("Pulp prose", "PULP WORDS")
+      yield* run(f, workshop, [label(q.id, "One")])
+      yield* rename(q.id, "Mine")
+      yield* rename(q.id, "One")
+      yield* run(f, workshop, [label(q.id, "Two")])
+      assert.strictEqual(yield* older, ENTRY)
+      const r = yield* f.preset("Tide prose", "TIDE WORDS")
+      yield* run(f, workshop, [archive(r.id)])
+      yield* api.SetRefArchived({ refId: r.id, archived: false })
+      yield* run(f, workshop, [archive(r.id)])
+      assert.strictEqual(yield* older, ENTRY)
+      // With nothing of the user's between, the advice stands, and following it works.
+      const t = yield* f.preset("Dusk prose", "DUSK WORDS")
+      for (const two of [
+        [label(t.id, "One"), label(t.id, "Two")],
+        [archive(t.id), archive(t.id, false)]
+      ]) {
+        yield* run(f, workshop, two)
+        assert.strictEqual(yield* older, "Undo the later change to it first.")
+        yield* undoNewest(f, workshop)
+        yield* undoNewest(f, workshop)
+      }
+      assert.strictEqual((yield* api.OpenEditor({ refId: t.id })).ref.label, "Dusk prose")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("not where the later change is in a deleted side chat, until that is restored", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const { api } = f
+      const [a, b, item] = [
+        yield* f.preset("Noir prose", "NOIR WORDS"),
+        yield* f.preset("Pulp prose", "PULP WORDS"),
+        yield* f.preset("Tide prose", "TIDE WORDS")
+      ]
+      const chat = f.story.chat.id
+      const label = (name: string): Step => ["rename_ref", { kind: "preset", item: item.id, label: name, subtitle: "" }]
+      const cases: ReadonlyArray<readonly [string, Step, Step, string, string]> = [
+        [
+          "a setting of the chat",
+          setup(f, { _tag: "Preset", ref: a.id }),
+          setup(f, { _tag: "Preset", ref: b.id }),
+          TAKEN,
+          "preset change"
+        ],
+        [
+          "a default",
+          ["change_generation_defaults", { change: { preset: a.id } }],
+          ["change_generation_defaults", { change: { preset: b.id } }],
+          TAKEN,
+          "default preset change"
+        ],
+        [
+          "the chat's name",
+          ["rename_chat", { chat, name: "One" }],
+          ["rename_chat", { chat, name: "Two" }],
+          "The chat was renamed again since.",
+          "rename"
+        ],
+        ["an item's name", label("One"), label("Two"), ENTRY, "change to it"]
+      ]
+      const grants = [...GRANTS, { capability: "settings", mode: "allow" }] as const
+      const found: Record<string, unknown> = {}
+      const expected: Record<string, unknown> = {}
+      for (const [what, first, second, reason, noun] of cases) {
+        const [one, other] = [yield* f.beside(grants), yield* f.beside(grants)]
+        yield* run(f, one, [first])
+        yield* run(f, other, [second])
+        const [older] = yield* pending(f, one)
+        const why = Effect.map(
+          Effect.flip(api.UndoRolloutEffect(older!)),
+          (error) => (error as { message: string }).message
+        )
+        const binned = yield* api.DeleteChat({ chatId: other.id })
+        const deleted = yield* why
+        yield* api.RestoreBinItem({ itemId: binned.id })
+        found[what] = [deleted, yield* why]
+        expected[what] = [reason, `Undo the later ${noun} first.`]
+        yield* undoNewest(f, other)
+        yield* undoNewest(f, one)
+      }
+      assert.deepStrictEqual(found, expected)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+})

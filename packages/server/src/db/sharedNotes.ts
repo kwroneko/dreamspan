@@ -35,6 +35,14 @@ export const linkCounts = (sql: SqlClient.SqlClient, userId: UserId, entities: R
     Effect.map((rows) => new Map(rows.map((row) => [row.link, row.n])))
   )
 
+/** The saved versions of the user's notes that link to a shared note, those of a note in the bin too. */
+export const noteLinks = (sql: SqlClient.SqlClient, userId: UserId, entity: string) =>
+  sql<{ note: string; revision: string; binned: number }>`
+    SELECT e.id AS note, v.id AS revision, e.deleted_at IS NOT NULL AS binned
+    FROM entities e JOIN entity_revisions v ON v.entity_id = e.id
+    WHERE e.owner_user_id = ${userId} AND e.kind = 'note' AND e.purged_at IS NULL
+      AND json_extract(v.doc_json, '$.link') = ${entity}`
+
 /**
  * A shared note of the user's by its entity: its upstream ref and head, binned or not (a
  * purged one is gone). Null when it isn't one: another user's, another kind, a card's note.

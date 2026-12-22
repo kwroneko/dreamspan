@@ -23,6 +23,7 @@ import { merge3 } from "@dreamspan/shared/merge.ts"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { docHash } from "./documents.ts"
+import { eventAppliesSql } from "./forkState.ts"
 
 /** A chat's `card.binding` for one card, as the state fold leaves it. */
 export interface CardBinding {
@@ -248,7 +249,8 @@ export const makeLibraryQueries = (sql: SqlClient.SqlClient) => {
   /**
    * The chats a change to this ref reaches: those whose state names it, and, for cards, those
    * with recorded version participation.
-   * A card still counts after leaving, but a temporary cast change never counts.
+   * A card still counts after leaving, but a temporary cast change never counts, nor does a
+   * choice that was undone.
    */
   const usedByChats = (userId: UserId, ref: Pick<RefRow, "id" | "entity_id" | "kind">) =>
     (ref.kind === "card"
@@ -259,7 +261,9 @@ export const makeLibraryQueries = (sql: SqlClient.SqlClient) => {
       WHERE c.owner_user_id = ${userId} AND ${listed(sql, "c")}
         AND EXISTS (SELECT 1 FROM state_events s WHERE s.chat_id = c.id
           AND s.key IN ('preset.binding', 'lorebook.attach', 'workflow.binding', 'slot.preset.binding')
-          AND json_extract(s.value_json, '$.ref') = ${ref.id})`
+          AND json_extract(s.value_json, '$.ref') = ${ref.id}
+          AND EXISTS (SELECT 1 FROM forks f WHERE f.chat_id = c.id AND f.purged_at IS NULL
+            AND ${sql.literal(eventAppliesSql("f.id", "s"))}))`
     ).pipe(Effect.map(([row]) => row!.n))
 
   /**
