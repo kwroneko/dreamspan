@@ -153,6 +153,23 @@ Keep `ADMIN_PASSWORD_FILE` (or `ALLOWED_IPS` / proxy settings) configured, and a
 | `TRUSTED_PROXIES` | loopback | Comma-separated IPs, CIDR ranges, or hostnames allowed to connect in `proxy` mode. |
 | `ALLOW_INSECURE_EXPOSURE` | `false` | Set to `true` to accept connections from any address with no protection. |
 
+### JavaScript tool calls
+
+These control the scripts agents write to call their tools. See [JavaScript for tool calls](GUIDE.md#javascript-for-tool-calls) for what they do. Restart Dreamspan after a change.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `JAVASCRIPT_TOOLS` | unset | Leave unset or set to `on` to allow scripts. Any other value, including `true`, turns them off for every account. Use `off` for that. |
+| `JAVASCRIPT_ACTIVE_SECONDS` | `15` | How long one script may run (1 to 600 seconds), not counting waits for tools or for the user. |
+| `JAVASCRIPT_MEMORY_MB` | `256` | Memory for one script's data (16 to 1024). |
+| `JAVASCRIPT_TOTAL_MEMORY_MB` | a quarter of the server's memory, from `512` to `2048` | Memory for all scripts together. Each takes its own limit plus 192 MB while it runs or waits for a tool. Others wait up to a minute for room, except as described below. |
+
+Both memory defaults are smaller on a server with less than 1 GB. A container's memory limit counts as the server's memory. Dreamspan doesn't start if the total has no room for one script.
+
+Subagents inherit the JavaScript mode of the agent that starts them. When a script starts a subagent that runs a script of its own, both need room at once: 896 MB with the default 256 MB each. If the first script would have to end before the second had room, the second is refused immediately instead of waiting. Raise `JAVASCRIPT_TOTAL_MEMORY_MB` if this happens.
+
+With `JAVASCRIPT_TOOLS=off`, agents that inherit a JavaScript mode call their tools directly. A workshop or workflow stage with a JavaScript mode of its own can't run until someone sets it to **Off** or **Inherit**. The settings stay visible and say that scripts are turned off. Saved functions are kept, but their code can't be saved or tested meanwhile.
+
 ## Troubleshooting
 
 - **`Refusing to listen on 0.0.0.0 without protection.`** — Set an admin password first (in **Settings → Account** or via `ADMIN_PASSWORD` / `ADMIN_PASSWORD_FILE`), restrict peers with `ALLOWED_IPS`, configure `AUTH_MODE=proxy` + `TRUSTED_PROXIES`, or explicitly opt into `ALLOW_INSECURE_EXPOSURE=true`.
