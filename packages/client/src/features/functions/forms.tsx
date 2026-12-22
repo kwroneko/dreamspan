@@ -8,8 +8,9 @@ import {
   isFunctionName,
   type LibraryFunction
 } from "@dreamspan/shared/functions.ts"
-import { type ReactNode, useMemo, useState } from "react"
+import { type ReactNode, useMemo, useRef, useState } from "react"
 import { type ActionResult, ErrorAlert, useAction } from "../../actions.tsx"
+import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
 import { Field, Input } from "../../ui/Field.tsx"
 import { InlinePanel } from "../../ui/InlinePanel.tsx"
@@ -17,7 +18,9 @@ import { RevisionComparison } from "../../ui/RevisionDiff.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Alert } from "../../ui/Surface.tsx"
 import { useDurableText } from "../editor/durable.tsx"
+import { focusRefused, useOnce, useWhileHere } from "./acting.ts"
 import {
+  agentLabel,
   type Branch,
   branchRowsNamed,
   type FunctionsContext,
@@ -30,14 +33,23 @@ import {
 } from "./data.ts"
 import { definitionText, NAME_PROBLEM } from "./definition.ts"
 import { FunctionNeeds } from "./Needs.tsx"
-import { aliasState } from "./reach.ts"
+import type { FunctionsPlace } from "./place.ts"
+import { agentProblem, agentStanding, aliasState } from "./reach.ts"
+
+/** Opens a function; one that's asked for after its form has gone isn't. */
+type Open = (place: FunctionsPlace) => void
+
+/** A refusal about the name: it belongs to the name's box. */
+export const nameRefused = (error: AppError | null) =>
+  error?.tag === "FunctionRefused" && (error.reason === "exists" || error.reason === "name_conflict")
 
 /** A name kept as it's typed, and the checks every form of one shares. */
 function useNameField(draftKey: string, initial: string) {
   const durable = useDurableText(draftKey, "Name", initial)
   const name = durable.text.trim()
   const settled = useSettled(name)
-  return { durable, name, settled, valid: isFunctionName(name) }
+  const [busy, once] = useOnce()
+  return { durable, name, settled, valid: isFunctionName(name), busy, once }
 }
 
 function NameForm({
@@ -49,6 +61,7 @@ function NameForm({
   submitLabel,
   submitHint,
   blocked = false,
+  problem = null,
   action,
   onClose,
   children,
@@ -61,56 +74,71 @@ function NameForm({
   submit: () => Promise<boolean>
   submitLabel: string
   submitHint: string
-  /** The name can't be used as it is; the form says why. */
+  /** Not yet, or there's nothing to do; the form says why. */
   blocked?: boolean
+  /** Why this name can't be used here. */
+  problem?: string | null
   action: ReturnType<typeof useAction>
   onClose: () => void
   children?: ReactNode
   /** Beside the name. */
   extra?: ReactNode
 }) {
-  const { durable, valid, name } = field
+  const { durable, valid, name, busy, once } = field
+  const [tried, setTried] = useState(false)
+  const form = useRef<HTMLFormElement>(null)
+  const refused = nameRefused(action.error)
+  const invalid = valid ? problem : name !== "" || tried ? NAME_PROBLEM : null
   return (
     <InlinePanel
       title={title}
       className="p-3"
       onClose={() => {
-        void durable.discard()
+        // What's being made goes on, and ends the draft itself.
+        if (!busy) void durable.discard()
         onClose()
       }}
     >
       <form
+        ref={form}
         className="flex min-w-0 flex-col gap-3"
         onSubmit={(event) => {
           event.preventDefault()
-          if (!valid || blocked) return
-          void durable.commit(submit)
+          setTried(true)
+          const from = document.activeElement
+          if (!valid || problem !== null) return focusRefused(form.current, from)
+          if (blocked || !durable.ready) return
+          void once(async () => {
+            if (!(await durable.commit(submit))) focusRefused(form.current, from)
+          })
         }}
       >
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={label} about={about} error={name !== "" && !valid ? NAME_PROBLEM : null}>
+          <Field label={label} about={about} error={invalid ?? (refused ? action.error?.message : null)}>
             <Input
               value={durable.text}
-              readOnly={!durable.ready}
+              readOnly={!durable.ready || busy}
               maxLength={64}
               autoComplete="off"
               spellCheck={false}
               className="font-mono"
-              onChange={(event) => durable.setText(event.currentTarget.value)}
+              onChange={(event) => {
+                if (refused) action.clearError()
+                durable.setText(event.currentTarget.value)
+              }}
             />
           </Field>
           {extra}
         </div>
         {children}
-        <ErrorAlert error={action.error} title="Not done" />
+        {!refused && <ErrorAlert error={action.error} title="Not done" />}
+        {durable.draft.error && (
+          <p role="alert" className="text-sm text-danger">
+            The name couldn’t be kept: {durable.draft.error}
+          </p>
+        )}
         <div>
-          <Button
-            type="submit"
-            variant="primary"
-            hint={submitHint}
-            pending={action.pending}
-            disabled={!valid || blocked || !durable.ready}
-          >
+          <Button type="submit" variant="primary" hint={submitHint} pending={busy} disabled={blocked || !durable.ready}>
             {submitLabel}
           </Button>
         </div>
@@ -119,29 +147,83 @@ function NameForm({
   )
 }
 
+/** The name a copy starts with. */
+const copyName = (name: string) => `${name.slice(0, 60)}Copy`
+
+/**
+ * What was typed over a function that can't be saved over now, as a function of its own.
+ * `save` makes it from the typing as it is by then, and ends the draft.
+ */
+export function SaveAsNewForm({
+  draftKey,
+  name,
+  taken,
+  valid,
+  save,
+  open,
+  onClose
+}: {
+  draftKey: string
+  name: string
+  /** The function still has the name. */
+  taken: boolean
+  /** Whether what was typed makes a function. */
+  valid: boolean
+  save: (run: Run, name: string, open: Open) => Promise<boolean>
+  open: Open
+  onClose: () => void
+}) {
+  const action = useAction()
+  const field = useNameField(draftKey, taken ? copyName(name) : name)
+  const openNew = useWhileHere(open)
+  return (
+    <NameForm
+      title="Save as a new function"
+      label="Name of the new function"
+      about="What agents call it by, as fn.name."
+      field={field}
+      submit={() => save(action.run, field.name, openNew)}
+      submitLabel="Create"
+      submitHint="Makes a new function from what you typed."
+      blocked={!valid}
+      action={action}
+      onClose={onClose}
+    >
+      {!valid && <p className="text-sm text-muted">Fix what’s marked in the text first.</p>}
+    </NameForm>
+  )
+}
+
 export function DuplicateForm({
   draftKey,
   name,
   about,
   duplicate,
+  open,
   onClose
 }: {
   draftKey: string
   name: string
   about: string
-  /** Makes the copy and opens it; true once made. */
-  duplicate: (run: Run, name: string) => Promise<boolean>
+  /** Makes the copy; where it is, once made. */
+  duplicate: (run: Run, name: string) => Promise<FunctionsPlace | null>
+  open: Open
   onClose: () => void
 }) {
   const action = useAction()
-  const field = useNameField(draftKey, `${name.slice(0, 60)}Copy`)
+  const field = useNameField(draftKey, copyName(name))
+  const openCopy = useWhileHere(open)
   return (
     <NameForm
       title="Duplicate"
       label="Name of the copy"
       about={about}
       field={field}
-      submit={() => duplicate(action.run, field.name)}
+      submit={async () => {
+        const copy = await duplicate(action.run, field.name)
+        if (copy) openCopy(copy)
+        return copy !== null
+      }}
       submitLabel="Create the copy"
       submitHint="Copies the saved version. Later changes to either leave the other alone."
       action={action}
@@ -157,7 +239,7 @@ export function PublishForm({
   branch,
   definition,
   revisionId,
-  onPublished,
+  open,
   onClose
 }: {
   ctx: FunctionsContext
@@ -165,11 +247,12 @@ export function PublishForm({
   branch: Branch
   definition: FunctionDefinition
   revisionId: FunctionRevisionId
-  onPublished: (entry: LibraryFunction) => void
+  open: Open
   onClose: () => void
 }) {
   const action = useAction()
   const field = useNameField(draftKey, definition.name)
+  const openEntry = useWhileHere(open)
   const { settled, valid } = field
   const existing = useLoaded(
     `publish:${settled}`,
@@ -202,7 +285,8 @@ export function PublishForm({
       })
     )
     ctx.changed()
-    if (result.ok && result.value) onPublished(result.value)
+    if (result.ok && result.value)
+      openEntry({ view: "library", item: { source: "library", functionId: result.value.functionId } })
     return result.ok
   }
   return (
@@ -249,7 +333,7 @@ export function AttachForm({
   functionId,
   revisionId,
   definition,
-  onAttached,
+  open,
   onClose
 }: {
   ctx: FunctionsContext
@@ -259,21 +343,31 @@ export function AttachForm({
   /** The revision that's pinned: the one shown. */
   revisionId: FunctionRevisionId
   definition: FunctionDefinition
-  onAttached: (name: string, agent: string | null) => void
+  open: Open
   onClose: () => void
 }) {
   const action = useAction()
   const field = useNameField(draftKey, definition.name)
-  const { settled } = field
+  const openAttached = useWhileHere(open)
+  const { settled, busy } = field
   // A workshop has one agent and its helpers: always for all of them.
   const [chosen, setChosen] = useState(ctx.agent?.id ?? EVERY)
   const agent = branch.workshop || chosen === EVERY ? null : chosen
-  const agents =
-    ctx.agent && !branch.agents.some((one) => one.id === ctx.agent!.id) ? [...branch.agents, ctx.agent] : branch.agents
+  const agents = branch.agents.map((one) => ({ value: one.id, label: agentLabel(one) }))
+  if (ctx.agent && !branch.agents.some((one) => one.id === ctx.agent!.id))
+    agents.push({
+      value: ctx.agent.id,
+      label: branch.workflow === "ready" ? `${ctx.agent.name} (not in this workflow)` : ctx.agent.name
+    })
+  // Said before the revision is pinned: whether the one it's for can be reached in this chat at all.
+  const standing = agentStanding(branch, agent)
+  const unread = !branch.workshop && branch.workflow !== "ready" ? branch.workflow : null
+  const chosenAgent = [...branch.agents, ...(ctx.agent ? [ctx.agent] : [])].find((one) => one.id === agent)
+  const unreachable = agentProblem(unread ?? standing, chosenAgent ? `“${chosenAgent.name}”` : "This agent")
   const uses = useMemo(() => functionUses(definition), [definition])
   const rows = useLoaded(JSON.stringify(["attach", branch.at, settled]), ctx.version, () =>
     isFunctionName(settled)
-      ? branchRowsNamed(ctx.run, branch.at, settled)
+      ? branchRowsNamed(ctx.run, branch.at, [settled])
       : Promise.resolve({ ok: true as const, value: [] })
   )
   const alias = rows.value === undefined ? null : aliasState(rows.value, agent, functionId)
@@ -293,7 +387,7 @@ export function AttachForm({
       })
     )
     ctx.changed()
-    if (result.ok) onAttached(field.name, agent)
+    if (result.ok) openAttached({ view: "chat", item: { source: "attached", name: field.name, agent } })
     return result.ok
   }
   const moves = alias?.state === "attached" && !same
@@ -306,7 +400,14 @@ export function AttachForm({
       submit={attach}
       submitLabel={moves ? "Move to this revision" : "Attach"}
       submitHint="Pins exactly this revision: later changes in your library don’t reach this chat until you update it."
-      blocked={settled !== field.name || alias === null || alias.state === "taken" || same}
+      blocked={settled !== field.name || alias === null || same || standing === "loading"}
+      problem={
+        alias?.state !== "taken" || settled !== field.name
+          ? null
+          : alias.by === "local"
+            ? `“${settled}” is taken here: this chat has a function of its own with this name. Pick another name.`
+            : `“${settled}” is taken here by another attachment. Pick another name, or detach that one first.`
+      }
       action={action}
       onClose={onClose}
       extra={
@@ -314,10 +415,8 @@ export function AttachForm({
           <Field label="For" about="Which agents of this story can call it.">
             <Select
               value={chosen}
-              items={[
-                { value: EVERY, label: "Every agent" },
-                ...agents.map((one) => ({ value: one.id, label: one.name }))
-              ]}
+              disabled={busy}
+              items={[{ value: EVERY, label: "Every agent" }, ...agents]}
               onValueChange={setChosen}
             />
           </Field>
@@ -325,11 +424,14 @@ export function AttachForm({
       }
     >
       {rows.error && <ErrorAlert error={rows.error} title="The name couldn’t be checked" />}
-      {alias?.state === "taken" && (
-        <Alert tone="warning" title={`“${settled}” is taken here`}>
-          {alias.by === "local"
-            ? "This chat has a function of its own with this name. Pick another name."
-            : "Another attachment has this name. Pick another name, or detach that one first."}
+      {unread === "loading" && (
+        <p role="status" className="text-sm text-muted">
+          Reading this chat’s workflow, to list its agents…
+        </p>
+      )}
+      {unreachable && (
+        <Alert tone="warning" title={unreachable.title}>
+          {unreachable.text}
         </Alert>
       )}
       {same && <Alert>This revision is attached under this name already.</Alert>}

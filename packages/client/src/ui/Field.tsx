@@ -307,7 +307,7 @@ export function PasswordInput({
  * After a submit the client refused: focus the first invalid control once its error has
  * rendered. Its description includes the error, so a screen reader reads it out.
  */
-export const focusFirstInvalid = (form: HTMLFormElement) => {
+export const focusFirstInvalid = (form: HTMLElement) => {
   requestAnimationFrame(() => {
     const field = form.querySelector<HTMLElement>('[aria-invalid="true"], [data-invalid]:is(input, textarea)')
     // Reveal invalid controls inside collapsed optional settings before moving focus.

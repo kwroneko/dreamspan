@@ -4,6 +4,7 @@
 // changed in the library, and a chat keeps the revision it pinned until the user moves it.
 import type {
   BranchFunctionChange,
+  FunctionDefinition,
   FunctionId,
   FunctionRevisionId,
   LibraryFunctionChange
@@ -17,21 +18,24 @@ import { Icon } from "../../ui/Icon.tsx"
 import { InlinePanel, pressedButtonClass } from "../../ui/InlinePanel.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { Alert, Badge, Disclosure, EmptyState } from "../../ui/Surface.tsx"
+import { useOnce, useWhileHere } from "./acting.ts"
 import {
   agentName,
   type Branch,
   type FunctionsContext,
   HERE,
-  isOrphaned,
   readAttached,
   readLibrary,
   readLocal,
+  type Run,
   useLoaded
 } from "./data.ts"
-import { DefinitionEditor, DefinitionView } from "./DefinitionEditor.tsx"
+import { DefinitionEditor, DefinitionView, useDefinitionDraft } from "./DefinitionEditor.tsx"
 import { AttachForm, DuplicateForm, PublishForm } from "./forms.tsx"
 import { FunctionHistory, originText, RevisionPreview } from "./FunctionHistory.tsx"
+import { KeptDraft } from "./KeptDraft.tsx"
 import type { FunctionItem, FunctionsPlace } from "./place.ts"
+import { agentProblem, agentStanding } from "./reach.ts"
 
 interface DetailProps {
   readonly ctx: FunctionsContext
@@ -52,7 +56,7 @@ export function FunctionDetail({
     return view === "library" || branch === null ? (
       <NewLibraryFunction {...props} />
     ) : (
-      <NewLocal {...props} branch={branch} />
+      <NewLocal key={branchKey(branch)} {...props} branch={branch} />
     )
   if (branch === null) return null
   return item.source === "local" ? (
@@ -80,23 +84,37 @@ function Heading({ title, badges, meta }: { title: ReactNode; badges?: ReactNode
   )
 }
 
+interface Loaded {
+  readonly value: unknown
+  readonly error: AppError | null
+  readonly reload: () => Promise<void>
+}
+/** It was looked for and isn't there, whatever was read before. */
+const isGone = ({ value, error }: Loaded) => value === null || error?.tag === "NotFound"
+
 /** While it's read, when it can't be, and when it's gone. */
 function Reading({
   loaded,
   gone,
-  back
+  back,
+  kept
 }: {
-  loaded: { readonly value: unknown; readonly error: AppError | null; readonly reload: () => Promise<void> }
+  loaded: Loaded
   gone: string
   back: () => void
+  /** What was typed over it, which outlasts it. */
+  kept?: ReactNode
 }) {
-  if (loaded.value === null || loaded.error?.tag === "NotFound")
+  if (isGone(loaded))
     return (
-      <EmptyState title={gone}>
-        <Button hint="Closes this function." onClick={back}>
-          Show the list
-        </Button>
-      </EmptyState>
+      <>
+        <EmptyState title={gone}>
+          <Button hint="Closes this function." onClick={back}>
+            Show the list
+          </Button>
+        </EmptyState>
+        {kept}
+      </>
     )
   return loaded.error ? (
     <Outdated loaded={loaded} title="This function couldn’t be read" />
@@ -157,7 +175,61 @@ const Actions = ({ children }: { children: ReactNode }) => (
   </div>
 )
 
+/** Saves a new function of the branch; where it is, or null when it wasn't saved. */
+const createLocal =
+  (ctx: FunctionsContext, branch: Branch) =>
+  async (run: Run, definition: FunctionDefinition): Promise<(FunctionsPlace & Made) | null> => {
+    const result = await run((client) =>
+      client("ChangeBranchFunction", {
+        ...branch.at,
+        change: { _tag: "Save", definition, expectedRevision: null }
+      })
+    )
+    ctx.changed()
+    return result.ok && result.value.revisionId !== null
+      ? { view: "chat", item: { source: "local", name: definition.name }, revisionId: result.value.revisionId }
+      : null
+  }
+/** The same for the library. */
+const createInLibrary =
+  (ctx: FunctionsContext) =>
+  async (run: Run, definition: FunctionDefinition): Promise<(FunctionsPlace & Made) | null> => {
+    const result = await run((client) => client("ChangeLibraryFunction", { change: { _tag: "Create", definition } }))
+    ctx.changed()
+    if (!result.ok || result.value === null) return null
+    const { functionId, revisionId } = result.value
+    return { view: "library", item: { source: "library", functionId }, revisionId }
+  }
+interface Made {
+  readonly revisionId: FunctionRevisionId
+}
+
+/**
+ * A refusal of something already there, in words for that: another name can't be given while it's
+ * put back, or taken out of the archive. `where` it is.
+ */
+const putBackProblem = (error: AppError | null, where: "branch" | "library"): AppError | null => {
+  if (error?.tag !== "FunctionRefused") return error
+  if (error.reason === "exists")
+    return {
+      ...error,
+      message:
+        where === "library"
+          ? "Another library function has this name now. Rename that one first, then try again."
+          : "This branch has a function with this name again, and it’s shown here now. To go back to this one, restore its revision from the history."
+    }
+  return error.reason === "name_conflict"
+    ? {
+        ...error,
+        message:
+          "A library function is attached under this name. Detach that one first, or attach it under another name, then try again."
+      }
+    : error
+}
+
 function NewLocal({ ctx, open, branch }: DetailProps & { branch: Branch }) {
+  const create = createLocal(ctx, branch)
+  const openMade = useWhileHere(open)
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <Heading
@@ -173,15 +245,9 @@ function NewLocal({ ctx, open, branch }: DetailProps & { branch: Branch }) {
         saveLabel="Create"
         saveHint="Saves the function. Agents can call it from their next reply."
         onSave={async (run, definition) => {
-          const result = await run((client) =>
-            client("ChangeBranchFunction", {
-              ...branch.at,
-              change: { _tag: "Save", definition, expectedRevision: null }
-            })
-          )
-          ctx.changed()
-          if (result.ok) open({ view: "chat", item: { source: "local", name: definition.name } })
-          return result.ok
+          const made = await create(run, definition)
+          if (made) openMade(made)
+          return made?.revisionId ?? null
         }}
       />
     </div>
@@ -189,6 +255,8 @@ function NewLocal({ ctx, open, branch }: DetailProps & { branch: Branch }) {
 }
 
 function NewLibraryFunction({ ctx, open }: DetailProps) {
+  const create = createInLibrary(ctx)
+  const openMade = useWhileHere(open)
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <Heading title="New library function" meta="Nothing uses it until you attach it to a chat." />
@@ -201,28 +269,39 @@ function NewLibraryFunction({ ctx, open }: DetailProps) {
         saveLabel="Create"
         saveHint="Adds the function to your library."
         onSave={async (run, definition) => {
-          const result = await run((client) =>
-            client("ChangeLibraryFunction", { change: { _tag: "Create", definition } })
-          )
-          ctx.changed()
-          if (result.ok && result.value)
-            open({ view: "library", item: { source: "library", functionId: result.value.functionId } })
-          return result.ok
+          const made = await create(run, definition)
+          if (made) openMade(made)
+          return made?.revisionId ?? null
         }}
       />
     </div>
   )
 }
 
-/** Changes one branch function, then has everything read again, refused or not. */
+/** Changes one branch function, then has everything read again, refused or not. One change at a time. */
 function useBranchChange(ctx: FunctionsContext, branch: Branch) {
   const action = useAction()
-  const change = async (next: BranchFunctionChange) => {
-    const result = await action.run((client) => client("ChangeBranchFunction", { ...branch.at, change: next }))
-    ctx.changed()
-    return result.ok
-  }
-  return { ...action, change }
+  const [pending, once] = useOnce()
+  const change = (next: BranchFunctionChange) =>
+    once(async () => {
+      const result = await action.run((client) => client("ChangeBranchFunction", { ...branch.at, change: next }))
+      ctx.changed()
+      return result.ok
+    })
+  return { error: putBackProblem(action.error, "branch"), pending, change }
+}
+
+/** The same for a library function. */
+function useLibraryChange(ctx: FunctionsContext) {
+  const action = useAction()
+  const [pending, once] = useOnce()
+  const change = (next: LibraryFunctionChange) =>
+    once(async () => {
+      const result = await action.run((client) => client("ChangeLibraryFunction", { change: next }))
+      ctx.changed()
+      return result.ok
+    })
+  return { error: putBackProblem(action.error, "library"), pending, change }
 }
 
 function LocalDetail({ ctx, open, branch, name }: DetailProps & { branch: Branch; name: string }) {
@@ -232,12 +311,31 @@ function LocalDetail({ ctx, open, branch, name }: DetailProps & { branch: Branch
   // Its own, so its refusal shows beside the revision it was for.
   const restoring = useBranchChange(ctx, branch)
   const [panel, setPanel] = useState<"duplicate" | "publish" | null>(null)
-  if (!loaded.value)
+  const [asking, setAsking] = useState<"archive" | "remove" | null>(null)
+  const draftKey = `function:${branchKey(branch)}:${name}`
+  const { changed: unsaved } = useDefinitionDraft(
+    draftKey,
+    loaded.value?.source.definition ?? null,
+    loaded.value?.row.revisionId ?? null
+  )
+  const create = createLocal(ctx, branch)
+  if (!loaded.value || isGone(loaded))
     return (
       <Reading
         loaded={loaded}
         gone={`This branch has no function “${name}”`}
         back={() => open({ view: "chat", item: null })}
+        kept={
+          <KeptDraft
+            draftKey={draftKey}
+            name={name}
+            definition={null}
+            revisionId={null}
+            why="The function you were changing isn’t here now. Another swipe or an earlier message may still have it, and your changes go with it if it comes back."
+            create={create}
+            open={open}
+          />
+        }
       />
     )
   const { row, source } = loaded.value
@@ -245,6 +343,14 @@ function LocalDetail({ ctx, open, branch, name }: DetailProps & { branch: Branch
   const { revisionId, status } = row
   const target = { kind: "branch" as const, ...branch.at }
   const agent = ctx.agent?.id ?? null
+  const putAway = (what: "archive" | "remove") => {
+    setAsking(null)
+    void action.change(
+      what === "archive"
+        ? { _tag: "Archive", name, archived: true, expectedRevision: revisionId }
+        : { _tag: "Remove", name, expectedRevision: revisionId }
+    )
+  }
   return (
     <div className="flex min-w-0 flex-col gap-4" data-function-detail={name}>
       <Heading
@@ -304,14 +410,12 @@ function LocalDetail({ ctx, open, branch, name }: DetailProps & { branch: Branch
                   : "Puts it away: agents don’t see it or call it. Its name stays taken."
               }
               pending={action.pending}
-              onClick={() =>
-                void action.change({
-                  _tag: "Archive",
-                  name,
-                  archived: status !== "archived",
-                  expectedRevision: revisionId
-                })
-              }
+              onClick={() => {
+                if (status === "archived")
+                  void action.change({ _tag: "Archive", name, archived: false, expectedRevision: revisionId })
+                else if (unsaved) setAsking("archive")
+                else putAway("archive")
+              }}
             >
               {status === "archived" ? "Take out of the archive" : "Archive"}
             </Button>
@@ -319,7 +423,7 @@ function LocalDetail({ ctx, open, branch, name }: DetailProps & { branch: Branch
               variant="ghost"
               hint="Takes it off this branch. You can restore it from Removed."
               pending={action.pending}
-              onClick={() => void action.change({ _tag: "Remove", name, expectedRevision: revisionId })}
+              onClick={() => (unsaved ? setAsking("remove") : putAway("remove"))}
             >
               Remove
             </Button>
@@ -327,23 +431,39 @@ function LocalDetail({ ctx, open, branch, name }: DetailProps & { branch: Branch
         )}
       </Actions>
       <ErrorAlert error={action.error} title="Not changed" />
+      <ConfirmDialog
+        open={asking !== null}
+        onOpenChange={(next) => !next && setAsking(null)}
+        title={`${asking === "archive" ? "Archive" : "Remove"} “${name}” without your changes?`}
+        description="You have changes that aren’t saved. They stay here, but they can’t be saved over the function until it’s back in use. To keep them in it, cancel and save first."
+        confirmLabel={asking === "archive" ? "Archive" : "Remove"}
+        confirmHint="Leaves your unsaved changes out of the function."
+        onConfirm={() => asking && putAway(asking)}
+      />
+      {status !== "active" && (
+        <KeptDraft
+          draftKey={draftKey}
+          name={name}
+          taken={status === "archived"}
+          definition={definition}
+          revisionId={revisionId}
+          why={
+            status === "archived"
+              ? "The function is archived. Take it out of the archive to go on with them, or save them as a new function."
+              : "The function was removed. Restore it to go on with them, or save them as a new function."
+          }
+          create={create}
+          open={open}
+        />
+      )}
       {status !== "removed" && panel === "duplicate" && (
         <DuplicateForm
           draftKey={`function-copy:${branchKey(branch)}:${name}`}
           name={name}
           about="The copy is in this chat too."
           onClose={() => setPanel(null)}
-          duplicate={async (run, copy) => {
-            const result = await run((client) =>
-              client("ChangeBranchFunction", {
-                ...branch.at,
-                change: { _tag: "Save", definition: { ...definition, name: copy }, expectedRevision: null }
-              })
-            )
-            ctx.changed()
-            if (result.ok) open({ view: "chat", item: { source: "local", name: copy } })
-            return result.ok
-          }}
+          duplicate={(run, copy) => create(run, { ...definition, name: copy })}
+          open={open}
         />
       )}
       {status !== "removed" && panel === "publish" && (
@@ -354,13 +474,13 @@ function LocalDetail({ ctx, open, branch, name }: DetailProps & { branch: Branch
           definition={definition}
           revisionId={revisionId}
           onClose={() => setPanel(null)}
-          onPublished={({ functionId }) => open({ view: "library", item: { source: "library", functionId } })}
+          open={open}
         />
       )}
       {status === "active" ? (
         <DefinitionEditor
           ctx={ctx}
-          draftKey={`function:${branchKey(branch)}:${name}`}
+          draftKey={draftKey}
           definition={definition}
           revisionId={revisionId}
           target={target}
@@ -377,7 +497,7 @@ function LocalDetail({ ctx, open, branch, name }: DetailProps & { branch: Branch
             // The new revision shows before the typing it came from ends.
             await loaded.reload()
             ctx.changed()
-            return result.ok
+            return result.ok ? result.value.revisionId : null
           }}
         />
       ) : (
@@ -437,6 +557,7 @@ function AttachedDetail({
   const { row, source, original } = loaded.value
   const { functionId, revisionId } = row
   const { definition } = source
+  const problem = agentProblem(agentStanding(branch, agent))
   const pin = (next: FunctionRevisionId) =>
     void pinning
       .change({ _tag: "Attach", alias: name, functionId, revisionId: next, agent, expectedRevision: revisionId })
@@ -469,10 +590,9 @@ function AttachedDetail({
           Its library original was deleted. Put it back in the library, or detach it here.
         </Alert>
       )}
-      {isOrphaned(branch, agent) && (
-        <Alert tone="warning" title="Its agent isn’t in this chat’s workflow">
-          Nobody can call it until a workflow with that agent is used here. Detach it, or attach it for another agent
-          from the library.
+      {problem && (
+        <Alert tone="warning" title={problem.title}>
+          {problem.text} To give it to another agent, attach it again from the library.
         </Alert>
       )}
       <Actions>
@@ -526,6 +646,7 @@ function AttachedDetail({
         target={{ kind: "branch", ...branch.at }}
         name={name}
         agent={agent}
+        attachment={{ alias: name, functionId }}
       />
       <Disclosure title="Library revisions" lazy hint="Shows the library’s revisions, to pin another.">
         <LibraryHistory
@@ -573,13 +694,39 @@ function LibraryHistory({
 
 function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: FunctionId }) {
   const loaded = useLoaded(`library:${functionId}`, ctx.version, () => readLibrary(ctx.run, functionId))
-  const action = useAction()
+  const action = useLibraryChange(ctx)
   // Its own, so its refusal shows beside the revision it was for.
-  const restoring = useAction()
+  const restoring = useLibraryChange(ctx)
   const [panel, setPanel] = useState<"attach" | "duplicate" | null>(null)
   const [asking, setAsking] = useState<"delete" | "purge" | null>(null)
   const back = () => open({ view: "library", item: null })
-  if (!loaded.value) return <Reading loaded={loaded} gone="This function isn’t in your library" back={back} />
+  const leave = useWhileHere(open)
+  const draftKey = `function:library:${functionId}`
+  const { changed: unsaved } = useDefinitionDraft(
+    draftKey,
+    loaded.value?.source.definition ?? null,
+    loaded.value?.function.revisionId ?? null
+  )
+  const create = createInLibrary(ctx)
+  if (!loaded.value || isGone(loaded))
+    return (
+      <Reading
+        loaded={loaded}
+        gone="This function isn’t in your library"
+        back={back}
+        kept={
+          <KeptDraft
+            draftKey={draftKey}
+            name={loaded.value?.function.name ?? ""}
+            definition={null}
+            revisionId={null}
+            why="The function you were changing was erased from your library. You can save your changes as a new one."
+            create={create}
+            open={open}
+          />
+        }
+      />
+    )
   const { function: entry, source } = loaded.value
   const { definition } = source
   const { revisionId, name } = entry
@@ -587,11 +734,6 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
   // What it calls can only be checked in a chat, which the attach form does.
   const alone = { ...ctx, branch: null }
   const target = { kind: "library" as const, functionId }
-  const change = async (next: LibraryFunctionChange, by = action) => {
-    const result = await by.run((client) => client("ChangeLibraryFunction", { change: next }))
-    ctx.changed()
-    return result.ok
-  }
   const archived = entry.archivedAt !== null
   const deleted = entry.deletedAt !== null
   return (
@@ -608,7 +750,7 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
             <Button
               hint="Puts it back in your library. Chats that attached it can call it again."
               pending={action.pending}
-              onClick={() => void change({ _tag: "Undelete", functionId })}
+              onClick={() => void action.change({ _tag: "Undelete", functionId })}
             >
               Put back
             </Button>
@@ -649,7 +791,12 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
               }
               pending={action.pending}
               onClick={() =>
-                void change({ _tag: "SetArchived", functionId, archived: !archived, expectedRevision: revisionId })
+                void action.change({
+                  _tag: "SetArchived",
+                  functionId,
+                  archived: !archived,
+                  expectedRevision: revisionId
+                })
               }
             >
               {archived ? "Take out of the archive" : "Archive"}
@@ -665,6 +812,18 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
         )}
       </Actions>
       {asking === null && <ErrorAlert error={action.error} title="Not changed" />}
+      {deleted && (
+        <KeptDraft
+          draftKey={draftKey}
+          name={name}
+          taken
+          definition={definition}
+          revisionId={revisionId}
+          why="The function was deleted. Put it back to go on with them, or save them as a new function."
+          create={create}
+          open={open}
+        />
+      )}
       {branch && !deleted && panel === "attach" && (
         <AttachForm
           // A newer revision is another choice.
@@ -676,7 +835,7 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
           revisionId={revisionId}
           definition={definition}
           onClose={() => setPanel(null)}
-          onAttached={(alias, agent) => open({ view: "chat", item: { source: "attached", name: alias, agent } })}
+          open={open}
         />
       )}
       {!deleted && panel === "duplicate" && (
@@ -690,10 +849,11 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
               client("ChangeLibraryFunction", { change: { _tag: "Duplicate", functionId, revisionId, name: copy } })
             )
             ctx.changed()
-            if (result.ok && result.value)
-              open({ view: "library", item: { source: "library", functionId: result.value.functionId } })
-            return result.ok
+            return result.ok && result.value
+              ? { view: "library", item: { source: "library", functionId: result.value.functionId } }
+              : null
           }}
+          open={open}
         />
       )}
       {deleted ? (
@@ -701,7 +861,7 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
       ) : (
         <DefinitionEditor
           ctx={alone}
-          draftKey={`function:library:${functionId}`}
+          draftKey={draftKey}
           definition={definition}
           revisionId={revisionId}
           target={target}
@@ -721,7 +881,7 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
             )
             await loaded.reload()
             ctx.changed()
-            return result.ok
+            return result.ok ? (result.value?.revisionId ?? null) : null
           }}
         />
       )}
@@ -740,15 +900,12 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
                   pending: restoring.pending,
                   error: restoring.error,
                   run: (earlier) =>
-                    void change(
-                      {
-                        _tag: "RestoreRevision",
-                        functionId,
-                        revisionId: earlier,
-                        expectedRevision: revisionId
-                      },
-                      restoring
-                    )
+                    void restoring.change({
+                      _tag: "RestoreRevision",
+                      functionId,
+                      revisionId: earlier,
+                      expectedRevision: revisionId
+                    })
                 }
           }
         />
@@ -762,9 +919,16 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
         confirmHint="Takes it out of your library."
         pending={action.pending}
         onConfirm={() =>
-          void change({ _tag: "Delete", functionId, expectedRevision: revisionId }).then((ok) => ok && setAsking(null))
+          void action
+            .change({ _tag: "Delete", functionId, expectedRevision: revisionId })
+            .then((ok) => ok && setAsking(null))
         }
       >
+        {unsaved && (
+          <Alert tone="warning" title="Your unsaved changes aren’t saved with it">
+            They stay with the deleted function until you save them as a new one or discard them.
+          </Alert>
+        )}
         <ErrorAlert error={action.error} title="Not deleted" />
       </ConfirmDialog>
       <ConfirmDialog
@@ -776,13 +940,19 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
         confirmHint="Erases the function and its history."
         pending={action.pending}
         onConfirm={() =>
-          void change({ _tag: "Purge", functionId }).then((ok) => {
+          void action.change({ _tag: "Purge", functionId }).then((ok) => {
             if (!ok) return
             setAsking(null)
-            back()
+            // What was typed over it has nowhere else to show.
+            if (!unsaved) leave({ view: "library", item: null })
           })
         }
       >
+        {unsaved && (
+          <Alert tone="warning" title="You have unsaved changes to it">
+            Save them as a new function, or discard them, before you leave this page.
+          </Alert>
+        )}
         <ErrorAlert error={action.error} title="Not erased" />
       </ConfirmDialog>
     </div>

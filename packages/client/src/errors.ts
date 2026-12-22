@@ -96,7 +96,7 @@ const functionRefused = ({ reason, message }: FunctionRefused) =>
     reason === "stale"
       ? "This function changed since you opened it, maybe by an agent or in another tab. The latest version is loaded: check it, then make your change again."
       : reason === "exists"
-        ? "A function with this name exists already. Use another name."
+        ? "A function with this name exists already. Use another name, or rename the other function first."
         : reason === "missing"
           ? "This function isn't here any more."
           : sentence(message),

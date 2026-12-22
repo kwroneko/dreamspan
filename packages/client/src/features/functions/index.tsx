@@ -3,6 +3,7 @@
 // in the URL, so a reload opens the same function. ARCHITECTURE.md, "The Functions panel", has
 // the call sites.
 import { type NoteAgent, noteAgentId } from "@dreamspan/shared/noteAudience.ts"
+import { useRouter } from "@tanstack/react-router"
 import { lazy, Suspense } from "react"
 import { Button } from "../../ui/Button.tsx"
 import { Dialog } from "../../ui/Dialog.tsx"
@@ -10,8 +11,9 @@ import { Icon } from "../../ui/Icon.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { Card, CardHeader } from "../../ui/Surface.tsx"
 import type { ChatSession } from "../chat/session.ts"
+import { writePlaceValue } from "../../usePlaceParam.ts"
 import { useOpenChoice } from "../editor/durable.tsx"
-import { formatPlace, parsePlace } from "./place.ts"
+import { type FunctionsPlace, formatPlace, parsePlace } from "./place.ts"
 
 const Panel = lazy(() => import("./FunctionsPanel.tsx").then((module) => ({ default: module.FunctionsPanel })))
 
@@ -37,7 +39,18 @@ export function FunctionsButton({
   agent?: NoteAgent | null
 }) {
   const scope = !session ? "library" : (agent?.id ?? "chat")
-  const [choice, setChoice] = useOpenChoice(`functions:${scope}:`)
+  const prefix = `functions:${scope}:`
+  const [choice, setChoice] = useOpenChoice(prefix)
+  const router = useRouter()
+  // Into the URL as it is by then: other things opened meanwhile stay, and a panel closed meanwhile stays closed.
+  const move = (place: FunctionsPlace) =>
+    void writePlaceValue(router, "open", (current) =>
+      Array.isArray(current)
+        ? current.map((one: unknown) =>
+            typeof one === "string" && one.startsWith(prefix) ? `${prefix}${formatPlace(place)}` : one
+          )
+        : current
+    )
   const chat = session ?? null
   return (
     <>
@@ -64,7 +77,7 @@ export function FunctionsButton({
               session={chat}
               agent={chat === null ? null : agent}
               place={parsePlace(choice ?? "")}
-              onPlace={(place) => setChoice(formatPlace(place))}
+              onPlace={move}
             />
           </Suspense>
         </div>

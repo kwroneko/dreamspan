@@ -2,7 +2,7 @@
 // library, a searchable list beside the function that's open. On a narrow screen one takes the
 // other's place. It fills its container's height; what's open is its host's to keep (index.tsx).
 import type { NoteAgent } from "@dreamspan/shared/noteAudience.ts"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useAction } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Icon } from "../../ui/Icon.tsx"
@@ -14,6 +14,23 @@ import { type FunctionsContext, useBranch, useFunctionChanges } from "./data.ts"
 import { FunctionDetail } from "./FunctionDetail.tsx"
 import { FunctionList } from "./FunctionList.tsx"
 import { type FunctionsPlace, formatPlace } from "./place.ts"
+
+/** The list and the function side by side (the `lg:` classes below); else one takes the other's place. */
+const sideBySide = () => typeof matchMedia === "function" && matchMedia("(min-width: 64rem)").matches
+
+/** The row of `place`, once the list that was hidden has drawn it; until then, or without one, the list. */
+const focusRow = (list: HTMLElement, place: string) => {
+  const row = () =>
+    [...list.querySelectorAll<HTMLElement>("[data-place]")].find((one) => one.dataset["place"] === place)
+  const now = row()
+  if (now) return now.focus()
+  list.focus()
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (document.activeElement === list) row()?.focus()
+    })
+  )
+}
 
 export function FunctionsPanel({
   session,
@@ -39,6 +56,19 @@ export function FunctionsPanel({
   )
   const view = session === null ? "library" : place.view
   const item = session === null && place.view === "chat" ? null : place.item
+  const list = useRef<HTMLDivElement>(null)
+  const detail = useRef<HTMLElement>(null)
+  const shown = formatPlace({ view, item })
+  const before = useRef({ shown, view, open: item !== null })
+  useEffect(() => {
+    const was = before.current
+    if (was.shown === shown) return
+    before.current = { shown, view, open: item !== null }
+    // What had the focus was replaced: it goes to what took its place.
+    if (sideBySide()) return
+    if (item !== null) detail.current?.focus()
+    else if (was.open && was.view === view && list.current) focusRow(list.current, was.shown)
+  }, [shown, view, item])
   if (session !== null && branch === null) return <Loading label="Loading this chat…" />
   const open = (next: FunctionsPlace) => onPlace(next)
   return (
@@ -64,15 +94,18 @@ export function FunctionsPanel({
         <FunctionList
           // Its search and filter belong to the list they were made in.
           key={view}
+          ref={list}
           ctx={ctx}
           view={view}
-          selected={formatPlace({ view, item })}
+          selected={shown}
           onSelect={(next) => open({ view, item: next })}
           className={item === null ? "" : "max-lg:hidden"}
         />
         <section
+          ref={detail}
+          tabIndex={-1}
           aria-label="Function"
-          className={`flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto lg:border-l lg:border-border lg:pl-4 ${item === null ? "max-lg:hidden" : ""}`}
+          className={`outline-none flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto lg:border-l lg:border-border lg:pl-4 ${item === null ? "max-lg:hidden" : ""}`}
         >
           {item === null ? (
             <EmptyState title="Pick a function to read or change it" />

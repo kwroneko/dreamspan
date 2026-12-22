@@ -2,15 +2,6 @@
 // The Functions panel against a small in-memory server with the real one's rules for revisions and
 // names: finding, editing and conflicts, attaching to every agent or one stage, updates, publishing,
 // archive, removal and restore, and its empty and failed states. Synthetic data only.
-import type {
-  BranchFunction,
-  BranchFunctionChange,
-  FunctionDefinition,
-  LibraryFunction,
-  LibraryFunctionChange
-} from "@dreamspan/shared/functions.ts"
-import { FunctionRefused, functionUses } from "@dreamspan/shared/functions.ts"
-import { NotFound, ServerError } from "@dreamspan/shared/errors.ts"
 import type { NoteAgent } from "@dreamspan/shared/noteAudience.ts"
 import { Effect, Exit } from "effect"
 import { act, createElement, useState } from "react"
@@ -20,6 +11,8 @@ import { describeCause } from "../src/errors.ts"
 import { type FunctionTestProps, functionTests } from "../src/features/functions/testing.ts"
 import { type FunctionsPlace, formatPlace } from "../src/features/functions/place.ts"
 import type { ChatSession } from "../src/features/chat/session.ts"
+import { define, FakeServer } from "./support/functionServer.ts"
+import { box, button, press, settle, shows, text, type } from "./support/page.ts"
 
 const server = vi.hoisted(() => ({
   call: null as unknown as (tag: string, payload: never) => Effect.Effect<unknown, unknown>
@@ -98,14 +91,17 @@ vi.mock("../src/ui/CodeEditor.tsx", async () => {
       label,
       value,
       readOnly,
+      contentAttributes,
       onChange
     }: {
       label: string
       value: string
       readOnly: boolean
+      contentAttributes?: Record<string, string>
       onChange: (value: string) => void
     }) =>
       react.createElement("textarea", {
+        ...contentAttributes,
         "aria-label": label,
         value,
         readOnly,
@@ -135,327 +131,6 @@ class Observer {
 vi.stubGlobal("IntersectionObserver", Observer)
 vi.stubGlobal("ResizeObserver", Observer)
 Element.prototype.scrollIntoView = () => {}
-
-// --- The server -------------------------------------------------------------------------------
-
-interface Revision {
-  readonly id: string
-  readonly functionId: string
-  readonly definition: FunctionDefinition
-  readonly origin: "user" | "agent"
-  readonly message: string | null
-}
-interface Local {
-  functionId: string
-  revisionId: string
-  status: "active" | "archived" | "removed"
-}
-interface Attached {
-  alias: string
-  agent: string | null
-  functionId: string
-  revisionId: string
-}
-interface Entry {
-  revisionId: string
-  archived: boolean
-  deleted: boolean
-}
-
-const define = (name: string, change: Partial<FunctionDefinition> = {}): FunctionDefinition => ({
-  name,
-  description: `Does ${name}.`,
-  parameters: { type: "object", properties: {} },
-  body: "return 1",
-  ...change
-})
-
-/** What a call asks for: each uses its own part. */
-interface Ask {
-  readonly status: string
-  readonly query?: string
-  readonly group?: string | null
-  readonly offset?: number
-  readonly limit?: number
-  readonly name: string
-  readonly functionId: string
-  readonly revisionId?: string
-}
-
-class FakeServer {
-  revisions: Array<Revision> = []
-  local = new Map<string, Local>()
-  attached: Array<Attached> = []
-  library = new Map<string, Entry>()
-  /** Every change asked for, in order. */
-  changes: Array<BranchFunctionChange | LibraryFunctionChange> = []
-  failing = new Set<string>()
-  private next = 1
-
-  revise(functionId: string, definition: FunctionDefinition, origin: "user" | "agent" = "user", message?: string) {
-    const id = `r${this.next++}`
-    this.revisions.push({ id, functionId, definition, origin, message: message ?? null })
-    return id
-  }
-  saveLocal(definition: FunctionDefinition, origin: "user" | "agent" = "user") {
-    const functionId = this.local.get(definition.name)?.functionId ?? `local-${definition.name}`
-    const revisionId = this.revise(functionId, definition, origin)
-    this.local.set(definition.name, { functionId, revisionId, status: "active" })
-    return revisionId
-  }
-  addLibrary(definition: FunctionDefinition) {
-    const functionId = `lib-${this.next++}`
-    this.library.set(functionId, {
-      revisionId: this.revise(functionId, definition),
-      archived: false,
-      deleted: false
-    })
-    return functionId
-  }
-  private revision(id: string) {
-    return this.revisions.find((one) => one.id === id)!
-  }
-  private frozen(name: string, revisionId: string) {
-    const { definition, functionId } = this.revision(revisionId)
-    return {
-      name,
-      functionId,
-      revisionId,
-      description: definition.description,
-      group: definition.group ?? null,
-      parameters: definition.parameters,
-      result: definition.result ?? null,
-      uses: functionUses(definition),
-      sourceBytes: definition.body.length,
-      createdAt: 1
-    }
-  }
-  private branchRows(): Array<BranchFunction> {
-    const local = [...this.local].map(([name, one]) => ({
-      ...this.frozen(name, one.revisionId),
-      source: "local",
-      status: one.status,
-      agent: null,
-      blocked: this.attached.some((other) => other.alias === name) ? "shadowed" : null,
-      updateAvailable: false
-    }))
-    const attached = this.attached.map((one) => ({
-      ...this.frozen(one.alias, one.revisionId),
-      source: "attached",
-      status: "active",
-      agent: one.agent,
-      blocked: this.library.get(one.functionId)!.deleted ? "deleted" : null,
-      updateAvailable: this.library.get(one.functionId)!.revisionId !== one.revisionId
-    }))
-    const rows = [...local, ...attached]
-    const names = new Set(rows.filter((one) => one.status === "active" && one.blocked === null).map((one) => one.name))
-    return rows.map((one) => ({
-      ...one,
-      unresolved: one.uses.functions.filter((name) => !names.has(name)).map((name) => `fn.${name}`)
-    })) as unknown as Array<BranchFunction>
-  }
-  private libraryRow(functionId: string): LibraryFunction {
-    const entry = this.library.get(functionId)!
-    return {
-      ...this.frozen(this.revision(entry.revisionId).definition.name, entry.revisionId),
-      archivedAt: entry.archived ? 1 : null,
-      deletedAt: entry.deleted ? 1 : null,
-      updatedAt: 1
-    } as unknown as LibraryFunction
-  }
-  private view(id: string, current: string) {
-    const { definition, functionId, origin, message } = this.revision(id)
-    return {
-      revision: {
-        revisionId: id,
-        functionId,
-        parentRevisionId: null,
-        copiedFromRevisionId: null,
-        name: definition.name,
-        description: definition.description,
-        origin,
-        message,
-        sourceBytes: 1,
-        createdAt: 1,
-        current: id === current
-      },
-      definition
-    }
-  }
-  private history(functionId: string, current: string) {
-    const items = this.revisions
-      .filter((one) => one.functionId === functionId)
-      .reverse()
-      .map((one) => this.view(one.id, current).revision)
-    return { items, nextOffset: null }
-  }
-  private page<T extends { name: string; group: string | null }>(rows: Array<T>, ask: Ask) {
-    const groups = new Map<string | null, number>()
-    for (const { group } of rows) groups.set(group, (groups.get(group) ?? 0) + 1)
-    const query = ask.query?.toLowerCase() ?? ""
-    const found = rows.filter(
-      (one) => one.name.toLowerCase().includes(query) && (ask.group === undefined || one.group === ask.group)
-    )
-    const offset = ask.offset ?? 0
-    const items = found.slice(offset, offset + (ask.limit ?? 50))
-    return {
-      items,
-      total: rows.length,
-      groups: [...groups].map(([group, count]) => ({ group, count })),
-      nextOffset: offset + items.length < found.length ? offset + items.length : null
-    }
-  }
-
-  private refuse(reason: FunctionRefused["reason"]): never {
-    throw new FunctionRefused({ reason, message: `refused: ${reason}` })
-  }
-  private expect(expected: unknown, current: string | null) {
-    if (expected !== current) this.refuse(expected === null ? "exists" : current === null ? "missing" : "stale")
-  }
-  private changeBranch(change: BranchFunctionChange) {
-    const name =
-      change._tag === "Save"
-        ? change.definition.name
-        : change._tag === "Attach" || change._tag === "Detach"
-          ? change.alias
-          : change.name
-    const here = this.local.get(name)
-    const current = here && here.status !== "removed" ? here.revisionId : null
-    const pinned = (agent: string | null) => this.attached.find((one) => one.alias === name && one.agent === agent)
-    switch (change._tag) {
-      case "Save":
-        if (this.attached.some((one) => one.alias === name)) this.refuse("name_conflict")
-        this.expect(change.expectedRevision, current)
-        this.saveLocal(change.definition)
-        break
-      case "Remove":
-        this.expect(change.expectedRevision, current)
-        here!.status = "removed"
-        break
-      case "Archive":
-        this.expect(change.expectedRevision, current)
-        here!.status = change.archived ? "archived" : "active"
-        break
-      case "Restore":
-        this.expect(change.expectedRevision, current)
-        this.local.set(name, { ...here!, revisionId: change.revisionId, status: "active" })
-        break
-      case "Attach": {
-        const { agent, functionId, revisionId } = change
-        const pin = pinned(agent)
-        this.expect(change.expectedRevision, pin?.revisionId ?? null)
-        if (current !== null) this.refuse("name_conflict")
-        this.attached = [...this.attached.filter((one) => one !== pin), { alias: name, agent, functionId, revisionId }]
-        break
-      }
-      case "Detach": {
-        const pin = pinned(change.agent)
-        this.expect(change.expectedRevision, pin?.revisionId ?? null)
-        this.attached = this.attached.filter((one) => one !== pin)
-      }
-    }
-    return {}
-  }
-  private changeLibrary(change: LibraryFunctionChange) {
-    const entryAt = (id: string, expected?: string) => {
-      const entry = this.library.get(id)!
-      if (expected !== undefined) this.expect(expected, entry.revisionId)
-      return entry
-    }
-    switch (change._tag) {
-      case "Create":
-        return this.libraryRow(this.addLibrary(change.definition))
-      case "Duplicate":
-        return this.libraryRow(this.addLibrary({ ...this.revision(change.revisionId).definition, name: change.name }))
-      case "Publish": {
-        const definition = { ...this.revision(change.revisionId).definition, name: change.as }
-        if (!change.into) return this.libraryRow(this.addLibrary(definition))
-        const { functionId, expectedRevision } = change.into
-        entryAt(functionId, expectedRevision).revisionId = this.revise(functionId, definition)
-        return this.libraryRow(functionId)
-      }
-      case "Purge":
-        this.library.delete(change.functionId)
-        this.attached = this.attached.filter((one) => one.functionId !== change.functionId)
-        return null
-      case "Revise": {
-        const entry = entryAt(change.functionId, change.expectedRevision)
-        entry.revisionId = this.revise(change.functionId, change.definition, "user", change.message)
-        break
-      }
-      case "SetArchived":
-        entryAt(change.functionId, change.expectedRevision).archived = change.archived
-        break
-      case "RestoreRevision":
-        entryAt(change.functionId, change.expectedRevision).revisionId = change.revisionId
-        break
-      case "Delete":
-        entryAt(change.functionId, change.expectedRevision).deleted = true
-        break
-      case "Undelete":
-        entryAt(change.functionId).deleted = false
-    }
-    return this.libraryRow(change.functionId)
-  }
-
-  private answer(tag: string, payload: unknown): unknown {
-    const ask = payload as Ask
-    switch (tag) {
-      case "ListBranchFunctions":
-        return this.page(
-          this.branchRows().filter((one) => one.status === ask.status),
-          ask
-        )
-      case "ListLibraryFunctions":
-        return this.page(
-          [...this.library.keys()]
-            .map((id) => this.libraryRow(id))
-            .filter(
-              (one) =>
-                (one.deletedAt !== null ? "deleted" : one.archivedAt !== null ? "archived" : "active") === ask.status
-            ),
-          ask
-        )
-      case "GetBranchFunction":
-        return this.view(ask.revisionId ?? this.local.get(ask.name)!.revisionId, "")
-      case "ListBranchFunctionHistory": {
-        const one = this.local.get(ask.name)!
-        return this.history(one.functionId, one.revisionId)
-      }
-      case "GetLibraryFunction": {
-        const entry = this.library.get(ask.functionId)
-        if (!entry) throw new NotFound({ entity: "function", id: ask.functionId })
-        return {
-          function: this.libraryRow(ask.functionId),
-          source: this.view(ask.revisionId ?? entry.revisionId, entry.revisionId)
-        }
-      }
-      case "ListLibraryFunctionHistory":
-        return this.history(ask.functionId, this.library.get(ask.functionId)!.revisionId)
-      case "ChangeBranchFunction": {
-        const { change } = payload as { change: BranchFunctionChange }
-        this.changes.push(change)
-        return this.changeBranch(change)
-      }
-      case "ChangeLibraryFunction": {
-        const { change } = payload as { change: LibraryFunctionChange }
-        this.changes.push(change)
-        return this.changeLibrary(change)
-      }
-      default:
-        throw new Error(`Not a function call: ${tag}`)
-    }
-  }
-  readonly call = (tag: string, payload: never) =>
-    Effect.suspend(() => {
-      if (this.failing.has(tag)) return Effect.fail(new ServerError({ message: "down" } as never))
-      try {
-        return Effect.succeed(this.answer(tag, payload))
-      } catch (error) {
-        return Effect.fail(error)
-      }
-    })
-}
 
 // --- The page ---------------------------------------------------------------------------------
 
@@ -503,18 +178,6 @@ afterEach(() => {
   heard = []
 })
 
-/** Lets reads, their renders and the settle delays (250–300 ms) finish. */
-const settle = (ms = 0) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)))
-const text = () => document.body.textContent ?? ""
-/** Until it shows: a deadline, not a delay. */
-const shows = async (check: () => unknown, what = String(check)) => {
-  for (let i = 0; i < 150; i++) {
-    if (check()) return
-    await settle(10)
-  }
-  throw new Error(`Never came: ${what}\n${text()}`)
-}
-
 const moved = (next: FunctionsPlace) => void (place = formatPlace(next))
 const Host = ({
   start,
@@ -557,30 +220,6 @@ const inLibrary = (functionId: string): FunctionsPlace => ({
 })
 
 const rows = () => [...host.querySelectorAll<HTMLElement>("[data-function]")].map((one) => one.dataset["function"])
-const button = (name: string, within: ParentNode = document) =>
-  [...within.querySelectorAll<HTMLButtonElement>("button")].find((one) => one.textContent?.trim() === name)
-const press = async (name: string, within?: ParentNode) => {
-  const target = button(name, within)
-  if (!target) throw new Error(`No button “${name}”\n${text()}`)
-  await act(async () => target.click())
-  await settle()
-}
-const box = (label: string) => {
-  const direct = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]:is(input, textarea)`)
-  const named = [...document.querySelectorAll("label")].find((one) => one.textContent?.trim() === label)
-  const found = direct ?? (named && (document.getElementById(named.htmlFor) as HTMLInputElement | null))
-  if (!found) throw new Error(`No box “${label}”`)
-  return found
-}
-const type = async (label: string, value: string) => {
-  const target = box(label)
-  const proto = target instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(target, value)
-    target.dispatchEvent(new Event("input", { bubbles: true }))
-  })
-}
-
 // --- Finding ----------------------------------------------------------------------------------
 
 it("groups a chat's functions, says where each comes from and what's wrong, and searches them", async () => {
@@ -834,7 +473,10 @@ it("attaches for the whole workshop, and not under a taken name", async () => {
   await shows(() => button("Attach to this workshop"))
   await press("Attach to this workshop")
   await shows(() => text().includes("“weather” is taken here"))
-  expect(button("Attach")!.disabled).toBe(true)
+  expect(box("Name here").getAttribute("aria-invalid")).toBe("true")
+  await press("Attach")
+  await shows(() => document.activeElement === box("Name here"))
+  expect(db.changes).toEqual([])
   await type("Name here", "forecast")
   await shows(() => button("Attach")?.disabled === false)
   await press("Attach")
@@ -952,4 +594,154 @@ it("opens the panel from its button, and the library from a settings card", asyn
   act(() => root.render(createElement(FunctionLibrarySection)))
   await press("Function library")
   await shows(() => text().includes("Your library has no functions"))
+})
+
+// --- What it says before it's too late ----------------------------------------------------------
+
+const attachTo = async (agent: NoteAgent | null, definition = define("weather")) => {
+  const functionId = db.addLibrary(definition)
+  await open(inLibrary(functionId), { agent })
+  await shows(() => button("Attach to this story"))
+  await press("Attach to this story")
+  await shows(() => button("Attach"))
+}
+
+it("reads what twenty functions are once, however the name is typed", async () => {
+  const names = Array.from({ length: 20 }, (_, i) => `helper${i}`)
+  db.saveLocal(define("helper0"))
+  db.saveLocal(define("helper1"))
+  db.local.get("helper1")!.status = "archived"
+  const pinned = db.addLibrary(define("helper2"))
+  for (const agent of [PLANNER, "main"])
+    db.attached.push({ alias: "helper2", agent, functionId: pinned, revisionId: db.library.get(pinned)!.revisionId })
+  await attachTo(null, define("weather", { body: names.map((name) => `await fn.${name}()`).join("\n") }))
+  await shows(() => text().includes("fn.helper19 isn’t here."))
+  expect(text()).not.toContain("fn.helper0 ")
+  expect(text()).toContain("fn.helper1 is archived.")
+  expect(text()).toContain("fn.helper2 is attached only for Planner, Writer.")
+  await settle(350)
+  db.calls = []
+  for (const name of ["h", "he", "helper3"]) {
+    await type("Name here", name)
+    await settle(20)
+  }
+  await shows(() => text().includes("fn.helper3 is this function"))
+  await settle(350)
+  const lists = db.calls.filter(({ tag }) => tag === "ListBranchFunctions")
+  // Only whether the name is free.
+  expect(lists).toMatchObject([{ payload: { names: ["helper3"], status: "any" } }])
+})
+
+it("reads every page of rows the names have", async () => {
+  const pinned = db.addLibrary(define("shared"))
+  const { revisionId } = db.library.get(pinned)!
+  for (let i = 0; i < 130; i++)
+    db.attached.push({ alias: "shared", agent: `wf/former${i}`, functionId: pinned, revisionId })
+  db.attached.push({ alias: "shared", agent: "main", functionId: pinned, revisionId })
+  await attachTo({ id: "main", name: "Writer" }, define("weather", { body: "return fn.shared()" }))
+  await settle(400)
+  expect(text()).not.toContain("Some functions it calls aren’t available")
+})
+
+it.each([
+  ["off", { enabled: false }, "“Planner” is turned off in this chat’s workflow"],
+  ["in another workflow", { id: "other" }, "“Planner” isn’t in this chat’s workflow"]
+])("says before attaching that the agent is %s", async (_, stage, title) => {
+  const [planner, writer] = story.doc.stages
+  selection.current = { ...story, doc: { stages: [{ ...planner, ...stage }, writer] } }
+  await attachTo({ id: PLANNER, name: "Planner" })
+  await shows(() => text().includes(title))
+  expect(db.changes).toEqual([])
+  expect(document.querySelector('[role="combobox"]')!.textContent).toMatch(/Planner \((off|not in this workflow)\)/)
+  // It's only said: the workflow can change after.
+  await shows(() => button("Attach")?.disabled === false)
+})
+
+it("tells apart a workflow being read, one with errors and one that can't be read", async () => {
+  const planner = { id: PLANNER, name: "Planner" }
+  selection.current = { ...story, doc: null, loading: true } as never
+  await attachTo(planner)
+  await settle(350)
+  expect(text()).toContain("Reading this chat’s workflow")
+  expect(button("Attach")!.disabled).toBe(true)
+  selection.current = { ...story, doc: null, error: { tag: "InvalidDocument" } } as never
+  await attachTo(planner, define("weather2"))
+  await shows(() => text().includes("This chat’s workflow has errors"))
+  selection.current = { ...story, doc: null } as never
+  await attachTo(planner, define("weather3"))
+  await shows(() => text().includes("This chat’s workflow couldn’t be read"))
+})
+
+it("says to rename the other function when one can't be put back beside it", async () => {
+  const functionId = db.addLibrary(define("weather"))
+  db.library.get(functionId)!.deleted = true
+  db.addLibrary(define("weather"))
+  await open(inLibrary(functionId))
+  await shows(() => button("Put back"))
+  await press("Put back")
+  await shows(() => text().includes("Rename that one first, then try again."))
+  expect(text()).not.toContain("Use another name")
+})
+
+it("ties a problem to its box and goes to the first", async () => {
+  await open({ view: "chat", item: { source: "new" } })
+  await type("Input", "{")
+  await press("Create")
+  await shows(() => document.activeElement === box("Name"))
+  await type("Name", "tally")
+  await press("Create")
+  await shows(() => document.activeElement === box("Input"))
+  expect(box("Input").getAttribute("aria-invalid")).toBe("true")
+  expect(document.getElementById(box("Input").getAttribute("aria-describedby")!)!.textContent).toContain("valid JSON")
+  // The server's word on the name is the name's too.
+  db.saveLocal(define("tally"))
+  await type("Input", '{"type":"object"}')
+  await type("Code", "return 1")
+  await press("Create")
+  await shows(() => document.activeElement === box("Name"))
+  expect(box("Name").getAttribute("aria-invalid")).toBe("true")
+  expect(text()).toContain("A function with this name exists already.")
+  await type("Name", "tally2")
+  expect(box("Name").getAttribute("aria-invalid")).not.toBe("true")
+})
+
+it("moves the focus to the function and back to its row where only one of them shows", async () => {
+  db.saveLocal(define("tally"))
+  await open()
+  await shows(() => rows().length === 1)
+  await act(async () => host.querySelector<HTMLElement>('[data-function="tally"]')!.click())
+  expect(document.activeElement).toBe(document.querySelector('section[aria-label="Function"]'))
+  await press("All functions")
+  expect((document.activeElement as HTMLElement).dataset["function"]).toBe("tally")
+  vi.stubGlobal("matchMedia", () => ({ matches: true }))
+  const before = document.activeElement
+  await act(async () => host.querySelector<HTMLElement>('[data-function="tally"]')!.click())
+  expect(document.activeElement).toBe(before)
+  vi.unstubAllGlobals()
+  vi.stubGlobal("IntersectionObserver", Observer)
+  vi.stubGlobal("ResizeObserver", Observer)
+})
+
+it("tells the fixture slot what's attached, and as what", async () => {
+  const seen: Array<FunctionTestProps> = []
+  const off = functionTests.register({
+    id: "test.attached",
+    order: 1,
+    component: (props: FunctionTestProps) => {
+      seen.push(props)
+      return null
+    }
+  })
+  const functionId = db.addLibrary(define("weather"))
+  const { revisionId } = db.library.get(functionId)!
+  db.attached.push({ alias: "forecast", agent: PLANNER, functionId, revisionId })
+  await open(attachment("forecast", PLANNER))
+  await shows(() => seen.length > 0)
+  expect(seen.at(-1)).toMatchObject({
+    attachment: { alias: "forecast", functionId },
+    agent: PLANNER,
+    revisionId,
+    target: { kind: "branch", forkId: "fork-1" }
+  })
+  act(() => off())
 })

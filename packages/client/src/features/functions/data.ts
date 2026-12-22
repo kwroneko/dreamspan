@@ -3,6 +3,7 @@
 import type { ChatId, ForkId } from "@dreamspan/shared/chat.ts"
 import {
   type BranchFunction,
+  type BranchFunctionPage as BranchFunctionPageSchema,
   type FunctionRevisionId,
   type FunctionSourceView,
   type LibraryFunction
@@ -23,6 +24,8 @@ import { useWorkflowSelection } from "../pickers/workflowSelection.ts"
 export const HERE =
   "Earlier messages and other branches keep what they had. Exporting or merging the chat leaves it out."
 
+type BranchFunctionPage = typeof BranchFunctionPageSchema.Type
+
 export type Run = ReturnType<typeof useAction>["run"]
 
 /** The branch shown, at the end of what it shows. */
@@ -30,11 +33,18 @@ export interface BranchAt {
   readonly chatId: ChatId
   readonly forkId: ForkId | null
 }
+/** An agent of the workflow. One that's switched off there calls nothing. */
+export interface BranchAgent extends NoteAgent {
+  readonly off: boolean
+}
+/** Whether the story's agents are known: its workflow is there, being read, broken, or can't be read. */
+export type WorkflowState = "ready" | "loading" | "invalid" | "unavailable"
 export interface Branch {
   readonly at: BranchAt
   readonly workshop: boolean
-  /** The workflow's agents, for a story; none in a workshop. */
-  readonly agents: ReadonlyArray<NoteAgent>
+  /** The workflow's agents, for a story; none in a workshop, or while `workflow` isn't ready. */
+  readonly agents: ReadonlyArray<BranchAgent>
+  readonly workflow: WorkflowState
 }
 
 /** What every part of the panel needs. */
@@ -54,17 +64,26 @@ export interface FunctionsContext {
 /** The open chat's branch and its agents; null without a chat, or before it's loaded. */
 export function useBranch(session: ChatSession | null): Branch | null {
   const view = useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.snapshot ?? noSnapshot)
-  const { ref, doc, workshop } = useWorkflowSelection(session)
+  const { ref, doc, workshop, loading, cast, error } = useWorkflowSelection(session)
+  const broken = error?.tag === "InvalidDocument"
+  const failed = error !== null && error !== undefined
   const chatId = session?.chatId
   const forkId = view?.forkId ?? null
   const loaded = Boolean(view?.chat)
-  return useMemo(
-    () =>
-      chatId === undefined || !loaded
-        ? null
-        : { at: { chatId, forkId }, workshop, agents: workshop || !doc ? [] : namedAgents(noteAgentsOf(ref, doc)) },
-    [chatId, forkId, loaded, workshop, ref, doc]
-  )
+  // Until the chat's own choice is known, the workflow offered is only the default one.
+  const unread = cast === null
+  return useMemo(() => {
+    if (chatId === undefined || !loaded) return null
+    const at = { chatId, forkId }
+    if (workshop) return { at, workshop, agents: [], workflow: "ready" }
+    if (loading || (unread && !failed)) return { at, workshop, agents: [], workflow: "loading" }
+    if (unread || !doc) return { at, workshop, agents: [], workflow: broken ? "invalid" : "unavailable" }
+    const agents = namedAgents(noteAgentsOf(ref, doc)).map((agent, i): BranchAgent => ({
+      ...agent,
+      off: doc.stages[i]!.enabled === false
+    }))
+    return { at, workshop, agents, workflow: "ready" }
+  }, [chatId, forkId, loaded, workshop, ref, doc, loading, unread, broken, failed])
 }
 
 /** Chat events after which the branch may hold other functions: a swipe chosen shows its own. */
@@ -167,20 +186,38 @@ export function useSettled<A>(value: A, ms = 300): A {
   return settled
 }
 
-const STATUSES = ["active", "archived", "removed"] as const
 const LIBRARY_STATUSES = ["active", "archived"] as const
 
-/** Every row the branch has under exactly this name: its own function, and attachments. */
-export const branchRowsNamed = (run: Run, at: BranchAt, name: string) =>
-  run((client) =>
-    Effect.forEach(STATUSES, (status) => client("ListBranchFunctions", { ...at, status, query: name, limit: 100 }), {
-      concurrency: "unbounded"
-    }).pipe(
-      Effect.map((pages): ReadonlyArray<BranchFunction> =>
-        pages.flatMap((page) => page.items).filter((row) => row.name === name)
+/**
+ * Every row the branch has under exactly these names (64 at most), put away and removed ones too:
+ * its own functions, and each attachment of a name several agents have. One read, whatever their
+ * number, unless there are more rows than a page holds.
+ */
+export const branchRowsNamed = (
+  run: Run,
+  at: BranchAt,
+  names: ReadonlyArray<string>
+): Promise<ActionResult<ReadonlyArray<BranchFunction>>> =>
+  names.length === 0
+    ? Promise.resolve({ ok: true, value: [] })
+    : run((client) =>
+        Effect.gen(function* () {
+          const rows: Array<BranchFunction> = []
+          let offset: number | null = 0
+          while (offset !== null) {
+            const page: BranchFunctionPage = yield* client("ListBranchFunctions", {
+              ...at,
+              status: "any",
+              names,
+              offset,
+              limit: 100
+            })
+            rows.push(...page.items)
+            offset = page.nextOffset
+          }
+          return rows
+        })
       )
-    )
-  )
 
 /** The library's live function of exactly this name, if there is one; names there are used once. */
 export const libraryFunctionNamed = (run: Run, name: string) =>
@@ -201,7 +238,7 @@ export interface LocalFunction {
 
 /** The branch's own function of this name and the source in force; null when it has none. */
 export const readLocal = async (run: Run, at: BranchAt, name: string): Promise<ActionResult<LocalFunction | null>> => {
-  const rows = await branchRowsNamed(run, at, name)
+  const rows = await branchRowsNamed(run, at, [name])
   if (!rows.ok) return rows
   const row = rows.value.find((one) => one.source === "local")
   if (!row) return { ok: true, value: null }
@@ -221,7 +258,7 @@ export const readAttached = async (
   name: string,
   agent: string | null
 ): Promise<ActionResult<AttachedFunction | null>> => {
-  const rows = await branchRowsNamed(run, at, name)
+  const rows = await branchRowsNamed(run, at, [name])
   if (!rows.ok) return rows
   const row = rows.value.find((one) => one.source === "attached" && one.agent === agent)
   if (!row) return { ok: true, value: null }
@@ -234,14 +271,11 @@ export const readAttached = async (
 export const readLibrary = (run: Run, functionId: LibraryFunction["functionId"], revisionId?: FunctionRevisionId) =>
   run((client) => client("GetLibraryFunction", { functionId, ...(revisionId === undefined ? {} : { revisionId }) }))
 
-/** Attached for an agent the chat's workflow doesn't have now: it stays, and nobody can call it. */
-export const isOrphaned = (branch: Branch | null, agent: string | null) =>
-  agent !== null &&
-  branch !== null &&
-  !branch.workshop &&
-  branch.agents.length > 0 &&
-  !branch.agents.some((one) => one.id === agent)
+/** An agent as lists show it: one that's switched off says so. */
+export const agentLabel = ({ name, off }: BranchAgent) => (off ? `${name} (off)` : name)
 
-/** An agent's name here, or what its id says of one the chat's workflow doesn't have. */
-export const agentName = (branch: Branch | null, id: string) =>
-  branch?.agents.find((agent) => agent.id === id)?.name ?? id.slice(id.lastIndexOf("/") + 1)
+/** An agent's label here, or what its id says of one the chat's workflow doesn't have. */
+export const agentName = (branch: Branch | null, id: string) => {
+  const agent = branch?.agents.find((one) => one.id === id)
+  return agent ? agentLabel(agent) : id.slice(id.lastIndexOf("/") + 1)
+}

@@ -54,35 +54,35 @@ export function FunctionNeeds({
   agent?: string | null
 }) {
   const { run, branch, version } = ctx
-  const asked = useSettled(uses.functions.join(" "))
+  // One read for all of them, and none for another name or agent: those change only what it means.
+  const asked = useSettled([...uses.functions].sort().join(" "))
   const names = asked === "" ? [] : asked.split(" ")
-  const key = JSON.stringify([branch?.at ?? null, agent, name, asked])
-  const checked = useLoaded(key, version, async () => {
-    if (branch === null) return { ok: true, value: [] }
-    const problems: Array<string> = []
-    const answers = await Promise.all(
-      names.map(async (one) => ({
-        one,
-        rows: one === name ? null : await branchRowsNamed(run, branch.at, one)
-      }))
-    )
-    for (const { one, rows } of answers) {
-      if (rows !== null && !rows.ok) return rows
-      const reach: Reach = rows === null ? { state: "itself" } : reachOf(rows.value, agent)
-      const text = reachText(one, reach, (id) => agentName(branch, id))
-      if (text !== null) problems.push(text)
-    }
-    return { ok: true, value: problems }
-  })
+  const checked = useLoaded(JSON.stringify([branch?.at ?? null, asked]), version, () =>
+    branch === null ? Promise.resolve({ ok: true as const, value: [] }) : branchRowsNamed(run, branch.at, names)
+  )
+  const called = useSettled(name)
+  const problems =
+    branch === null || checked.value === undefined
+      ? []
+      : names.flatMap((one) => {
+          const reach: Reach =
+            one === called
+              ? { state: "itself" }
+              : reachOf(
+                  checked.value!.filter((row) => row.name === one),
+                  agent
+                )
+          return reachText(one, reach, (id) => agentName(branch, id)) ?? []
+        })
   if (uses.tools.length + uses.functions.length === 0) return null
   return (
     <section aria-label="What it calls" className="flex min-w-0 flex-col gap-2">
       <Names label="Calls tools" names={uses.tools} prefix="tools." />
       <Names label="Calls functions" names={uses.functions} prefix="fn." />
-      {checked.value !== undefined && checked.value.length > 0 && (
+      {problems.length > 0 && (
         <Alert tone="warning" title="Some functions it calls aren’t available">
           <ul className="flex flex-col gap-0.5">
-            {checked.value.map((problem) => (
+            {problems.map((problem) => (
               <li key={problem}>{problem}</li>
             ))}
           </ul>

@@ -1,6 +1,8 @@
-// Before a function is put in force: which of the functions it calls are there to call, and what
-// already has the name it's to be attached under. The server decides both again when it writes.
+// Before a function is put in force: which of the functions it calls are there to call, what already
+// has the name it's to be attached under (the server decides both again when it writes), and
+// whether the agent it's for is one this chat runs.
 import type { BranchFunction } from "@dreamspan/shared/functions.ts"
+import type { Branch } from "./data.ts"
 
 export type Reach =
   | { readonly state: "ready" }
@@ -42,4 +44,46 @@ export const aliasState = (
   return same.functionId === functionId
     ? { state: "attached", revision: same.revisionId }
     : { state: "taken", by: "attached" }
+}
+
+/** Where the agent something is attached for stands in the chat; null (every agent) and a workshop's are here. */
+export type AgentStanding = "here" | "off" | "elsewhere" | Exclude<Branch["workflow"], "ready">
+
+export const agentStanding = (branch: Branch | null, agent: string | null): AgentStanding => {
+  if (agent === null || branch === null || branch.workshop) return "here"
+  if (branch.workflow !== "ready") return branch.workflow
+  const found = branch.agents.find((one) => one.id === agent)
+  return found === undefined ? "elsewhere" : found.off ? "off" : "here"
+}
+
+/** Why the agent can't call it, or why that isn't known. `who` starts the sentence: its name, or "Its agent". */
+export const agentProblem = (
+  standing: AgentStanding,
+  who = "Its agent"
+): { readonly title: string; readonly text: string } | null => {
+  switch (standing) {
+    case "here":
+    case "loading":
+      return null
+    case "elsewhere":
+      return {
+        title: `${who} isn’t in this chat’s workflow`,
+        text: "It can’t be called until a workflow with that agent is used here."
+      }
+    case "off":
+      return {
+        title: `${who} is turned off in this chat’s workflow`,
+        text: "It can’t be called until that agent is turned on."
+      }
+    case "invalid":
+      return {
+        title: "This chat’s workflow has errors",
+        text: "Which agents it has isn’t known until they’re fixed in the workflow."
+      }
+    case "unavailable":
+      return {
+        title: "This chat’s workflow couldn’t be read",
+        text: "Which agents it has isn’t known. It may have been deleted: check the chat’s workflow."
+      }
+  }
 }

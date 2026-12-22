@@ -27,10 +27,13 @@ export const makeFunctionReadHandlers = Effect.gen(function* () {
   const { revisions, revisionOf, libraryRow, branchAt } = makeFunctionQueries(sql)
 
   return {
-    ListBranchFunctions: ({ userId, agent, status, query: text, group, offset, limit, ...at }) =>
+    ListBranchFunctions: ({ userId, agent, status, names, query: text, group, offset, limit, ...at }) =>
       Effect.gen(function* () {
         const branch = yield* branchAt(userId, at)
-        const all = listed(branch, agent).filter((one) => one.status === status)
+        const wanted = names && new Set(names)
+        const all = listed(branch, agent).filter(
+          (one) => (status === "any" || one.status === status) && (wanted === undefined || wanted.has(one.name))
+        )
         return searchFunctions(all, { query: text, group, offset, limit })
       }).pipe(query("ListBranchFunctions")),
 

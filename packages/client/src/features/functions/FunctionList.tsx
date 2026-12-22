@@ -1,7 +1,7 @@
 // The list of functions: grouped by purpose with counts, each group read as it's opened, or a
 // search over names, groups and descriptions. Hundreds of rows mount only what's on screen.
 import type { BranchFunction, LibraryFunction } from "@dreamspan/shared/functions.ts"
-import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { type ReactNode, type Ref, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { ErrorAlert } from "../../actions.tsx"
 import { AutoLoadMore } from "../../ui/AutoLoadMore.tsx"
 import { Button } from "../../ui/Button.tsx"
@@ -11,9 +11,10 @@ import { Segmented } from "../../ui/Segmented.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { Badge, EmptyState } from "../../ui/Surface.tsx"
 import { WindowedList } from "../../ui/WindowedList.tsx"
-import { agentName, type Branch, type FunctionsContext, isOrphaned, useSettled } from "./data.ts"
+import { agentName, type Branch, type FunctionsContext, useSettled } from "./data.ts"
 import { FunctionPages, type ListAsk, type ListPage, listRows, openSections } from "./pages.ts"
 import { type FunctionItem, type FunctionsPlace, formatPlace } from "./place.ts"
+import { agentProblem, agentStanding } from "./reach.ts"
 import type { ActionResult } from "../../actions.tsx"
 
 type Listed = BranchFunction | LibraryFunction
@@ -47,11 +48,16 @@ const rowWarning = (row: Listed, branch: Branch | null): string | null =>
       ? "Can’t be called: its library original was deleted."
       : row.blocked === "shadowed"
         ? "Can’t be called: an attached function has this name."
-        : isOrphaned(branch, row.agent)
-          ? "Its agent isn’t in this chat’s workflow."
+        : unreachable(row, branch)
+          ? `${unreachable(row, branch)}.`
           : row.unresolved.length > 0
             ? `Not available: ${row.unresolved.join(", ")}`
             : null
+/** Only what's known: a workflow that can't be read is said once, where one is picked. */
+const unreachable = (row: BranchFunction, branch: Branch | null) => {
+  const standing = agentStanding(branch, row.agent)
+  return standing === "off" || standing === "elsewhere" ? agentProblem(standing)?.title : undefined
+}
 
 type Status = "active" | "archived" | "gone"
 const statusOptions = (view: FunctionsPlace["view"]) => [
@@ -83,7 +89,8 @@ export function FunctionList({
   view,
   selected,
   onSelect,
-  className = ""
+  className = "",
+  ref
 }: {
   ctx: FunctionsContext
   view: FunctionsPlace["view"]
@@ -91,6 +98,8 @@ export function FunctionList({
   selected: string
   onSelect: (item: FunctionItem) => void
   className?: string
+  /** Takes the focus where no row does. */
+  ref?: Ref<HTMLDivElement>
 }) {
   const [status, setStatus] = useState<Status>("active")
   const [typed, setTyped] = useState("")
@@ -104,7 +113,13 @@ export function FunctionList({
         )
   const text = emptyText(view, status)
   return (
-    <div className={`flex min-h-0 min-w-0 flex-col gap-3 ${className}`}>
+    <div
+      ref={ref}
+      tabIndex={-1}
+      role="group"
+      aria-label="List of functions"
+      className={`flex min-h-0 min-w-0 flex-col gap-3 outline-none ${className}`}
+    >
       <div className="flex min-w-0 items-center gap-2">
         <Input
           type="search"
@@ -264,6 +279,7 @@ function FunctionRow({
     <button
       type="button"
       data-function={row.name}
+      data-place={rowKey(row)}
       aria-current={selected || undefined}
       onClick={() => onSelect(itemOf(row))}
       className="flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left text-sm outline-none hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-focus aria-[current=true]:bg-surface-raised"

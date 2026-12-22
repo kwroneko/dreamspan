@@ -349,7 +349,10 @@ export const FunctionChanged = Schema.Struct({
 })
 export type FunctionChanged = typeof FunctionChanged.Type
 
-export const FunctionStatusFilter = Schema.Literals(["active", "archived", "removed"])
+/** `any`: every status at once, for what became of names (`names`). */
+export const FunctionStatusFilter = Schema.Literals(["active", "archived", "removed", "any"])
+/** Exactly these names, each with every row it has: a name can be attached for several agents. */
+export const FunctionNames = Schema.Array(FunctionName).check(Schema.isMaxLength(64))
 export const LibraryStatusFilter = Schema.Literals(["active", "archived", "deleted"])
 export const FunctionListQuery = {
   /** Words that must all appear in the name, group or description. */

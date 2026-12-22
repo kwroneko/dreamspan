@@ -35,6 +35,7 @@ import {
   FunctionHistoryPage,
   FunctionId,
   FunctionListQuery,
+  FunctionNames,
   FunctionRefused,
   FunctionRevisionId,
   FunctionSourceView,
@@ -1116,6 +1117,7 @@ const FunctionReadOps = RpcGroup.make(
       ...FunctionPosition,
       agent: Schema.optionalKey(Schema.String),
       status: FunctionStatusFilter,
+      names: Schema.optionalKey(FunctionNames),
       ...FunctionListQuery
     },
     success: BranchFunctionPage,

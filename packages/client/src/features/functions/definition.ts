@@ -41,15 +41,52 @@ export const formOf = (definition: FunctionDefinition | null, base: FunctionRevi
   message: ""
 })
 
-/** Whether the function itself differs, whatever revision each started from. */
+const words = (text: string) => [...new Set(text.split(/[\s,]+/).filter((word) => word !== ""))]
+/** A box as saving it writes it back: a schema laid out, a list of names tidied. */
+const written = (key: keyof FunctionForm, text: string | null) => {
+  if (text === null) return text
+  switch (key) {
+    case "parameters":
+    case "result":
+      try {
+        return text.trim() === "" ? "" : json(JSON.parse(text))
+      } catch {
+        return text
+      }
+    case "tools":
+    case "functions":
+      return words(text).join(", ")
+    case "group":
+      return text.trim()
+    default:
+      return text
+  }
+}
+
+/** Whether the function itself differs, whatever its layout and the revision each started from. */
 export const formChanged = (form: FunctionForm, saved: FunctionForm) =>
-  (Object.keys(saved) as Array<keyof FunctionForm>).some((key) => key !== "base" && form[key] !== saved[key])
+  (Object.keys(saved) as Array<keyof FunctionForm>).some(
+    (key) => key !== "base" && form[key] !== saved[key] && written(key, form[key]) !== written(key, saved[key])
+  )
+
+/**
+ * What was typed while `sent` was being saved, as typing on the revision that made (`made`): the
+ * boxes left alone since show what was saved.
+ */
+export const rebaseForm = (typed: FunctionForm, sent: FunctionForm, made: FunctionForm): FunctionForm => ({
+  ...(Object.fromEntries(
+    (Object.keys(made) as Array<keyof FunctionForm>).map((key) => [
+      key,
+      typed[key] === sent[key] ? made[key] : typed[key]
+    ])
+  ) as unknown as FunctionForm),
+  base: made.base
+})
 
 export const NAME_PROBLEM =
   "Start with a letter, then use letters, digits or _, up to 64. JavaScript’s own words can’t be used."
 
 const decode = Schema.decodeUnknownExit(FunctionDefinition)
-const words = (text: string) => [...new Set(text.split(/[\s,]+/).filter((word) => word !== ""))]
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`
 
 /** A schema box: its value, or what's wrong with it. The shared schema words the rules it breaks. */
@@ -104,6 +141,14 @@ export const readForm = (
   return Exit.isSuccess(definition)
     ? { definition: definition.value, problems }
     : { definition: null, problems: { body: (Cause.squash(definition.cause) as Error).message } }
+}
+
+/** What the boxes hold as text, valid or not: for comparing, and for copying out. */
+export const formText = (form: FunctionForm): string => {
+  const { definition } = readForm(form)
+  return definition
+    ? definitionText(definition)
+    : [form.name, form.description, form.parameters, form.result, form.body].join("\n")
 }
 
 /** All of a definition as text, for comparing two revisions. */
