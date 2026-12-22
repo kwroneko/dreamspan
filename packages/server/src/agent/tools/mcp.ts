@@ -26,9 +26,10 @@ import { Effect } from "effect"
 import type { ImageGenerationMeta } from "../../db/ops.ts"
 import type { McpConnectionsShape, McpProgress } from "../../mcp/McpConnections.ts"
 import { MCP_CAPABILITY } from "../capabilities.ts"
+import { boundedJson, type DataOmission, type JsonValue } from "../structuredData.ts"
 import { escapeToolData, toolDataBody, toolDataPage } from "../toolData.ts"
 import type { Skill } from "../toolLoading.ts"
-import type { FrozenTool, McpToolRef, RolloutTool, ToolOutput } from "../tools.ts"
+import type { FrozenTool, McpToolRef, RolloutTool, ToolImageInfo, ToolOutput } from "../tools.ts"
 
 /** One server as a workshop sees it: the user's use of it and the workshop's own choice. */
 export interface McpWorkshopEntry {
@@ -223,12 +224,20 @@ const base64Bytes = (data: string) => Math.floor((data.replace(/=+$/, "").length
 /**
  * A `tools/call` result as the model is given it (spec/MCP.md §9): text as text, an image as a
  * canonical block for projection at dispatch (at most 4, each at most 5 MB), anything else as a short line.
- * The text is cut at 4 MiB, saying how much the server sent.
+ * The text is cut at 4 MiB, saying how much the server sent. `structuredContent` is kept as data
+ * for scripts whether or not there is text too, whole or not at all. Secrets are taken out of the
+ * data's keys and values one by one: in serialized JSON an escaped secret no longer reads as itself.
  */
-const resultOf = (raw: unknown): {
+const resultOf = (
+  raw: unknown,
+  scrub: (text: string) => string
+): {
   readonly text: string
   readonly images: ReadonlyArray<{ data: string; mimeType: string }>
   readonly isError: boolean
+  readonly data?: JsonValue
+  readonly dataOmitted?: DataOmission
+  readonly truncated: boolean
 } => {
   const result = (raw ?? {}) as {
     readonly content?: ReadonlyArray<Record<string, unknown>>
@@ -237,6 +246,7 @@ const resultOf = (raw: unknown): {
   }
   const lines: Array<string> = []
   const images: Array<{ data: string; mimeType: string }> = []
+  let truncated = false
   const content = Array.isArray(result.content) ? result.content : []
   for (const block of content) {
     const type = block.type
@@ -245,9 +255,12 @@ const resultOf = (raw: unknown): {
       const mimeType = typeof block.mimeType === "string" ? block.mimeType : "image/png"
       const bytes = base64Bytes(block.data)
       if (bytes <= MAX_IMAGE_BYTES && images.length < MAX_IMAGES) {
-        images.push({ data: block.data, mimeType })
+        images.push({ data: block.data, mimeType: scrub(mimeType) })
         lines.push(`[image ${images.length}, attached: ${mimeType}, ${sizeLabel(bytes)}]`)
-      } else lines.push(`[image, not shown to you: ${mimeType}, ${sizeLabel(bytes)}]`)
+      } else {
+        truncated = true
+        lines.push(`[image, not shown to you: ${mimeType}, ${sizeLabel(bytes)}]`)
+      }
     } else if (type === "audio" && typeof block.data === "string")
       lines.push(`[audio: ${String(block.mimeType ?? "audio")}, ${sizeLabel(base64Bytes(block.data))}]`)
     else if (type === "resource_link")
@@ -270,14 +283,30 @@ const resultOf = (raw: unknown): {
         )
     } else lines.push(JSON.stringify(block))
   }
-  if (!content.some((block) => block.type === "text") && result.structuredContent !== undefined)
-    lines.push(JSON.stringify(result.structuredContent))
-  let text = lines.join("\n")
+  const structured =
+    result.structuredContent === undefined ? undefined : boundedJson(result.structuredContent, { scrub })
+  if (structured && !content.some((block) => block.type === "text"))
+    lines.push(
+      JSON.stringify(
+        structured.ok ? structured.value : result.structuredContent,
+        structured.ok ? undefined : (_key, value: unknown) => (typeof value === "string" ? scrub(value) : value)
+      )
+    )
+  // Before the cut, which could leave the first part of a secret.
+  let text = scrub(lines.join("\n"))
   if (text.length > MAX_RESULT_CHARS) {
+    truncated = true
     const bytes = Buffer.byteLength(text)
     text = `${text.slice(0, MAX_RESULT_CHARS)}\n[cut: the server sent ${sizeLabel(bytes)}]`
   }
-  return { text, images, isError: result.isError === true }
+  return {
+    text,
+    images,
+    isError: result.isError === true,
+    ...(structured?.ok ? { data: structured.value } : {}),
+    ...(structured && !structured.ok ? { dataOmitted: structured.reason } : {}),
+    truncated
+  }
 }
 
 /** The mechanical facts the model is told outside the quote: which server and tool, and how much. */
@@ -521,8 +550,9 @@ const toolFor = (
           isError: true,
           effects: effects(outcome.sent)
         } satisfies ToolOutput
-      const shown = resultOf(outcome.result)
+      const shown = resultOf(outcome.result, outcome.scrub)
       const savedNotes: Array<string> = []
+      const imageInfo: Array<ToolImageInfo> = shown.images.map(() => ({}))
       const fileEffects: Array<RolloutEffectRecord> = []
       if (context.media && shown.images.length > 0) {
         const generation = shown.isError
@@ -547,6 +577,10 @@ const toolFor = (
             const dims = saved.width && saved.height ? `, ${saved.width}x${saved.height}` : ""
             const filePart = saved.filePath ? `, file="${saved.filePath}"` : ""
             savedNotes.push(`[Saved image ${i + 1}: mediaId="${saved.mediaId}"${filePart} (${saved.mime}${dims})]`)
+            imageInfo[i] = {
+              mediaId: saved.mediaId,
+              ...(saved.width && saved.height ? { width: saved.width, height: saved.height } : {})
+            }
             if (saved.fileEffects?.length) fileEffects.push(...saved.fileEffects)
           }
         }
@@ -557,7 +591,10 @@ const toolFor = (
         text,
         frame: frameOf(ref, Buffer.byteLength(text)),
         ...(shown.isError ? { isError: true } : {}),
-        ...(shown.images.length ? { images: shown.images } : {}),
+        ...(shown.images.length ? { images: shown.images, imageInfo } : {}),
+        ...(shown.data === undefined ? {} : { data: shown.data }),
+        ...(shown.dataOmitted ? { dataOmitted: shown.dataOmitted } : {}),
+        ...(shown.truncated ? { truncated: true as const } : {}),
         effects: [...effects(true), ...fileEffects]
       } satisfies ToolOutput
     }).pipe(

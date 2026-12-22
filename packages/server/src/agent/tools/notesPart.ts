@@ -4,9 +4,10 @@ import {
   Type,
   type NoteReadToolV1,
   type NoteSwitchToolV1,
-  type NoteViewV1
+  type NoteViewV1,
+  type StoryToolResultV1
 } from "../../../../plugin-api/src/server.ts"
-const safely = <E>(_tool: string, run: Effect.Effect<{ readonly text: string; readonly isError?: boolean }, E>) => run
+const safely = <E>(_tool: string, run: Effect.Effect<StoryToolResultV1, E>) => run
 const named = (notes: ReadonlyArray<NoteViewV1>, title: string) => {
   const wanted = title.trim().toLowerCase()
   const found = notes.filter((n) => n.title.trim().toLowerCase() === wanted)
@@ -17,13 +18,26 @@ const named = (notes: ReadonlyArray<NoteViewV1>, title: string) => {
   }
 }
 
+/** What the listing says of a note, for scripts: its text only when read in full. */
+const noteData = (n: NoteViewV1) => ({
+  id: n.entity,
+  title: n.title,
+  owner: n.owner,
+  active: n.active,
+  editable: n.editable && !n.linked,
+  hidden: n.hidden === true,
+  hud: n.hud === true && n.hidden !== true,
+  ...(n.hud && !n.hidden && n.summary ? { summary: n.summary } : {})
+})
+
 export const listNotes: NoteReadToolV1<{ readonly note?: string }> = {
   source: import.meta.url,
   id: "list_notes",
   label: "Looked at the notes",
   explanation: "List or read this chat's notes",
   effect: "read",
-  description: "List active/editable notes, or pass `note` to read an active note in full (e.g. an away character's sheet).",
+  description:
+    "List active/editable notes, or pass `note` to read an active note in full (e.g. an away character's sheet).",
   parameters: Type.Object({
     note: Type.Optional(Type.String({ description: "Title of one active note to read in full." }))
   }),
@@ -49,16 +63,20 @@ export const listNotes: NoteReadToolV1<{ readonly note?: string }> = {
                 : []),
             ...(target.editable && !target.linked ? ["you may change it"] : [])
           ].join("; ")
-          return { text: `“${target.title}” (${flags})\n\n${target.content}` }
+          return {
+            text: `“${target.title}” (${flags})\n\n${target.content}`,
+            data: { note: { ...noteData(target), content: target.content } }
+          }
         }
-        if (notes.length === 0) return { text: "The chat has no notes." }
+        if (notes.length === 0) return { text: "The chat has no notes.", data: { notes: [] } }
         return {
           text: notes
             .map(
               (n) =>
                 `“${n.title}” (${n.owner}'s; ${n.active ? "on" : "off"}${n.hidden ? "; hidden DM note" : n.hud ? `; HUD${n.summary ? `: ${n.summary}` : ""}` : ""}${n.editable && !n.linked ? "; you may change it" : ""})`
             )
-            .join("\n")
+            .join("\n"),
+          data: { notes: notes.map(noteData) }
         }
       })
     )
@@ -88,7 +106,7 @@ export const switchNote: NoteSwitchToolV1<{ readonly note: string; readonly on: 
           on,
           `“${target.title}” is ${on ? "on" : "off"} from the next message on.`
         )
-        return { text: result }
+        return { text: result, data: { note: { id: target.entity, title: target.title, active: on } } }
       })
     )
 }

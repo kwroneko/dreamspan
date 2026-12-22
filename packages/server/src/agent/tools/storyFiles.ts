@@ -51,6 +51,10 @@ const resolveRelative = (base: ReadonlyArray<string>, sub: string | undefined): 
   return [...base, ...segmentsOf(clean)]
 }
 
+/** A path as the tools take it: from the reference folder's own top. */
+const refPath = (...parts: ReadonlyArray<string | undefined>) =>
+  parts.flatMap((part) => (part ?? "").trim().split("/").filter(Boolean)).join("/")
+
 const isLikelyText = (bytes: Buffer): boolean => {
   const sample = bytes.subarray(0, Math.min(bytes.length, 4096))
   for (let i = 0; i < sample.length; i++) {
@@ -165,6 +169,7 @@ export const makeStoryFileTools = (deps: {
       path: Type.Optional(Type.String({ description: "Relative subfolder." })),
       depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 5, description: "Max depth (default 3)." }))
     }),
+    returns: "{folder, entries:[{path, kind:'file'|'folder', bytes?}]}",
     summarize: ({ path }) => path || "reference folder",
     execute: (context, args) =>
       safely(
@@ -184,7 +189,15 @@ export const makeStoryFileTools = (deps: {
                 MAX_LIST_ENTRIES,
                 items
               )
-              if (items.length === 0) return { text: `No files found in ${args.path || folder.displayPath}.` }
+              const data = {
+                folder: folder.displayPath,
+                entries: items.map((item) => ({
+                  path: refPath(args.path, item.rel),
+                  kind: item.kind,
+                  ...(item.kind === "file" ? { bytes: item.size } : {})
+                }))
+              }
+              if (items.length === 0) return { text: `No files found in ${args.path || folder.displayPath}.`, data }
               const lines = items.map((item) =>
                 item.kind === "folder" ? `${item.rel}/` : `${item.rel} (${formatSize(item.size)})`
               )
@@ -195,6 +208,8 @@ export const makeStoryFileTools = (deps: {
                   (truncated
                     ? `\n[List capped at ${MAX_LIST_ENTRIES} entries; pass a subfolder path to see more.]`
                     : ""),
+                data,
+                ...(truncated ? { truncated: true as const } : {}),
                 dataOnly: true
               }
             },
@@ -227,6 +242,8 @@ export const makeStoryFileTools = (deps: {
       pages: Type.Optional(Type.String({ description: "PDF: page/range, e.g. '1-5'." })),
       outline: Type.Optional(Type.Boolean({ description: "PDF: return outline & page count." }))
     }),
+    returns:
+      "{path, kind:'text', fromLine, toLine, totalLines, nextOffset:number|null, content} | {path, kind:'pdf', pageCount, outline:[{title, page, level}]} | {path, kind:'pdf', pageCount, pages:[{page, text}]} | {path, kind:'image', mimeType, bytes}",
     summarize: ({ path, pages, outline }) => (outline ? `${path} (outline)` : pages ? `${path} (p. ${pages})` : path),
     execute: (context, args) =>
       safely(
@@ -249,15 +266,18 @@ export const makeStoryFileTools = (deps: {
                     text: `${rel} is an image (${formatSize(info.size)}), larger than the 5 MB tool limit.`,
                     isError: true
                   }
+                const data = { path: refPath(rel), kind: "image", mimeType: IMAGE_MIME[ext]!, bytes: info.size }
                 if (context.vision) {
                   return {
                     text: `Image: ${rel} (${IMAGE_MIME[ext]}, ${formatSize(info.size)})`,
                     images: [{ data: bytes.toString("base64"), mimeType: IMAGE_MIME[ext]! }],
+                    data,
                     dataOnly: true
                   }
                 }
                 return {
                   text: `Image: ${rel} (${IMAGE_MIME[ext]}, ${formatSize(info.size)}). This model does not accept images.`,
+                  data,
                   dataOnly: true
                 }
               }
@@ -272,7 +292,16 @@ export const makeStoryFileTools = (deps: {
                   }
                 const pdf = await extractPdf(bytes, pdfCacheDir)
                 if (args.outline) {
-                  return { text: formatPdfOutline(pdf, rel), dataOnly: true }
+                  return {
+                    text: formatPdfOutline(pdf, rel),
+                    data: {
+                      path: refPath(rel),
+                      kind: "pdf",
+                      pageCount: pdf.pageCount,
+                      outline: pdf.outline.map(({ title, page, level }) => ({ title, page, level }))
+                    },
+                    dataOnly: true
+                  }
                 }
                 const spec = args.pages?.trim() || `1-${Math.min(5, pdf.pageCount)}`
                 const parsed = parsePageSpec(spec, pdf.pageCount)
@@ -280,6 +309,12 @@ export const makeStoryFileTools = (deps: {
                 const body = formatPdfPages(pdf, parsed.pages)
                 return {
                   text: `PDF: ${rel} (${pdf.pageCount} pages; showing ${spec})\n\n${body}`,
+                  data: {
+                    path: refPath(rel),
+                    kind: "pdf",
+                    pageCount: pdf.pageCount,
+                    pages: parsed.pages.map((page) => ({ page, text: pdf.pages[page - 1] ?? "" }))
+                  },
                   dataOnly: true
                 }
               }
@@ -305,6 +340,16 @@ export const makeStoryFileTools = (deps: {
                   `File: ${rel} (lines ${start}–${start + slice.length - 1} of ${allLines.length}${truncated ? ", file clipped at 2 MB" : ""})\n\n` +
                   numbered +
                   (more ? `\n\n[More lines follow; call ref_read_file with offset=${start + slice.length}.]` : ""),
+                data: {
+                  path: refPath(rel),
+                  kind: "text",
+                  fromLine: start,
+                  toLine: start + slice.length - 1,
+                  totalLines: allLines.length,
+                  nextOffset: more ? start + slice.length : null,
+                  content: slice.join("\n")
+                },
+                ...(truncated ? { truncated: true as const } : {}),
                 dataOnly: true
               }
             },
@@ -336,6 +381,7 @@ export const makeStoryFileTools = (deps: {
           Type.Integer({ minimum: 1, maximum: MAX_SEARCH_MATCHES, description: "Max hits (default 20)." })
         )
       }),
+      returns: "{matches:[{path, page?, line?, excerpt}]}",
       summarize: ({ query }) => `“${query}”`,
       execute: (context, args) =>
         safely(
@@ -355,8 +401,10 @@ export const makeStoryFileTools = (deps: {
                 const target = resolveRelative(folder.baseSegments, args.path)
                 const items: Array<{ readonly rel: string; readonly kind: "file" | "folder"; readonly size: number }> =
                   []
-                await walkTree(folder.filesRoot, target, [], 5, MAX_SEARCH_FILES, items)
+                // More files or matches than the caps: true too when a cap was only just reached.
+                let limited = await walkTree(folder.filesRoot, target, [], 5, MAX_SEARCH_FILES, items)
                 const hits: Array<string> = []
+                const found: Array<{ path: string; page?: number; line?: number; excerpt: string }> = []
                 for (const item of items) {
                   if (hits.length >= cap) break
                   if (item.kind !== "file") continue
@@ -364,13 +412,20 @@ export const makeStoryFileTools = (deps: {
                   if (ext in IMAGE_MIME) continue
                   const segs = resolveRelative(target, item.rel)
                   if (ext === ".pdf") {
-                    if (item.size > MAX_PDF_BYTES) continue
+                    if (item.size > MAX_PDF_BYTES) {
+                      limited = true
+                      continue
+                    }
                     try {
                       const { bytes, truncated } = await readRegularFile(folder.filesRoot, segs, MAX_PDF_BYTES)
-                      if (truncated) continue
+                      if (truncated) {
+                        limited = true
+                        continue
+                      }
                       const pdf = await extractPdf(bytes, pdfCacheDir)
                       for (const hit of searchPdf(pdf, args.query, cap - hits.length)) {
                         hits.push(`${item.rel} (p. ${hit.page}): ${hit.excerpt}`)
+                        found.push({ path: refPath(args.path, item.rel), page: hit.page, excerpt: hit.excerpt })
                         if (hits.length >= cap) break
                       }
                     } catch {
@@ -378,7 +433,10 @@ export const makeStoryFileTools = (deps: {
                     }
                     continue
                   }
-                  if (item.size > MAX_TEXT_BYTES) continue
+                  if (item.size > MAX_TEXT_BYTES) {
+                    limited = true
+                    continue
+                  }
                   try {
                     const { bytes } = await readRegularFile(folder.filesRoot, segs, MAX_TEXT_BYTES)
                     if (!isLikelyText(bytes)) continue
@@ -390,8 +448,11 @@ export const makeStoryFileTools = (deps: {
                     for (let i = 0; i < lines.length && hits.length < cap && fileHits < 5; i++) {
                       const lineLower = lines[i]!.toLowerCase()
                       if (words.every((w) => lineLower.includes(w))) {
-                        hits.push(`${item.rel}:${i + 1}: ${lines[i]!.trim().slice(0, 220)}`)
+                        const excerpt = lines[i]!.trim().slice(0, 220)
+                        hits.push(`${item.rel}:${i + 1}: ${excerpt}`)
+                        found.push({ path: refPath(args.path, item.rel), line: i + 1, excerpt })
                         fileHits++
+                        if (fileHits === 5) limited = true
                       }
                     }
                     if (fileHits === 0 && hits.length < cap) {
@@ -401,14 +462,21 @@ export const makeStoryFileTools = (deps: {
                         .replace(/\s+/g, " ")
                         .trim()
                       hits.push(`${item.rel}: …${snippet}…`)
+                      found.push({ path: refPath(args.path, item.rel), excerpt: `…${snippet}…` })
                     }
                   } catch {
                     // Skip unreadable file.
                   }
                 }
-                if (hits.length === 0) return { text: `No matches for “${args.query}” in reference files.` }
+                const structured = {
+                  data: { matches: found },
+                  ...(limited || hits.length >= cap ? { truncated: true as const } : {})
+                }
+                if (hits.length === 0)
+                  return { text: `No matches for “${args.query}” in reference files.`, ...structured }
                 return {
                   text: `Matches for “${args.query}” (${hits.length}):\n${hits.join("\n")}`,
+                  ...structured,
                   dataOnly: true
                 }
               },
