@@ -6,34 +6,20 @@ import { Effect } from "effect"
 import {
   type AcceptanceTurn,
   acceptanceStory,
+  assertPlainWriter,
+  chapelGuard,
   COMPENDIUM_LABEL,
   type CompendiumRecord,
   finishStage,
   type GmStrategy,
+  harborGuard,
+  runStory,
   turnMetrics
 } from "./support/acceptanceStory.ts"
 import { acceptanceWires, chatCompletions } from "./support/acceptanceWires.ts"
-import { serverLayer, testConfig } from "./support/config.ts"
 
-/** 1d20+4 is 5 to 24: the real dice always hit AC 5 and never AC 25. */
-const guard = (targetAC: number): CompendiumRecord => ({
-  id: "npc-chapel-guard",
-  name: "Chapel guard",
-  room: "chapel",
-  summary: "Watches the side door.",
-  targetAC,
-  damage: "2d4+1",
-  secret: "Sworn to the drowned bell."
-})
-const harborGuard: CompendiumRecord = {
-  ...guard(12),
-  id: "npc-harbor-guard",
-  name: "Harbor guard",
-  room: "harbor",
-  secret: "Takes bribes in salt."
-}
 const relics = Array.from({ length: 200 }, (_, i): CompendiumRecord => ({
-  ...guard(10),
+  ...chapelGuard(10),
   id: `relic-${i}`,
   name: `Relic ${i}`,
   room: "vault",
@@ -74,7 +60,7 @@ const relicChoice: GmStrategy = ({ names, results }) => {
 const story = (options: Partial<Parameters<typeof acceptanceStory>[0]> = {}) =>
   acceptanceStory({
     wire: chatCompletions,
-    records: [harborGuard, guard(5)],
+    records: [harborGuard, chapelGuard(5)],
     payloadAsText: true,
     stage: { javaScript: "off" },
     gm: guardAttack,
@@ -83,9 +69,9 @@ const story = (options: Partial<Parameters<typeof acceptanceStory>[0]> = {}) =>
 type Story = Effect.Success<ReturnType<typeof story>>
 
 /** What every direct turn keeps to: one GM request per call, one plain Writer request, nothing asked. */
-const direct = ({ api, events, names }: Story, turn: AcceptanceTurn) =>
+const direct = ({ api, events, names, records }: Story, turn: AcceptanceTurn) =>
   Effect.gen(function* () {
-    const { brief } = turn.calls.at(-1)!.args
+    const brief = String(turn.calls.at(-1)!.args.brief)
     assert.deepStrictEqual(
       turn.requests.map((r) => r.from),
       [...turn.calls.map(() => "gm"), "writer"]
@@ -102,33 +88,24 @@ const direct = ({ api, events, names }: Story, turn: AcceptanceTurn) =>
     assert.isEmpty(live.filter((s) => s.kind === "tool" && (s.status === "waiting" || s.approval)))
 
     // The Writer has the rolls as the GM saw them, then the brief, and nothing of the compendium.
-    const writer = turn.requests.at(-1)!
-    assert.isEmpty(writer.tools)
-    const sent = writer.recorded.raw!
     const rolls = steps.filter((s) => s.tool === "roll_dice").map((s) => s.result!)
     const handoff = rolls.length ? `Dice rolls:\n${rolls.map((r) => `- ${r}`).join("\n")}\n\nBrief:\n${brief}` : brief
-    assert.include(
-      sent,
-      JSON.stringify(`<stage_handoff from="Game Master">\n${handoff}\n</stage_handoff>`).slice(1, -1)
-    )
-    assert.notMatch(sent, /compendium|npc-|relic-|matches|targetAC|Sworn to|Takes bribes|Relic secret/i)
+    assertPlainWriter(turn, records, handoff)
     return rolls
   })
 
-const run = <A, E>(test: Effect.Effect<A, E, Effect.Services<ReturnType<typeof story>>>) =>
-  test.pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
 const searched = (query: string) => ({ name: "compendium_search", args: { query } })
 const fetched = { name: "compendium_get", args: { id: "npc-chapel-guard" } }
 
 describe("the compendium story with JavaScript off", () => {
   it.live("a hit takes a GM request for each dependent call, on this turn and the next", () =>
-    run(
+    runStory(
       Effect.gen(function* () {
         const told = yield* story()
         const second = yield* told.play(told.first.slotId, "The guard swings again.")
         for (const turn of [told.first, second]) {
           assert.deepStrictEqual(turn.lookups, [searched("chapel guard"), fetched])
-          assert.include(turn.requests.at(-2)!.recorded.raw, guard(5).secret, "the GM reads the whole record")
+          assert.include(turn.requests.at(-2)!.recorded.raw, chapelGuard(5).secret, "the GM reads the whole record")
           assert.deepStrictEqual(
             turn.calls.slice(0, -1).map(({ name, args }) => ({ name, args })),
             [
@@ -148,9 +125,9 @@ describe("the compendium story with JavaScript off", () => {
   )
 
   it.live("a miss never rolls damage", () =>
-    run(
+    runStory(
       Effect.gen(function* () {
-        const told = yield* story({ records: [harborGuard, guard(25)] })
+        const told = yield* story({ records: [harborGuard, chapelGuard(25)] })
         assert.deepStrictEqual(told.first.lookups, [searched("chapel guard"), fetched])
         const rolls = yield* direct(told, told.first)
         assert.lengthOf(rolls, 1)
@@ -161,7 +138,7 @@ describe("the compendium story with JavaScript off", () => {
   )
 
   it.live("with no guard in the chapel nothing is fetched or rolled", () =>
-    run(
+    runStory(
       Effect.gen(function* () {
         const told = yield* story({ records: [harborGuard] })
         assert.deepStrictEqual(told.first.lookups, [searched("chapel guard")])
@@ -172,7 +149,7 @@ describe("the compendium story with JavaScript off", () => {
   )
 
   it.live("a server that sends its data only as structured content gives a direct GM its label alone", () =>
-    run(
+    runStory(
       Effect.gen(function* () {
         const shown: Array<string> = []
         const told = yield* story({
@@ -186,8 +163,45 @@ describe("the compendium story with JavaScript off", () => {
         assert.deepStrictEqual(shown, [COMPENDIUM_LABEL])
         assert.deepStrictEqual(told.first.lookups, [searched("chapel guard")])
         for (const request of told.first.requests)
-          assert.notInclude(request.recorded.raw, guard(5).id, "the data reached a request")
+          assert.notInclude(request.recorded.raw, chapelGuard(5).id, "the data reached a request")
+        assertPlainWriter(told.first, told.records, "The compendium was no help.")
       })
+    )
+  )
+
+  it.live("a server deleted between the lookup and the fetch fails the fetch unsent", () =>
+    runStory(
+      Effect.gen(function* () {
+        const told = yield* story()
+        const turn = yield* told.play(told.first.slotId, "The guard swings again.", async (view) => {
+          const { results, api, connection } = view
+          if (results.length > 1) return [finishStage("The compendium went dark.")]
+          if (results.length === 1) await Effect.runPromise(api.DeleteMcpConnection({ connectionId: connection.id }))
+          return guardAttack(view)
+        })
+        assert.deepStrictEqual(turn.lookups, [searched("chapel guard")])
+        const steps = (yield* told.api.GetRolloutSteps({ versionId: turn.versionId })).filter((s) => s.kind === "tool")
+        assert.deepStrictEqual(
+          steps.map((s) => [s.tool, s.status]),
+          [
+            [told.names.search, "done"],
+            [told.names.get, "error"],
+            ["finish_stage", "done"]
+          ]
+        )
+        assertPlainWriter(turn, told.records, "The compendium went dark.")
+      })
+    )
+  )
+
+  it.live("an Off stage has the same offer where the server has the JavaScript tools on", () =>
+    runStory(
+      Effect.gen(function* () {
+        const told = yield* story()
+        assert.isTrue((yield* told.api.GetJavaScriptSettings({})).enabled)
+        yield* direct(told, told.first)
+      }),
+      { javaScriptTools: true }
     )
   )
 
@@ -196,12 +210,13 @@ describe("the compendium story with JavaScript off", () => {
   // A server each, so every row's tools have the same names.
   const cases: ReadonlyArray<{ readonly name: string } & Partial<Parameters<typeof acceptanceStory>[0]>> = [
     { name: "single lookup", gm: singleLookup },
+    // Chat Completions only: read_result there takes the call's id as the model was given it.
     { name: "one of 200 records", records: relics, gm: relicChoice },
     ...acceptanceWires.map((wire) => ({ name: "§2 hit", wire }))
   ]
   for (const { name, wire = chatCompletions, records, gm = guardAttack } of cases)
     it.live(`what ${name} costs on ${wire.label}`, () =>
-      run(
+      runStory(
         Effect.gen(function* () {
           const told = yield* story({ wire, gm, ...(records ? { records } : {}) })
           yield* direct(told, told.first)
