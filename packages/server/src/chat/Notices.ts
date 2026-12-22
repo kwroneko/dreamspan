@@ -13,6 +13,8 @@ export class Notices extends Context.Service<
   {
     /** Queues a notice for the user's subscribers. Never blocks. */
     readonly publish: (userId: UserId, notice: Notice) => void
+    /** Calls `listener` with every user's notices, for as long as the scope lasts. */
+    readonly listen: (listener: (userId: UserId, notice: Notice) => void) => Effect.Effect<void, never, Scope.Scope>
     /** The user's notices from now on, for as long as the scope lasts. */
     readonly subscribe: (
       userId: UserId
@@ -21,8 +23,15 @@ export class Notices extends Context.Service<
 >()("rp/chat/Notices") {
   static readonly layer = Layer.sync(Notices, () => {
     const subscribers = new Map<UserId, Set<Queue.Queue<ReadonlyArray<Notice>, Cause.Done>>>()
+    const listeners = new Set<(userId: UserId, notice: Notice) => void>()
     return Notices.of({
+      listen: (listener) =>
+        Effect.acquireRelease(
+          Effect.sync(() => void listeners.add(listener)),
+          () => Effect.sync(() => void listeners.delete(listener))
+        ),
       publish: (userId, notice) => {
+        for (const listener of listeners) listener(userId, notice)
         for (const queue of subscribers.get(userId) ?? []) {
           if (!Queue.offerUnsafe(queue, [notice])) {
             while (Queue.sizeUnsafe(queue) > 0) Queue.takeUnsafe(queue)

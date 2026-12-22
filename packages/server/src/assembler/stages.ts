@@ -1716,7 +1716,8 @@ const prefill = (assembly: Assembly) => {
       agent.splitPhase === "prep" ||
       agent.splitPhase === "post" ||
       agent.splitPhase === "sidecar")
-  if (agent && !plainReplyStage && type !== "impersonate") {
+  const toolRun = agent ? !plainReplyStage : assembly.request.toolRun === true
+  if (toolRun && type !== "impersonate") {
     if (!nonReplyStage) {
       assembly.issues.push({
         kind: "prefill_dropped",

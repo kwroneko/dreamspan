@@ -663,6 +663,18 @@ export const slotAtPosition = (sql: SqlClient.SqlClient, pieces: ReadonlyArray<P
   })
 
 /**
+ * The slot fork `forkId` shows just before `slotId`: its parent where the fork places no insertion
+ * (`displayThrough`), else the one at the position before, which can be an inserted message.
+ */
+export const slotBefore = (sql: SqlClient.SqlClient, chatId: string, forkId: string | null, slotId: string) =>
+  Effect.gen(function* () {
+    const shown = yield* displayThrough(sql, chatId, forkId, slotId)
+    if (shown !== null) return shown.end === 0 ? null : yield* slotAtPosition(sql, shown.pieces, shown.end - 1)
+    const [row] = yield* sql<{ parent_slot_id: string | null }>`SELECT parent_slot_id FROM slots WHERE id = ${slotId}`
+    return row?.parent_slot_id ?? null
+  })
+
+/**
  * The pieces of positions `first` to `last` as JSON for a window read (`displayWindow` in
  * reads.ts): `[chain, lo, hi, null, start]` for a stretch of a run, `[chain, depth, depth,
  * slot, start]` for an inserted slot.

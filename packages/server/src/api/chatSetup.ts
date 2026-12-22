@@ -5,8 +5,6 @@ import { chatNotesAt } from "../chat/chatNotesAt.ts"
 import { offeredGreetings, greetingPick } from "@dreamspan/shared/greetings.ts"
 import { EditRefused } from "@dreamspan/shared/editorApi.ts"
 import { CacheWarmth } from "../chat/CacheWarmth.ts"
-import { javaScriptAvailability } from "../agent/javascript/availability.ts"
-import { AppConfig } from "../config.ts"
 // RPC handlers for chat setup, speakers and the send queue (@dreamspan/shared/chatSetupApi.ts).
 // Every handler acts as the authenticated user; storage enforces ownership, so another
 // user's ids are NotFound. Changes are published to the chat's subscribers.
@@ -23,6 +21,7 @@ import {
   ShellLibrary
 } from "@dreamspan/shared/chatSetupApi.ts"
 import { StartChatInput } from "@dreamspan/shared/chatStart.ts"
+import { NextRequestUnavailable } from "@dreamspan/shared/inspectorApi.ts"
 import { cardTextOfDoc } from "../db/cards.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { awayAt } from "@dreamspan/shared/knowledge.ts"
@@ -32,6 +31,9 @@ import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { type ChatState, foldState, type StateEventData, swappedCard } from "@dreamspan/shared/state.ts"
 import { Effect, Option, Queue, Schema, Semaphore, Stream } from "effect"
 import { ChatHub } from "../chat/ChatHub.ts"
+import { nextRequest } from "../chat/nextOffer.ts"
+import { AppConfig } from "../config.ts"
+import { McpConnections } from "../mcp/McpConnections.ts"
 import { Generations } from "../chat/Generations.ts"
 import { Generator } from "../chat/Generator.ts"
 import { ExecutionRegistry } from "../execution.ts"
@@ -303,7 +305,8 @@ export const drawGreeters = <E>(
  */
 export const makeDraftPreviewHandlers = Effect.gen(function* () {
   const execution = yield* Effect.serviceOption(ExecutionRegistry)
-  const config = yield* Effect.serviceOption(AppConfig)
+  const config = yield* AppConfig
+  const mcp = yield* Effect.serviceOption(McpConnections)
   const reader = yield* Reader
   const sources = yield* Effect.serviceOption(CardSources)
   return {
@@ -374,20 +377,28 @@ export const makeDraftPreviewHandlers = Effect.gen(function* () {
       }).pipe(internal("PreviewChat")),
 
     // The request a chat's next reply would send, assembled and counted in a reader: nothing is
-    // sent. The chat, leaf and fork are checked as the caller's first.
+    // sent. The chat, leaf and fork are checked as the caller's first. With it, the agent runs the
+    // turn would start and the tools each would be offered (chat/nextOffer.ts).
     GetNextRequest: ({ chatId, leafSlotId, forkId }) =>
       Effect.gen(function* () {
-        const { id } = yield* CurrentUser
-        yield* reader.NextContextAccess({ userId: id, chatId, leafSlotId, forkId: forkId ?? null })
-        return yield* reader.NextRequest({
-          userId: id,
-          chatId,
-          leafSlotId,
-          forkId: forkId ?? null,
-          builtinWorkshop: Option.isNone(execution) || execution.value.previewsWorkshopDefaults(),
-          javaScriptAvailable: Option.isSome(config) && (yield* javaScriptAvailability(config.value)).available
-        })
-      }).pipe(internal("GetNextRequest")),
+        const { id: userId } = yield* CurrentUser
+        const position = { userId, chatId, leafSlotId, forkId: forkId ?? null }
+        const at = yield* reader.NextContextAccess(position)
+        if (Option.isNone(execution)) {
+          const { run: _run, ...request } = yield* reader.NextRequest({ ...position, builtinWorkshop: true })
+          return request
+        }
+        return yield* nextRequest(
+          { reader, execution: execution.value, config, mcp: Option.getOrUndefined(mcp) },
+          position,
+          at
+        )
+      }).pipe(
+        Effect.catchTag("NextRequestUnbuilt", ({ reason, message }) =>
+          reason === "no_model" ? Effect.succeed(null) : Effect.fail(new NextRequestUnavailable({ message, runs: [] }))
+        ),
+        internal("GetNextRequest")
+      ),
 
     GetChatCost: ({ chatId }) =>
       Effect.flatMap(CurrentUser, (user) => reader.ChatCost({ userId: user.id, chatId })).pipe(internal("GetChatCost"))

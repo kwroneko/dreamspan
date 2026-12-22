@@ -205,13 +205,25 @@ describe("MCP servers in story chats", () => {
       assert.deepStrictEqual((yield* api.GetCast({ chatId: chat.id, forkId: fork.id, slotId: leaf })).agentMcp, {
         [a.id]: true
       })
+      // The preview of the next request offers each branch its own (chat/nextOffer.ts).
+      const previewed = (forkId: ForkId) =>
+        Effect.map(api.GetNextRequest({ chatId: chat.id, forkId, leafSlotId: leaf }), (next) =>
+          Object.values(next!.runs![0]!.toolDeclarations!.definitions)
+            .map((tool) => tool.name)
+            .filter((name) => name.startsWith("mcp_") || name === "read_result")
+        )
+      assert.deepStrictEqual(yield* previewed(main), [])
+      assert.deepStrictEqual(yield* previewed(fork.id), ["mcp_alpha_alpha", "mcp_alpha_zeta", "read_result"])
       let mainLeaf = (yield* turn(api, chat, events, main, leaf, "main one")).slotId
       assert.deepStrictEqual(lastOffer(mock.requests()), [])
       let forkLeaf = (yield* turn(api, chat, events, fork.id, leaf, "fork one")).slotId
       assert.deepStrictEqual(lastOffer(mock.requests()), ["mcp_alpha_alpha", "mcp_alpha_zeta", "read_result"])
 
       // Stories on for the account: off in the fork only.
+      const seen = events.length
       yield* api.SetMcpUse({ connectionId: a.id, stories: true })
+      // The open chat reads what its next request offers again.
+      yield* eventually(() => events.slice(seen).some((event) => event._tag === "State"))
       yield* choose(api, chat, fork.id, forkLeaf, a.id, false)
       mainLeaf = (yield* turn(api, chat, events, main, mainLeaf, "main two")).slotId
       assert.deepStrictEqual(lastOffer(mock.requests()), ["mcp_alpha_alpha", "mcp_alpha_zeta", "read_result"])

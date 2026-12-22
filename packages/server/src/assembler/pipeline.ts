@@ -260,6 +260,8 @@ export interface AssemblyRequest {
    * compaction, or an estimate of what the cache still holds. A run's own is its `agent`'s.
    */
   readonly javaScript?: JavaScriptAssembly
+  /** An estimate of a tool run given without its `agent`: like one, it sends no prefill. */
+  readonly toolRun?: true
   /** Stage-level thinking-preservation overrides for plain replies without an agent run. */
   readonly thinkingOverrides?: {
     readonly continuity?: "per_turn" | "persistent"

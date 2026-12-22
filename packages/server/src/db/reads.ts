@@ -47,6 +47,7 @@ import {
   pathPieces,
   positionOf,
   slotAtPosition,
+  slotBefore,
   slotPlace,
   windowPieces,
   rearranges
@@ -645,6 +646,14 @@ export const makeReadHandlers = Effect.gen(function* () {
         const { slotId, forkId } = yield* statePosition(input)
         return yield* decodedState(input.chatId, slotId, forkId, "StateEventsAt")
       }).pipe(query("StateEventsAt")),
+
+    StateBeforeSlot: ({ userId, chatId, slotId, forkId }) =>
+      Effect.gen(function* () {
+        const { forkId: fork } = yield* statePosition({ userId, chatId, slotId, forkId })
+        const before = (yield* slotBefore(sql, chatId, fork, slotId)) as SlotId | null
+        const events = yield* decodedState(chatId, before, fork, "StateBeforeSlot")
+        return { slotId: before, forkId: fork, events }
+      }).pipe(query("StateBeforeSlot")),
 
     StateAtDisplayPosition: (input) =>
       Effect.gen(function* () {

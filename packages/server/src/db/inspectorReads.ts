@@ -461,12 +461,14 @@ export const requestToolDisplay = Effect.fnUntraced(function* (
   capture: CapturedRequestTools,
   frozenTools: ReadonlyArray<FrozenTool>,
   assembler: Assembler,
-  model: ModelInput | null
+  model: ModelInput | null,
+  /** The model's counter, where the caller has several offers to count with it. */
+  counter?: (text: string) => number
 ): Effect.fn.Return<RequestTools> {
   const { definitions, ...requests } = capture
   const entries = Object.entries(definitions)
   if (entries.length === 0) return { ...requests, definitions: {} }
-  const count = yield* prepareTextTokens(assembler.textCounters.list(), model)
+  const count = counter ?? (yield* prepareTextTokens(assembler.textCounters.list(), model))
   const frozenByName = new Map(frozenTools.map((tool) => [tool.name, tool]))
   return {
     ...requests,
