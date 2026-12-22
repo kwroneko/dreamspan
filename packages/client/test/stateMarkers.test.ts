@@ -222,6 +222,18 @@ describe("the timeline's change markers", () => {
     for (const slot of ["s1", "s2", "s3"]) expect(texts(marks, slot)[0]).toContain("new and regenerated replies")
   })
 
+  it("names the user's own workflow and stage preset, and says so when one was deleted for good", () => {
+    const input = data([
+      event("s1", "workflow.binding", { ref: "flow" }),
+      event("s1", "slot.preset.binding", { scopeKey: "builtin:preset:agent", ref: "p1" }),
+      event("s2", "workflow.binding", { ref: "gone" }),
+      event("s2", "slot.preset.binding", { scopeKey: "builtin:preset:agent", ref: "gone too" })
+    ])
+    const marks = marksOf({ ...input, names: { ...names, flow: "House rules" } }, kinds())
+    expect(texts(marks, "s1")).toEqual(["Workflow: House rules", "Agent preset: Terse"])
+    expect(texts(marks, "s2")).toEqual(["Workflow: a deleted workflow", "Agent preset: a deleted preset"])
+  })
+
   it("shows the net change of a message: a change taken back there is no marker", () => {
     const marks = marksOf(
       data([

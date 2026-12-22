@@ -69,7 +69,8 @@ vi.mock("../src/pluginLifecycle.ts", async (original) => ({
 }))
 vi.mock("@tanstack/react-router", async (original) => ({
   ...(await original<typeof import("@tanstack/react-router")>()),
-  Link: ({ children }: { children: string }) => createElement("a", { "data-open": "" }, children)
+  Link: ({ children }: { children: string }) => createElement("a", { "data-open": "" }, children),
+  useLocation: () => "/"
 }))
 
 import { ApprovalPanel } from "../src/features/chat/agent/ApprovalPanel.tsx"

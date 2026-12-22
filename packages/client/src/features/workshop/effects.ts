@@ -2,7 +2,10 @@
 // Changes tab and the regenerate warning show it: where each change opens, whether it can still be
 // undone, and the undo itself. Apart from React, so it's tested on its own.
 import { fullyReverted } from "./changeRows.ts"
+import type { StoryAt } from "@dreamspan/shared/chat.ts"
 import type { RolloutEffect } from "@dreamspan/shared/workshopApi.ts"
+import { chatPlaceKey } from "../chat/chatPlace.ts"
+import { SIDE_CHAT_PARAM, SIDE_CHAT_SCOPE } from "./sideChat.ts"
 import { Atom } from "effect/reactivity"
 import { AppClient } from "../../rpc.ts"
 
@@ -27,18 +30,83 @@ export const effectKey = (effect: RolloutEffect) => ({
 })
 export const effectId = (effect: RolloutEffect) => `${effect.rolloutId}:${effect.toolCallId}:${effect.seq}`
 
+type Search = Record<string, unknown>
 export type OpenTarget =
-  | { readonly to: "/chats/$chatId"; readonly params: { readonly chatId: string } }
+  | {
+      readonly to: "/chats/$chatId"
+      readonly params: { readonly chatId: string }
+      /** From the page's own search; absent for a chat of its own. */
+      readonly search?: (shown: Search) => Search
+    }
   | { readonly to: "/library/$refId"; readonly params: { readonly refId: string } }
   | { readonly to: "/cards/$entityId"; readonly params: { readonly entityId: string } }
   | { readonly to: "/files"; readonly params: Record<string, never>; readonly search: { readonly path: string } }
 
-/** Where a change opens: the chat it started, or the item it made or edited. */
-export const openTarget = (effect: RolloutEffect): OpenTarget | null => {
-  if (effect.targetKind === "chat") return { to: "/chats/$chatId", params: { chatId: effect.targetId } }
+/** The branch a change to a chat was made on; none for a change to the whole chat. */
+export const changedAt = (effect: RolloutEffect): Pick<StoryAt, "chatId" | "forkId"> | undefined => {
+  if (effect.targetKind !== "chat") return undefined
+  const undo = effect.undo as {
+    storyAt?: StoryAt
+    forkId?: unknown
+    input?: { forkId?: unknown }
+  } | null
+  if (undo?.storyAt) return undo.storyAt
+  const forkId = undo?.forkId ?? undo?.input?.forkId
+  return typeof forkId === "string"
+    ? { chatId: effect.targetId as StoryAt["chatId"], forkId: forkId as StoryAt["forkId"] }
+    : undefined
+}
+
+/** A chat's own note, deleted here: its chat lists it, the library has no page for its use. */
+const chatNoteOf = (effect: RolloutEffect) => {
+  if (effect.undo?.operation !== "DeleteChatNote") return null
+  const { chatId, refId } = effect.undo.input as { chatId: string; refId: string }
+  return { chatId, refId }
+}
+
+/** What stays as the story moves to another of its branches: its panel, and the side chat in it. */
+const KEPT_BESIDE = [
+  "panel",
+  SIDE_CHAT_PARAM,
+  chatPlaceKey(SIDE_CHAT_SCOPE, "panel"),
+  chatPlaceKey(SIDE_CHAT_SCOPE, "fork")
+]
+const atBranch = (shown: Search, fork: string): Search =>
+  shown.fork === fork
+    ? shown
+    : { ...Object.fromEntries(KEPT_BESIDE.flatMap((key) => (key in shown ? [[key, shown[key]]] : []))), fork }
+
+/** `pathname` is that chat's own page, so what is open there can stay. */
+const showsChat = (pathname: string, chatId: string) => pathname === `/chats/${chatId}`
+
+/**
+ * Where a change opens: the chat it started, the branch it changed, or the item it made or edited.
+ * `pathname`: the page the row is on. A story shown there keeps its panel, the side chat included.
+ */
+export const openTarget = (effect: RolloutEffect, pathname = ""): OpenTarget | null => {
+  if (effect.targetKind === "chat") {
+    const chatId = effect.targetId
+    const target = { to: "/chats/$chatId", params: { chatId } } as const
+    if (effect.kind === "chat.create") return target
+    const fork = changedAt(effect)?.forkId
+    return {
+      ...target,
+      search: (page) => {
+        const shown = showsChat(pathname, chatId) ? page : {}
+        return fork === undefined ? shown : atBranch(shown, fork)
+      }
+    }
+  }
   // A folder of the user's Files: a subagent's kept copy (spec/SUBAGENTS.md §3.3).
   if (effect.targetKind === "folder") return { to: "/files", params: {}, search: { path: effect.targetId } }
   if (effect.targetKind !== "entity") return null
+  const note = chatNoteOf(effect)
+  if (note)
+    return {
+      to: "/chats/$chatId",
+      params: { chatId: note.chatId },
+      search: (page) => ({ ...(showsChat(pathname, note.chatId) ? page : {}), panel: "notes", note: note.refId })
+    }
   const refId = effect.undo?.refId
   return typeof refId === "string"
     ? { to: "/library/$refId", params: { refId } }
@@ -47,11 +115,17 @@ export const openTarget = (effect: RolloutEffect): OpenTarget | null => {
 
 /** What Open's hover says. */
 export const openHint = (effect: RolloutEffect) =>
-  effect.targetKind === "chat"
+  effect.kind === "chat.create"
     ? "Opens the chat it started."
-    : effect.targetKind === "folder"
-      ? "Opens the folder in Files."
-      : "Opens the item in its editor, with its history."
+    : effect.targetKind === "chat"
+      ? changedAt(effect)
+        ? "Opens the branch it changed."
+        : "Opens the chat it changed."
+      : effect.targetKind === "folder"
+        ? "Opens the folder in Files."
+        : chatNoteOf(effect)
+          ? "Opens this note in the chat's Notes tab."
+          : "Opens the item in its editor, with its history."
 
 /**
  * An edit that Revert takes back rather than Undo (spec/WORKSHOP-CARDS.md §8.1): a library item's

@@ -4,6 +4,7 @@
 // hiding a kind of marker, changes no request.
 import { assert, describe, it } from "@effect/vitest"
 import { type EntityId, type ForkId, NewVersion, type SlotId } from "@dreamspan/shared/chat.ts"
+import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect } from "effect"
 import { Generator } from "../src/chat/Generator.ts"
@@ -126,6 +127,35 @@ describe("the timeline's change markers' read", () => {
         Object.keys(marks.notes),
         notes.map((n) => n.ref.entityId)
       )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(), Generator.none)))
+  )
+  it.live("names the user's own workflow and stage preset, until they're deleted for good", () =>
+    Effect.gen(function* () {
+      const { api, chatId, forkId, second } = yield* twoMessages
+      const writer = yield* Writer
+      const userId = (yield* api.Whoami()).id as UserId
+      const flow = yield* api.CreateWorkflow({ label: "House rules", doc: getBuiltinWorkflow("ttrpg-gm")!.doc })
+      const preset = yield* api.CreatePreset({ label: "Agent rules" })
+      const scopeKey = "builtin:preset:agent"
+      const at = { chatId, forkId, slotId: second }
+      yield* api.ChangeCast({ ...at, change: { _tag: "Workflow", ref: flow.id } })
+      yield* api.ChangeCast({ ...at, change: { _tag: "SlotPreset", scopeKey, ref: preset.id } })
+      const names = Effect.map(
+        api.GetStateMarks({ ...at, keys: ["workflow.binding", "slot.preset.binding"] }),
+        (marks) => [marks.events.length, marks.names[flow.id], marks.names[preset.id]]
+      )
+      assert.deepStrictEqual(yield* names, [2, "House rules", "Agent rules"])
+      const deleted = [
+        yield* writer.DeleteEntity({ userId, entityId: flow.entityId }),
+        yield* writer.DeleteEntity({ userId, entityId: preset.entityId })
+      ]
+      assert.deepStrictEqual(yield* names, [2, "House rules", "Agent rules"])
+      for (const { id } of deleted) yield* writer.PurgeBinItem({ userId, itemId: id })
+      assert.deepStrictEqual(yield* names, [2, undefined, undefined])
+      // The app's own, and "same as Main", name nothing in the library.
+      yield* api.ChangeCast({ ...at, change: { _tag: "Workflow", ref: "builtin:ttrpg-gm" } })
+      yield* api.ChangeCast({ ...at, change: { _tag: "SlotPreset", scopeKey, ref: "same" } })
+      assert.deepStrictEqual((yield* api.GetStateMarks({ ...at, keys: ["workflow.binding"] })).names, {})
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(), Generator.none)))
   )
   it.live("lists the named keys' events where they were written, with the names of what they name", () =>

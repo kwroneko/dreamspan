@@ -12,6 +12,7 @@ import { chatKindLooks } from "../src/features/chat/kindLooks.ts"
 import {
   binnedTargets,
   groupByReply,
+  openHint,
   opensNow,
   openTarget,
   outstanding,
@@ -79,6 +80,67 @@ describe("a workshop change", () => {
       params: { chatId: "chat2" }
     })
     expect(openTarget(effect({ targetKind: "setting" }))).toBeNull()
+  })
+
+  describe("to a story there already", () => {
+    const undo = { storyAt: { chatId: "story", forkId: "original", leafSlotId: "s2" }, input: { forkId: "original" } }
+    const change = effect({ kind: "chat.change", targetKind: "chat", targetId: "story", undo })
+    const searchOf = (made: RolloutEffect, page: string, search: Record<string, unknown> = {}) => {
+      const target = openTarget(made, page)!
+      expect(target).toMatchObject({ to: "/chats/$chatId", params: { chatId: "story" } })
+      return "search" in target && typeof target.search === "function" ? target.search(search) : undefined
+    }
+    const beside = { panel: "workshop", workshop: "w1", "side.panel": "workshop.changes" }
+
+    it("opens the branch it changed, from anywhere", () => {
+      expect(searchOf(change, "/chats/w1", { panel: "cast", slot: "x" })).toEqual({ fork: "original" })
+      // A standalone workshop's change says its branch in what it asked for.
+      const alone = { ...change, undo: { input: { chatId: "story", forkId: "other" } } }
+      expect(searchOf(alone, "/chats/w1")).toEqual({ fork: "other" })
+    })
+
+    it("keeps the side chat open in that story, and what only the branch shown has goes", () => {
+      expect(searchOf(change, "/chats/story", { ...beside, fork: "other", slot: "x", messageDialog: "y" })).toEqual({
+        ...beside,
+        fork: "original"
+      })
+      // Shown already: the page stays as it is.
+      const here = { ...beside, fork: "original", slot: "s1" }
+      expect(searchOf(change, "/chats/story", here)).toEqual(here)
+      // A change to the whole chat (its name) moves no branch.
+      const renamed = { ...change, undo: { input: { chats: [{ chatId: "story" }] } } }
+      expect(searchOf(renamed, "/chats/story", here)).toEqual(here)
+      expect(searchOf(renamed, "/chats/w1", here)).toEqual({})
+    })
+
+    it("says what Open does", () => {
+      expect(openHint(change)).toBe("Opens the branch it changed.")
+      expect(openHint({ ...change, undo: null })).toBe("Opens the chat it changed.")
+      expect(openHint(effect({ kind: "chat.create", targetKind: "chat" }))).toBe("Opens the chat it started.")
+    })
+
+    it("opens a chat's own note, taken back out of the bin, in that chat's notes", () => {
+      const note = effect({
+        kind: "library.delete",
+        undo: { operation: "DeleteChatNote", input: { chatId: "story", refId: "note1" }, refId: "note1" },
+        undoneAt: 5
+      })
+      expect(searchOf(note, "/chats/w1", { panel: "cast" })).toEqual({ panel: "notes", note: "note1" })
+      expect(searchOf(note, "/chats/story", { ...beside, fork: "original" })).toEqual({
+        ...beside,
+        fork: "original",
+        panel: "notes",
+        note: "note1"
+      })
+      expect(openHint(note)).toBe("Opens this note in the chat's Notes tab.")
+      // A library note's delete still opens the note itself.
+      const library = effect({
+        kind: "library.delete",
+        undo: { operation: "DeleteEntity", refId: "note2" },
+        undoneAt: 5
+      })
+      expect(openTarget(library)).toEqual({ to: "/library/$refId", params: { refId: "note2" } })
+    })
   })
 
   it("can be undone while it stands and the app kept how; a new version leaves the standing ones", () => {
