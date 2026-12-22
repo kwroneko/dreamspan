@@ -18,6 +18,7 @@ import type { SqlClient } from "effect/sql"
 import { ANSWERED, REPEATING } from "../agent/javascript/notice.ts"
 import { toolData } from "../agent/toolData.ts"
 import { cloneDetails, closeFunctionUses, dropWaitingScratch } from "./scriptDetails.ts"
+import { hasRedacted } from "../redacted.ts"
 import { nextReceiptTime, recoveredOperationText } from "./operationReceipts.ts"
 import { StorageError } from "./ops.ts"
 
@@ -68,6 +69,23 @@ const sorted = (value: unknown): unknown =>
 
 /** The same tool with the same arguments, whatever order their keys came in. */
 export const callDigest = (tool: string, args: unknown) => sha256(JSON.stringify([tool, sorted(args ?? {})]))
+
+/**
+ * Before the digest of arguments that were too large to keep and had no secret taken out: another
+ * call that hides nothing either is compared with them by the digest alone. Without the mark they had
+ * one, or were recorded before there was a mark.
+ */
+const CLEAN = "clean:"
+
+/** The digest a call is stored with. `kept`: its arguments are stored too, and say what they hide. */
+export const storedDigest = (digest: string, args: unknown, kept: boolean) =>
+  kept || hasRedacted(args) ? digest : `${CLEAN}${digest}`
+
+/** Every form `digest` is stored in. */
+export const storedDigests = (digest: string) => [digest, `${CLEAN}${digest}`] as const
+
+/** A stored digest, as SQL, that says its arguments hid nothing. */
+export const digestIsClean = (sql: Sql) => sql`substr(c.digest, 1, ${CLEAN.length}) = ${CLEAN}`
 
 /** Attaches an image to the message, so a version that drops the call drops the image too. */
 const ATTACH = "attach_image"

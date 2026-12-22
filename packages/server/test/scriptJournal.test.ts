@@ -734,6 +734,44 @@ describe("actions that may have happened", () => {
       assert.isNull(yield* uncertain("write", { body: "short", key: "synthetic-old" }))
     }))
 
+  test("arguments too large to be kept are told apart by their digest where neither call hides anything", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const scriptId = yield* began(t)
+      const { uncertain, uncertainTool, issue } = t.journal
+      const body = (letter: string) => letter.repeat(SCRIPT_LIMITS.argsBytes)
+      const sent = yield* dispatched(t, scriptId, "write", "external", { body: body("a"), n: 1 })
+      assert.isNull(yield* uncertainTool("write"))
+      yield* t.journal.settle(scriptId, sent.callId, { status: "unknown" })
+      assert.strictEqual(yield* uncertain("write", { n: 1, body: body("a") }), sent.callId)
+      assert.strictEqual(
+        yield* reason(issue(scriptId, { tool: "write", recovery: "external", args: { n: 1, body: body("a") } })),
+        "uncertain"
+      )
+      assert.isNull(yield* uncertain("write", { body: body("b"), n: 1 }))
+      const other = yield* issue(scriptId, { tool: "write", recovery: "external", args: { body: body("b"), n: 1 } })
+      assert.isString(other.callId)
+      // What this one hides may be what the other has.
+      assert.strictEqual(yield* uncertain("write", { body: `${body("b")}[redacted]`, n: 1 }), sent.callId)
+      // Whatever its arguments, for a call that can't be compared.
+      assert.strictEqual(yield* uncertainTool("write"), sent.callId)
+      assert.isNull(yield* uncertainTool("post"))
+
+      // Recorded before the digest said whether something was hidden: only its size can tell.
+      const [rows] = yield* t.sql({ sql: "SELECT digest FROM script_calls WHERE call_id=?", params: [sent.callId] })
+      yield* t.sql(
+        { sql: "DROP TRIGGER script_calls_final" },
+        { sql: "DROP TRIGGER script_calls_identity" },
+        {
+          sql: "UPDATE script_calls SET digest=? WHERE call_id=?",
+          params: [String(rows![0]!["digest"]).replace("clean:", ""), sent.callId]
+        }
+      )
+      assert.strictEqual(yield* uncertain("write", { body: body("a"), n: 1 }), sent.callId)
+      assert.strictEqual(yield* uncertain("write", { body: body("b"), n: 1 }), sent.callId)
+      assert.isNull(yield* uncertain("write", { body: "short", n: 1 }))
+    }))
+
   test("a subagent carried on finds them too", (dataDir) =>
     Effect.gen(function* () {
       const t = yield* setup(dataDir)
