@@ -8146,7 +8146,7 @@ const ReadOpsOwn = RpcGroup.make(
   /**
    * What a workshop reply sees without asking and how its library classes stand
    * (workshopSight.ts, spec/WORKSHOP-CARDS.md §2.1, §2.5): the entities in view on its path, with
-   * the caller's `entities` and `refs` (its cast, a story's cast and books); the workshop's own
+   * the caller's `entities` and `refs` (its cast, a story's cast, books and presets); the workshop's own
    * class grants, its assistant card's (`card`) and the account's; the classes allowed for the reply.
    */
   Rpc.make("LibraryAccess", {
