@@ -85,6 +85,9 @@ export const agentFunctions = (ctx: Caller & { readonly approvalDigest?: string 
     /** One source, by name: the revision in force, or an earlier one the name had on this branch. */
     read: (ask: Pick<Parameters<ToolContext["reader"]["GetBranchFunction"]>[0], "name" | "revisionId">) =>
       ctx.reader.GetBranchFunction({ ...ask, ...at, agent }),
+    /** The revisions one of the branch's own names has had here, newest first; attachments have none. */
+    history: (ask: Pick<Parameters<ToolContext["reader"]["ListBranchFunctionHistory"]>[0], "name" | "offset">) =>
+      ctx.reader.ListBranchFunctionHistory({ ...ask, ...at }),
     /** Saves, removes, archives or restores one of the branch's own functions. */
     change: (change: AgentFunctionChange) =>
       Effect.andThen(

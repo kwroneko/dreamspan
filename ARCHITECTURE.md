@@ -5100,7 +5100,7 @@ A read-only page, `/chats/$chatId/history`, shows what one workflow agent receiv
 
 ### Stored JavaScript functions
 
-The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. **Nothing here runs JavaScript**: there is no runtime, agent tool, prompt text or UI yet. A stored function is a definition (`shared/functions.ts`): a name that is a JavaScript identifier, a description, an optional group, an input schema, an optional result schema, the tools and functions it says it needs, and the body.
+The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. **Nothing here runs JavaScript**: there is no runtime, prompt text or UI yet. A stored function is a definition (`shared/functions.ts`): a name that is a JavaScript identifier, a description, an optional group, an input schema, an optional result schema, the tools and functions it says it needs, and the body.
 
 **Two owners.** `js_functions` (migration `0062_stored_functions`) is a function's identity. With a `chat_id` it belongs to that story or workshop. Without one it is an entry of the user's library, whose name and current revision are on the row. `js_function_revisions` holds immutable definitions; triggers refuse a changed revision, a function that moves to another owner or chat, and a current revision of another function. Identical content makes no new revision.
 
@@ -5119,6 +5119,7 @@ The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. **Nothing 
 **For the runtime and tools**, `functions/FunctionStore.ts` is the one entry: `agentFunctions(ctx)` takes a tool's context.
 
 - `table()` returns every function the agent can call, with exact revisions and no sources, to freeze for an invocation. `advanceFunctionTable` applies the run's own successful changes to that table.
+- `history()` lists the revisions one of the branch's own names has had there, newest first.
 - `load()` returns the sources just before a call and checks them again. A function revised since still loads as frozen. One removed, archived, detached or deleted is `unavailable`.
 - `functionCallProblem` finds cycles and calls nested deeper than eight. `unresolvedUses` lists needed names that are not there; its input comes from what the definition declares and from a text scan for `tools.x` and `fn.x`, so it is a hint and not a permission check.
 - `FunctionBodyCheck` is a `Context.Reference` the runtime provides to parse a body before it is saved. It runs before the storage operation, never in a transaction. **Its default accepts every body within the size limit**, so until it is provided a saved body may not parse.
@@ -5130,3 +5131,24 @@ The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. **Nothing 
 **Not included:** chat export, import and merges don't carry functions. An attachment's stage is not checked against the current workflow. Descriptions and sources are shared by all agents of the branch, so they are no place for one character's private knowledge.
 
 Tests: `packages/server/test/storedFunctions.test.ts`, `packages/shared/test/functions.test.ts`, and the account probes in `isolation.test.ts`.
+
+### Stored function tools
+
+`agent/tools/functions.ts` has the tools scripts author functions with (`spec/JAVASCRIPT.md` §9). **No run offers them yet.** They are not in the tool registry, so no provider request declares them; the JavaScript catalog is to add what `functionTools({ read, write, workshop })` returns for the actor.
+
+| Tool | Given to | Effect and permission |
+|---|---|---|
+| `list_functions`, `read_function` | `read` | `read` |
+| `save_function`, `remove_function` (remove, archive, restore) | `read` and `write` | `chat_state`, never asks |
+| `list_library_functions`, `read_library_function` | `read` in a Workshop | `read`, under `library.write` |
+| `save_library_function`, `archive_library_function` | `read` and `write` in a Workshop | `library`, under `library.write` |
+
+**The flags are the host's, and are no grant.** Whatever an actor was given, the write refuses a story's helper and a finished run, and a story has no library. A Workshop's own functions are branch state like a story's, so a swipe takes them back. Its library changes go through the normal permit: Off refuses, Ask first shows the function's real name and what changes, and the write is refused if the function changed while the question waited. They are listed in Changes with Undo. An agent can't attach, publish or delete.
+
+**Results.** `text` is a short line and `data` the result for scripts, in the shape the tool's `returns` states. Saving answers with the action, the new and previous revision, and the signature (`functions/signature.ts`, at most 400 characters), never the source. A list page holds at most 50 functions and about 12,000 characters, with short descriptions and group counts on the first page. `read_function` alone returns a source, always whole, in `data.body`. A failure has `data.reason` and, for a conflict, `data.currentRevision`; the revision is in the text too, for a script that only catches the message.
+
+**The run's function table.** `functionTableAfter(table, output)` applies what a call changed, for the run's next invocation. The change comes from the storage write, on a symbol only this module can set. Failed calls, reads and library changes leave the table alone. A call answered from its receipt without running the tool has no such change, so the host runs `execute` again with the same call id: it writes nothing and returns the first answer with its change.
+
+**Limits.** Reading the library's functions has no permission class of its own, so with `library.write` allowed (the default) it doesn't ask first, as reading cards does. A body is only parsed before it is saved once the runtime provides `FunctionBodyCheck`.
+
+Tests: `packages/server/test/functionTools.test.ts`.
