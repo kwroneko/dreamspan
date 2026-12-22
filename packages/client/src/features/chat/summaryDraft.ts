@@ -10,14 +10,17 @@
 import { type Draft, DraftHistoryPolicy, observeDeletion, summaryDraftField } from "@dreamspan/shared/drafts.ts"
 import type { LcmSummary } from "@dreamspan/shared/lcm.ts"
 import { stageParam } from "@dreamspan/shared/stageLcm.ts"
+import type { Effect } from "effect"
 import type { AppError } from "../../errors.ts"
+import type { AppClient } from "../../rpc.ts"
 import { copiesOf } from "../editor/backup.ts"
 import { type DraftBase, draftBaseOf, notSavedError, ProtectedDraftCore } from "../editor/protectedDraftCore.ts"
 import { useEffect, useState } from "react"
 import type { ChatSession, Outcome } from "./session.ts"
 
 /** What a draft needs of its chat: the server, and the branch it's read on. A chat's session is one. */
-export type SummaryDraftHost = Pick<ChatSession, "call"> & {
+export interface SummaryDraftHost {
+  readonly call: <A, E>(rpc: (client: AppClient["Service"]) => Effect.Effect<A, E>) => Promise<Outcome<A>>
   readonly snapshot: () => {
     readonly forkId: ReturnType<ChatSession["snapshot"]>["forkId"]
     /** Whose summaries it shows: "" or absent the Writer's, else a persistent agent's. */
