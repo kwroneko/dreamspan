@@ -41,6 +41,8 @@ export class AppClient extends AtomRpc.Service<AppClient>()("rp/AppClient", {
         }),
         onDisconnect: Effect.sync(() => {
           rpcConnection.onDisconnect()
+          // What only a fresh answer may show goes at once (agent/ScriptScratch.tsx).
+          window.dispatchEvent(new Event("rp:disconnected"))
         })
       })
     ),

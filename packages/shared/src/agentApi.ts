@@ -18,7 +18,7 @@ import { ChatId, EntityId, ForkId, PathEntry, SlotId, VersionId } from "./chat.t
 import { GenerationUnavailable } from "./chatApi.ts"
 import { REPLACEABLE_CARD_FIELDS } from "./docs/note.ts"
 import { NotFound, ServerError, StaleWrite } from "./errors.ts"
-import { ScriptDetail, ScriptStep } from "./scriptSteps.ts"
+import { ScriptDetail, ScriptStep, StepFunction, StepScratch, StepScratchKey } from "./scriptSteps.ts"
 import {
   SubagentLimits,
   SubagentModelRow,
@@ -110,6 +110,22 @@ export class AgentApi extends RpcGroup.make(
   Rpc.make("GetStepScript", {
     payload: { versionId: VersionId, scriptId: Schema.String, callId: Schema.optionalKey(Schema.String) },
     success: ScriptDetail,
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /**
+   * What the run behind one of the version's scripts keeps in `scratch` now, and one value of it by
+   * `key`. Null once that run is over, or for a script only copied into it. From memory: nothing of
+   * it is stored, so a page shows an answer only until the next.
+   */
+  Rpc.make("GetStepScratch", {
+    payload: { versionId: VersionId, scriptId: Schema.String, key: Schema.optionalKey(StepScratchKey) },
+    success: Schema.NullOr(StepScratch),
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /** The function one of a script's frames ran; null once that revision was erased. */
+  Rpc.make("GetStepFunction", {
+    payload: { versionId: VersionId, scriptId: Schema.String, frame: Schema.Natural },
+    success: Schema.NullOr(StepFunction),
     error: Schema.Union([NotFound, ServerError])
   }),
   /**
