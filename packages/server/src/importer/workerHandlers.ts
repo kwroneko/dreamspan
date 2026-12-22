@@ -55,7 +55,8 @@ export const handlers = FormatOps.toLayer(
         Effect.tryPromise({
           try: async () => {
             const image = await renderBoardImage(input)
-            return { ...image, bytes: ownBuffer(image.bytes) }
+            // Always a copy: sharp's buffer is memory of its own, which can't be transferred.
+            return { ...image, bytes: new Uint8Array(image.bytes) }
           },
           catch: () => new BoardImageFailed()
         }),

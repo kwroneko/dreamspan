@@ -34,7 +34,7 @@ const finish = (brief: string, more: object = {}) => call("finish_stage", { brie
 const revisionIn = (result: string) => JSON.parse(/Revision: (".*?")/.exec(result)![1]!) as string
 const draftIn = (result: string) => /draft-[0-9a-f]{20}/.exec(result)![0]
 
-/** A provider where each kind of request has its own script, told apart by the tools it offers. */
+/** A provider where each kind of request has its own script, told apart by its tools, or by its guidance in scripts. */
 const table = Effect.gen(function* () {
   const none: Script = () => ({ report: "Nothing." })
   const scripts = { gm: none, helper: none, writer: "Mira waits at the oak door." }
@@ -50,7 +50,7 @@ const table = Effect.gen(function* () {
     const results = toolResults(body.messages as never)
     const kind = isChild(body as never)
       ? "helper"
-      : names.includes("edit_board") || names.includes("run_js")
+      : names.includes("edit_board") || (names.includes("run_js") && textOf(body).includes("Keep a map only"))
         ? "gm"
         : names.includes("finish_stage")
           ? "scribe"
@@ -83,7 +83,7 @@ const table = Effect.gen(function* () {
   const play = (ref: string, vision = true) =>
     generateReply(api, {
       connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
-      model: { tools: true, vision },
+      model: { tools: true, vision, context: 200_000 },
       before: (chat) =>
         api.ChangeCast({
           chatId: chat.id,
@@ -138,6 +138,15 @@ describe("a Game Master with maps", () => {
       const first = yield* t.maps(played.chat, played.version.slotId)
       assert.strictEqual(first.active, "chapel")
       assert.lengthOf(first.boards[0]!.items, EXAMPLE.put.length)
+      // Open tabs hear that the state changed, and the cast names the map without its drawing.
+      const cast = () =>
+        Effect.flatMap(t.api.GetChat({ chatId: played.chat.id }), (chat) =>
+          t.api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: chat.activeLeafSlotId })
+        )
+      const states = () => played.events.filter((event) => event._tag === "State").length
+      const before = states()
+      assert.isAbove(before, 0)
+      assert.deepEqual((yield* cast()).boards, { revision: first.revision, active: "chapel", name: "Ruined chapel" })
 
       // The next turn: measured, then changed with the revision it read; the same provider ids again.
       t.scripts.gm = (results) =>
@@ -174,6 +183,10 @@ describe("a Game Master with maps", () => {
         { x: 8, hidden: true }
       )
       assert.strictEqual(items.find((i) => i.id === "mira")!.y, 6)
+      assert.isAbove(states(), before)
+      const shown = (yield* cast()).boards
+      assert.include(shown, { active: "chapel", name: "Ruined chapel" })
+      assert.notStrictEqual(shown!.revision, first.revision)
       // Each message keeps its own.
       assert.deepEqual(yield* t.maps(played.chat, played.version.slotId), first)
     }).pipe(Effect.scoped, Effect.provide(server()))
@@ -188,7 +201,8 @@ describe("a Game Master with maps", () => {
           () => call("edit_board", { revision: "", ...EXAMPLE }, "b"),
           () => finish("Rain.", { include_call_ids: ["b"] })
         ][results.length]!()
-      yield* t.play("builtin:ttrpg-gm", false)
+      const played = yield* t.play("builtin:ttrpg-gm", false)
+      assert.strictEqual(played.version.status, "complete", JSON.stringify(played.version.error))
       const [preview, saved] = toolResults(t.seen.gm.at(-1)!.messages as never)
       assert.include(preview, "This model can't see pictures")
       assert.include(preview, "- guard: token “Guard” J4 [9,3] HIDDEN")
@@ -221,7 +235,7 @@ describe("a Game Master with maps", () => {
       const last = t.seen.gm.at(-1)!
       assert.notInclude(toolNames(last), "edit_board")
       const [result] = toolResults(last.messages as never)
-      assert.include(result, "door")
+      assert.include(result, '"blockers":["door"]')
       assert.include(result, OFFSTAGE)
       assert.include(textOf(last), "data:image/png;base64,")
       const told = textOf(t.seen.writer[0]!)
@@ -352,6 +366,10 @@ describe("who may do what with the maps", () => {
         { sql: "SELECT rollout_id AS id FROM versions WHERE id = ?", params: [version.id] }
       ])
       const rolloutId = rows![0]!.id as string
+      // As if the turn were still going: a finished one can't change anything.
+      yield* fixtureSql(config.dataDir, [
+        { sql: "UPDATE rollouts SET status = 'running' WHERE id = ?", params: [rolloutId] }
+      ])
       let calls = 0
       const use = (name: string, args: unknown, more: Partial<ToolContext> = {}) =>
         (boardTools.find((tool) => tool.id === name) as unknown as RolloutTool<unknown>).execute(
