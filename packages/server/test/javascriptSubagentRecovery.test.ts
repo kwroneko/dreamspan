@@ -1,9 +1,9 @@
 // What scripts' subagents wait for across replies, and what is still known of them when a script's
 // record is incomplete (spec/JAVASCRIPT.md §§5–7): a launch whose answer was lost, a message too
-// long to keep, a journal that can't be read. The real server, runtime and journal; the provider
+// or arguments too long to keep, a journal that can't be read. The real server, runtime and journal; the provider
 // is scripted and local, the data synthetic.
 import { assert, describe, it } from "@effect/vitest"
-import type { SubagentRow } from "@dreamspan/shared/agent.ts"
+import type { ApprovalPrompt, SubagentRow } from "@dreamspan/shared/agent.ts"
 import type { VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
@@ -24,10 +24,13 @@ import {
   gate,
   liveRow,
   type Message,
+  mockProvider,
   parents,
   type Reply,
   resume,
+  resumeFromStep,
   scripted,
+  secondConnection,
   stepsEvents,
   task,
   text,
@@ -278,6 +281,199 @@ describe("a script's message its subagent hadn't read when the reply stopped", (
       assert.include(text(report!), "couldn't read what your scripts sent it")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
   })
+})
+
+describe("a background subagent whose call was too long to keep, where the workshop asks first", () => {
+  /** In bytes over what the journal keeps of one call. */
+  const LONG = `"港".repeat(100_000)`
+  const long = "港".repeat(100_000)
+  const startLong = (extra: Record<string, unknown> = {}) =>
+    run(
+      `return (await tools.agent({ ...${JSON.stringify(args({ background: true, ...extra }))}, task: ${LONG} })).text`
+    )
+  const questions = (events: ReadonlyArray<ChatEvent>) =>
+    stepsEvents(events)
+      .flatMap((e) => e.steps)
+      .flatMap((s): ReadonlyArray<ApprovalPrompt> => (s.kind === "tool" && s.approval ? [s.approval] : []))
+  const asked = (events: ReadonlyArray<ChatEvent>) =>
+    Effect.map(
+      eventually(() => questions(events).length > 0, WAIT),
+      () => questions(events).at(-1)!
+    )
+  const allow = (api: Api, { rolloutId, toolCallId, digest }: ApprovalPrompt) =>
+    api.AnswerToolApproval({ rolloutId, toolCallId, digest, answer: "allow" })
+  /** The arguments weren't kept, so what follows is about a call without them. */
+  const assertDropped = (dataDir: string, tool: string) =>
+    Effect.gen(function* () {
+      const [rows] = yield* fixtureSql(
+        dataDir,
+        [{ sql: "SELECT args_hash FROM script_calls WHERE tool = ?", params: [tool] }],
+        { readOnly: true }
+      )
+      assert.deepStrictEqual(rows, [{ args_hash: null }])
+    })
+  const rowsOf = (prompt: ApprovalPrompt) => Object.fromEntries(prompt.rows.map((r) => [r.label, r.value]))
+
+  it.live("is asked about by the task and the model it was started with", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      const script = scripted({
+        parent: (messages) =>
+          reports(messages).length > 0
+            ? "Summed up."
+            : toolsDone(messages) === 0
+              ? startLong({ model: "cheap", references: ["harbor.md"] })
+              : "Waiting.",
+        child: () => "Two cards."
+      })
+      script.holdChild(0)
+      const { api, chat, events, mock } = yield* workshop(script.handler)
+      const second = yield* mockProvider(script.handler)
+      const { pick } = yield* secondConnection(api, second.url)
+      const named = (alias: string) =>
+        api.ChangeSubagentSettings({ picks: ["same", pick], rows: { [pick]: { alias, note: "" } } })
+      yield* named("cheap")
+      yield* api.ChangeGenerationDefaults({ change: { javaScript: "mixed" } })
+      yield* task(api, chat, "in the background")
+      const stopped = yield* stopWaiting(api, events, script.isHeld)
+      yield* assertDropped(settings.dataDir, "agent")
+      // Its alias is another's name by now. It still goes on with the model it had.
+      yield* named("renamed")
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "subagents", mode: "ask" })
+      const sent = second.requests().length
+      script.holdChild(null)
+      const resumed = yield* resume(api, chat, stopped)
+      const prompt = yield* asked(events)
+      assert.strictEqual(prompt.title, "Start a subagent: Look things up")
+      assert.deepStrictEqual(rowsOf(prompt), {
+        Task: long,
+        References: "harbor.md",
+        Name: "cards",
+        Model: "cheap: cheap-model"
+      })
+      assert.lengthOf(second.requests(), sent)
+      yield* allow(api, prompt)
+      yield* complete(events, resumed)
+      assert.lengthOf(second.requests(), sent + 1)
+      assert.lengthOf(children(mock.requests()), 0)
+      const [report, ...more] = reports(parents(mock.requests()).at(-1)!.messages)
+      assert.isEmpty(more)
+      assert.include(text(report!), "Two cards.")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+
+  it.live("reports without a question once it had finished", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      const script = scripted({
+        parent: (messages) =>
+          reports(messages).length > 0 ? "Summed up." : toolsDone(messages) === 0 ? startLong() : "Waiting.",
+        child: () => "Two cards."
+      })
+      const { api, chat, events, mock } = yield* workshop(script.handler)
+      yield* api.ChangeGenerationDefaults({ change: { javaScript: "mixed" } })
+      yield* task(api, chat, "edit a step")
+      const last = () => events.findLast((e) => e._tag === "Version" && e.version.content.endsWith("Summed up."))
+      yield* eventually(() => {
+        const event = last()
+        return event?._tag === "Version" && event.version.status === "complete"
+      }, WAIT)
+      const event = last()!
+      yield* assertDropped(settings.dataDir, "agent")
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "subagents", mode: "ask" })
+      const sent = children(mock.requests()).length
+      // The script is kept, the report that came after it isn't.
+      const kept = yield* resumeFromStep(api, chat, (event._tag === "Version" ? event.version.id : "") as VersionId, 0)
+      yield* complete(events, kept)
+      assert.isEmpty(questions(events))
+      assert.lengthOf(children(mock.requests()), sent)
+      const [report, ...more] = reports(parents(mock.requests()).at(-1)!.messages)
+      assert.isEmpty(more)
+      assert.include(text(report!), "Two cards.")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+
+  for (const kept of [true, false])
+    it.live(
+      kept
+        ? "is asked about by the message its follow-up read"
+        : "stays stopped, without a question, where nothing tells what it was asked, until it's messaged again",
+      () => {
+        const settings = config()
+        return Effect.gen(function* () {
+          const script = scripted({
+            parent: (messages) => {
+              const done = toolsDone(messages)
+              if (done === 0) return run(`return (await ${agent()}).text`)
+              if (done === 1)
+                return run(
+                  `return (await tools.message_agent({ agent: "research-1", message: ${LONG}, background: true })).text`,
+                  "tell"
+                )
+              if (reports(messages).length === 0) return "Waiting."
+              if (kept || done > 2) return "Summed up."
+              return run(
+                `return (await tools.message_agent({ agent: "research-1", message: "Count harbors." })).text`,
+                "again"
+              )
+            },
+            child: (messages) => (JSON.stringify(messages).includes("Count harbors.") ? "Three harbors." : "Two cards.")
+          })
+          const { api, chat, events, mock } = yield* workshop((request, res) => {
+            // Its follow-up is held, not its first run.
+            if (JSON.stringify(request.body).includes("Two cards.") && !released) script.holdChild(0)
+            script.handler(request, res)
+          })
+          let released = false
+          yield* api.ChangeGenerationDefaults({ change: { javaScript: "mixed" } })
+          yield* task(api, chat, "in the background")
+          const stopped = yield* stopWaiting(api, events, script.isHeld)
+          yield* assertDropped(settings.dataDir, "message_agent")
+          if (!kept) {
+            // As a stop before its first request leaves it: the message had not reached its run.
+            const [rows] = yield* fixtureSql(
+              settings.dataDir,
+              [
+                {
+                  sql: `SELECT p.rollout_id AS id, p.transcript_json AS json FROM rollout_payloads p
+                    JOIN rollouts r ON r.id = p.rollout_id
+                    WHERE r.spawned_by_rollout_id IS NOT NULL ORDER BY r.created_at DESC, r.id DESC LIMIT 1`
+                }
+              ],
+              { readOnly: true }
+            )
+            const messages = JSON.parse(String(rows![0]!["json"])) as ReadonlyArray<{ readonly fromParent?: boolean }>
+            const unread = messages.filter((m) => !m.fromParent)
+            assert.lengthOf(unread, messages.length - 1)
+            yield* fixtureSql(settings.dataDir, [
+              {
+                sql: "UPDATE rollout_payloads SET transcript_json = ? WHERE rollout_id = ?",
+                params: [JSON.stringify(unread), String(rows![0]!["id"])]
+              }
+            ])
+          }
+          yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "subagents", mode: "ask" })
+          const sent = children(mock.requests()).length
+          released = true
+          script.holdChild(null)
+          const resumed = yield* resume(api, chat, stopped)
+          const prompt = yield* asked(events)
+          assert.strictEqual(prompt.title, "Message a subagent: research-1")
+          // Left stopped, the first question is the model's own later call, never one about the lost message.
+          assert.deepStrictEqual(rowsOf(prompt), { Message: kept ? long : "Count harbors." })
+          assert.lengthOf(children(mock.requests()), sent)
+          yield* allow(api, prompt)
+          yield* complete(events, resumed)
+          const last = parents(mock.requests()).at(-1)!.messages
+          const [report, ...more] = reports(last)
+          assert.isEmpty(more)
+          assert.include(text(report!), kept ? "Two cards." : "research-1 was stopped with the reply")
+          if (!kept) assert.include(toolResults(last).at(-1)!, "Three harbors.")
+          assert.lengthOf(children(mock.requests()), sent + 1)
+          assert.strictEqual(new Set(questions(events).map((q) => q.toolCallId)).size, 1)
+        }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+      }
+    )
 })
 
 describe("the card of a subagent a script started", () => {

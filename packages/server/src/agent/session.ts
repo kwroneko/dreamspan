@@ -3175,7 +3175,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             if (call.status !== "completed" && call.status !== "unknown") continue
             const tool = runTools.find((t) => t.id === call.tool)
             if (tool?.resumeBackground)
-              yield* tool.resumeBackground(context(call.callId, call.outerCallId), (call.args ?? {}) as never)
+              // Undefined where the journal had no room for them: the tool must not take that for none.
+              yield* tool.resumeBackground(context(call.callId, call.outerCallId), call.args as never)
           }
       }
       const dangling = sent === undefined && !passed ? danglingCalls(agent.state.messages) : []

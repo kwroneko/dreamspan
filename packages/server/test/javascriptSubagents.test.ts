@@ -379,7 +379,8 @@ describe("a stopped or finished reply", () => {
       yield* complete(events, yield* resume(api, chat, versionId))
       const results = toolResults(parents(mock.requests()).at(-1)!.messages)
       assert.lengthOf(results, 2)
-      assert.include(results[0]!, "agent")
+      // By the name a follow-up takes, so the model needn't look for it or start another.
+      assert.include(results[0]!, "Subagent “research-1” was started")
       assert.notInclude(results[0]!, "Two cards.")
       assert.include(results[1]!, "Two cards.")
       // The one request more is the follow-up the model asked for.

@@ -428,8 +428,9 @@ export interface RolloutTool<A = never> {
   /**
    * A call of this tool whose work went on in the background (`ToolOutput.background`) and hadn't
    * reported when its run stopped: the resumed run carries it on (spec/SUBAGENTS.md §8).
+   * `args` is undefined for a script's call whose arguments its journal had no room for.
    */
-  readonly resumeBackground?: (ctx: ToolContext, args: A) => Effect.Effect<void>
+  readonly resumeBackground?: (ctx: ToolContext, args: A | undefined) => Effect.Effect<void>
   /** The step's one-line title from its arguments: “lighthouse”. */
   readonly summarize?: (args: A) => string
   /** Optional state frozen before a result is returned; shared keys prepare once per run.

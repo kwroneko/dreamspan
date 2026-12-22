@@ -118,11 +118,12 @@ const fresh = (cut: ReadonlyArray<AgentMessage>): ResumePlan => ({
 
 /**
  * Resume a stopped, failed or interrupted run (§4.2). `prefill`: the model takes the start of
- * its reply (`ModelInput.prefill` is `assistant`), so text cut off can be carried on.
+ * its reply (`ModelInput.prefill` is `assistant`), so text cut off can be carried on. `followUp`:
+ * a new message comes after what is kept, so a finished turn at its end stays.
  */
 export const planResume = (
   json: string | null,
-  options: { readonly prefill: boolean; readonly historical?: number }
+  options: { readonly prefill: boolean; readonly historical?: number; readonly followUp?: boolean }
 ): ResumePlan => {
   const messages = parse(json)
   if (messages === null) return fresh([])
@@ -144,7 +145,7 @@ export const planResume = (
   } else if (partial.length > 0) policy = "resample"
   // A finished plain turn at the end (a reply a later check refused, say) is written again.
   const last = kept.at(-1)
-  if (last?.role === "assistant" && !last.content.some((p) => p.type === "toolCall")) {
+  if (!options.followUp && last?.role === "assistant" && !last.content.some((p) => p.type === "toolCall")) {
     cut = [kept.pop()!, ...cut]
     policy = continuation === undefined ? "resample" : policy
     // The nudge it answered remembers it, so the text written stays counted (spec/REPLY-CONTRACT.md §3.4).
