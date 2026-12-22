@@ -8,7 +8,7 @@
 import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
 import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
-import { foldState } from "@dreamspan/shared/state.ts"
+import { type ChatState, foldState } from "@dreamspan/shared/state.ts"
 import { Deferred, Effect, Exit } from "effect"
 import type { LibrarySightPosition } from "../db/ops.ts"
 import { askUser, type PermitDeps } from "./approvals.ts"
@@ -21,6 +21,8 @@ export interface LibrarySight {
   readonly position?: Effect.Effect<LibrarySightPosition, unknown>
   /** Whether this entity is in view for the reply now (its own creations so far included). */
   readonly inView: (entityId: string) => Effect.Effect<boolean>
+  /** Whether the class is allowed for this reply already. Asks nothing and refuses nothing. */
+  readonly allows?: (capability: LibraryClass) => Effect.Effect<boolean>
   /**
    * The class's standing for this call, asking the user first where it says so; `line` says what
    * the call does ("search your characters and personas for “lighthouse”"). Use `current` to
@@ -49,15 +51,19 @@ const declinedText = (noun: string, note: string | null) =>
 
 /**
  * What the branch's state puts in view (§2.1 points 1 and 4): the workshop's cast (its assistant
- * card and persona) at the reply's position, and beside a story, that story's cast, its books
- * (the chat's and its cards' own) and the library presets its replies use, chosen there or by a
- * default it follows, at the position the reply reads. Once per run.
+ * card and persona) at the reply's position, and beside a story, that story's cast and its books
+ * (the chat's and its cards' own), at the position the reply reads. Once per run.
  */
 const fixedView = (context: ToolContext) =>
   Effect.gen(function* () {
     const key = "library-sight:fixed"
     const known = context.cache.get(key) as
-      | { readonly entities: ReadonlyArray<string>; readonly refs: ReadonlyArray<string>; readonly card: string | null }
+      | {
+          readonly entities: ReadonlyArray<string>
+          readonly refs: ReadonlyArray<string>
+          readonly card: string | null
+          readonly story: ChatState | null
+        }
       | undefined
     if (known) return known
     const own = foldState(
@@ -78,9 +84,6 @@ const fixedView = (context: ToolContext) =>
           })
         )
       : null
-    const presets = story
-      ? libraryPresetsOf(yield* setupInUse(context.reader, context.userId, story, { workflow: true }))
-      : []
     const storyCast = story ? [...story.participants, ...story.playedByMe] : []
     const fixed = {
       entities: [...own.participants, ...own.playedByMe, ...storyCast],
@@ -88,29 +91,43 @@ const fixedView = (context: ToolContext) =>
         ? [
             ...story.lorebooks,
             ...story.listedLorebooks.map((book) => book.ref),
-            ...storyCast
-              .map((id) => story.lorebookBindings[id])
-              .filter((ref): ref is string => typeof ref === "string"),
-            ...presets
+            ...storyCast.map((id) => story.lorebookBindings[id]).filter((ref): ref is string => typeof ref === "string")
           ]
         : [],
       // The workshop's assistant: its cast member who isn't the user's persona (§2.4 [character]).
-      card: own.participants.find((id) => !own.playedByMe.includes(id)) ?? null
+      card: own.participants.find((id) => !own.playedByMe.includes(id)) ?? null,
+      story
     }
     context.cache.set(key, fixed)
     return fixed
   })
 
+/**
+ * The library presets the story's replies use, chosen there or by a default it follows. Worked out
+ * for every check: a default belongs to the account or the connection, not to a story position, so
+ * it can change while the reply runs. One that can't be worked out leaves only the presets out.
+ */
+const storyPresets = (context: ToolContext, story: ChatState | null) =>
+  story
+    ? setupInUse(context.reader, context.userId, story, { workflow: true }).pipe(
+        Effect.map(libraryPresetsOf),
+        Effect.orElseSucceed((): ReadonlyArray<string> => [])
+      )
+    : Effect.succeed<ReadonlyArray<string>>([])
+
 export const makeLibrarySight =
   (deps: PermitDeps): LibrarySightFor =>
   (context, onWaiting) => {
-    const position = fixedView(context).pipe(
-      Effect.map((fixed): LibrarySightPosition => ({
+    const position = Effect.gen(function* () {
+      const { story, refs, ...fixed } = yield* fixedView(context)
+      const at: LibrarySightPosition = {
         forkId: context.forkId,
         leafSlotId: context.leafSlotId,
-        ...fixed
-      }))
-    )
+        ...fixed,
+        refs: [...refs, ...(yield* storyPresets(context, story))]
+      }
+      return at
+    })
     const access = Effect.flatMap(position, (at) =>
       context.reader.LibraryAccess({
         userId: deps.userId as UserId,
@@ -124,6 +141,11 @@ export const makeLibrarySight =
       inView: (entityId) =>
         access.pipe(
           Effect.map((found) => found.inView.includes(entityId)),
+          Effect.orElseSucceed(() => false)
+        ),
+      allows: (capability) =>
+        access.pipe(
+          Effect.map((found) => libraryClassMode(deps.registries, found, capability) === "allow"),
           Effect.orElseSucceed(() => false)
         ),
       gate: (capability, line, mode) =>
