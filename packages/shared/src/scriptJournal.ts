@@ -12,12 +12,26 @@ export const SCRIPT_CALL_PREFIX = "dsjs_"
 export const SCRIPT_LIMITS = {
   sourceBytes: 256 * 1024,
   calls: 256,
+  toolChars: 200,
   /** One call's arguments as kept. Larger ones run, and only their size and digest are kept. */
   argsBytes: 256 * 1024,
   /** One call's output as kept; a larger one keeps the start of its text, marked `truncated`. */
   outputBytes: 256 * 1024,
-  /** Everything one script's calls keep together. Later outputs keep only the start of their text. */
+  /** Everything one script's calls keep together: arguments, outputs, errors, images and loads. */
   retainedBytes: 8 * 1024 * 1024,
+  /**
+   * What each call may always keep, however full the script is: `retainedBytes` holds this much
+   * back for every call, so rolls, short arguments and image ids are never the part left out.
+   */
+  callArgsBytes: 4 * 1024,
+  callOutputBytes: 4 * 1024,
+  /** An error, for a call or the script. */
+  errorBytes: 1024,
+  /** A call's image ids, and as much again for the names it loaded. */
+  callListBytes: 2 * 1024,
+  /** The same lists where there is room, and the script's own list of images. */
+  listBytes: 16 * 1024,
+  counters: 32,
   excerptChars: 4_000,
   /** The outer result, which is always kept exactly. */
   resultBytes: 256 * 1024,
@@ -26,11 +40,13 @@ export const SCRIPT_LIMITS = {
 } as const
 
 /**
- * What can be proved about a call that was dispatched and never answered:
- * - `read`: nothing changed, so it is closed as not finished;
+ * What can be proved about a call that was dispatched and never answered (agent/scriptJournal.ts
+ * `scriptRecovery` says which a tool is):
+ * - `read`: it changes, sends and spends nothing, so it is closed as not finished;
  * - `receipted`: its change and its receipt are one write, so no receipt means no change;
- * - `mcp`: `mcp_calls` holds every request sent, so no row means nothing was sent;
- * - `external`: nothing can be proved, so without a receipt it may have happened.
+ * - `mcp`: `mcp_calls` holds every request sent and how it ended, so no row means nothing was
+ *   sent, and one that never got the server's answer may have happened, whatever the tool said;
+ * - `external`: without a receipt, or a subagent it is known to have started, it may have happened.
  */
 export const ScriptRecovery = Schema.Literals(["read", "receipted", "mcp", "external"])
 export type ScriptRecovery = typeof ScriptRecovery.Type
@@ -72,11 +88,13 @@ const ScriptCall = Schema.Struct({
   recovery: ScriptRecovery,
   status: ScriptCallStatus,
   argsBytes: Schema.Int,
-  /** With `detail`, unless they were too large to keep. */
+  /** With `detail`, unless they were too large to keep; `argsBytes` is their real size. */
   args: Schema.optionalKey(Schema.Unknown),
   output: Schema.optionalKey(ScriptOutput),
+  /** Its output, images or loads are not all kept, or the tool cut its own output. */
   truncated: Schema.Boolean,
   error: Schema.NullOr(ScriptError),
+  /** The images it gave; for `attach_image`, the one it put on the message. */
   media: Schema.Array(ScriptMedia),
   /** Tools and skills this call really loaded, as the host tracked them. */
   loads: Schema.Array(Schema.String),

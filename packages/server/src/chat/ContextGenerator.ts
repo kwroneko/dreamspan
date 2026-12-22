@@ -122,8 +122,10 @@ export const layer = Layer.effect(
     const sidecarRunner = Option.getOrUndefined(yield* Effect.serviceOption(SidecarRunner))
     const mediaHolds = Option.getOrUndefined(yield* Effect.serviceOption(MediaHolds))
 
-    const { interrupted } = yield* writer.InterruptRollouts()
+    const { interrupted, unsettledScripts } = yield* writer.InterruptRollouts()
     if (interrupted > 0) yield* Effect.logWarning(`${interrupted} rollouts were interrupted by the last shutdown`)
+    if (unsettledScripts.length > 0)
+      yield* Effect.logError(`scripts left unsettled, with records that can't be read: ${unsettledScripts.join(", ")}`)
 
     const finishing = (request: GenerationRequest, rolloutId: string) => (exit: Exit.Exit<unknown, unknown>) =>
       writer

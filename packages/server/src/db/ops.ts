@@ -5335,8 +5335,14 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     }),
     error: Schema.Union([NotFound, StaleWrite, StorageError])
   }),
-  /** At startup: rollouts a previous process left running are interrupted. */
-  Rpc.make("InterruptRollouts", { success: Schema.Struct({ interrupted: Schema.Int }), error: StorageError }),
+  /**
+   * At startup: rollouts a previous process left running are interrupted, and their scripts settled.
+   * `unsettledScripts` couldn't be, and are left as they were (db/scriptJournal.ts).
+   */
+  Rpc.make("InterruptRollouts", {
+    success: Schema.Struct({ interrupted: Schema.Int, unsettledScripts: Schema.Array(Schema.String) }),
+    error: StorageError
+  }),
   // --- Decision models (spec/AGENTIC.md §7; db/decisions.ts)
   /** A connection's decision settings, replacing its own; NotFound unless it (and the model) is the user's. */
   Rpc.make("SetDecisionSettings", {
@@ -5720,7 +5726,8 @@ const ScriptJournalWriteOps = RpcGroup.make(
   }),
   /**
    * A call's outcome; the first recorded stands. `cancelled` and `unknown` are checked against its
-   * receipt and the MCP ledger, so the answer can differ from what was asked.
+   * receipt, the MCP ledger and the subagent it started, and an MCP call's `failed` against the
+   * ledger, so the answer can differ from what was asked. Long errors and lists are cut.
    */
   Rpc.make("SettleScriptCall", {
     payload: {
@@ -8978,7 +8985,7 @@ const ScriptJournalReadOps = RpcGroup.make(
     success: Schema.Array(ScriptRun),
     error: Schema.Union([NotFound, StorageError])
   }),
-  /** The script call that may already have done this, for a direct call about to do the same. */
+  /** The script call that may already have done this, here or in a run this one resumes, for a direct call. */
   Rpc.make("UncertainScriptCall", {
     payload: { userId: UserId, rolloutId: Schema.String, tool: Schema.String, args: Schema.Unknown },
     success: Schema.NullOr(Schema.String),

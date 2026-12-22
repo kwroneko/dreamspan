@@ -14,14 +14,18 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { mediaHeldBy, rolloutMediaHeldBy } from "./media.ts"
-import { recoveredOperationText } from "./operationReceipts.ts"
 import { NotFound, type ReadOps, type WriteOps } from "./ops.ts"
 import {
+  attachedImage,
   callDigest,
   callEvidence,
   canRestart,
   closeScript,
+  failedInDoubt,
+  fits,
   interruptScript,
+  jsonBytes,
+  outerReceipt,
   putPayload,
   readPayloads,
   reconcileScripts,
@@ -31,6 +35,7 @@ import {
   type ScriptRow,
   writeOutcome
 } from "./scriptJournal.ts"
+import { resumeLineage } from "./subagentEffects.ts"
 import { query, transaction } from "./tx.ts"
 
 type Sql = SqlClient.SqlClient
@@ -59,9 +64,8 @@ const ownedCall = Effect.fnUntraced(function* (sql: Sql, script: ScriptRow, call
 
 /** The outer call's recorded result: its receipt, or the script's own copy where no receipt travelled. */
 const recordedResult = Effect.fnUntraced(function* (sql: Sql, chatId: string, rolloutId: string, receiptId: string) {
-  const [receipt] = yield* sql<{ result_json: string; is_error: number }>`SELECT result_json, is_error
-    FROM rollout_receipts WHERE rollout_id = ${rolloutId} AND tool_call_id = ${receiptId}`
-  if (receipt) return { text: recoveredOperationText(JSON.parse(receipt.result_json)), isError: receipt.is_error === 1 }
+  const receipt = yield* outerReceipt(sql, rolloutId, receiptId)
+  if (receipt) return receipt
   const [script] = yield* sql<{ result_hash: string | null; is_error: number }>`SELECT result_hash, is_error
     FROM script_runs WHERE rollout_id = ${rolloutId} AND receipt_id = ${receiptId}`
   if (!script?.result_hash) return null
@@ -75,6 +79,31 @@ const callCount = (sql: Sql, scriptId: string) =>
     ([row]) => row!.n
   )
 
+/**
+ * The script call that may already have done this, in the run or in one it carries on: a Resume
+ * from an earlier step leaves the later scripts of the turn, with what they may have done, in the
+ * run it came from and then makes their outer calls again. A call left open by a run that ended
+ * counts too. A subagent or a background stage has no version, so its earlier runs are those of the
+ * same name it was carried on from.
+ */
+const uncertainCall = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, digest: string) {
+  const carried = yield* sql<{ id: string }>`WITH RECURSIVE up(id, depth) AS (
+      SELECT ${rolloutId}, 0
+      UNION SELECT earlier.id, up.depth + 1 FROM up
+        JOIN rollouts r ON r.id = up.id AND r.agent_handle IS NOT NULL
+        JOIN rollouts earlier ON earlier.id = r.parent_rollout_id AND earlier.agent_handle = r.agent_handle
+        WHERE up.depth < 64
+    ) SELECT id FROM up`
+  const runs = new Set([...(yield* resumeLineage(sql, rolloutId)), ...carried].map((run) => run.id))
+  const [found] = yield* sql<{ call_id: string }>`SELECT c.call_id FROM script_runs s
+    JOIN rollouts r ON r.id = s.rollout_id JOIN script_calls c ON c.script_id = s.id
+    WHERE s.rollout_id IN (SELECT value FROM json_each(${JSON.stringify([...runs])})) AND c.digest = ${digest}
+      AND (c.status = 'unknown'
+        OR (c.status = 'dispatched' AND c.recovery <> 'read' AND r.status NOT IN ('created', 'running')))
+    ORDER BY c.issued_at DESC, c.call_id DESC LIMIT 1`
+  return found?.call_id ?? null
+})
+
 export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return {
@@ -86,10 +115,9 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
         const receiptId = scopedId(scope, outerCallId)
         const [prior] = yield* sql<ScriptRow>`${scriptColumns(sql)}
           WHERE s.rollout_id = ${rolloutId} AND s.receipt_id = ${receiptId}`
-        if (!prior || prior.status !== "running") {
-          const result = yield* recordedResult(sql, run.chat_id, rolloutId, receiptId)
-          if (result) return { state: "replay" as const, scriptId: prior?.id ?? null, result }
-        }
+        // Also for a script still open: once its outer call has an answer, its code never runs again.
+        const result = yield* recordedResult(sql, run.chat_id, rolloutId, receiptId)
+        if (result) return { state: "replay" as const, scriptId: prior?.id ?? null, result }
         if (!live(run.status)) return yield* refuse("not_running", "This run has ended.")
         const now = Date.now()
         if (prior) {
@@ -129,17 +157,16 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
         const ordinal = yield* callCount(sql, scriptId)
         if (ordinal >= SCRIPT_LIMITS.calls)
           return yield* refuse("limit", `A script can use tools at most ${SCRIPT_LIMITS.calls} times.`)
+        if (tool.length > SCRIPT_LIMITS.toolChars) return yield* refuse("limit", "The tool's name is too long.")
         const digest = callDigest(tool, args)
-        if (repeatUncertain !== true) {
-          const [uncertain] = yield* sql`SELECT 1 FROM script_calls c JOIN script_runs s ON s.id = c.script_id
-            WHERE s.rollout_id = ${script.rollout_id} AND c.status = 'unknown' AND c.digest = ${digest} LIMIT 1`
-          if (uncertain)
-            return yield* refuse(
-              "uncertain",
-              "This same action was interrupted earlier and may already have happened. It wasn't done again."
-            )
-        }
-        const bytes = Buffer.byteLength(JSON.stringify(args ?? {}))
+        if (repeatUncertain !== true && (yield* uncertainCall(sql, script.rollout_id, digest)) !== null)
+          return yield* refuse(
+            "uncertain",
+            "This same action was interrupted earlier and may already have happened. It wasn't done again."
+          )
+        const bytes = jsonBytes(args ?? {})
+        const kept = fits(bytes, SCRIPT_LIMITS.callArgsBytes, SCRIPT_LIMITS.argsBytes, script.retained_bytes)
+        const media = attachedImage(tool, args)
         const callId = `${SCRIPT_CALL_PREFIX}${uuidv7()}`
         const receiptId = scopedId(script.scope, callId)
         yield* sql`INSERT INTO script_calls ${sql.insert({
@@ -151,10 +178,13 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
           recovery,
           status: "issued",
           digest,
-          args_hash: bytes > SCRIPT_LIMITS.argsBytes ? null : yield* putPayload(sql, script.chat_id, args ?? {}),
+          args_hash: kept ? yield* putPayload(sql, script.chat_id, args ?? {}) : null,
           args_bytes: bytes,
+          media_json: JSON.stringify(media),
           issued_at: Date.now()
         })}`
+        yield* sql`UPDATE script_runs SET retained_bytes = retained_bytes + ${(kept ? bytes : 0) + jsonBytes(media)}
+          WHERE id = ${scriptId}`
         return { callId, receiptId, ordinal }
       }).pipe(transaction(sql, "IssueScriptCall")),
 
@@ -181,16 +211,29 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
         if (status === "completed" && call.status === "issued")
           return yield* refuse("not_running", "This call never started.")
         // A cancelled call may have finished its work first, so storage decides what became of it.
+        // So may a failed one that left for an MCP server and got no answer: a timeout proves nothing.
         const evidence =
-          status === "cancelled" || status === "unknown" ? yield* callEvidence(sql, script.rollout_id, call) : null
+          status === "cancelled" ||
+          status === "unknown" ||
+          (status !== "completed" && (yield* failedInDoubt(sql, script.rollout_id, call)))
+            ? yield* callEvidence(sql, script.rollout_id, call)
+            : null
+        const said = {
+          ...(output === undefined ? {} : { output }),
+          ...(error === undefined ? {} : { error })
+        }
         const outcome =
           evidence === null
-            ? {
-                status,
-                ...(output === undefined ? {} : { output }),
-                ...(error === undefined ? {} : { error })
+            ? { status, ...said }
+            : {
+                ...evidence,
+                // What the tool said is the best account of an action nobody can settle.
+                ...(evidence.status === "unknown"
+                  ? said
+                  : evidence.status === "cancelled" && error !== undefined
+                    ? { error }
+                    : {})
               }
-            : { ...evidence, ...(evidence.status === "cancelled" && error !== undefined ? { error } : {}) }
         yield* writeOutcome(
           sql,
           script,
@@ -217,7 +260,7 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
         if (open) return yield* refuse("unsettled", "Settle the script's open calls first, or interrupt it.")
         if (Buffer.byteLength(result.text) > SCRIPT_LIMITS.resultBytes)
           return yield* refuse("limit", `The result is larger than ${SCRIPT_LIMITS.resultBytes / 1024} KiB.`)
-        yield* closeScript(
+        const stands = yield* closeScript(
           sql,
           script,
           {
@@ -229,7 +272,7 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
           },
           Date.now()
         )
-        return { ...result, replayed: false }
+        return { ...stands, replayed: stands !== result }
       }).pipe(transaction(sql, "FinishScript")),
 
     InterruptScript: ({ userId, scriptId, stopped }) =>
@@ -307,6 +350,10 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
           ...(detail ? calls.flatMap((call) => [call.args_hash, call.output_hash].filter((hash) => hash !== null)) : [])
         ])
         // A copied call's question and changes stay with the run that made them, under the same id.
+        const answered = new Set(
+          (yield* sql<{ id: string }>`SELECT tool_call_id AS id FROM rollout_receipts WHERE rollout_id = ${rolloutId}
+            AND tool_call_id IN ${within(scripts.map((script) => script.receipt_id))}`).map((row) => row.id)
+        )
         const approvals = new Map(
           (yield* sql<{ call: string; status: "pending" | "allowed" | "denied" | "cancelled" | "used" }>`
             SELECT a.tool_call_id AS call, a.status FROM tool_approvals a JOIN rollouts r ON r.id = a.rollout_id
@@ -371,7 +418,10 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
             apiVersion: script.api_version,
             status: open && !live(script.rollout_status) ? "interrupted" : (script.status as ScriptRun["status"]),
             restartable:
-              open && (script.started_at === null || !live(script.rollout_status)) && canRestart(script, own.length),
+              open &&
+              !answered.has(script.receipt_id) &&
+              (script.started_at === null || !live(script.rollout_status)) &&
+              canRestart(script, own.length),
             starts: script.starts,
             sourceBytes: script.source_bytes,
             ...(detail ? { source: String(payloads.get(script.source_hash) ?? "") } : {}),
@@ -427,11 +477,7 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
     UncertainScriptCall: ({ userId, rolloutId, tool, args }) =>
       Effect.gen(function* () {
         yield* ownedRun(sql, userId, rolloutId)
-        const [found] = yield* sql<{ call_id: string }>`SELECT c.call_id FROM script_calls c
-          JOIN script_runs s ON s.id = c.script_id
-          WHERE s.rollout_id = ${rolloutId} AND c.status = 'unknown' AND c.digest = ${callDigest(tool, args)}
-          ORDER BY c.issued_at DESC LIMIT 1`
-        return found?.call_id ?? null
+        return yield* uncertainCall(sql, rolloutId, callDigest(tool, args))
       }).pipe(query("UncertainScriptCall"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
 })
