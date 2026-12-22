@@ -10,6 +10,7 @@ import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { McpConnection } from "@dreamspan/shared/mcp.ts"
+import { RUN_JS, type ScriptRun } from "@dreamspan/shared/scriptJournal.ts"
 import { foldState, type ChatState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
 import {
@@ -28,6 +29,7 @@ import type { ExecutionRegistry } from "../execution.ts"
 import { toolForKind } from "../execution.ts"
 import type { McpConnectionsShape } from "../mcp/McpConnections.ts"
 import { outsideEffect } from "./effects.ts"
+import { type RecordedCall, withScriptCalls } from "./scriptJournal.ts"
 import { toolData, toolDataParts } from "./toolData.ts"
 import type { BoundImageModel, FrozenTool, RolloutTool } from "./tools.ts"
 import { mcpEntriesForSlotItems, mcpOfferTools, readResultTool, type McpWorkshopEntry } from "./tools/mcp.ts"
@@ -77,6 +79,8 @@ export interface CompletedStageResult {
   readonly includeAutoSummary: boolean
   readonly handoff: StageHandoffPayload
   readonly messages: ReadonlyArray<AgentMessage>
+  /** What its `run_js` calls did, with `detail` (chat/stageRuns.ts `withStageScripts`). Absent: none ran. */
+  readonly scripts?: ReadonlyArray<ScriptRun>
   readonly tools: ReadonlyArray<FrozenTool>
   readonly steps: ReadonlyArray<RolloutStep>
   readonly outboundHandoffs: ReadonlyArray<PlannedOutboundHandoff>
@@ -107,14 +111,6 @@ const cleanToolOutput = (raw: string): string => {
     return toolData(truncateText(parts.text.trim()), parts.frame)
   }
   return truncateText(raw.trim())
-}
-
-interface RecordedCall {
-  readonly id: string
-  readonly name: string
-  readonly args: Readonly<Record<string, unknown>>
-  readonly result: string
-  readonly isError: boolean
 }
 
 const collectCalls = (messages: ReadonlyArray<AgentMessage>): Array<RecordedCall> => {
@@ -160,6 +156,100 @@ const argLabel = (args: Readonly<Record<string, unknown>>, tool?: FrozenTool): s
   }
   const first = Object.values(args).find((v) => typeof v === "string" || typeof v === "number")
   return first === undefined ? "" : oneLine(String(first), 80)
+}
+
+const ROLL = "roll_dice"
+/** Tools whose arguments hold a stored function's source (spec/JAVASCRIPT.md §9). */
+const FUNCTION_CHANGES: ReadonlySet<string> = new Set([
+  "save_function",
+  "remove_function",
+  "archive_function",
+  "restore_function"
+])
+const FUNCTION_ACTIONS: ReadonlySet<unknown> = new Set([
+  "created",
+  "updated",
+  "unchanged",
+  "removed",
+  "archived",
+  "unarchived",
+  "restored"
+])
+const FUNCTION_NAME = /^[A-Za-z_$][\w$]{0,63}$/
+const REVISION_ID = /^[\w-]{1,64}$/
+
+const changesFunction = (call: RecordedCall): boolean =>
+  FUNCTION_CHANGES.has(call.name) || call.child?.state.some((key) => key.startsWith("function.")) === true
+
+const functionName = (value: unknown): string => (typeof value === "string" && FUNCTION_NAME.test(value) ? value : "")
+
+/** What changed a stored function did, from the operation and its revision id: never its source or raw answer. */
+const functionChange = (call: RecordedCall): string => {
+  const answer = ((): Readonly<Record<string, unknown>> => {
+    try {
+      const value: unknown = JSON.parse(toolDataParts(call.result.trim()).text)
+      return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {}
+    } catch {
+      return {}
+    }
+  })()
+  const name = functionName(answer.name) || functionName(call.args.name)
+  const action = FUNCTION_ACTIONS.has(answer.action) ? String(answer.action) : "changed"
+  const id = answer.revision ?? answer.revisionId
+  const revision = typeof id === "string" && REVISION_ID.test(id) ? `, revision ${id}` : ""
+  return `- ${call.name}: function${name ? ` ${name}` : ""} ${action}${revision}`
+}
+
+/** Text a script's call left. Its values may come from outside, so it can't open or close a tag. */
+const plainText = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+
+/**
+ * What a call was about, for its line or heading. A script's code and a function's body never
+ * stand here. A script may give arguments in any order, so for its calls the tool's own first
+ * field counts, and without the definition only a field that names something.
+ */
+const callLabel = (call: RecordedCall, tool?: FrozenTool): string => {
+  if (call.name === RUN_JS) return ""
+  if (changesFunction(call) || call.name === "read_function") return functionName(call.args.name)
+  if (!call.child) return argLabel(call.args, tool)
+  const properties = (tool?.parameters as { readonly properties?: object } | undefined)?.properties
+  const first = tool?.titleField ?? (properties === undefined ? undefined : Object.keys(properties)[0])
+  const value = (first === undefined ? ["title", "name", "note", "character"] : [first])
+    .map((key) => call.args[key])
+    .find((field) => typeof field === "string" || typeof field === "number")
+  return value === undefined ? "" : plainText(oneLine(String(value), 80))
+}
+
+/**
+ * Whether a call changed the branch's state. In JavaScript-only runs the stage's own tools hold no
+ * definition of a script's tool, so the journal says it: a call's state events, or its class.
+ */
+const changedState = (call: RecordedCall, tool?: FrozenTool): boolean => {
+  if (call.name === RUN_JS) return false
+  const chatState = tool ? tool.effect === "chat_state" : call.child?.recovery === "receipted"
+  // A script's call can fail after its change was saved, and the change stands.
+  return call.child?.state.length ? true : chatState && !call.isError
+}
+
+const rollLine = (call: RecordedCall): string => {
+  // Arguments too large to keep can't say the roll was public.
+  const secret = call.args.hidden === true || (call.child !== undefined && call.child.args === undefined)
+  const text = call.child
+    ? plainText(truncateText(toolDataParts(call.result).text.trim()))
+    : cleanToolOutput(call.result)
+  return `- ${text}${secret ? " [hidden DM roll — do not reveal raw number unless appropriate]" : ""}`
+}
+
+const stateLine = (call: RecordedCall, tool?: FrozenTool): string => {
+  if (changesFunction(call)) return functionChange(call)
+  const label = callLabel(call, tool)
+  const head = label ? `- ${call.name} (${label})` : `- ${call.name}`
+  if (!call.child) return `${head}: ${oneLine(cleanToolOutput(call.result), 180)}`
+  // Nothing written to the branch: what it answered may be a lookup, which isn't handed on unasked.
+  if (call.child.state.length === 0) return `${head}: done, no branch state changed`
+  const said = plainText(oneLine(toolDataParts(call.result).text, 180))
+  const done = said || `changed ${[...new Set(call.child.state)].join(", ")}`
+  return call.isError ? `${head}: the change was saved, then it failed: ${done}` : `${head}: ${done}`
 }
 
 /**
@@ -352,30 +442,25 @@ export const buildIncomingHandoffs = (
     if (!src) continue
 
     const toolByName = new Map(src.tools.map((t) => [t.name, t]))
-    const calls = collectCalls(src.messages)
+    // A script's own calls stand right after it. A background stage has its rollout to itself, so
+    // its records have no scope; blocking stages share one and are told apart by theirs.
+    const calls = withScriptCalls(
+      collectCalls(src.messages),
+      src.scripts ?? [],
+      src.sidecarRolloutId === undefined ? src.stageId : null
+    )
     const sections: Array<string> = []
     const brief = (src.handoff.briefs[targetStage.stage.id] ?? "").trim()
     const targetAddressed = inbound.mode !== "optional" || brief.length > 0
 
     if (src.includeAutoSummary && targetAddressed) {
       // 1. Verbatim dice results
-      const diceCalls = calls.filter((c) => c.name === "roll_dice" && !c.isError)
-      if (diceCalls.length > 0) {
-        const lines = diceCalls.map((c) => {
-          const hidden = c.args.hidden === true ? " [hidden DM roll — do not reveal raw number unless appropriate]" : ""
-          return `- ${cleanToolOutput(c.result)}${hidden}`
-        })
-        sections.push(`Dice rolls:\n${lines.join("\n")}`)
-      }
+      const diceCalls = calls.filter((c) => c.name === ROLL && !c.isError)
+      if (diceCalls.length > 0) sections.push(`Dice rolls:\n${diceCalls.map(rollLine).join("\n")}`)
       // 2. Compact state mutations
-      const mutations = calls.filter((c) => !c.isError && toolByName.get(c.name)?.effect === "chat_state")
+      const mutations = calls.filter((c) => changedState(c, toolByName.get(c.name)))
       if (mutations.length > 0) {
-        const lines = mutations.map((c) => {
-          const meta = toolByName.get(c.name)
-          const label = argLabel(c.args, meta)
-          const summary = oneLine(cleanToolOutput(c.result), 180)
-          return label ? `- ${c.name} (${label}): ${summary}` : `- ${c.name}: ${summary}`
-        })
+        const lines = mutations.map((c) => stateLine(c, toolByName.get(c.name)))
         sections.push(`State updated before this stage:\n${lines.join("\n")}`)
       }
     }
@@ -390,12 +475,13 @@ export const buildIncomingHandoffs = (
       for (const id of includeCallIds) {
         const matchedCalls = calls.filter((c) => c.id === id)
         for (const call of matchedCalls) {
-          if (src.includeAutoSummary && targetAddressed && call.name === "roll_dice" && !call.isError) continue
+          if (src.includeAutoSummary && targetAddressed && call.name === ROLL && !call.isError) continue
           const meta = toolByName.get(call.name)
-          const label = argLabel(call.args, meta)
+          const label = callLabel(call, meta)
           const header = label ? `${call.name} (${label})` : call.name
           const formatted =
-            meta?.mcp !== undefined && toolDataParts(call.result).frame === undefined
+            (meta?.mcp !== undefined || call.child !== undefined || call.name === RUN_JS) &&
+            toolDataParts(call.result).frame === undefined
               ? toolData(truncateText(call.result.trim()))
               : cleanToolOutput(call.result)
           refBlocks.push(`[${header}]\n${formatted}`)

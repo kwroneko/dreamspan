@@ -58,7 +58,14 @@ import {
 import { withoutRunRequests } from "../agent/compaction.ts"
 import { joinStages, matchesStageGraph, stageGraph } from "../agent/stageResume.ts"
 import { SidecarRunner } from "./SidecarRunner.ts"
-import { PLAIN_WORKFLOW_KEY, backgroundSources, type StageBrief, stageBriefs, stageResultRecord } from "./stageRuns.ts"
+import {
+  PLAIN_WORKFLOW_KEY,
+  backgroundSources,
+  type StageBrief,
+  stageBriefs,
+  stageResultRecord,
+  withStageScripts
+} from "./stageRuns.ts"
 import type { StageAssembly } from "../agent/session.ts"
 import type { PersistentStage } from "../agent/workshopCompactor.ts"
 import {
@@ -1980,6 +1987,10 @@ export const layer = Layer.effect(
 
           // Shared DAG execution state
           const completed = new Map<string, CompletedStageResult>()
+          const withScripts = (result: CompletedStageResult) =>
+            withStageScripts({ reader, userId, rolloutId }, result).pipe(
+              Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("RolloutScripts"))
+            )
           const liveStages = new Map<string, VersionStage>()
           const setLiveStage = (entry: VersionStage) => {
             liveStages.set(entry.id, entry)
@@ -2057,6 +2068,7 @@ export const layer = Layer.effect(
               launchedBackground.add(kept.stageId)
               completed.set(kept.stageId, keptResult)
             }
+            for (const [id, kept] of completed) completed.set(id, yield* withScripts(kept))
           }
           /** What an unfinished stage of a resumed turn had done: it carries on from there. */
           const carriedOn = (stageId: string) => {
@@ -2563,7 +2575,7 @@ export const layer = Layer.effect(
                             hasContext: true
                           })
                           emitMergedSteps()
-                          return done
+                          return yield* withScripts(done)
                         })
                         if (position === "downstream") {
                           return runOne.pipe(

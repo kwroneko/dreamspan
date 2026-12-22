@@ -17,6 +17,7 @@
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import {
   SCRIPT_CALL_PREFIX,
+  type ScriptCall,
   type ScriptError,
   type ScriptOutcome,
   type ScriptOutput,
@@ -132,13 +133,15 @@ export const scriptJournal = (run: {
   }
 }
 
-/** A call as workflow handoffs read one (agent/workflowEngine.ts `RecordedCall`). */
-interface RecordedCall {
+/** A call as workflow handoffs read one (agent/workflowEngine.ts). */
+export interface RecordedCall {
   readonly id: string
   readonly name: string
   readonly args: Readonly<Record<string, unknown>>
   readonly result: string
   readonly isError: boolean
+  /** A script's own call, as the journal has it: absent for the provider's calls. */
+  readonly child?: ScriptCall
 }
 
 /**
@@ -166,7 +169,8 @@ export const withScriptCalls = (
               name: child.tool,
               args: (child.args ?? {}) as Readonly<Record<string, unknown>>,
               result: child.output?.text ?? child.error?.message ?? "",
-              isError: child.status === "failed"
+              isError: child.status === "failed",
+              child
             }
           ]
         : []

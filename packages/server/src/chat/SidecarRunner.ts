@@ -61,7 +61,7 @@ import { ChatHub } from "./ChatHub.ts"
 import type { GenerationRequest } from "./Generator.ts"
 import { hydrateMessageImages } from "./messageImages.ts"
 import { Notices } from "./Notices.ts"
-import { backgroundSources, type StageBrief, stageBriefs, stageResultRecord } from "./stageRuns.ts"
+import { backgroundSources, type StageBrief, stageBriefs, stageResultRecord, withStageScripts } from "./stageRuns.ts"
 
 export interface SidecarLaunchInput {
   readonly userId: UserId
@@ -686,13 +686,15 @@ export class SidecarRunner extends Context.Service<
           }).pipe(
             Effect.tap(() =>
               active.get(key) === entry && completedResult && input.onComplete
-                ? input
-                    .onComplete(completedResult)
-                    .pipe(
-                      Effect.catch((err) =>
-                        Effect.logWarning(`Background stage chaining after ${input.stageId} failed`, err)
-                      )
+                ? withStageScripts(
+                    { reader, userId: input.userId, rolloutId: input.parentRolloutId },
+                    completedResult
+                  ).pipe(
+                    Effect.flatMap(input.onComplete),
+                    Effect.catch((err) =>
+                      Effect.logWarning(`Background stage chaining after ${input.stageId} failed`, err)
                     )
+                  )
                 : Effect.void
             ),
             Effect.ensuring(release(entry)),
@@ -959,6 +961,9 @@ export class SidecarRunner extends Context.Service<
               // ignore malformed sidecar transcript
             }
           }
+
+          for (const [id, result] of completed)
+            completed.set(id, yield* withStageScripts({ reader, userId, rolloutId: material.rolloutId }, result))
 
           const targets =
             stageId === undefined

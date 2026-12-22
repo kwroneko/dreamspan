@@ -9,6 +9,9 @@ import { Schema } from "effect"
  */
 export const SCRIPT_CALL_PREFIX = "dsjs_"
 
+/** The provider tool whose calls run scripts. Its arguments are code, never shown in a summary. */
+export const RUN_JS = "run_js"
+
 export const SCRIPT_LIMITS = {
   sourceBytes: 256 * 1024,
   calls: 256,
@@ -129,6 +132,7 @@ export const ScriptRun = Schema.Struct({
   calls: Schema.Array(ScriptCall)
 })
 export type ScriptRun = typeof ScriptRun.Type
+export type ScriptCall = ScriptRun["calls"][number]
 
 /**
  * The journal refused a step:

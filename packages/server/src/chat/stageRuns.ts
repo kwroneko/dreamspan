@@ -1,10 +1,14 @@
 // What a workflow stage's run leaves for the turns after it (spec/PERSISTENT-AGENTS.md): its
 // record, which says how it ran and under which workflow, and the briefs it was given.
 import type { SlotId } from "@dreamspan/shared/chat.ts"
+import type { UserId } from "@dreamspan/shared/domain.ts"
+import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
 import type { PlannedStage } from "@dreamspan/shared/workflowResolution.ts"
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
+import { Effect } from "effect"
 import { buildIncomingHandoffs, type CompletedStageResult } from "../agent/workflowEngine.ts"
 import type { ContextSnapshot } from "../assembler/types.ts"
-import type { Writer } from "../db/Database.ts"
+import type { Reader, Writer } from "../db/Database.ts"
 
 /** The workflow a persona's own turn or a Continue runs, whatever the chat is bound to. */
 export const PLAIN_WORKFLOW_KEY = "builtin:plain"
@@ -25,6 +29,36 @@ export const backgroundSources = (target: PlannedStage, results: ReadonlyMap<str
     return rolloutId ? [{ stageId, rolloutId }] : []
   })
 }
+
+const scriptIdsIn = (messages: ReadonlyArray<AgentMessage>) =>
+  new Set(
+    messages.flatMap((m) =>
+      m.role === "assistant"
+        ? m.content.flatMap((part) => (part.type === "toolCall" && part.name === RUN_JS ? [part.id] : []))
+        : []
+    )
+  )
+
+/**
+ * A finished stage with what its scripts did, for the handoffs it makes. `rolloutId` is the reply's
+ * run; a background stage's records are in its own. Reads nothing when it ran no script. A failed
+ * read fails here, so a stage after it never works from a handoff that left out rolls or changes.
+ */
+export const withStageScripts = Effect.fnUntraced(function* (
+  run: { readonly reader: Reader["Service"]; readonly userId: UserId; readonly rolloutId: string },
+  result: CompletedStageResult
+) {
+  const outer = scriptIdsIn(result.messages)
+  if (outer.size === 0) return result
+  const of = { userId: run.userId, rolloutId: result.sidecarRolloutId ?? run.rolloutId }
+  const scope = result.sidecarRolloutId === undefined ? result.stageId : null
+  // Bodies can be large: only this stage's are read.
+  const scriptIds = (yield* run.reader.RolloutScripts(of))
+    .filter((script) => script.scope === scope && script.calls.length > 0 && outer.has(script.outerCallId))
+    .map((script) => script.id)
+  if (scriptIds.length === 0) return result
+  return { ...result, scripts: yield* run.reader.RolloutScripts({ ...of, scriptIds, detail: true }) }
+})
 
 /** The briefs `target` got from the stages before it, one per stage that wrote one. */
 export const stageBriefs = (

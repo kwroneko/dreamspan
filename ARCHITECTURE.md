@@ -5068,6 +5068,17 @@ The storage a `run_js` host needs: one record per outer call and one per tool ca
 - **Staged Resume** (`api/agent.ts`) accepts a stage cut off inside a script once it is closed or restartable. Any other call without a result is refused as before.
 - **Tests:** `packages/server/test/scriptJournal.test.ts` and the script case in `packages/server/test/persistentStageReplay.test.ts`.
 
+### Script calls in stage handoffs (`spec/JAVASCRIPT.md` §7)
+
+A stage's handoff counts what its `run_js` calls did as if the stage had made those calls itself. `withStageScripts` (`chat/stageRuns.ts`) adds the journal's records to a finished stage, and `buildIncomingHandoffs` (`agent/workflowEngine.ts`) lists each script's calls right after the outer call, in issue order. **No session runs scripts yet**, so until one does only tests produce such records.
+
+- **Where it is read.** `ContextGenerator` reads them when a blocking stage finishes and for the stages a rewrite or Resume keeps. `SidecarRunner` reads them when a background stage finishes and before one is run again. All go through the same function, so a live handoff and one rebuilt from storage are the same text. Blocking stages share the reply's rollout and are told apart by the script's scope, whatever call ids their providers gave. A background stage has its own rollout and no scope. A stage without a `run_js` call reads nothing, and a failed read stops the later stage instead of giving it an incomplete brief.
+- **Automatic summary.** Every successful roll and every state change appears once, with the hidden-roll label. A roll whose arguments weren't kept counts as hidden. State changes are recognised by the tool's effect class, or by the journal where the stage has no definition of the tool. A call that failed after its change was saved is listed as saved and failed. A state tool that wrote no state event is named without its answer. An optional stage that wasn't addressed gets none of this, as before.
+- **Not handed on by itself:** the code, the outer result, lookups, refusals, and calls that are cancelled or uncertain. The stage's own model reads those in the outer result and can put them in its brief.
+- **Function changes** (`save_function` and the like, called directly or by a script) become one line made from the operation, the name and the revision id. An answer that doesn't parse gives only the name.
+- **`include_call_ids`** takes the outer call's id or a child's `callId`, only for calls of that stage. Repeated ids and rolls already in the summary are left out. The chosen text is quoted as tool data, and a heading never holds code.
+- **Tests:** `packages/server/test/scriptHandoffs.test.ts`.
+
 ### Agent history (`spec/PERSISTENT-AGENTS.md` §6)
 
 A read-only page, `/chats/$chatId/history`, shows what one workflow agent received and did along a branch: story messages, cues, incoming and outgoing briefs, thinking, text, tool calls with their results, and compactions. Code: `packages/shared/src/agentHistoryApi.ts`, `packages/server/src/{api/agentHistory,db/agentTurnReads}.ts`, `packages/client/src/features/chat/{AgentHistory,AgentHistoryPage}.tsx`, `agentHistoryPlace.ts` and `agent/historyReader.ts`.
