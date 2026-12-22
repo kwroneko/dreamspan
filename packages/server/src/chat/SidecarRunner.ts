@@ -686,15 +686,13 @@ export class SidecarRunner extends Context.Service<
           }).pipe(
             Effect.tap(() =>
               active.get(key) === entry && completedResult && input.onComplete
-                ? withStageScripts(
-                    { reader, userId: input.userId, rolloutId: input.parentRolloutId },
-                    completedResult
-                  ).pipe(
-                    Effect.flatMap(input.onComplete),
-                    Effect.catch((err) =>
-                      Effect.logWarning(`Background stage chaining after ${input.stageId} failed`, err)
+                ? input
+                    .onComplete(completedResult)
+                    .pipe(
+                      Effect.catch((err) =>
+                        Effect.logWarning(`Background stage chaining after ${input.stageId} failed`, err)
+                      )
                     )
-                  )
                 : Effect.void
             ),
             Effect.ensuring(release(entry)),
@@ -962,9 +960,6 @@ export class SidecarRunner extends Context.Service<
             }
           }
 
-          for (const [id, result] of completed)
-            completed.set(id, yield* withStageScripts({ reader, userId, rolloutId: material.rolloutId }, result))
-
           const targets =
             stageId === undefined
               ? plan.backgroundStages
@@ -1004,14 +999,30 @@ export class SidecarRunner extends Context.Service<
           const launched = new Set<string>()
           const manualMutex = getVersionMutex(versionId)
 
-          const launchReady = (): Effect.Effect<boolean> =>
+          const launchReady = (): Effect.Effect<boolean, NotFound> =>
             Effect.gen(function* () {
               let started = false
-              for (const bg of targets) {
-                if (launched.has(bg.stage.id)) continue
-                const ready = bg.effectiveAfter.every((depId) => !targetSet.has(depId) || completed.has(depId))
-                if (!ready) continue
-                launched.add(bg.stage.id)
+              const ready = targets.filter(
+                (bg) =>
+                  !launched.has(bg.stage.id) &&
+                  bg.effectiveAfter.every((depId) => !targetSet.has(depId) || completed.has(depId))
+              )
+              for (const bg of ready) launched.add(bg.stage.id)
+              // All are read before any starts, so a run asked for again repeats none of them.
+              const sources = yield* Effect.forEach(ready, (bg) =>
+                withStageScripts({ reader, userId, rolloutId: material.rolloutId }, bg, completed)
+              ).pipe(
+                Effect.tapError((error) =>
+                  Effect.logWarning("Reading a background stage's handoffs failed", error).pipe(
+                    Effect.tap(() => Effect.sync(() => ready.forEach((bg) => launched.delete(bg.stage.id))))
+                  )
+                ),
+                Effect.catchTag(["StorageError", "RpcClientError"], () =>
+                  Effect.fail(new NotFound({ entity: "handoff", id: versionId }))
+                )
+              )
+              for (const [i, bg] of ready.entries()) {
+                const from = sources[i]!
                 const stageModel = resolvedSlots.models[bg.stage.modelSlot]?.models[0] ?? mainModel
                 const stagePreset = resolvedSlots.presets[bg.stage.presetSlot]?.preset
                 const resolvedTools = resolveStageTools({
@@ -1027,8 +1038,8 @@ export class SidecarRunner extends Context.Service<
                   mainModelChoice: mainModel
                 })
                 const persistent = bg.stage.continuity === "persistent"
-                const briefs = persistent ? stageBriefs(bg, completed) : []
-                const handoffs = persistent ? "" : buildIncomingHandoffs(bg, completed)
+                const briefs = persistent ? stageBriefs(bg, from) : []
+                const handoffs = persistent ? "" : buildIncomingHandoffs(bg, from)
                 const thinking = bg.stage.thinkingPreservation
                 const seesReply = dependsOnStage(plan, bg.stage.id, plan.reply.stage.id)
                 yield* launch({
@@ -1044,7 +1055,7 @@ export class SidecarRunner extends Context.Service<
                   noteAgent: noteAgentId(workflowData.workflowRef, bg.stage),
                   workflowRef: workflowData.workflowRef,
                   plannedStage: bg,
-                  sources: backgroundSources(bg, completed),
+                  sources: backgroundSources(bg, from),
                   startsBeforeReply: bg.startsBeforeReply,
                   stageContinuity: persistent ? "persistent" : "per_turn",
                   workflowKey: workflowData.workflowKey,
@@ -1091,7 +1102,8 @@ export class SidecarRunner extends Context.Service<
                         onComplete: (outcome) =>
                           Effect.gen(function* () {
                             completed.set(bg.stage.id, outcome)
-                            yield* launchReady()
+                            // Its own work stands. What follows it can be run by hand.
+                            yield* launchReady().pipe(Effect.ignore)
                           })
                       }
                     : {})

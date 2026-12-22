@@ -132,7 +132,6 @@ export const ScriptRun = Schema.Struct({
   calls: Schema.Array(ScriptCall)
 })
 export type ScriptRun = typeof ScriptRun.Type
-export type ScriptCall = ScriptRun["calls"][number]
 
 /**
  * The journal refused a step:
