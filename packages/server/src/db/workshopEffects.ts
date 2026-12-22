@@ -5,6 +5,7 @@ import { displayEndOf, displayLength } from "./displayPath.ts"
 import type { ChatId, StoryAt } from "@dreamspan/shared/chat.ts"
 import { safeAgentDocument, validateAgentDocument } from "./agentDocuments.ts"
 import { historyCurrent, historyFork } from "./historyShared.ts"
+import { chatNoteChange } from "./chatNoteChanges.ts"
 import { itemUses } from "./itemUses.ts"
 import { nextReceiptTime, pendingOperationResult, unwrapOperationResult } from "./operationReceipts.ts"
 import { isDeepStrictEqual } from "node:util"
@@ -322,6 +323,8 @@ const checkedCreation = (ctx: Pick<UndoContext, "sql" | "userId" | "creationEdit
     }>`SELECT coalesce(json_group_array(json_array(id, row_version)), '[]') AS stamp FROM (SELECT id, row_version FROM drafts WHERE target_kind = 'entity_field' AND target_id = ${ref.id} ORDER BY id)`
     if (draftStamp!.stamp !== undo.draftStamp)
       return yield* refuse("Unsaved text on the new item changed since; open its editor first.")
+    const noteChanged = yield* chatNoteChange(ctx.sql, ctx.userId, ref, effect.rolloutId)
+    if (noteChanged) return yield* refuse(noteChanged)
     return ref
   })
 
@@ -464,6 +467,30 @@ export const withSwipeState = Effect.fnUntraced(function* (
   )
 })
 
+/**
+ * Refuses while a made card has other notes than those it came with, naming one added since: the
+ * assistant's own to be undone first, unless its side chat is in the bin, where that can't be done.
+ */
+const checkedNotes = (ctx: Pick<UndoContext, "sql" | "userId">, card: string, active: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const live = yield* ctx.sql<{ id: string; label: string; made: number }>`SELECT e.id, r.label,
+        EXISTS (SELECT 1 FROM rollout_effects x JOIN rollouts o ON o.id = x.rollout_id JOIN chats c ON c.id = o.chat_id
+          WHERE x.target_kind = 'entity' AND x.target_id = e.id AND x.kind = 'library.create' AND x.undone_at IS NULL
+            AND c.deleted_at IS NULL) AS made
+      FROM entities e JOIN entity_refs r ON r.entity_id = e.id JOIN entity_revisions h ON h.id = r.head_revision_id
+      WHERE e.owner_user_id = ${ctx.userId} AND e.kind = 'note' AND e.deleted_at IS NULL
+        AND json_extract(h.doc_json, '$.owner.card') = ${card} ORDER BY made, e.id DESC`
+    const [added] = live.filter((note) => !active.includes(note.id))
+    if (added)
+      return yield* refuse(
+        added.made
+          ? `Undo the note “${added.label}” first.`
+          : `The note “${added.label}” was added to this card since. Move it to the bin first.`
+      )
+    if (live.length !== active.length)
+      return yield* refuse("Notes on this card changed since; open its editor before undoing it.")
+  })
+
 const createUndoer: Undoer = {
   id: "library.create",
   unchanged: libraryUnchanged,
@@ -473,6 +500,13 @@ const createUndoer: Undoer = {
       const undo = effect.undo!
       const ref = yield* lib.ownedRef(ctx.userId, String(undo.refId))
       if (ref.entity_id !== effect.targetId) return yield* refuse()
+      const siblings = yield* ctx.sql<EffectRow>`SELECT * FROM rollout_effects
+        WHERE rollout_id = ${effect.rolloutId} AND tool_call_id = ${effect.toolCallId} AND kind = 'library.create'`
+      const active = ((undo.notes ?? []) as ReadonlyArray<string>).filter(
+        (id) => !siblings.some((row) => row.target_id === id && row.undone_at !== null)
+      )
+      // Before any question: moving the card to the bin anyway would not get past its notes.
+      if (ref.kind === "card") yield* checkedNotes(ctx, effect.targetId, active)
       if (!ctx.binAnyway) {
         const uses = yield* itemUses(ctx.sql, ctx.userId, ref, ctx.apart)
         const changed = yield* checkedCreation(ctx, effect).pipe(
@@ -487,22 +521,10 @@ const createUndoer: Undoer = {
             binConfirmation: { changed: changed !== null, chats: uses.chats, uses: uses.names }
           })
       }
-      if (ref.kind === "card") {
-        const live = yield* ctx.sql<{ id: string }>`SELECT e.id FROM entities e
-          JOIN entity_refs r ON r.entity_id = e.id JOIN entity_revisions h ON h.id = r.head_revision_id
-          WHERE e.owner_user_id = ${ctx.userId} AND e.kind = 'note' AND e.deleted_at IS NULL
-            AND json_extract(h.doc_json, '$.owner.card') = ${effect.targetId}`
-        const siblings = yield* ctx.sql<EffectRow>`SELECT * FROM rollout_effects
-          WHERE rollout_id = ${effect.rolloutId} AND tool_call_id = ${effect.toolCallId} AND kind = 'library.create'`
-        const expected = (undo.notes ?? []) as ReadonlyArray<string>
-        const active = expected.filter((id) => !siblings.some((row) => row.target_id === id && row.undone_at !== null))
-        if (live.length !== active.length || live.some((note) => !active.includes(note.id)))
-          return yield* refuse("Notes on this card changed since; open its editor before undoing it.")
-        for (const id of active) {
-          const sibling = siblings.find((row) => row.target_id === id)
-          if (!sibling) return yield* refuse()
-          yield* checkedCreation(ctx, toRolloutEffect(sibling))
-        }
+      for (const id of ref.kind === "card" ? active : []) {
+        const sibling = siblings.find((row) => row.target_id === id)
+        if (!sibling) return yield* refuse()
+        yield* checkedCreation(ctx, toRolloutEffect(sibling))
       }
       // Drafts moved by ForkCard are restored with their history intact. Refuse if either end
       // was typed on since the tool moved it. The copied drafts stay with the binned copy.

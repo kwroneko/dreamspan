@@ -1092,9 +1092,20 @@ export const makeBin = (sql: SqlClient.SqlClient, defaults: BinLimits, now: () =
 
   const deleteEntity = (userId: UserId, entityId: string) =>
     Effect.gen(function* () {
-      const [entity] = yield* sql<{ id: string; kind: string; label: string | null; bytes: number }>`
+      // A card's or a chat's note that shows a shared note has that one's name: its place tells them apart.
+      const [entity] = yield* sql<{
+        id: string
+        kind: string
+        label: string | null
+        place: string | null
+        bytes: number
+      }>`
         SELECT e.id, e.kind,
           (SELECT label FROM entity_refs WHERE entity_id = e.id LIMIT 1) AS label,
+          (SELECT coalesce((SELECT label FROM entity_refs WHERE entity_id = json_extract(h.doc_json, '$.owner.card') LIMIT 1),
+              (SELECT coalesce(nullif(title, ''), 'Untitled chat') FROM chats WHERE id = json_extract(h.doc_json, '$.owner.chat')))
+            FROM entity_refs r JOIN entity_revisions h ON h.id = r.head_revision_id
+            WHERE r.entity_id = e.id AND e.kind = 'note' AND json_extract(h.doc_json, '$.link') IS NOT NULL) AS place,
           (SELECT coalesce(sum(${sql.literal(`${bytes("doc_json")} + ${bytes("search_text")}`)}), 0) FROM entity_revisions WHERE entity_id = e.id) AS bytes
         FROM entities e WHERE e.id = ${entityId} AND e.owner_user_id = ${userId} AND e.deleted_at IS NULL`
       if (!entity) return yield* new NotFound({ entity: "entity", id: entityId })
@@ -1103,7 +1114,7 @@ export const makeBin = (sql: SqlClient.SqlClient, defaults: BinLimits, now: () =
         kind: "entity",
         targetId: entityId,
         chatId: null,
-        title: entity.label ?? `Untitled ${entity.kind}`,
+        title: entity.place === null ? (entity.label ?? `Untitled ${entity.kind}`) : `Note of “${entity.place}”`,
         excerpt: entity.kind,
         origin: { entityId, kind: entity.kind, label: entity.label },
         byteSize: entity.bytes

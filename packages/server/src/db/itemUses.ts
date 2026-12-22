@@ -1,6 +1,7 @@
 // What still uses a library item, for Undo of its creation: the account's defaults, connections and
-// persona locks, chats on any branch as they are now, the notes that show a shared note, and the
-// presets and workflows that name it. What is in the bin and can come back counts, too, and is named so.
+// persona locks, chats on any branch as they are now (one not started yet, too), the notes that show
+// a shared note, and the presets and workflows that name it. What is in the bin and can come back
+// counts, too, and is named so.
 import type { ChatId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { StateEventData } from "@dreamspan/shared/state.ts"
@@ -78,27 +79,31 @@ interface Use {
 type Where = "now" | "chat" | "branch" | "message"
 const inBin = (name: string) => `${name} in the bin`
 const titled = (title: string | null) => `“${title || "Untitled chat"}”`
+/** SQL: a chat's title, or for the new-chat page's chat before its first turn, what it is. */
+const titleSql = "CASE WHEN c.status = 'pending' THEN NULL ELSE coalesce(c.title, '') END AS title"
 const chatUse = (chat: string, title: string | null, where: Where): Use => ({
   chat,
   binned: where !== "now",
   name:
     where === "now"
-      ? titled(title)
+      ? title === null
+        ? "a new chat not started yet"
+        : titled(title)
       : inBin(where === "chat" ? titled(title) : `a ${where === "branch" ? "branch" : "message"} of ${titled(title)}`)
 })
 
-/** The chats where a reply was made with a card, or by it. */
+/** The chats where a reply was made with a card, or by it: a greeting is one, also before the first turn. */
 const replyUses = (sql: SqlClient.SqlClient, userId: UserId, card: string) =>
   Effect.map(
     sql<{ id: string; title: string | null; binned: number; place: number }>`
-      SELECT c.id, c.title, c.deleted_at IS NOT NULL AS binned,
+      SELECT /* chat:includes-pending: it holds the card, too */ c.id, ${sql.literal(titleSql)}, c.deleted_at IS NOT NULL AS binned,
         min(CASE WHEN s.deleted_at IS NULL AND v.deleted_at IS NULL THEN 0
           WHEN (SELECT b.kind FROM bin_items b WHERE b.id = coalesce(s.bin_item_id, v.bin_item_id)) IN ('message', 'version')
             THEN 2 ELSE 1 END) AS place
       FROM version_participants p CROSS JOIN versions v ON v.id = p.version_id CROSS JOIN slots s ON s.id = v.slot_id
         CROSS JOIN chats c ON c.id = s.chat_id
       WHERE p.entity_id = ${card} AND v.purged_at IS NULL AND s.purged_at IS NULL
-        AND c.owner_user_id = ${userId} AND ${committed(sql, "c")} AND NOT ${sql.literal(takenBackSql("chat", "c"))}
+        AND c.owner_user_id = ${userId} AND NOT ${sql.literal(takenBackSql("chat", "c"))}
       GROUP BY c.id`,
     (rows) =>
       rows.map(({ id, title, binned, place }) => ({
@@ -147,7 +152,7 @@ const placeOf = (sql: SqlClient.SqlClient, row: StateRow) =>
  * branches made before that. `folded`: whether a branch as it is now has it, for what can be
  * switched off again.
  */
-const stateUses = (
+export const stateUses = (
   sql: SqlClient.SqlClient,
   userId: UserId,
   matching: Statement.Fragment,
@@ -158,11 +163,12 @@ const stateUses = (
   }
 ) =>
   Effect.gen(function* () {
-    const rows = yield* sql<StateRow>`SELECT c.id, c.title, c.deleted_at IS NOT NULL AS chat_binned, f.id AS fork,
+    const rows = yield* sql<StateRow>`SELECT /* chat:includes-pending: what it was given holds, too */ c.id,
+        ${sql.literal(titleSql)}, c.deleted_at IS NOT NULL AS chat_binned, f.id AS fork,
         f.deleted_at IS NOT NULL AS fork_binned, f.tip_slot_id, e.slot_id, e.key, e.value_json,
         coalesce((SELECT v.deleted_at IS NOT NULL FROM versions v WHERE v.id = e.version_id), 0) AS version_gone
       FROM chats c CROSS JOIN state_events e ON e.chat_id = c.id CROSS JOIN forks f ON f.chat_id = c.id
-      WHERE c.owner_user_id = ${userId} AND ${committed(sql, "c")} AND f.purged_at IS NULL AND ${matching}
+      WHERE c.owner_user_id = ${userId} AND f.purged_at IS NULL AND ${matching}
         AND ${sql.literal(eventAppliesSql("f.id", "e"))} AND NOT ${sql.literal(takenBackSql("chat", "c"))}
         AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.id = e.version_id AND v.purged_at IS NOT NULL)
       ORDER BY coalesce(e.fork_seq, e.seq)`
