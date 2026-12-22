@@ -16,7 +16,8 @@ export const toolTokens = (tools: ReadonlyArray<Tool>) => tools.reduce((sum, too
 export const legacyRequestTools = (tools: ReadonlyArray<OfferedTool>, loads: ReadonlyMap<string, string> = new Map()) =>
   tools.flatMap((tool): Array<Tool> => {
     if (!tool.deferred) return [tool]
-    const loadedBy = tool.loadedBy === undefined ? undefined : loads.get(tool.loadedBy)
+    const seen = tool.loadedBy === undefined ? undefined : loads.get(tool.loadedBy)
+    const loadedBy = seen === undefined ? undefined : (tool.loader ?? seen)
     return loadedBy === undefined ? [] : [{ ...tool, loadedBy }]
   })
 

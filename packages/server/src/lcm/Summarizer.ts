@@ -20,7 +20,7 @@ import {
   nativeCompactionFormat,
   type ActiveProviderCompaction
 } from "../providers/compaction.ts"
-import { loadPoints } from "../agent/toolLoading.ts"
+import { deferredLoading, wireDefinitions } from "../agent/dispatcher.ts"
 import { JudgeUnavailable } from "../decision/RefusalJudge.ts"
 import { SummaryChecks } from "./OutputChecks.ts"
 import { clipSummary } from "./summaryTool.ts"
@@ -239,7 +239,8 @@ export function makeSummarizer(pool: boolean) {
           )
           const wire = rolloutPrefix(hydrated, model)
           candidate = output.candidate
-          const workshopPiTools = (snapshot.summaryJob?.workshopTools ?? []).map((t) => ({
+          const wireTools = wireDefinitions(snapshot.summaryJob?.workshopTools ?? [])
+          const workshopPiTools = wireTools.declared.map((t) => ({
             name: t.name,
             description: t.description,
             parameters: t.parameters as import("@earendil-works/pi-ai").Tool["parameters"]
@@ -309,33 +310,7 @@ export function makeSummarizer(pool: boolean) {
                 workshopPiTools.length ? workshopPiTools : undefined,
                 model
               )
-              const deferredTools = (snapshot.summaryJob.workshopTools ?? []).filter((t) => t.deferred === true)
-              const deferredLoads =
-                deferredTools.length > 0
-                  ? loadPoints(compactReq.context.messages, new Set(deferredTools.map((d) => d.name)))
-                  : []
-              const loaderByCall = new Map(
-                deferredLoads.length === 0
-                  ? []
-                  : compactReq.context.messages.flatMap((m) =>
-                      m.role === "toolResult" ? [[m.toolCallId, m.toolName] as const] : []
-                    )
-              )
-              const compactToolLoading =
-                deferredTools.length > 0
-                  ? {
-                      api: model.api,
-                      deferred: deferredTools.map(({ name, description, parameters }) => ({
-                        name,
-                        description,
-                        parameters
-                      })),
-                      loads: deferredLoads.map((point) => ({
-                        ...point,
-                        loader: loaderByCall.get(point.toolCallId) ?? "a loading call"
-                      }))
-                    }
-                  : undefined
+              const compactToolLoading = deferredLoading(wireTools, model.api, compactReq.context.messages)
               const priorCompaction: ActiveProviderCompaction | undefined = priorRow
                 ? {
                     id: priorRow.id,

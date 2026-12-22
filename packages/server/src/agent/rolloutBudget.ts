@@ -4,7 +4,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { ImageContent, Message, Tool } from "@earendil-works/pi-ai"
 import type { AssembledRequest, ModelInput, RequestImage } from "../assembler/types.ts"
 import { rolloutPrefix } from "../assembler/wire.ts"
-import { CALL_TOOL, dispatcherMessages } from "./dispatcher.ts"
+import { dispatcherMessages, wireDefinitions } from "./dispatcher.ts"
 import { liveSuffix } from "./messages.ts"
 import type { FrozenTool } from "./tools.ts"
 import { forTarget, rolloutRequest } from "./wire.ts"
@@ -47,22 +47,11 @@ export const rolloutBudget = (
       : turn
   )
   const suffix = liveSuffix(turns, nativeScopeKey ? { nativeScopeKey } : undefined)
-  const dispatch = definitions.some((t) => t.name === CALL_TOOL)
-  const declared = dispatch ? definitions.filter((t) => !t.deferred) : definitions
+  const { dispatch, declared, deferred } = wireDefinitions(definitions)
   const wire = rolloutRequest(
     { ...base, context: { ...base.context, messages } },
     target.api,
-    forTarget(
-      dispatch
-        ? dispatcherMessages(
-            suffix,
-            definitions
-              .filter((t) => t.deferred)
-              .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters as Tool["parameters"] }))
-          )
-        : suffix,
-      target
-    ),
+    forTarget(dispatch ? dispatcherMessages(suffix, deferred) : suffix, target),
     declared as ReadonlyArray<Tool>,
     { ...target, replayReasoning: true, reasoningTarget: target }
   )
@@ -74,8 +63,7 @@ export const rolloutBudget = (
     // Only direct content blocks in user messages and results can be images. Tool arguments,
     // including nested objects named "image" or "image_url", are always ordinary text.
     if ((message.role === "user" || message.role === "toolResult") && Array.isArray(content))
-      for (const part of content)
-        if (part.type === "image") imageTokens += costs.get(part) ?? budgetTokens(undefined)
+      for (const part of content) if (part.type === "image") imageTokens += costs.get(part) ?? budgetTokens(undefined)
     if (chat) {
       const item = chat[index]!
       return message.role === "user" && Array.isArray(item.content)
