@@ -11,6 +11,8 @@ import type { ChatState } from "@dreamspan/shared/state.ts"
 import type { ResolvedPresetSlot, ResolvedWorkflowSlots } from "@dreamspan/shared/workflowResolution.ts"
 import { Effect } from "effect"
 import type { Reader } from "../db/Database.ts"
+import type { LibrarySight } from "./librarySight.ts"
+import type { ToolContext } from "./tools.ts"
 
 /** A chat's folded choices of workflow, models, presets and tools, as `ReadStoryWorkflow` takes them. */
 export const storyWorkflowInput = (state: ChatState) => {
@@ -59,7 +61,8 @@ interface PresetInUse {
 /**
  * `workflow`: whether the chat's replies run its workflow, as a story's do. A workshop's, and a
  * story's in agent mode without a workflow, take the chat's preset or else the account's, and pass
- * over the connection's.
+ * over the connection's. A chat whose workflow is gone can't reply until another is chosen, so it
+ * uses no preset (`preset` null).
  */
 export const setupInUse = (
   reader: Reader["Service"],
@@ -68,12 +71,12 @@ export const setupInUse = (
   { workflow }: { readonly workflow: boolean }
 ) =>
   Effect.gen(function* () {
-    const input = storyWorkflowInput(state)
+    const { workflowBinding, ...without } = storyWorkflowInput(state)
+    const bound = workflow && workflowBinding ? { workflowBinding } : {}
     const read = yield* reader
-      .ReadStoryWorkflow({ userId, ...input })
+      .ReadStoryWorkflow({ userId, ...without, ...bound })
       .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
-    // Its workflow is gone, so it can't reply until another is chosen: what it uses without one.
-    const { workflowBinding: _gone, ...without } = input
+    // Without its workflow, only the model is still known.
     const found = read ?? (yield* reader.ReadStoryWorkflow({ userId, ...without }))
     const slots = JSON.parse(found.resolvedSlotsJson) as ResolvedWorkflowSlots
     const model = slots.models["main"]?.models[0]
@@ -86,6 +89,9 @@ export const setupInUse = (
       ...slot.preset,
       from: slot.source === "default" ? "app" : slot.source
     })
+    const modelInUse = model ? { ...model, connectionName: connection?.name, from: slots.models["main"]!.source } : null
+    if (read === null) return { preset: null, stagePresets: [], model: modelInUse }
+
     const main = slots.presets["main"]
     const resolved: PresetInUse = main ? chosen(main) : { ref: DEFAULT_PRESET_REF, from: "app" }
 
@@ -108,20 +114,24 @@ export const setupInUse = (
       if (known) known.stages.push(stage.name)
       else stages.set(slot.slot.id, { preset: chosen(slot), stages: [stage.name] })
     }
-    return {
-      preset,
-      stagePresets: [...stages.values()],
-      model: model ? { ...model, connectionName: connection?.name, from: slots.models["main"]!.source } : null,
-      workflowGone: read === null
-    }
+    return { preset, stagePresets: [...stages.values()], model: modelInUse }
   })
 export type SetupInUse = Effect.Success<ReturnType<typeof setupInUse>>
 
 /** The library presets among them, by library id. */
 export const libraryPresetsOf = (setup: SetupInUse): ReadonlyArray<string> =>
-  [setup.preset, ...setup.stagePresets.map((stage) => stage.preset)].flatMap(({ ref }) =>
+  [...(setup.preset ? [setup.preset] : []), ...setup.stagePresets.map((stage) => stage.preset)].flatMap(({ ref }) =>
     isBuiltinRef(ref) ? [] : [ref]
   )
+
+/** Whether the assistant may open this preset now without a question. Outside a workshop nothing limits it. */
+const mayOpen = (sight: LibrarySight | undefined, entityId: string) =>
+  Effect.gen(function* () {
+    if (!sight || (yield* sight.inView(entityId))) return true
+    return sight.allows ? yield* sight.allows("library.presets") : false
+  })
+
+type FactsContext = Pick<ToolContext, "reader" | "userId" | "sight">
 
 const FROM: Record<From, string> = {
   chat: "this chat",
@@ -130,7 +140,7 @@ const FROM: Record<From, string> = {
   app: "the app, as nothing else is chosen"
 }
 
-const presetFacts = (reader: Reader["Service"], userId: UserId, preset: PresetInUse, stages?: ReadonlyArray<string>) =>
+const presetFacts = ({ reader, userId, sight }: FactsContext, preset: PresetInUse, stages?: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const from = stages && preset.from === "account" ? "the account's choice for these stages" : FROM[preset.from]
     const forStages = stages ? { stages } : {}
@@ -147,7 +157,9 @@ const presetFacts = (reader: Reader["Service"], userId: UserId, preset: PresetIn
     const ref = yield* reader
       .GetLibraryRef({ userId, refId: preset.ref as RefId })
       .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+    const shown = ref !== null && (yield* mayOpen(sight, ref.entityId))
     const note = [
+      ref && !shown ? "Its name isn't given here, as opening it needs the user's permission." : "",
       preset.from === "chat"
         ? ""
         : `This chat follows a default. Other chats that follow it use this preset too, so an edit reaches them.`,
@@ -159,7 +171,7 @@ const presetFacts = (reader: Reader["Service"], userId: UserId, preset: PresetIn
       .join(" ")
     return {
       id: preset.ref,
-      ...(ref ? { entityId: ref.entityId, name: ref.label } : {}),
+      ...(shown ? { entityId: ref.entityId, name: ref.label } : {}),
       ...(preset.revision === undefined ? {} : { revision: preset.revision }),
       from,
       ...forStages,
@@ -167,9 +179,13 @@ const presetFacts = (reader: Reader["Service"], userId: UserId, preset: PresetIn
     }
   })
 
-/** What `get_cast` says in place of the chat's own choices, which are null while it follows a default. */
-export const setupFacts = (reader: Reader["Service"], userId: UserId, setup: SetupInUse) =>
+/**
+ * What `get_cast` says in place of the chat's own choices, which are null while it follows a default.
+ * It asks the user nothing: a preset the assistant couldn't open without a question goes unnamed.
+ */
+export const setupFacts = (context: FactsContext, setup: SetupInUse) =>
   Effect.gen(function* () {
+    const { reader, userId } = context
     const { model, stagePresets } = setup
     const key = model
       ? yield* reader.GetModel({ userId, modelId: model.model }).pipe(
@@ -178,12 +194,16 @@ export const setupFacts = (reader: Reader["Service"], userId: UserId, setup: Set
         )
       : undefined
     return {
-      preset: yield* presetFacts(reader, userId, setup.preset),
+      preset: setup.preset
+        ? yield* presetFacts(context, setup.preset)
+        : {
+            note: "This chat's workflow is gone, so it uses no preset and can't write a reply until another workflow is chosen."
+          },
       ...(stagePresets.length === 0
         ? {}
         : {
             stagePresets: yield* Effect.forEach(stagePresets, ({ preset, stages }) =>
-              presetFacts(reader, userId, preset, stages)
+              presetFacts(context, preset, stages)
             )
           }),
       model: model
@@ -194,9 +214,6 @@ export const setupFacts = (reader: Reader["Service"], userId: UserId, setup: Set
             ...(key === undefined ? {} : { name: key }),
             from: model.from === "chat" ? "this chat" : "the account's current model"
           }
-        : { note: "No model is chosen for this chat or the account, so it can't write a reply yet." },
-      ...(setup.workflowGone
-        ? { workflowNote: "This chat's workflow is gone, so it can't write a reply until another is chosen." }
-        : {})
+        : { note: "No model is chosen for this chat or the account, so it can't write a reply yet." }
     }
   })
