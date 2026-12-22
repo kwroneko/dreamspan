@@ -11,6 +11,7 @@ import {
   type ScriptRun
 } from "@dreamspan/shared/scriptJournal.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { mediaHeldBy, rolloutMediaHeldBy } from "./media.ts"
@@ -82,28 +83,89 @@ export const callCount = (sql: Sql, scriptId: string) =>
   )
 
 /**
- * The script call that may already have done this, in the run or in one it carries on: a Resume
- * from an earlier step leaves the later scripts of the turn, with what they may have done, in the
- * run it came from and then makes their outer calls again. A call left open by a run that ended
- * counts too. A subagent or a background stage has no version, so its earlier runs are those of the
- * same name it was carried on from.
+ * The run and those it carries on, nearest first. A subagent or a background stage has no version,
+ * so its earlier runs are those of the same name it was carried on from.
  */
-const uncertainCall = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, digest: string) {
-  const carried = yield* sql<{ id: string }>`WITH RECURSIVE up(id, depth) AS (
+const carriedRuns = Effect.fnUntraced(function* (sql: Sql, rolloutId: string) {
+  const carried = yield* sql<{ id: string; depth: number }>`WITH RECURSIVE up(id, depth) AS (
       SELECT ${rolloutId}, 0
       UNION SELECT earlier.id, up.depth + 1 FROM up
         JOIN rollouts r ON r.id = up.id AND r.agent_handle IS NOT NULL
         JOIN rollouts earlier ON earlier.id = r.parent_rollout_id AND earlier.agent_handle = r.agent_handle
         WHERE up.depth < 64
-    ) SELECT id FROM up`
-  const runs = new Set([...(yield* resumeLineage(sql, rolloutId)), ...carried].map((run) => run.id))
+    ) SELECT id, depth FROM up`
+  const runs = [...(yield* resumeLineage(sql, rolloutId)), ...carried].sort((a, b) => a.depth - b.depth)
+  return [...new Set(runs.map((run) => run.id))]
+})
+
+/**
+ * The script call that may already have done this, in the run or in one it carries on: a Resume
+ * from an earlier step leaves the later scripts of the turn, with what they may have done, in the
+ * run it came from and then makes their outer calls again. A call left open by a run that ended
+ * counts too.
+ */
+const uncertainCall = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, digest: string) {
+  const runs = yield* carriedRuns(sql, rolloutId)
   const [found] = yield* sql<{ call_id: string }>`SELECT c.call_id FROM script_runs s
     JOIN rollouts r ON r.id = s.rollout_id JOIN script_calls c ON c.script_id = s.id
-    WHERE s.rollout_id IN (SELECT value FROM json_each(${JSON.stringify([...runs])})) AND c.digest = ${digest}
+    WHERE s.rollout_id IN (SELECT value FROM json_each(${JSON.stringify(runs)})) AND c.digest = ${digest}
       AND (c.status = 'unknown'
         OR (c.status = 'dispatched' AND c.recovery <> 'read' AND r.status NOT IN ('created', 'running')))
     ORDER BY c.issued_at DESC, c.call_id DESC LIMIT 1`
   return found?.call_id ?? null
+})
+
+interface DirectCall {
+  readonly id: string
+  readonly name: string
+  readonly args: unknown
+  result?: { readonly interrupted: boolean; readonly digest: string | null }
+}
+
+/** The model's own calls in a transcript, each with what its result says of it. A refused envelope never ran. */
+const directCalls = (transcript: ReadonlyArray<AgentMessage>) => {
+  const calls: Array<DirectCall> = []
+  const open = new Map<string, DirectCall>()
+  for (const message of transcript) {
+    if (message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted")
+      for (const part of message.content) {
+        if (part.type !== "toolCall" || "dispatchRefusal" in part) continue
+        const call: DirectCall = { id: part.id, name: part.name, args: part.arguments }
+        calls.push(call)
+        open.set(part.id, call)
+      }
+    if (message.role !== "toolResult") continue
+    const call = open.get(message.toolCallId)
+    if (!call) continue
+    open.delete(message.toolCallId)
+    const details = message.details as { interrupted?: unknown; uncertain?: unknown } | null | undefined
+    call.result = {
+      interrupted: details?.interrupted === true,
+      digest: typeof details?.uncertain === "string" ? details.uncertain : null
+    }
+  }
+  return calls
+}
+
+/**
+ * What storage says of a direct call without a result, in the run that made it: it was `done`, it
+ * may have been (`open`), or it was only asked about there (`waited`), which tells nothing of an
+ * earlier run's try.
+ */
+const directEvidence = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, callId: string) {
+  const [sent] = yield* sql<{ status: string }>`SELECT status FROM mcp_calls
+    WHERE rollout_id = ${rolloutId} AND tool_call_id = ${callId} AND method = 'tools/call'
+    ORDER BY attempt DESC, started_at DESC, id DESC LIMIT 1`
+  const server = !sent ? null : sent.status === "complete" || sent.status === "error" ? "answered" : "open"
+  // A server's error receipt can stand for a lost answer, so there the ledger decides.
+  if (server !== null) return { server, state: server === "answered" ? "done" : "open" } as const
+  // A stage's receipt has its scope before the id.
+  const [receipt] = yield* sql`SELECT 1 FROM rollout_receipts WHERE rollout_id = ${rolloutId}
+    AND (tool_call_id = ${callId} OR substr(tool_call_id, -length(${callId}) - 1) = ':' || ${callId}) LIMIT 1`
+  if (receipt) return { server, state: "done" } as const
+  const [asked] = yield* sql<{ status: string }>`SELECT status
+    FROM tool_approvals WHERE rollout_id = ${rolloutId} AND tool_call_id = ${callId}`
+  return { server, state: asked !== undefined && asked.status !== "used" ? "waited" : "open" } as const
 })
 
 export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
@@ -500,6 +562,45 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
           }
         })
       }).pipe(query("RolloutScripts")),
+
+    UncertainDirectCalls: ({ userId, rolloutId }) =>
+      Effect.gen(function* () {
+        yield* ownedRun(sql, userId, rolloutId)
+        const known = new Set<string>()
+        const open: Array<{
+          readonly toolCallId: string
+          readonly tool: string
+          readonly args: unknown
+          readonly digest: string | null
+          readonly server: "answered" | "open" | null
+        }> = []
+        // Nearest first: what a later run says of a call stands over what an earlier one left.
+        for (const id of yield* carriedRuns(sql, rolloutId)) {
+          const [row] = yield* sql<{ transcript_json: string | null }>`SELECT transcript_json
+            FROM rollout_payloads WHERE rollout_id = ${id}`
+          for (const { id: toolCallId, name: tool, args, result } of directCalls(
+            JSON.parse(row?.transcript_json ?? "[]")
+          )) {
+            // One this run still has without a result is the run's own to settle.
+            if (id === rolloutId && result === undefined) continue
+            const digest = result?.digest ?? null
+            // Cut off before its tool ran.
+            if (result?.interrupted && digest === null) continue
+            const key = JSON.stringify([toolCallId, tool, args])
+            if (known.has(key)) continue
+            const call = { toolCallId, tool, args, digest }
+            if (result && !result.interrupted) {
+              known.add(key)
+              if (digest !== null) open.push({ ...call, server: "open" })
+              continue
+            }
+            const { server, state } = yield* directEvidence(sql, id, toolCallId)
+            if (state === "done") known.add(key)
+            if (state === "open") open.push({ ...call, server })
+          }
+        }
+        return open
+      }).pipe(query("UncertainDirectCalls")),
 
     UncertainScriptCall: ({ userId, rolloutId, tool, args }) =>
       Effect.gen(function* () {

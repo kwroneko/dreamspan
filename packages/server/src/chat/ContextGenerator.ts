@@ -499,7 +499,8 @@ export const layer = Layer.effect(
             resume: {
               transcript: resume.transcript,
               historical: (snapshot as ContinuousSnapshot).continuity?.historical ?? 0,
-              ...(resume.continuation === undefined ? {} : { continuation: resume.continuation })
+              ...(resume.continuation === undefined ? {} : { continuation: resume.continuation }),
+              ...(resume.edited === undefined ? {} : { edited: resume.edited })
             }
           },
           resolveImages: (input) =>

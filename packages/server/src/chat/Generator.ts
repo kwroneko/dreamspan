@@ -85,6 +85,8 @@ export interface GenerationRequest {
     readonly snapshot: string
     readonly transcript: ReadonlyArray<unknown>
     readonly continuation?: string
+    /** The call the user gave new arguments (`ResumePlan.edited`). */
+    readonly edited?: string
   }
   /**
    * Partial multi-stage workflow swipe (`rewrite_keep_upstream`, `rerun_stage`, or `rerun_upstream`),

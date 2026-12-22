@@ -342,11 +342,15 @@ export const makeWorkshopGrantReadHandlers = Effect.gen(function* () {
           rollout_id: string
           status: "pending" | "allowed" | "denied" | "cancelled" | "used"
           note: string | null
-        }>`SELECT a.rollout_id, a.status, a.note FROM tool_approvals a
+          uncertain: number | null
+        }>`SELECT a.rollout_id, a.status, a.note, json_extract(a.prompt_json, '$.uncertain') AS uncertain
+          FROM tool_approvals a
           WHERE a.tool_call_id = ${toolCallId} AND a.digest = ${digest}
             AND a.rollout_id IN ${sql.in(runs.map((r) => r.id))}
           ORDER BY a.created_at DESC LIMIT 1`
-        return row ? { rolloutId: row.rollout_id, status: row.status, note: row.note } : null
+        return row
+          ? { rolloutId: row.rollout_id, status: row.status, note: row.note, uncertain: row.uncertain === 1 }
+          : null
       }).pipe(query("ToolApprovalFor")),
     RolloutEffectsForRun: ({ userId, chatId, rolloutId }) =>
       Effect.gen(function* () {
