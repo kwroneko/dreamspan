@@ -278,6 +278,17 @@ export const boardChangeProblem = (value: unknown): string | null => {
   return null
 }
 
+/**
+ * Why a set of `count` boards is too large, or null; `bytes` is its size as compact JSON in UTF-8.
+ * All that is left to ask of a set whose boards were each checked when they were stored.
+ */
+export const boardSetSizeProblem = (count: number, bytes: number): string | null =>
+  count > MAX_BOARDS
+    ? `There are ${count} boards; the most is ${MAX_BOARDS}`
+    : bytes > MAX_SET_BYTES
+      ? `The boards are over ${MAX_SET_BYTES / 1024 ** 2} MiB together as JSON`
+      : null
+
 /** Why a value isn't a storable set of boards, or null. */
 export const boardSetProblem = (value: unknown): string | null => {
   const fields = fieldsOf(value)
@@ -305,5 +316,5 @@ export const boardSetProblem = (value: unknown): string | null => {
   }
   const { active } = value as BoardSet
   if (active !== null && !ids.has(active)) return `active: there is no board ${active}`
-  return bytesOf(value) > MAX_SET_BYTES ? `The boards are over ${MAX_SET_BYTES / 1024 ** 2} MiB together as JSON` : null
+  return boardSetSizeProblem(list.length, bytesOf(value))
 }
