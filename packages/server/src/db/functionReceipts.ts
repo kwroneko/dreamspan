@@ -69,3 +69,24 @@ export const receiptedChange = Effect.fnUntraced(function* (
       }
     : null
 })
+
+/**
+ * The rollout whose receipt answers this call: the run's own, or for a script's call that came with a
+ * copied script, the nearest record it was copied from. An edited copy and a partial swipe keep the
+ * record without its receipt (scriptJournal.ts `cloneScripts`), and a Resume of one has none to copy.
+ */
+export const receiptHolder = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  rolloutId: string,
+  toolCallId: string
+) {
+  const [held] = yield* sql<{ readonly id: string }>`WITH RECURSIVE source(rollout_id, parent, depth) AS (
+      SELECT s.rollout_id, s.source_script_id, 0 FROM script_runs s JOIN script_calls c ON c.script_id = s.id
+        WHERE s.rollout_id = ${rolloutId} AND c.receipt_id = ${toolCallId}
+      UNION ALL SELECT s.rollout_id, s.source_script_id, source.depth + 1
+        FROM source JOIN script_runs s ON s.id = source.parent
+    ) SELECT t.rollout_id AS id FROM source JOIN rollout_receipts t
+      ON t.rollout_id = source.rollout_id AND t.tool_call_id = ${toolCallId}
+    ORDER BY source.depth LIMIT 1`
+  return held?.id ?? rolloutId
+})

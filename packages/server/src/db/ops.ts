@@ -1172,7 +1172,8 @@ const FunctionReadOps = RpcGroup.make(
   }),
   /**
    * What an earlier call of the rollout changed on its branch, from the call's receipt: null without
-   * one, for a refused call's and for another tool's. Reads only.
+   * one, for a refused call's and for another tool's. For a call of a script the rollout got as a
+   * copy, the receipt may be that of the record it was copied from. Reads only.
    */
   Rpc.make("RecoverFunctionChange", {
     payload: { userId: UserId, rolloutId: Schema.String, toolCallId: Schema.String },
