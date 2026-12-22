@@ -2369,8 +2369,17 @@ export const layer = Layer.effect(
           }
           const snapshotLiveStages = (): ReadonlyArray<VersionStage> => [...liveStages.values()]
           const chatStateMutex = yield* Semaphore.make(1)
-          /** What a stage's direct calls may have done, for the scripts of every other stage of the turn. */
-          const uncertainDirect = makeUncertainDirect()
+          /**
+           * What a stage's direct calls may have done, for the scripts of every other stage of the turn,
+           * a kept one's included. Undefined where no blocking stage has or had scripts: there is
+           * nothing to compare then, and its stages run as they always did.
+           */
+          const uncertainDirect = [...Object.entries(savedJavaScript ?? {}), ...runningJavaScript].some(
+            ([id, record]) =>
+              plan.byId[id]?.stage.blocking !== false && usesJavaScript((record as RunJavaScript | null) ?? undefined)
+          )
+            ? makeUncertainDirect()
+            : undefined
           const keptMessages = (request.splitSwipe?.keptMessages ?? []) as ReadonlyArray<AgentMessage>
           const keptSegments = sliceTranscriptStages(keptMessages)
           let accumulatedSteps: Array<RolloutStep> = []
@@ -2838,7 +2847,7 @@ export const layer = Layer.effect(
                   },
                   receiptScope: stage.id,
                   chatStateMutex,
-                  uncertainDirect,
+                  ...(uncertainDirect ? { uncertainDirect } : {}),
                   reader,
                   writer,
                   media: makeMediaFor(rolloutId, stageImageModels),
@@ -3354,7 +3363,7 @@ export const layer = Layer.effect(
                       },
                       receiptScope: replyStage.id,
                       chatStateMutex,
-                      uncertainDirect,
+                      ...(uncertainDirect ? { uncertainDirect } : {}),
                       reader,
                       writer,
                       media: makeMediaFor(rolloutId, replyImageModels),

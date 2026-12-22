@@ -13,6 +13,7 @@ import {
   liveJavaScript,
   LiveJavaScriptRefused,
   makeUncertainDirect,
+  openAction,
   refuseRepairedScripts,
   REPEAT_UNCHECKED,
   REPEATED_ACTION,
@@ -25,7 +26,7 @@ import {
 } from "./javascript/liveRun.ts"
 import { type ScratchActor, ScratchActors } from "./javascript/scratchActors.ts"
 import { directRefusal, requestLoading, wireMessages, wireOffer } from "./javascript/wireOffer.ts"
-import { scriptJournal, usesReservedCallId } from "./scriptJournal.ts"
+import { scriptJournal, scriptRecovery, usesReservedCallId } from "./scriptJournal.ts"
 import { placedSteps } from "./steps.ts"
 import { toolData, toolDataPage, toolDataParts, TOOL_RESULT_CHARS } from "./toolData.ts"
 import { admitsEffect, mayAct } from "./effects.ts"
@@ -296,7 +297,10 @@ export interface AgentRun {
   readonly historyStage?: string
   /** Per-turn mutex serializing `chat_state` tool executions across concurrent parallel waves / sidecars. */
   readonly chatStateMutex?: Semaphore.Semaphore
-  /** The direct actions that may have happened, shared by the stages of one rollout. Absent: the run's own. */
+  /**
+   * The direct actions that may have happened, shared by the stages of one rollout, where any of them
+   * has or had scripts: a stage with JavaScript off then keeps to it too. Absent: the run's own.
+   */
   readonly uncertainDirect?: UncertainDirect
   /** Generalized multi-stage workflow execution descriptor (spec/WORKFLOWS.md §5). */
   readonly stageRun?:
@@ -1178,7 +1182,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         rolloutId,
         scope: receiptScope ?? null
       })
-      const callable = new Set(javaScript?.catalog.tools.map((t) => t.name))
+      /** Its actions are compared with those of scripts: its own, or another stage's. */
+      const guards = javaScript !== undefined || run.uncertainDirect !== undefined
+      const callable = new Set((javaScript?.catalog.tools ?? (guards ? toolOffer : [])).map((t) => t.name))
       /** One of each server's tools: they share its secrets. */
       const guarded = new Map(
         [...tools, ...(run.scriptTools ?? [])].flatMap((tool) =>
@@ -1186,7 +1192,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         )
       )
       /**
-       * What takes the secrets of the servers its scripts can call out of a text that is recorded, by
+       * What takes the secrets of those servers out of a text that is recorded or compared, by
        * server and version. One replaced during the run stays: what was written before may have it.
        */
       const scrubbers = new Map<string, (text: string) => string>()
@@ -1215,7 +1221,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               })
             )
           : Effect.succeed(true)
-      if (javaScript) yield* readSecrets
+      if (guards) yield* readSecrets
+      /** Direct actions made while a secret couldn't be read: they may have one no later read knows. */
+      const madeUnread = new Set<string>()
       const scrub = (text: string) => {
         const clean = [...scrubbers.values()].reduce((out, scrubServer) => scrubServer(out), text)
         return run.scriptHost?.scrub?.(clean) ?? clean
@@ -2151,9 +2159,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         authorize: run.subagent?.authorize,
         // A script's calls are compared with its journal as they are issued. This is the rest: a
         // direct call with the scripts' actions, and a script's with the direct ones.
-        ...(javaScript
+        ...(guards
           ? {
-              repeated: ({ tool, args, nested }) =>
+              repeated: ({ tool, id, args, nested }) =>
                 nested
                   ? Effect.sync(() =>
                       !secretsKnown
@@ -2165,17 +2173,25 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                             : undefined
                     )
                   : readSecrets.pipe(
-                      // The journal has its calls without their secrets: one that may still have one
-                      // in it would look like another action.
-                      Effect.flatMap((known) =>
-                        known
-                          ? Effect.map(
-                              journal.uncertain(tool.id, recordedArgs(tool.id, takenArgs(tool.id, args))),
-                              (found) => (found === null ? undefined : REPEATED_ACTION)
-                            )
-                          : Effect.succeed(REPEAT_UNCHECKED)
-                      ),
-                      Effect.catchCause(() => Effect.succeed(REPEAT_UNCHECKED))
+                      Effect.flatMap((known) => {
+                        if (known) {
+                          madeUnread.delete(id)
+                          return Effect.map(
+                            journal.uncertain(tool.id, recordedArgs(tool.id, takenArgs(tool.id, args))),
+                            (found) => (found === null ? undefined : REPEATED_ACTION)
+                          )
+                        }
+                        // The journal has its calls without their secrets: one that may still have one
+                        // in it would look like another action. Only one of the same tool can be it.
+                        madeUnread.add(id)
+                        return Effect.map(journal.uncertainTool(tool.id), (found) =>
+                          found === null ? undefined : REPEAT_UNCHECKED
+                        )
+                      }),
+                      // A shipped chat-state change is one write with its receipt, so none is in doubt.
+                      Effect.catchCause(() =>
+                        Effect.succeed(scriptRecovery(tool) === "receipted" ? undefined : REPEAT_UNCHECKED)
+                      )
                     )
             }
           : {}),
@@ -2205,7 +2221,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         }
       ) => {
         const { own, state, again } = ended
-        if (!javaScript || !mayAct(tool)) return null
+        // A stage's steps can be kept by a later run of the turn whose stages do have scripts.
+        if (!(guards || receiptScope) || !mayAct(tool)) return null
         const open = state?.refused
           ? state.refused.uncertain === true
           : own
@@ -2213,15 +2230,17 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               own.isError === true && tool.mcp !== undefined && (await runPromise(executor.mcpUncertain(id)))
             : // A chat-state change is one write with its receipt: without a result it wasn't made.
               (state?.dispatched === true || again === true) && tool.effect !== "chat_state"
+        if (!guards) return open ? { uncertain: openAction(tool.id) } : null
         const action = { toolCallId: scopedCallId(id), tool: tool.id, args: takenArgs(tool.id, args) }
         if (!open) {
           uncertain.settle(action)
           return null
         }
         // The digest is stored, so it is never taken of arguments that may still have a secret.
-        const digest = (await runPromise(readSecrets))
-          ? recordedDigest(action.tool, action.args)
-          : uncheckedAction(action.tool)
+        const digest =
+          (await runPromise(readSecrets)) && !madeUnread.has(id)
+            ? recordedDigest(action.tool, action.args)
+            : uncheckedAction(action.tool)
         uncertain.add(action, digest)
         return { uncertain: digest }
       }

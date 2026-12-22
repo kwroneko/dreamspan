@@ -25,6 +25,7 @@ import {
   callEvidence,
   canRestart,
   closeScript,
+  digestIsClean,
   failedInDoubt,
   fits,
   holdStartersImage,
@@ -38,6 +39,8 @@ import {
   type ScriptCallRow,
   scriptColumns,
   type ScriptRow,
+  storedDigest,
+  storedDigests,
   writeOutcome
 } from "./scriptJournal.ts"
 import { hasRedacted, mayBeSame, REDACTED } from "../redacted.ts"
@@ -101,6 +104,21 @@ const carriedRuns = Effect.fnUntraced(function* (sql: Sql, rolloutId: string) {
   return [...new Set(runs.map((run) => run.id))]
 })
 
+/** A call `c`, of script `s` in run `r`, that may have done something nobody knows of. */
+const inDoubt = (sql: Sql, runs: ReadonlyArray<string>, tool: string) =>
+  sql`s.rollout_id IN (SELECT value FROM json_each(${JSON.stringify(runs)})) AND c.tool = ${tool}
+      AND (c.status = 'unknown'
+        OR (c.status = 'dispatched' AND c.recovery <> 'read' AND r.status NOT IN ('created', 'running')))`
+
+/** The latest script call of a tool in doubt, whatever its arguments: for one that can't be compared. */
+const uncertainOfTool = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, tool: string) {
+  const [found] = yield* sql<{ call_id: string }>`SELECT c.call_id FROM script_runs s
+    JOIN rollouts r ON r.id = s.rollout_id JOIN script_calls c ON c.script_id = s.id
+    WHERE ${inDoubt(sql, yield* carriedRuns(sql, rolloutId), tool)}
+    ORDER BY c.issued_at DESC, c.call_id DESC LIMIT 1`
+  return found?.call_id ?? null
+})
+
 /**
  * The script call that may already have done this, in the run or in one it carries on: a Resume
  * from an earlier step leaves the later scripts of the turn, with what they may have done, in the
@@ -109,26 +127,25 @@ const carriedRuns = Effect.fnUntraced(function* (sql: Sql, rolloutId: string) {
  */
 const uncertainCall = Effect.fnUntraced(function* (sql: Sql, rolloutId: string, tool: string, args: unknown) {
   const runs = yield* carriedRuns(sql, rolloutId)
-  const digest = callDigest(tool, args)
+  const [digest, clean] = storedDigests(callDigest(tool, args))
   const hidden = hasRedacted(args)
   // The secrets taken out can have changed in between, and then the same action has another digest.
   // Only a call that hides something, here or there, is compared by its arguments.
   const found = yield* sql<{ call_id: string; same: number; json: string | null; args_bytes: number }>`SELECT
-      c.call_id, c.digest = ${digest} AS same, p.json, c.args_bytes FROM script_runs s
+      c.call_id, c.digest IN (${digest}, ${clean}) AS same, p.json, c.args_bytes FROM script_runs s
     JOIN rollouts r ON r.id = s.rollout_id JOIN script_calls c ON c.script_id = s.id
     LEFT JOIN script_payloads p ON p.chat_id = r.chat_id AND p.hash = c.args_hash
-    WHERE s.rollout_id IN (SELECT value FROM json_each(${JSON.stringify(runs)})) AND c.tool = ${tool}
-      AND (c.status = 'unknown'
-        OR (c.status = 'dispatched' AND c.recovery <> 'read' AND r.status NOT IN ('created', 'running')))
-      AND (c.digest = ${digest} OR p.json IS NULL OR ${hidden ? 1 : 0} = 1 OR instr(p.json, ${REDACTED}) > 0)
+    WHERE ${inDoubt(sql, runs, tool)}
+      AND (c.digest IN (${digest}, ${clean}) OR (p.json IS NULL AND NOT ${digestIsClean(sql)})
+        OR ${hidden ? 1 : 0} = 1 OR instr(p.json, ${REDACTED}) > 0)
     ORDER BY same DESC, c.issued_at DESC, c.call_id DESC`
   const match = found.find(({ same, json, args_bytes }) =>
     same === 1
       ? true
       : json !== null
         ? mayBeSame(JSON.parse(json), args ?? {})
-        : // Too large to have been kept, so what it hid isn't known. A much smaller one isn't it:
-          // the mark is at most 2.5 times as long as the secret it stands for.
+        : // Too large to have been kept, and one of the two hides something, or may. A much smaller
+          // one isn't it: the mark is at most 2.5 times as long as the secret it stands for.
           hidden || jsonBytes(args ?? {}) * 2.5 >= args_bytes
   )
   return match?.call_id ?? null
@@ -290,7 +307,7 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
           tool,
           recovery,
           status: "issued",
-          digest,
+          digest: storedDigest(digest, args, kept),
           args_hash: kept ? yield* putPayload(sql, script.chat_id, args ?? {}) : null,
           args_bytes: bytes,
           media_json: JSON.stringify(media),
@@ -687,10 +704,12 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
         return open
       }).pipe(query("UncertainDirectCalls")),
 
-    UncertainScriptCall: ({ userId, rolloutId, tool, args }) =>
+    UncertainScriptCall: ({ userId, rolloutId, tool, ...call }) =>
       Effect.gen(function* () {
         yield* ownedRun(sql, userId, rolloutId)
-        return yield* uncertainCall(sql, rolloutId, tool, args)
+        return yield* "args" in call
+          ? uncertainCall(sql, rolloutId, tool, call.args)
+          : uncertainOfTool(sql, rolloutId, tool)
       }).pipe(query("UncertainScriptCall"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
 })

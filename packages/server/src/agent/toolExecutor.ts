@@ -219,6 +219,7 @@ export interface ToolExecutorDeps {
   readonly repeated?:
     | ((call: {
         readonly tool: RolloutTool<never>
+        readonly id: string
         readonly args: unknown
         readonly nested: boolean
       }) => Effect.Effect<string | undefined>)
@@ -349,7 +350,7 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
     const { repeated } = deps
     const admitted =
       repeated && mayAct(tool) && !tool[nestedCaller]
-        ? Effect.flatMap(repeated({ tool, args, nested: parent !== undefined }), (text) =>
+        ? Effect.flatMap(repeated({ tool, id, args, nested: parent !== undefined }), (text) =>
             text === undefined
               ? permitted
               : Effect.succeed(

@@ -298,7 +298,9 @@ export const scriptJournal = (run: {
      * For a direct call with outside effects: the script call, of this run or one it resumes, that
      * may already have done the same, or null.
      */
-    uncertain: (tool: string, args: unknown) => reader.UncertainScriptCall({ userId, rolloutId, tool, args })
+    uncertain: (tool: string, args: unknown) => reader.UncertainScriptCall({ userId, rolloutId, tool, args }),
+    /** The same of any call of the tool, where a direct call's arguments can't be compared. */
+    uncertainTool: (tool: string) => reader.UncertainScriptCall({ userId, rolloutId, tool })
   }
 }
 

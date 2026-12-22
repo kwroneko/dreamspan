@@ -9431,10 +9431,10 @@ const ScriptJournalReadOps = RpcGroup.make(
   }),
   /**
    * The direct calls of this run and the runs it carries on, of every workflow stage, that may have
-   * acted, though its own transcript needn't have them any more: those marked so (`digest`), and
-   * those nothing answered. For the latter the caller knows the tool, and whether it acts at all.
-   * One that a later run, or this one, settled is left out. `args` are the model's own, before its
-   * tool's schema converted them.
+   * acted, though its own transcript needn't have them any more: those marked so (`digest`, or what
+   * stands in for one), and those nothing answered. For the latter the caller knows the tool, and
+   * whether it acts at all. One that a later run, or this one, settled is left out. `args` are the
+   * model's own, before its tool's schema converted them.
    */
   Rpc.make("UncertainDirectCalls", {
     payload: { userId: UserId, rolloutId: Schema.String },
@@ -9452,9 +9452,17 @@ const ScriptJournalReadOps = RpcGroup.make(
     ),
     error: Schema.Union([NotFound, StorageError])
   }),
-  /** The script call that may already have done this, here or in a run this one resumes, for a direct call. */
+  /**
+   * The script call that may already have done this, here or in a run this one resumes, for a direct
+   * call. Without `args`: any call of that tool that may have acted, for one that can't be compared.
+   */
   Rpc.make("UncertainScriptCall", {
-    payload: { userId: UserId, rolloutId: Schema.String, tool: Schema.String, args: Schema.Unknown },
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      tool: Schema.String,
+      args: Schema.optionalKey(Schema.Unknown)
+    },
     success: Schema.NullOr(Schema.String),
     error: Schema.Union([NotFound, StorageError])
   })

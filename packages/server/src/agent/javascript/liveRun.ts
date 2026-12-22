@@ -241,7 +241,13 @@ export const actionDigest = (tool: string, args: unknown) => argsDigest({ tool, 
  */
 export const uncheckedAction = (tool: string) => `unchecked:${tool}`
 
-/** One direct call that may have acted, by `actionDigest`. */
+/**
+ * In place of a digest, for an uncertain action of a workflow stage in a turn without scripts: no
+ * secrets are read there. A later run of the turn that has scripts compares the call's arguments.
+ */
+export const openAction = (tool: string) => `open:${tool}`
+
+/** One direct call that may have acted, by `actionDigest`, `uncheckedAction` or `openAction`. */
 export interface UncertainAction {
   readonly toolCallId: string
   readonly digest: string

@@ -16,7 +16,17 @@ import type { RolloutTool } from "../src/agent/tools.ts"
 import { serverLayer } from "./support/config.ts"
 import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
 import { eventually } from "./support/generation.ts"
-import { chosen, config, offerTool, outcome, run, transcriptOf, turns } from "./support/javascriptSession.ts"
+import {
+  chosen,
+  config,
+  description,
+  edit,
+  offerTool,
+  outcome,
+  run,
+  transcriptOf,
+  turns
+} from "./support/javascriptSession.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { gate, parents, resume, task, toolResults, workshop } from "./support/subagentFlow.ts"
 
@@ -163,6 +173,37 @@ describe("a run whose servers have secrets", () => {
       const results = toolResults(parents(mock.requests()).at(-1)!.messages).map((r) => toolDataParts(r).text)
       for (const at of [2, 3, 4, 5]) assert.include(results[at]!, REPEATED_ACTION, `result ${at}`)
       assert.deepStrictEqual(made, ["Mira", "Tobin", "Ana"].map(parcelTo))
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+
+  it.live("while a secret can't be read, makes direct actions that no script left in doubt", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      let lose = () => Promise.resolve<unknown>(undefined)
+      let restore = lose
+      const { api, chat, events, mock, made, ...shop } = yield* keyed(
+        settings.dataDir,
+        turns(
+          () => lose().then(() => sends("Mira", "first")),
+          { call: { name: "edit_card", args: edit("Changed while the key was lost."), id: "edit" } },
+          () => restore().then(() => scripts("Ana", "later")),
+          scripts("Mira", "same")
+        ),
+        () => Promise.resolve()
+      )
+      ;({ lose, restore } = shop)
+      const versionId = yield* task(api, chat, "run it")
+      assert.strictEqual((yield* outcome(events, versionId)).status, "complete")
+      const results = toolResults(parents(mock.requests()).at(-1)!.messages).map((r) => toolDataParts(r).text)
+      for (const at of [0, 1]) assert.notInclude(results[at]!, REPEAT_UNCHECKED, `result ${at}`)
+      assert.strictEqual(yield* description(api), "Changed while the key was lost.")
+      // It was made with a key nobody read then, so its record can't tell another action from it.
+      assert.include(results[2]!, REPEAT_UNCHECKED)
+      assert.include(results[3]!, REPEATED_ACTION)
+      assert.deepStrictEqual(made, [parcelTo("Mira")])
+      assert.deepStrictEqual(uncertainActions(yield* transcriptOf(settings.dataDir, versionId)), [
+        { toolCallId: "first", digest: uncheckedAction("send_parcel") }
+      ])
     }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
   })
 })
