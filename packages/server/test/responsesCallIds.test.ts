@@ -542,6 +542,7 @@ describe("include_call_ids", () => {
         outerCallId: "call_1|fc_1",
         scope: "gm",
         hiddenRoll: false,
+        usedMap: false,
         calls: [child(id, "The bridge is out."), child(`${id}|2`, "SECRET")]
       }
     ]

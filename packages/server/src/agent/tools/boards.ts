@@ -5,6 +5,7 @@ import type { Board, BoardImage, BoardItem, BoardPoint, BoardSet } from "@dreams
 import { boardMediaIds, cellName, publicBoard } from "@dreamspan/shared/boardEngine.ts"
 import { Type, type Static } from "@earendil-works/pi-ai"
 import { Effect } from "effect"
+import { BOARD_DRAFTS } from "../../db/ops.ts"
 import { SUPPORTED_IMAGE_MIMES } from "../../providers/imageGen.ts"
 import {
   type BoardEdit,
@@ -406,7 +407,7 @@ export const previewBoardTool: RolloutTool<Static<typeof previewParams>> = {
           const kept = packDraft(board, from ? from.base : boardPrint(saved))
           if (!(yield* ctx.writer.SaveBoardDraft({ userId: ctx.userId, rolloutId: ctx.rolloutId, ...kept })))
             return yield* refuse(
-              "This run has as many map drafts as it may keep. Save one, or continue without a preview."
+              `This run has made ${BOARD_DRAFTS} map drafts, the most it may, so no other change can be previewed. Save the best with its draft reference, or change the map with edit_board.`
             )
           ref = kept.ref
         } else board = from?.board ?? (yield* pick(set, id))

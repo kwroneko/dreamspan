@@ -402,6 +402,9 @@ import {
 } from "@dreamspan/shared/chatSetupApi.ts"
 import { AssemblyFailed } from "../assembler/types.ts"
 
+/** Map drafts one run keeps; a subagent has its own. */
+export const BOARD_DRAFTS = 16
+
 const StorageErrorReason = Schema.Literals(["busy", "constraint", "corrupt", "other"])
 
 /** A library entry an assembly read: its entity, the ref (null: the entity's upstream) and the revision read. */
@@ -7880,6 +7883,7 @@ const ReadOpsOwn = RpcGroup.make(
           ),
           referenceManifest: Schema.optionalKey(Schema.String),
           assetsManifest: Schema.optionalKey(Schema.String),
+          namesMap: Schema.optionalKey(Schema.Boolean),
           splitPhase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
           stageId: Schema.optionalKey(Schema.String),
           workflowRef: Schema.optionalKey(Schema.String),
@@ -8575,6 +8579,12 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("GetBoardDraft", {
     payload: { userId: UserId, rolloutId: Schema.String, ref: Schema.String },
     success: Schema.NullOr(Schema.String),
+    error: StorageError
+  }),
+  /** The draft the run, or one it carries on, previewed last. */
+  Rpc.make("LastBoardDraft", {
+    payload: { userId: UserId, rolloutId: Schema.String },
+    success: Schema.NullOr(Schema.Struct({ ref: Schema.String, board: Schema.String })),
     error: StorageError
   }),
   Rpc.make("RolloutToolReceipt", {

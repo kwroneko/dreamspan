@@ -56,9 +56,9 @@ Open **Chat actions → Maps** in a roleplay chat. Try **Ruined chapel** and cho
 
 ### Let the Game Master draw
 
-Choose **TTRPG (GM + Writer)**, **TTRPG + Illustrated** or **TTRPG (Research + GM Writer)**. Try asking the GM to draw the next encounter, check the routes and show the scene when you enter. On a later turn, ask to open a door or move a token. The GM can draw with shapes and symbols alone. A picture can also serve as its backdrop.
+Choose **TTRPG (GM + Writer)**, **TTRPG + Illustrated** or **TTRPG (Research + GM Writer)**. Try asking the GM to draw the next encounter, check the routes and show the scene when you enter. On a later turn, ask to open a door or move a token. The GM can draw with shapes and symbols alone. A picture can also serve as its backdrop: the GM can find and look at images you attached or saved. To let it make new ones, choose **Tools** by the message box and add an image model to the **Image tools** slot.
 
-For a custom workflow, open the stage's **Built-in tools → Maps**. Enable reading, previewing, measuring and editing as needed. To create background images with a provider, also enable image generation under **Visual assets** and configure an image model. To ask a separate helper to prepare a map, enable the story helper under **Subagents**. The GM chooses whether to ask and whether to save the result. The [agent guide](BOARD-TOOLS.md) shows how a script can draw and test a map in one call.
+For a custom workflow, open the stage's **Built-in tools → Maps**. Enable reading, previewing, measuring and editing as needed. To create background images with a provider, also give the stage a tool slot and add an image model to it. To ask a separate helper to prepare a map, enable the story helper under **Subagents**. The GM chooses whether to ask and whether to save the result. The [agent guide](BOARD-TOOLS.md) shows how a script can draw and test a map in one call.
 
 ### Make and manage scenes
 

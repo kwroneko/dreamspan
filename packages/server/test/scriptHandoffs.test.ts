@@ -103,7 +103,7 @@ describe("a script's calls in a handoff", () => {
     calls: ReadonlyArray<ScriptHandoffCall>,
     scope: string | null = "gm",
     hiddenRoll = false
-  ): ScriptHandoff => ({ outerCallId, scope, hiddenRoll, calls })
+  ): ScriptHandoff => ({ outerCallId, scope, hiddenRoll, usedMap: false, calls })
   const tool = (name: string, effect: string, fields: ReadonlyArray<string> = []) =>
     ({
       name,
@@ -174,6 +174,37 @@ describe("a script's calls in a handoff", () => {
     // A definition the stage may lack when it is read back changes nothing, whatever it says.
     const known = [tool("write_note", "read", ["content", "title"]), tool("run_js", "chat_state", ["code"])]
     assert.strictEqual(handoff({ ...gm, tools: known }), brief)
+  })
+
+  it("passes on no map reading a stage chose, only a change's public line and what used no map", () => {
+    const secret = "guard SECRET_CELL"
+    const later = (id: string, code: string, text: string) => said(id, "run_js", { code }, text)
+    const brief = handoff({
+      ...choosing("1", "2", "3", "4", "5", "e", "p"),
+      messages: [
+        ...later("0", "return 1", "Before the map"),
+        ...said("1", "read_board", {}, secret),
+        ...said("2", "ask_helper", {}, `${secret}: draft-0123456789abcdef0123`),
+        ...later("3", CODE, secret),
+        ...later("4", 'return scratch.get("map")', secret),
+        ...later("5", "return 2 + 2", "ORDINARY_RESULT")
+      ],
+      scripts: [
+        {
+          ...script("3", [
+            child("e", "edit_board", "On the map “Keep”: Mira moved A1 → B2.\nSaved keep: SECRET", {
+              state: ["board.put"]
+            }),
+            child("p", "preview_board", secret)
+          ]),
+          usedMap: true
+        }
+      ]
+    })
+    assert.notInclude(brief, "SECRET")
+    assert.notMatch(brief, /read_board|preview_board|ask_helper/)
+    inOrder(brief, ["ORDINARY_RESULT", "Brief:\nGo on."])
+    assert.include(brief, "- On the map “Keep”: Mira moved A1 → B2.")
   })
 
   it("keeps a background stage's records, which have no scope", () => {

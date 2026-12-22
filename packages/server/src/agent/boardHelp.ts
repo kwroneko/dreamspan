@@ -40,13 +40,13 @@ Positions are cells [x,y] from the top left: x goes right, y down. [0,0] is A1, 
 
 Map fields (set): name, width and height (1 to 256 cells), scale (story units per cell, 5), unit ("ft"), grid (true), theme (stone, parchment, forest, night), summary, background {mediaId, x, y, width, height, rotation, opacity}. A background covers the map unless placed; its x, y, width and height are in cells, and its rotation is in degrees around its middle.
 
-Items have an id you choose and a kind. Keep ids when things move. Later items are drawn on top.
+Items have an id you choose and a kind. Keep ids when things move. The map is drawn in this order: background, floor shapes (rect, circle, polygon and line, in the order of the items), grid, walls, doors, props, text, tokens. So among floor shapes put the largest first.
 - rect: x, y, width, height. circle: x, y, radius. line, wall: points [[x,y],…], 2 or more. polygon: points, 3 or more.
 - door: x, y on a wall, and open (false). prop: x, y, and mark: pillar, altar, torch, tree, rock, chest, stairs, tent, tower, well.
 - token: x, y. text: x, y, label. A prop or token may have radius and a mediaId for a picture.
 - Any: label, detail, fill and stroke ("#rrggbb"), weight (line width in cells), opacity (0 to 1), hidden, blocksMove, blocksSight.
 Walls, pillars and closed doors block movement and sight unless you say otherwise. A door makes its own gap in the wall it stands on.
-hidden: true keeps an item off the player's map. It can't hide what is painted in a background picture.
+The player can read the map's name and summary, and the label and detail of every item that isn't hidden. Secrets belong only on items with hidden: true, which keeps the whole item off the player's map. It can't hide what is painted in a background picture.
 
 A new map, shown at once:
 edit_board(${JSON.stringify(BOARD_EXAMPLE)})
@@ -58,4 +58,4 @@ To check a map before the player sees it, give the same set, put, patch and drop
 
 With ask_helper you can leave a large map to the helper: say what is where and what is hidden, and ask for its draft. It can only preview; you save the draft it reports in the same way.
 
-To use a picture, give its mediaId (from list_assets or generate_image) as the background, preview with the grid, and adjust its x, y, width and height until walls and doors line up.`
+To use a picture, find one with list_assets and look at it with inspect_image, or make one with generate_image if you have it. Give its mediaId as the background, preview with the grid, and adjust its x, y, width and height until walls and doors line up.`

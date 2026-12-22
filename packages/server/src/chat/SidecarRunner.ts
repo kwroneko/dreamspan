@@ -43,7 +43,8 @@ import { mcpOutputs } from "../agent/javascript/toolDocs.ts"
 import { finalJavaScript, javaScriptAssembly, sameRunModel, tellJavaScript } from "../assembler/javaScriptPrompt.ts"
 import { type BoundImageModel, type FrozenTool, type RolloutTool, frozenTool, offeredFor } from "../agent/tools.ts"
 import { type McpWorkshopEntry, mcpLoadingOverrides, mcpSkillOf } from "../agent/tools/mcp.ts"
-import { VISUAL_MEDIA_TOOL_IDS } from "../agent/tools/visualMedia.ts"
+import { wantsAssetsManifest } from "../agent/tools/visualMedia.ts"
+import { BOARD_TOOL_IDS } from "../agent/boardEdits.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
 import {
   buildIncomingHandoffs,
@@ -335,9 +336,9 @@ export class SidecarRunner extends Context.Service<
               continuity: input.stageContinuity ?? "per_turn"
             })
             if (!pinned || active.get(key) !== entry) return yield* Effect.interrupt
-            const hasVisualTools = input.tools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id))
+            const hasMapTools = input.tools.some((t) => BOARD_TOOL_IDS.has(t.id))
             const hasMcpTools = input.tools.some((t) => t.mcp !== undefined)
-            const assetsManifest = hasVisualTools
+            const assetsManifest = wantsAssetsManifest(input.tools)
               ? yield* buildStoryAssetsManifest(reader, {
                   userId: input.userId,
                   chatId: input.chatId,
@@ -406,6 +407,7 @@ export class SidecarRunner extends Context.Service<
                 ...(input.workingBudget !== undefined ? { workingBudget: input.workingBudget } : {}),
                 ...(input.referenceManifest ? { referenceManifest: input.referenceManifest } : {}),
                 ...(assetsManifest ? { assetsManifest } : {}),
+                ...(hasMapTools ? { namesMap: true } : {}),
                 ...(markerSkills ? { skills: markerSkills } : {}),
                 ...(input.briefs?.length
                   ? { pendingReminders: input.briefs.map(({ kind, title, content }) => ({ kind, title, content })) }

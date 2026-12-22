@@ -9,6 +9,7 @@ import { Type, type Static } from "@earendil-works/pi-ai"
 import { Effect } from "effect"
 import type { ImageGenerationMeta } from "../../db/ops.ts"
 import type { ImageAspectRatio, ImageGenReference, ImageReferenceRole } from "../../providers/imageGen.ts"
+import { BOARD_TOOL_IDS } from "../boardEdits.ts"
 import { savedToolResult } from "../toolData.ts"
 import {
   parallelRead,
@@ -763,3 +764,13 @@ export const VISUAL_MEDIA_TOOL_IDS: ReadonlySet<string> = new Set([
   "save_asset",
   "set_chat_background"
 ])
+
+const PLACES_IMAGES: ReadonlySet<string> = new Set(["attach_image", "save_asset", "set_chat_background"])
+
+/**
+ * Whether each request of a run with these tools lists the story's images (`<story_assets>`). Not
+ * where they only serve its maps: it then looks them up with `list_assets` when a map needs art.
+ */
+export const wantsAssetsManifest = (tools: ReadonlyArray<{ readonly id: string }>): boolean =>
+  tools.some(({ id }) => VISUAL_MEDIA_TOOL_IDS.has(id)) &&
+  (tools.some(({ id }) => PLACES_IMAGES.has(id)) || !tools.some(({ id }) => BOARD_TOOL_IDS.has(id)))

@@ -3,7 +3,7 @@
 // tool filter for optional Phase 3 (Post-reply sync).
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { FrozenTool } from "./tools.ts"
-import { BOARD_TOOL_IDS, boardHandoffLine } from "./boardEdits.ts"
+import { BOARD_TOOL_IDS, boardHandoffLine, mapReadings } from "./boardEdits.ts"
 import { toolDataParts } from "./toolData.ts"
 
 /** Structured handoff payload produced by Phase 1's `finish_prep` tool (or plain-text fallback). */
@@ -153,10 +153,11 @@ export const buildTurnPrep = (
   const requestedIds = [...new Set((handoff.includeCallIds ?? []).map((id) => id.trim()).filter(Boolean))]
   if (requestedIds.length > 0) {
     const byId = new Map(calls.map((c) => [c.id, c]))
+    const unsaid = mapReadings(calls)
     const blocks: Array<string> = []
     for (const id of requestedIds) {
       const call = byId.get(id)
-      if (!call) continue
+      if (!call || unsaid.has(call)) continue
       // Avoid duplicating roll_dice verbatim if already included above
       if (call.name === "roll_dice" && !call.isError) continue
       const meta = toolByName.get(call.name)

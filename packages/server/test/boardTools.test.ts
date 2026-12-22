@@ -1,20 +1,21 @@
 // The map tools in real turns (ARCHITECTURE.md "Agent map tools"): a Game Master stage, a Writer
 // without tools and a story helper against a scripted loopback provider. Synthetic stories only.
 import { assert, describe, it } from "@effect/vitest"
-import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
+import { builtinModelSlot, builtinPresetSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
 import { publicBoard } from "@dreamspan/shared/boardEngine.ts"
 import type { Chat, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
 import { Effect } from "effect"
+import sharp from "sharp"
 import { BOARD_EXAMPLE } from "../src/agent/boardHelp.ts"
 import { OFFSTAGE } from "../src/agent/boardEdits.ts"
 import { boardTools } from "../src/agent/tools/boards.ts"
 import type { RolloutTool, ToolContext } from "../src/agent/tools.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
-import { client, serverLayer, testConfig } from "./support/config.ts"
+import { client, serverLayer, serverPort, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { stage } from "./support/javaScriptPlanner.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
@@ -80,17 +81,20 @@ const table = Effect.gen(function* () {
       }),
       (workflow) => workflow.id as string
     )
-  const play = (ref: string, vision = true) =>
+  const play = (ref: string, vision = true, before: Effect.Effect<void> = Effect.void) =>
     generateReply(api, {
       connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
       model: { tools: true, vision, context: 200_000 },
       before: (chat) =>
-        api.ChangeCast({
-          chatId: chat.id,
-          forkId: chat.currentForkId,
-          slotId: chat.activeLeafSlotId,
-          change: { _tag: "Workflow", ref }
-        })
+        Effect.andThen(
+          before,
+          api.ChangeCast({
+            chatId: chat.id,
+            forkId: chat.currentForkId,
+            slotId: chat.activeLeafSlotId,
+            change: { _tag: "Workflow", ref }
+          })
+        )
     })
   const next = (played: { readonly chat: Chat; readonly events: Parameters<typeof finished>[0] }, content: string) =>
     Effect.gen(function* () {
@@ -121,7 +125,15 @@ describe("a Game Master with maps", () => {
         ][results.length]!()
       const played = yield* t.play("builtin:ttrpg-gm")
       assert.strictEqual(played.version.status, "complete", JSON.stringify(played.version.error))
-      for (const name of MAPS) assert.include(toolNames(t.seen.gm[0]!), name)
+      for (const name of [...MAPS, "list_assets", "inspect_image"]) assert.include(toolNames(t.seen.gm[0]!), name)
+      // Nothing makes images here, and the story's aren't listed on each turn for it.
+      assert.notInclude(toolNames(t.seen.gm[0]!), "generate_image")
+      assert.notInclude(textOf(t.seen.gm[0]!), "<story_assets>")
+      assert.notInclude(textOf(t.seen.gm[0]!), "<story_map>")
+      const finishing = (t.seen.gm[0] as { tools: ReadonlyArray<{ function: { name: string } }> }).tools.find(
+        (tool) => tool.function.name === "finish_stage"
+      )
+      assert.include(JSON.stringify(finishing), "put what the next stage needs of it in the brief")
       const [help, preview, saved] = toolResults(t.seen.gm.at(-1)!.messages as never)
       assert.include(help, "[0,0] is A1")
       assert.include(preview, "Player view")
@@ -167,7 +179,8 @@ describe("a Game Master with maps", () => {
               "call_3"
             ),
           () => call("edit_board", { revision: revisionIn(results[0]!), patch: [{ id: "mira", y: 5 }] }, "call_4"),
-          () => finish("The door gives way.")
+          // What it read and measured is asked for too: neither may reach the Writer.
+          () => finish("The door gives way.", { include_call_ids: ["call_1", "call_2", "call_3"] })
         ][results.length]!()
       const second = yield* t.next(played, "I force the door and step in.")
       const [read, measured, moved, stale] = toolResults(t.seen.gm.at(-1)!.messages as never)
@@ -175,6 +188,16 @@ describe("a Game Master with maps", () => {
       assert.include(measured, "15 ft in a straight line")
       assert.include(measured, "Sight is blocked by door “Oak door”")
       assert.include(moved, "Oak door at G9 opened; Mira moved G10 → G7.")
+      // Only the stage with the map tools is reminded, by the map's name alone, after the history.
+      const opening = t.seen.gm.findLast((body) => toolResults(body.messages as never).length === 0)!
+      const last = (opening.messages as ReadonlyArray<{ content: unknown }>).at(-1)!
+      const reminder = "<story_map>The player sees the map “Ruined chapel”. Its state is in read_board.</story_map>"
+      assert.include(JSON.stringify(last.content), reminder)
+      assert.strictEqual(textOf(opening).split("<story_map>").length, 2)
+      for (const body of [t.seen.writer.at(-1)!, t.seen.scribe.at(-1)!]) assert.notInclude(textOf(body), "<story_map>")
+      const next = textOf(t.seen.writer.at(-1)!)
+      assert.include(next, "Oak door at G9 opened; Mira moved G10 → G7.")
+      assert.notMatch(next, /read_board|query_board|straight line/)
       assert.include(stale, "The maps changed since that revision")
       assert.notMatch(textOf(t.seen.writer.at(-1)!), SECRET)
       const items = (yield* t.maps(played.chat, second.slotId)).boards[0]!.items
@@ -189,6 +212,84 @@ describe("a Game Master with maps", () => {
       assert.notStrictEqual(shown!.revision, first.revision)
       // Each message keeps its own.
       assert.deepEqual(yield* t.maps(played.chat, played.version.slotId), first)
+    }).pipe(Effect.scoped, Effect.provide(server()))
+  )
+
+  it.live("finds the art it was given, makes more with a bound image model, and builds the map on it", () =>
+    Effect.gen(function* () {
+      const picture = (background: string) =>
+        Effect.promise(() =>
+          sharp({ create: { width: 70, height: 50, channels: 3, background } })
+            .png()
+            .toBuffer()
+        )
+      const made = (yield* picture("#446688")).toString("base64")
+      const images = yield* mockProvider((_request, res) => json(res, 200, { data: [{ b64_json: made }] }))
+      const t = yield* table
+      let plan = ""
+      const setUp = Effect.gen(function* () {
+        const port = yield* serverPort
+        const bytes = new Uint8Array(yield* picture("#886644"))
+        const sent = yield* Effect.promise(() =>
+          fetch(`http://127.0.0.1:${port}/api/chat-backgrounds?name=Keep%20floor%20plan`, {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: bytes
+          }).then((response) => response.json() as Promise<{ mediaId: string }>)
+        )
+        plan = sent.mediaId
+        const connection = yield* t.api.CreateConnection({
+          kind: "openai-chat",
+          settings: {
+            name: "Images",
+            baseUrl: `${images.url}/v1`,
+            compat: {},
+            cacheTtlS: null,
+            maxConcurrent: null,
+            presetOverrideRefId: null
+          }
+        })
+        const model = yield* t.api.AddUserModel({
+          connectionId: connection.id,
+          key: "gpt-image-1",
+          overrides: { imageGen: true, imageOnly: true }
+        })
+        yield* t.api.SetSlotToolBinding({
+          scopeKey: slotScopeKey("builtin:ttrpg-gm", "builtin", "tool", "images"),
+          items: [{ kind: "image_model", connection: connection.id, model: model.id }]
+        })
+      })
+      const background = (results: ReadonlyArray<string>) =>
+        /"mediaId":\s*"([^"]+)"|mediaId="?([\w-]+)/.exec(results[2]!)
+      t.scripts.gm = (results) =>
+        [
+          () => call("list_assets", { kind: "background" }, "call_1"),
+          () => call("inspect_image", { media_id: plan }, "call_2"),
+          () => call("generate_image", { prompt: "A ruined keep from above, no figures" }, "call_3"),
+          () => {
+            const found = background(results)!
+            const mediaId = found[1] ?? found[2]
+            return call("preview_board", { ...EXAMPLE, set: { ...EXAMPLE.set, background: { mediaId } } }, "call_4")
+          },
+          () => call("edit_board", { revision: "", draft: draftIn(results[3]!), active: true }, "call_5"),
+          () => finish("They reach the keep.", { include_call_ids: ["call_4"] })
+        ][results.length]!()
+      const played = yield* t.play("builtin:ttrpg-gm", true, Effect.orDie(setUp) as Effect.Effect<void>)
+      assert.strictEqual(played.version.status, "complete", JSON.stringify(played.version.error))
+      const results = toolResults(t.seen.gm.at(-1)!.messages as never)
+      assert.include(results[0], "Keep floor plan")
+      assert.include(results[0], plan)
+      assert.include(toolNames(t.seen.gm[0]!), "generate_image")
+      assert.notInclude(textOf(t.seen.gm[0]!), "<story_assets>")
+      assert.include(textOf(t.seen.gm[2]!), "data:image/png;base64,", "it is shown the art it was given")
+      assert.lengthOf(images.requests(), 1)
+      assert.notInclude(results[3], "couldn't be drawn")
+      const [board] = (yield* t.maps(played.chat, played.version.slotId)).boards
+      assert.isString(board!.background?.mediaId)
+      assert.notStrictEqual(board!.background!.mediaId, plan)
+      assert.include(results[2], board!.background!.mediaId)
+      assert.lengthOf(toolNames(t.seen.writer[0]!), 0)
+      assert.notMatch(textOf(t.seen.writer[0]!), SECRET)
     }).pipe(Effect.scoped, Effect.provide(server()))
   )
 
@@ -227,9 +328,11 @@ describe("a Game Master with maps", () => {
         const saved = await tools.edit_board({ revision: data.revision, draft: made.data.draft, active: true })
         const way = await tools.query_board({ from: "mira", to: [6, 6] })
         const moved = await tools.edit_board({ revision: saved.data.revision, patch: [{ id: "guard", x: 8 }] })
-        return { clear: way.data.clear, blockers: way.data.blockers, moved: moved.data.change }`
+        return { clear: way.data.clear, blockers: way.data.blockers, moved: moved.data.change, maps: await tools.read_board({}) }`
       t.scripts.gm = (results) =>
-        results.length === 0 ? call("run_js", { code }, "script") : finish("The chapel stands open.")
+        results.length === 0
+          ? call("run_js", { code }, "script")
+          : finish("The chapel stands open.", { include_call_ids: ["script"] })
       const played = yield* t.play("builtin:ttrpg-gm")
       assert.strictEqual(played.version.status, "complete", JSON.stringify(played.version.error))
       const last = t.seen.gm.at(-1)!
@@ -310,7 +413,7 @@ describe("a map made by the story helper", () => {
           ? call(STORY_HELPER, { task: "Make a map of the ruined chapel and report its draft." }, "call_1")
           : results.length === 1
             ? call("edit_board", { revision: "", draft: draftIn(results[0]!), active: true }, "call_2")
-            : finish("They arrive.")
+            : finish("They arrive.", { include_call_ids: ["call_1"] })
       const played = yield* t.play(ref)
       assert.strictEqual(played.version.status, "complete", JSON.stringify(played.version.error))
       const offered = toolNames(t.seen.helper[0]!)
@@ -337,6 +440,58 @@ describe("a map made by the story helper", () => {
       assert.include(toolResults(t.seen.gm.at(-1)!.messages as never)[1], `There is no draft ${draft}`)
       yield* t.play(ref)
       assert.include(toolResults(t.seen.gm.at(-1)!.messages as never)[1], `There is no draft ${draft}`)
+    }).pipe(Effect.scoped, Effect.provide(server()))
+  )
+})
+
+describe("a story helper that writes no usable report", () => {
+  it.live("leaves its parent the reference of its own last preview", () =>
+    Effect.gen(function* () {
+      const t = yield* table
+      const ref = yield* t.workflowOf([
+        stage({ id: "gm", builtinTools: [...MAPS, STORY_HELPER], handoffs: [{ to: "reply", mode: "optional" }] }),
+        stage({ id: "reply", after: ["gm"] })
+      ])
+      // The first works until its last request, which has no tools; the second one's request fails.
+      t.scripts.helper = (results, body) =>
+        textOf(body).includes("SECOND")
+          ? results.length === 0
+            ? call("preview_board", { ...EXAMPLE, board: "crypt" }, "call_1")
+            : { fail: true }
+          : toolNames(body).length === 0
+            ? { report: "I ran out of steps." }
+            : results.length === 0
+              ? call("preview_board", EXAMPLE, "call_1")
+              : call(
+                  "preview_board",
+                  { draft: draftIn(results.at(-1)!), patch: [{ id: "mira", x: results.length }] },
+                  `call_${results.length + 1}`
+                )
+      t.scripts.gm = (results) =>
+        [
+          () => call(STORY_HELPER, { task: "Draw the chapel." }, "call_1"),
+          () => call(STORY_HELPER, { task: "SECOND: draw the crypt." }, "call_2"),
+          () => call("edit_board", { revision: "", draft: draftIn(results[0]!), active: true }, "call_3"),
+          () => finish("They arrive.", { include_call_ids: ["call_1", "call_2"] })
+        ][results.length]!()
+      const played = yield* t.play(ref)
+      assert.strictEqual(played.version.status, "complete", JSON.stringify(played.version.error))
+      const [first, second] = toolResults(t.seen.gm.at(-1)!.messages as never)
+      const previews = toolResults(
+        t.seen.helper.findLast((body) => !textOf(body).includes("SECOND"))!.messages as never
+      )
+      assert.isAbove(previews.length, 2)
+      assert.include(first, "I ran out of steps.")
+      assert.include(first, `board chapel, reference ${draftIn(previews.at(-1)!)}`)
+      assert.include(second, "It failed")
+      assert.include(second, "board crypt, reference draft-")
+      assert.notInclude(second, draftIn(first!))
+      const [saved] = (yield* t.maps(played.chat, played.version.slotId)).boards
+      assert.strictEqual(saved!.items.find((item) => item.id === "mira")!.x, previews.length - 1)
+      // The helper is told about maps, and so is the stage that may ask it.
+      assert.include(textOf(t.seen.helper[0]!), "For a task to prepare a map")
+      assert.include(JSON.stringify(t.seen.gm[0]), "It can also prepare a map")
+      assert.notMatch(textOf(t.seen.writer[0]!), SECRET)
     }).pipe(Effect.scoped, Effect.provide(server()))
   )
 })
@@ -412,6 +567,12 @@ describe("who may do what with the maps", () => {
       const { draft } = preview.data as { draft: string }
       const again = yield* use("preview_board", { patch: [{ id: "altar", x: 7 }] })
       assert.strictEqual((again.data as { draft: string }).draft, draft)
+      // The last preview is the last one asked for, also when it was made before.
+      const other = yield* use("preview_board", { patch: [{ id: "altar", x: 8 }] })
+      const last = () => reader.LastBoardDraft({ userId, rolloutId })
+      assert.deepEqual(yield* last(), { ref: (other.data as { draft: string }).draft, board: "chapel" })
+      yield* use("preview_board", { patch: [{ id: "altar", x: 7 }] })
+      assert.deepEqual(yield* last(), { ref: draft, board: "chapel" })
       const moved = yield* use("edit_board", { revision, patch: [{ id: "mira", x: 5 }] })
       const now = (moved.data as { revision: string }).revision
       assert.include((yield* use("edit_board", { revision: now, draft })).text, "changed after that draft was made")
@@ -425,6 +586,10 @@ describe("who may do what with the maps", () => {
         ))._tag,
         "NotFound"
       )
+      let full = again
+      for (let x = 0; x < 14 && full.isError !== true; x++)
+        for (const y of [3, 4]) full = yield* use("preview_board", { patch: [{ id: "altar", x, y }] })
+      assert.include(full.text, "This run has made 16 map drafts")
       const picture = yield* use("edit_board", { revision: now, set: { background: { mediaId: "not-mine" } } })
       assert.include(picture.text, "There is no image not-mine")
       assert.isTrue(picture.isError)

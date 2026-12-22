@@ -231,13 +231,17 @@ export interface OfferContext {
   readonly subagentModelPicks?: ReadonlyArray<string>
   /** Workflow stage's bound image models from `image_model` tool-slot items. */
   readonly availableImageModels?: ReadonlyArray<BoundImageModel>
+  /** The ids of all the tools considered for the run (`offeredFor` gives them). */
+  readonly tools?: ReadonlySet<string>
 }
 
 /** The tools a new run offers, each as its `offerFor` makes it for this chat (absent: as registered). */
-export const offeredFor = (tools: ReadonlyArray<RolloutTool<never>>, context: OfferContext) =>
-  Effect.forEach(tools, (tool) => (tool.offerFor ? tool.offerFor(context) : Effect.succeed(tool))).pipe(
+export const offeredFor = (tools: ReadonlyArray<RolloutTool<never>>, context: OfferContext) => {
+  const at: OfferContext = { ...context, tools: new Set(tools.map((tool) => tool.id)) }
+  return Effect.forEach(tools, (tool) => (tool.offerFor ? tool.offerFor(at) : Effect.succeed(tool))).pipe(
     Effect.map((offered) => offered.flatMap((tool) => (tool ? [tool] : [])))
   )
+}
 
 /** What the `agent` tool needs of the run whose call starts a subagent (agent/subagents.ts). */
 interface SubagentHost {
