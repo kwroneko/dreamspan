@@ -5209,6 +5209,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       target: Schema.optionalKey(Schema.String),
       perRun: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 }))),
       runCost: Schema.optionalKey(Schema.Number),
+      /** How the follow-up calls its tools (JSON, agent/javaScript.ts), in place of its source's; null: none. */
+      javaScript: Schema.optionalKey(Schema.NullOr(Schema.String)),
       /** The parent's message that holds the `message_agent` call: where the child's chat state goes. */
       versionId: Schema.optionalKey(Schema.String)
     },
@@ -5216,6 +5218,21 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       Schema.Struct({ rolloutId: Schema.String, handle: Schema.String, existing: Schema.Boolean }),
       Schema.Struct({ refused: Schema.Literals(["not_running", "not_found", "running", "limit", "spent"]) })
     ]),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /**
+   * How stages of a running turn call their tools, kept with its sent context: the ones given
+   * replace their own, the rest stay. They stand over `workflow.javaScript` in the turn's snapshot,
+   * which never changes once written and in a rerun is the source turn's.
+   */
+  Rpc.make("FreezeStageJavaScript", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      /** JSON: stage id to its record (agent/javaScript.ts). */
+      stages: Schema.String
+    },
+    success: Schema.Void,
     error: Schema.Union([NotFound, StorageError])
   }),
   /**
@@ -8272,6 +8289,8 @@ const ReadOpsOwn = RpcGroup.make(
             stageId: Schema.String,
             stageName: Schema.String,
             workflowKey: Schema.optionalKey(Schema.String),
+            /** How it called its tools (JSON, agent/javaScript.ts): null when it froze none, absent without a snapshot. */
+            javaScript: Schema.optionalKey(Schema.NullOr(Schema.String)),
             /** The run's status: every attempt is listed, oldest first. */
             status: Schema.String,
             /** The recorded attempt, falling back to the newest completed run on older turns. */

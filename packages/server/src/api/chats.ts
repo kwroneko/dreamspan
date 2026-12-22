@@ -1,3 +1,4 @@
+import { savedStageJavaScript, type StageJavaScript } from "../agent/javaScript.ts"
 import { compatiblePlan } from "../agent/stageResume.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
@@ -1334,6 +1335,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           readonly workflow?: {
             readonly ref?: string
             readonly key?: string
+            readonly javaScript?: StageJavaScript
             readonly stages?: ReadonlyArray<{
               readonly id: string
               readonly name: string
@@ -1403,7 +1405,13 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             message: "Wait for the background stages to finish or stop them before changing this turn."
           })
         const saved = snapshot.workflow
-        const plan = saved?.key && saved.stages ? { key: saved.key, stages: saved.stages } : undefined
+        const javaScript = savedStageJavaScript(saved?.javaScript, rawSent)
+        /** What an earlier rerun saved goes on with the kept stages it belongs to. */
+        const keptJavaScript = rawSent.javaScript === undefined ? {} : { javaScript: rawSent.javaScript }
+        const plan =
+          saved?.key && saved.stages
+            ? { key: saved.key, stages: saved.stages, ...(javaScript ? { javaScript } : {}) }
+            : undefined
         if (action !== "delete_stage" && (usesStageBoundaries || saved || sidecarList.length)) {
           const binding = foldState(
             yield* reader.StateEventsAt({ userId: id, chatId, slotId: before.parentSlotId, forkId: forkId ?? null })
@@ -1581,7 +1589,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           const keptSentRoot: Record<string, unknown> = {
             ...rootBase,
             ...(keptStages ? { stages: keptStages, stageOrder: [...upstreamStageIds] } : {}),
-            ...(Object.keys(keptPhases).length > 0 ? { phases: keptPhases } : {})
+            ...(Object.keys(keptPhases).length > 0 ? { phases: keptPhases } : {}),
+            ...keptJavaScript
           }
 
           const model =
@@ -1728,7 +1737,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           const keptSentRoot: Record<string, unknown> = {
             ...rootBase,
             ...(keptStages && Object.keys(keptStages).length > 0 ? { stages: keptStages, stageOrder: keptOrder } : {}),
-            ...(Object.keys(keptPhases).length > 0 ? { phases: keptPhases } : {})
+            ...(Object.keys(keptPhases).length > 0 ? { phases: keptPhases } : {}),
+            ...keptJavaScript
           }
 
           const model =

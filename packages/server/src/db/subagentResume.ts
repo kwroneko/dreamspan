@@ -125,6 +125,7 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
       target,
       perRun,
       runCost,
+      javaScript,
       versionId
     }) =>
       Effect.gen(function* () {
@@ -186,7 +187,14 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
             snap.subagent !== null && typeof snap.subagent === "object" && !Array.isArray(snap.subagent)
               ? {
                   ...snap,
-                  agent: { ...(snap.agent as Record<string, unknown>), turnCap: caps.requests },
+                  agent: {
+                    ...(snap.agent as Record<string, unknown>),
+                    turnCap: caps.requests,
+                    // Undefined isn't stored: a follow-up that uses none keeps no record of its source's.
+                    ...(javaScript === undefined
+                      ? {}
+                      : { javaScript: javaScript === null ? undefined : (JSON.parse(javaScript) as unknown) })
+                  },
                   inputs: { ...(snap.inputs as Record<string, unknown>), leafSlotId: parent.leaf_slot_id },
                   subagent: {
                     ...(snap.subagent as Record<string, unknown>),

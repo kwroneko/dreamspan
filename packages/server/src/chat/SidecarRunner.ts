@@ -30,6 +30,13 @@ import { dispatcherDefinition } from "../agent/dispatcher.ts"
 import { loadingWireFor, offerableTools, planToolLoading, skillMarkerInput } from "../agent/loadingPlan.ts"
 import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
 import { frozenOffer } from "../agent/toolLoading.ts"
+import {
+  freezeJavaScript,
+  javaScriptAvailable,
+  type JavaScriptPlan,
+  offersWork,
+  planStageJavaScript
+} from "../agent/javaScript.ts"
 import { type BoundImageModel, type FrozenTool, type RolloutTool, frozenTool, offeredFor } from "../agent/tools.ts"
 import { type McpWorkshopEntry, mcpLoadingOverrides, mcpSkillOf } from "../agent/tools/mcp.ts"
 import { VISUAL_MEDIA_TOOL_IDS } from "../agent/tools/visualMedia.ts"
@@ -77,6 +84,8 @@ export interface SidecarLaunchInput {
   /** The stage's identity for note audiences (`noteAgentId`). */
   readonly noteAgent: string
   readonly plannedStage: PlannedStage
+  /** How it calls its tools from JavaScript; one refused fails here, before it sends anything. */
+  readonly javaScript?: JavaScriptPlan
   readonly sources: ReadonlyArray<{ readonly stageId: string; readonly rolloutId: string }>
   readonly startsBeforeReply: boolean
   readonly stageContinuity?: "per_turn" | "persistent"
@@ -297,6 +306,10 @@ export class SidecarRunner extends Context.Service<
           let completedResult: CompletedStageResult | undefined
           const runEffect = Effect.gen(function* () {
             if (active.get(key) !== entry) return yield* Effect.interrupt
+            const seed = input.checkpoint?.transcript
+            const finished = seed !== undefined && stageFinished(seed)
+            if (input.javaScript?._tag === "Refused" && !finished)
+              return yield* Effect.fail(new Error(input.javaScript.message))
             const pinned = yield* writer.PinStageRun({
               userId: input.userId,
               chatId: input.chatId,
@@ -435,6 +448,11 @@ export class SidecarRunner extends Context.Service<
                 ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                 : [])
             ]
+            const javaScript = freezeJavaScript({
+              javaScript: input.javaScript?.javaScript,
+              tools: sidecarLoading.offer.tools,
+              offered: sidecarFrozen
+            })
             const effectiveTurnCap = input.plannedStage.stage.requestCap ?? input.turnCap ?? 12
             const snapshot = JSON.stringify({
               ...assembledSnapshot,
@@ -450,7 +468,8 @@ export class SidecarRunner extends Context.Service<
                 contract: "final_text",
                 turnCap: effectiveTurnCap,
                 inspection: sidecarGen.inspection,
-                tools: sidecarFrozen
+                tools: sidecarFrozen,
+                ...javaScript
               }
             })
 
@@ -523,7 +542,6 @@ export class SidecarRunner extends Context.Service<
                 }
               | undefined
 
-            const seed = input.checkpoint?.transcript
             const stream = agentStrategy.run({
               purpose: "generation",
               request: input.request,
@@ -544,6 +562,7 @@ export class SidecarRunner extends Context.Service<
                   turnCap: effectiveTurnCap
                 },
                 mode: "default",
+                ...javaScript,
                 ...(seed?.length ? { resume: { transcript: seed } } : {}),
                 recentPrefix: assembledSnapshot.lcm?.measure?.recentNow,
                 ...(input.stageContinuity === "persistent"
@@ -632,7 +651,7 @@ export class SidecarRunner extends Context.Service<
             })
 
             // A crash between saving finish_stage and closing the child needs no model request.
-            if (seed && stageFinished(seed)) {
+            if (seed && finished) {
               stageResult = {
                 handoff: reconstructStageHandoff(input.plannedStage, seed),
                 messages: seed,
@@ -813,6 +832,7 @@ export class SidecarRunner extends Context.Service<
                   Effect.fail(new NotFound({ entity: "chat", id: chatId }))
                 )
               ),
+            // Null only when they couldn't be read.
             reader.GetGenerationDefaults({ userId }).pipe(Effect.orElseSucceed(() => null))
           ])
           const effectiveFork = forkId ?? chatRow.currentForkId
@@ -1021,6 +1041,26 @@ export class SidecarRunner extends Context.Service<
                   stageModelChoice: stageModel,
                   mainModelChoice: mainModel
                 })
+                const javaScript = planStageJavaScript({
+                  available: javaScriptAvailable(config),
+                  chat: state,
+                  defaults,
+                  stage: bg.stage,
+                  hasTools: yield* offersWork(resolvedTools.tools, {
+                    reader,
+                    userId,
+                    chatId,
+                    forkId: effectiveFork,
+                    leafSlotId: slot.entry.parentSlotId,
+                    contract: "final_text",
+                    kind: chatRow.kind,
+                    execution,
+                    ...(resolvedTools.subagentModelPicks
+                      ? { subagentModelPicks: resolvedTools.subagentModelPicks }
+                      : {}),
+                    availableImageModels: resolvedTools.availableImageModels
+                  })
+                })
                 const persistent = bg.stage.continuity === "persistent"
                 const briefs = persistent ? stageBriefs(bg, completed) : []
                 const handoffs = persistent ? "" : buildIncomingHandoffs(bg, completed)
@@ -1039,6 +1079,7 @@ export class SidecarRunner extends Context.Service<
                   noteAgent: noteAgentId(workflowData.workflowRef, bg.stage),
                   workflowRef: workflowData.workflowRef,
                   plannedStage: bg,
+                  javaScript,
                   sources: backgroundSources(bg, completed),
                   startsBeforeReply: bg.startsBeforeReply,
                   stageContinuity: persistent ? "persistent" : "per_turn",

@@ -50,6 +50,7 @@ import {
 import { declaredTools, replyRoomFor, windowFor, type ReplyRoom } from "./replyRoom.ts"
 import { effectiveContextBudget } from "@dreamspan/shared/modelSettings.ts"
 import type { AgentPlan } from "./modes.ts"
+import type { RunJavaScript } from "./javaScript.ts"
 import { countSteps, NO_REPLY, SEND_MESSAGE } from "./steps.ts"
 import {
   FINISH_POST,
@@ -148,6 +149,8 @@ export interface AgentRun {
   readonly assembly?: StageAssembly
   readonly plan: AgentPlan
   readonly mode: string
+  /** How it calls its tools from JavaScript, as frozen with it (javaScript.ts); absent: not at all. Not read here yet. */
+  readonly javaScript?: RunJavaScript
   readonly tools: ReadonlyArray<RolloutTool<never>>
   readonly reader: Reader["Service"]
   readonly writer: Writer["Service"]
