@@ -13,7 +13,7 @@ import {
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
-import { mediaHeldBy, rolloutMediaHeldBy } from "./media.ts"
+import { mediaHeldBy, rolloutMediaHeldBy, toolMediaHeldBy } from "./media.ts"
 import { NotFound, type ReadOps, type WriteOps } from "./ops.ts"
 import { callerEnded, linkCall, readDetails, saveDetails } from "./scriptDetails.ts"
 import {
@@ -254,7 +254,7 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
         return { status: outcome.status, recorded: true }
       }).pipe(transaction(sql, "SettleScriptCall")),
 
-    FinishScript: ({ userId, scriptId, status, result, error, media, counters, details }) =>
+    FinishScript: ({ userId, scriptId, status, result, error, media, images, counters, details }) =>
       Effect.gen(function* () {
         const script = yield* ownedScript(sql, userId, scriptId)
         if (script.status !== "running") {
@@ -278,7 +278,21 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
           },
           Date.now()
         )
-        return { ...stands, replayed: stands !== result }
+        const replayed = stands !== result
+        // They belong to this result alone: not to a failure, nor to a receipt that stood before it.
+        if (!replayed && status === "completed")
+          for (const [position, image] of (images ?? []).entries()) {
+            const call = yield* ownedCall(sql, script, image.callId)
+            const [held] = yield* sql<{ id: string }>`SELECT m.id FROM media_assets m
+              WHERE m.id = ${image.mediaId} AND m.sha256 = ${image.sha256} AND ${toolMediaHeldBy(sql, "m.id", userId)}`
+            yield* sql`INSERT INTO script_images ${sql.insert({
+              script_id: scriptId,
+              position,
+              call_ordinal: call.ordinal,
+              media_id: held?.id ?? null
+            })}`
+          }
+        return { ...stands, replayed }
       }).pipe(transaction(sql, "FinishScript")),
 
     InterruptScript: ({ userId, scriptId, stopped, details }) =>
@@ -500,6 +514,24 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
           }
         })
       }).pipe(query("RolloutScripts")),
+
+    ScriptImages: ({ userId, rolloutId, scope, outerCallId }) =>
+      Effect.gen(function* () {
+        yield* ownedRun(sql, userId, rolloutId)
+        return yield* sql<{
+          callId: string
+          tool: string
+          mediaId: string | null
+          mimeType: string | null
+          width: number | null
+          height: number | null
+        }>`SELECT c.call_id AS callId, c.tool, m.id AS mediaId, m.mime AS mimeType, m.width, m.height
+          FROM script_runs s JOIN script_images i ON i.script_id = s.id
+          JOIN script_calls c ON c.script_id = i.script_id AND c.ordinal = i.call_ordinal
+          LEFT JOIN media_assets m ON m.id = i.media_id
+          WHERE s.rollout_id = ${rolloutId} AND s.receipt_id = ${scopedId(scope, outerCallId)} AND s.status = 'completed'
+          ORDER BY i.position`
+      }).pipe(query("ScriptImages")),
 
     UncertainScriptCall: ({ userId, rolloutId, tool, args }) =>
       Effect.gen(function* () {

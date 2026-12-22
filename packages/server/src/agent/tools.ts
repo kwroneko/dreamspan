@@ -99,7 +99,13 @@ export interface ToolContext {
       bytes: Uint8Array,
       fallbackMime?: string,
       generation?: import("../db/ops.ts").ImageGenerationMeta,
-      opts?: { readonly hint?: string; readonly toolCallId?: string; readonly workspaceRoot?: string }
+      opts?: {
+        readonly hint?: string
+        readonly toolCallId?: string
+        readonly workspaceRoot?: string
+        /** False: kept for the run alone, without the copy a workshop puts among its files. */
+        readonly workshopFile?: false
+      }
     ) => Effect.Effect<
       {
         readonly mediaId: string

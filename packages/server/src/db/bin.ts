@@ -1,4 +1,5 @@
 import { purgeChatBackgrounds } from "./displayPrefs.ts"
+import { discardUnheldMedia } from "./media.ts"
 import { collectChatChunkHashes, pruneCandidateRolloutChunks } from "./rolloutPayloadCodec.ts"
 import { readBlindChats } from "./blindChats.ts"
 import { splitChatMarkers, splitGroups } from "./splitChats.ts"
@@ -1573,10 +1574,17 @@ export const makeBin = (sql: SqlClient.SqlClient, defaults: BinLimits, now: () =
         sql,
         purgedChats.map((c) => c.id)
       )
+      const runImages = yield* sql.unsafe<{ id: string }>(
+        `SELECT DISTINCT m.media_id AS id FROM rollout_media m JOIN rollouts r ON r.id = m.rollout_id
+         WHERE r.chat_id IN (${targets("chat")})`,
+        params
+      )
       // A chat goes with everything in it, its other bin items included.
       yield* run(`DELETE FROM bin_items WHERE kind <> 'chat' AND chat_id IN (${targets("chat")})`)
       yield* run(`DELETE FROM chats WHERE id IN (${targets("chat")})`)
       if (candidateChunks.size > 0) yield* pruneCandidateRolloutChunks(sql, candidateChunks)
+      // Images only its runs held: nothing else would ever find them again.
+      for (const { id } of runImages) yield* discardUnheldMedia(sql, id)
       for (const { id, owner_user_id } of galleries) yield* purgeChatBackgrounds(sql, owner_user_id, id)
 
       // Messages and branches keep their slots as empty placeholders, so the

@@ -219,7 +219,8 @@ describe("0002_files", () => {
           "in_run_summary_stage",
           "script_journal",
           "stored_functions",
-          "script_details"
+          "script_details",
+          "script_images"
         ]
       )
       // The existing row is kept, an image by default.
@@ -645,7 +646,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0059_in_run_summary_stage",
       "0061_script_journal",
       "0062_stored_functions",
-      "0063_script_details"
+      "0063_script_details",
+      "0064_script_images"
     ])
   }).pipe(Effect.provide(layer()))
 )

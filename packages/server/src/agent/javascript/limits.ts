@@ -1,4 +1,5 @@
 // What one script may use (spec/JAVASCRIPT.md §5), and the part an operator sets.
+import { SCRIPT_LIMITS } from "@dreamspan/shared/scriptJournal.ts"
 import { totalmem } from "node:os"
 import { Config, ConfigProvider, Effect, Schema } from "effect"
 import { serverEnvironment } from "../../serverEnvironment.ts"
@@ -113,7 +114,7 @@ export const resolveLimits = (
     bridgeBytes: 32 * MiB,
     returnBytes: 64 * 1024,
     logBytes: 8 * 1024,
-    images: 16,
+    images: SCRIPT_LIMITS.images,
     ...overrides,
     activeMs
   }
