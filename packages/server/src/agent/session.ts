@@ -110,6 +110,7 @@ import {
   BAD_ARGS,
   CALL_TOOL,
   countedTools,
+  deferredLoading,
   dispatcherDefinition,
   dispatcherMessages,
   dispatchRefusal,
@@ -124,7 +125,7 @@ import { taskSnapshot } from "@dreamspan/shared/workshopTasks.ts"
 import { taskListMessage, UPDATE_TASKS } from "./taskNote.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import { contractAttempts, runOutcome } from "./contract.ts"
-import { loadedSet, loadPoints, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
+import { loadedSet, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
 import { executionRegistry } from "../execution.ts"
 import { compactionScopeForModel, type ActiveProviderCompaction } from "../providers/compaction.ts"
 import { resolveEffectiveWireApi } from "@dreamspan/shared/providerWire.ts"
@@ -1125,8 +1126,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       let countedInstructions: string | null = null
       const projectSources =
         !run.subagent && tools.some((t) => t.id === "read_file") ? run.projectInstructions : undefined
-      const projection = runProjection((messages) =>
-        story && countedRequest !== generation.request ? validatedStageTranscript(messages, undefined) : messages
+      const projection = runProjection(
+        (messages) =>
+          story && countedRequest !== generation.request ? validatedStageTranscript(messages, undefined) : messages,
+        deferred
       )
       const streamFn: StreamFn = (piModel, transcript, options) => {
         const events = createAssistantMessageEventStream()
@@ -1183,21 +1186,14 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           const suffix = forTarget(projected, activeTarget)
           // Native loading uses declared tools. A dispatcher also replays definition text in
           // results when its capped request has no top-level tools.
-          const loads = deferred.size > 0 && (offerTools || dispatch) ? loadPoints(suffix, deferred) : []
-          const loaders = new Map(
-            loads.length === 0
-              ? []
-              : suffix.flatMap((message) =>
-                  message.role === "toolResult" ? [[message.toolCallId, message.toolName] as const] : []
-                )
-          )
+          // The history before the run goes along so that a call id reused from it is told apart. It
+          // holds no loads itself: earlier replies keep their calls without the results' details.
           const toolLoading =
-            deferred.size > 0 && (offerTools || dispatch)
-              ? {
-                  api: dispatch ? "dispatcher" : activeModel.api,
-                  deferred: deferredDefinitions,
-                  loads: loads.map((point) => ({ ...point, loader: loaders.get(point.toolCallId) ?? "a loading call" }))
-                }
+            offerTools || dispatch
+              ? deferredLoading({ dispatch, deferred: deferredDefinitions }, activeModel.api, [
+                  ...effectivePrefix.context.messages,
+                  ...suffix
+                ])
               : undefined
           const requestSuffix = dispatch ? dispatcherMessages(suffix, deferredDefinitions) : suffix
           // Text streams into the body as it comes; a tool call in the same turn makes it an

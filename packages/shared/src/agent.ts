@@ -288,6 +288,8 @@ export const OfferedTool = Schema.Struct({
   deferred: Schema.optionalKey(Schema.Boolean),
   /** The loading call that loaded it in this run, when one did. */
   loadedBy: Schema.optionalKey(Schema.String),
+  /** That call's tool: ids can repeat between runs, so the id alone may find another call. */
+  loader: Schema.optionalKey(Schema.String),
   /** An MCP server's tool (spec/MCP.md §10): which server, where, and when its tools were listed. */
   mcp: Schema.optionalKey(
     Schema.Struct({

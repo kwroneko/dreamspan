@@ -61,7 +61,7 @@ import type { InspectorUsage } from "@dreamspan/shared/inspectorApi.ts"
 import { query } from "./tx.ts"
 import { recordedPromptTotal } from "./requestInput.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
-import { loadPoints } from "../agent/toolLoading.ts"
+import { pairedLoads } from "../agent/toolLoading.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
 import { type CapturedRequestTools, type CapturedTool, toolText } from "../providers/requestTools.ts"
 import type { FrozenTool } from "../agent/tools.ts"
@@ -496,7 +496,7 @@ export const requestToolDisplay = Effect.fnUntraced(function* (
 })
 
 /** For a pre-capture rollout, estimate the latest offer from its frozen tools and load points. */
-function legacyRequestToolCapture(
+export function legacyRequestToolCapture(
   latest: string,
   frozenTools: ReadonlyArray<FrozenTool>,
   transcript: ReadonlyArray<AgentMessage>,
@@ -509,12 +509,9 @@ function legacyRequestToolCapture(
   const turns = beforeAnswer.slice(lastUser + 1).filter((entry) => entry.role === "assistant").length + 1
   // Anthropic keeps declarations on a capped turn and forbids calls through tool_choice.
   if (turnCap !== undefined && turns >= turnCap && model?.api !== "anthropic-messages") return undefined
-  const loaders = new Map(
-    beforeAnswer.flatMap((entry) => (entry.role === "toolResult" ? [[entry.toolCallId, entry.toolName] as const] : []))
-  )
   const loaded = new Map(
-    loadPoints(beforeAnswer, new Set(frozenTools.filter((tool) => tool.deferred).map((tool) => tool.name))).flatMap(
-      (point) => point.names.map((name) => [name, loaders.get(point.toolCallId) ?? "a loading call"] as const)
+    pairedLoads(beforeAnswer, new Set(frozenTools.filter((tool) => tool.deferred).map((tool) => tool.name))).flatMap(
+      (point) => point.names.map((name) => [name, point.loader] as const)
     )
   )
   const active = frozenTools.filter((tool) => !tool.deferred || loaded.has(tool.name))

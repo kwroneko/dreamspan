@@ -10,6 +10,7 @@ import {
   toolCount,
   turnsOf
 } from "../src/features/chat/agent/steps.ts"
+import { legacyRequestTools } from "../src/features/chat/agent/RequestTools.tsx"
 import { cleanToolResultDisplay, formatToolArgs, summarizeToolArgs } from "../src/features/chat/agent/toolDisplay.ts"
 
 const tool = (id: string, status: "running" | "done" | "error" = "done"): RolloutStep => ({
@@ -157,4 +158,21 @@ describe("an agent reply's steps", () => {
     })
     expect(cleanToolResultDisplay("Plain result")).toEqual({ text: "Plain result", stripped: false })
   })
+})
+
+it("labels a loaded tool by the call that loaded it when another call had the same id", () => {
+  const tool = {
+    name: "read_card",
+    label: "read_card",
+    description: "",
+    parameters: {},
+    effect: "read" as const,
+    deferred: true,
+    loadedBy: "call_1"
+  }
+  const loads = new Map([["call_1", "list_library"]])
+  expect(legacyRequestTools([{ ...tool, loader: "run_js" }], loads)[0]?.loadedBy).toBe("run_js")
+  // Answers from before `loader` go by the id alone, and nothing shows before its call.
+  expect(legacyRequestTools([tool], loads)[0]?.loadedBy).toBe("list_library")
+  expect(legacyRequestTools([{ ...tool, loader: "run_js" }])).toEqual([])
 })

@@ -29,6 +29,9 @@ export const latestNativeRunCompaction = (
   return null
 }
 
+/** An earlier reply's trace carries no load points, so none of its summarized scripts is kept. */
+const NO_LOADS: ReadonlySet<string> = new Set()
+
 /** A selected reply's own trace, including legacy versions posted by a multi-message run. */
 export const workshopHistory = (
   transcript: ReadonlyArray<AgentMessage>,
@@ -40,7 +43,7 @@ export const workshopHistory = (
   const summaryAt = new Map(summaries.map((s) => [s.from, s]))
   const output: Array<WorkshopMessage> = []
   const appendSummary = (summary: RunSummary) => {
-    for (const part of readableRunSummary(transcript, summary)) {
+    for (const part of readableRunSummary(transcript, summary, NO_LOADS)) {
       if (part.role === "toolResult") {
         const { details: _details, ...message } = part
         output.push(message)

@@ -5,6 +5,7 @@
 // replaceable entry.
 //
 // This module is pure: matching, the split, the loaded set and the index text.
+import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
 import { SUBAGENT_CONTROLS } from "@dreamspan/shared/subagents.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Message, ToolResultMessage } from "@earendil-works/pi-ai"
@@ -283,15 +284,58 @@ export const frozenOffer = (
   freeze: (tool: RolloutTool<never>) => FrozenTool
 ): Array<FrozenTool> => tools.map((t) => (deferred.has(t.id) ? { ...freeze(t), deferred: true } : freeze(t)))
 
+/** One call a script made, as the host recorded it; the script journal's calls fit as they are. */
+export interface ScriptCallLoads {
+  readonly tool: string
+  /** Only `completed` and `failed` calls ran. */
+  readonly status: string
+  /** The names in the call's own `ToolOutput.loaded`, never read from its text or data. */
+  readonly loads: ReadonlyArray<string>
+}
+
+/**
+ * What a script's calls loaded, for the outer `run_js` result's `details`: they are load points
+ * however the script ended. The script's host spreads it in, live and when it replays or closes
+ * the script on Resume. Nothing else may write `scriptLoads`: session.ts builds every other tool's
+ * details from named fields, so a tool's output, its `loaded` included, can't. Each call may load
+ * what it could as a direct call: a loading call that succeeded its names, any other its own.
+ */
+export const scriptLoadDetails = (
+  calls: ReadonlyArray<ScriptCallLoads>
+): { readonly scriptLoads?: ReadonlyArray<string> } => {
+  const names = new Set(
+    calls.flatMap(({ tool, status, loads }) =>
+      LOADERS.has(tool)
+        ? status === "completed"
+          ? loads
+          : []
+        : status === "completed" || status === "failed"
+          ? loads.filter((name) => name === tool)
+          : []
+    )
+  )
+  return names.size ? { scriptLoads: [...names] } : {}
+}
+
+/** Whether a result is a script's with its host's record of loads, not an old plugin tool's called `run_js`. */
+export const scriptLoaded = (message: AgentMessage | Message): boolean =>
+  message.role === "toolResult" &&
+  message.toolName === RUN_JS &&
+  (message.details as { scriptLoads?: unknown } | null | undefined)?.scriptLoads !== undefined
+
+const strings = (raw: unknown) => (Array.isArray(raw) ? raw.filter((n): n is string => typeof n === "string") : [])
+
 /**
  * What one call loaded, from its result (session.ts writes `details.loaded`): a successful
  * loading call's names, or a deferred tool called before it was loaded, which loads itself
  * (its own name only, also when its arguments didn't fit, so the model gets the definition).
+ * A script's result has what its calls loaded (`scriptLoadDetails`), also when the script failed.
  */
 export const loadedBy = (message: AgentMessage | Message): ReadonlyArray<string> => {
   if (message.role !== "toolResult") return []
-  const raw = (message.details as { loaded?: unknown } | null | undefined)?.loaded
-  const loaded = Array.isArray(raw) ? raw.filter((n): n is string => typeof n === "string") : []
+  const details = message.details as { loaded?: unknown; scriptLoads?: unknown } | null | undefined
+  if (scriptLoaded(message)) return strings(details?.scriptLoads)
+  const loaded = strings(details?.loaded)
   if (LOADERS.has(message.toolName)) return message.isError ? [] : loaded
   return loaded.filter((n) => n === message.toolName)
 }
@@ -361,7 +405,7 @@ export const pairedLoads = (
   }))
 }
 
-/** The load points of the transcript's own loading calls. */
+/** The load points of the transcript, without their loaders. */
 export const loadPoints = (
   messages: ReadonlyArray<AgentMessage | Message>,
   deferred: ReadonlySet<string>
@@ -369,7 +413,7 @@ export const loadPoints = (
 
 /**
  * The loaded set is derived from the transcript, never stored beside it: the deferred tools some
- * successful loading result names, and those that loaded themselves when first called. Resume, step edits and carried turns
+ * successful loading result or script names, and those that loaded themselves when first called. Resume, step edits and carried turns
  * recompute it from what they keep, so a replay loads the same tools at the same points.
  */
 export const loadedSet = (messages: ReadonlyArray<AgentMessage | Message>, deferred: ReadonlySet<string>) =>

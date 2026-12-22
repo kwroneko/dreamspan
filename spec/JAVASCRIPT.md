@@ -2,7 +2,7 @@
 
 **Status — In progress, 2026-12-22.** [Architecture](../ARCHITECTURE.md) describes the implemented parts. Build this before maps, encounter tools or changes to workflow scheduling.
 
-- The callable catalog, paged help, math and geometry libraries, and prompt builders in §4 are implemented. They are not yet connected to a live agent run. The §3 provider offers and load points are implemented. Synthetic full requests across five wire formats added an estimated 110–163 input tokens in Mixed. Check this again with session integration.
+- The callable catalog, paged help, math and geometry libraries, and prompt builders in §4 are implemented. They are not yet connected to a live agent run. The §3 provider offers and load points are implemented. After compaction, only a short record of each necessary script load remains beside the summary. Synthetic full requests across five wire formats added an estimated 110–163 input tokens in Mixed. Check this again with session integration.
 - Structured tool results and script projection in §§4 and 6 are implemented. Paged results include `next` with continuation arguments where applicable. Scripts can page through a selected run or summary and read structured MCP results alongside text. Image handles last for one script. Session budget integration is pending.
 - The disposable QuickJS runtime, host bridge, readiness check, operator limits and memory accounting in §5 are implemented. The stack is 512 KiB on Linux and 192 KiB on Windows. The runtime is not yet exposed to agents.
 - Direct and dispatched calls use the shared executor in §6. Nested callers can use its ordering, approval, cancellation and recording hooks. The `run_js` host connects these hooks to the runtime and journal. Session integration is pending.
