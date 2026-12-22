@@ -861,6 +861,76 @@ describe("nested calls", () => {
     })
   )
 
+  it.effect("a question of the tool's own that its code didn't live to see tells what the tool still did", () =>
+    Effect.gen(function* () {
+      let over = false
+      let asked = 0
+      const late = { ok: false, text: "over", reason: "caller_ended" } as const
+      const sight = {
+        inView: () => Effect.succeed(false),
+        gate: (_class: string, _line: string, _mode: undefined, callerEnded: () => string | undefined) =>
+          Effect.sync(() => {
+            asked++
+            over = true
+            return callerEnded() === undefined ? { ok: true } : late
+          })
+      }
+      const asks =
+        (refused: ToolOutput): Execute =>
+        (context) =>
+          Effect.gen(function* () {
+            const first = yield* context.sight!.gate("library.cards", "It wants to look.")
+            // It asks no more, whatever the tool makes of the first answer.
+            const second = yield* context.sight!.gate("library.lorebooks", "It wants to look.")
+            assert.deepStrictEqual([first, second], [late, late])
+            return refused
+          })
+      const no = { text: "Not done.", isError: true } as const
+      const effects = [{ kind: "x", targetKind: "x", targetId: "x", title: "Did a part", undo: null }]
+      const tools = [
+        tool("look", asks(no)),
+        tool("part", asks({ text: "The rest." })),
+        tool("change", asks(no), { effect: "library" }),
+        tool("changed", asks({ ...no, effects }), { effect: "library" }),
+        // Nothing says what it did before it asked.
+        tool("outside", asks(no), { effect: "outside" }),
+        tool("agent", asks(no)),
+        tool("plain", says("Fine."), { effect: "library" })
+      ]
+      for (const [id, outcome, text] of [
+        ["look", "refused", "over"],
+        ["part", "completed", "The rest."],
+        ["change", "refused", "over"],
+        ["changed", "failed", "Not done."],
+        ["outside", "failed", "Not done."],
+        ["agent", "refused", "over"]
+      ] as const) {
+        over = false
+        asked = 0
+        const { out, log } = yield* nesting(
+          tools,
+          (_nested, call) =>
+            Effect.gen(function* () {
+              return [
+                yield* call("a", id, { callerEnded: () => (over ? "over" : undefined) }),
+                yield* call("b", "plain")
+              ]
+            }),
+          { context: (toolCallId) => ({ toolCallId, sight }) as never }
+        )
+        const [own, after] = out
+        assert.deepStrictEqual(
+          [own!.outcome, own!.reason, own!.fatal, own!.output.text],
+          [outcome, "caller_ended", false, text],
+          id
+        )
+        assert.strictEqual(after!.outcome, "completed")
+        assert.strictEqual(asked, 1)
+        assert.include(log, `${outcome} a`)
+      }
+    })
+  )
+
   it.live("a tool that makes calls is never read beside others, nor holds the chat's lock from its own", () =>
     Effect.gen(function* () {
       const plain = tool("look", says(""), { [parallelRead]: true })

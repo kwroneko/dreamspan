@@ -97,7 +97,11 @@ export type PermitResult =
     }
 
 export interface PermitInput {
-  /** Dispatcher lookups must not reveal a forbidden name. */
+  /**
+   * Why the call can't go ahead, or undefined. Asked before anything is described, and again right
+   * before the user is asked: reading what the question shows may take a while. Dispatcher lookups
+   * must not reveal a forbidden name.
+   */
   readonly validate?: () => string | undefined
   readonly unavailableText?: string
   readonly tool: RolloutTool<never>
@@ -331,6 +335,8 @@ export const makePermit =
         uncertain,
         ...(rerun ? { rerun } : {})
       }
+      const late = validate?.()
+      if (late) return { run: false, text: late } as const
       const key = keyOf(rolloutId, toolCallId)
       if (waiters.has(key)) return { run: false, text: "This call is already waiting. Use a new call." } as const
       // Waiting before the row exists, so an answer can't arrive with no one to hand it to.
@@ -433,6 +439,10 @@ export const offeredByGrants = <
  * "Start the task again" or "Leave it". `allow` only when the user chose to; Stop, Off and a
  * stale answer are `deny`. Its row (and the prompt's `toolCallId`, which an answer names) is
  * `<call>:ask`; the prompt shows on the call's own step.
+ *
+ * `callerEnded` (`ToolContext.callerEnded`) is asked right before the question, which then isn't
+ * shown, and once the user allowed it, which then counts for nothing here. The answer has its text.
+ * What the user declined, or Off, is told as that.
  */
 export const askUser = (
   deps: Pick<PermitDeps, "reader" | "writer" | "userId" | "chatId" | "rolloutId">,
@@ -443,8 +453,9 @@ export const askUser = (
     readonly onWaiting: (prompt: ApprovalPrompt | null) => void
     /** Its row's key beside the call's (`<call>:<key>`): one per question a call may ask. Default `ask`. */
     readonly key?: string
+    readonly callerEnded?: (() => string | undefined) | undefined
   }
-): Effect.Effect<{ readonly allow: boolean; readonly note: string | null }> =>
+): Effect.Effect<{ readonly allow: boolean; readonly note: string | null; readonly callerEnded?: string }> =>
   Effect.gen(function* () {
     const { writer, userId, rolloutId } = deps
     const { capability } = input
@@ -455,6 +466,8 @@ export const askUser = (
     const prompt: ApprovalPrompt = { ...input.prompt, rolloutId, toolCallId, digest, capability }
     const key = keyOf(rolloutId, toolCallId)
     if (waiters.has(key)) return { allow: false, note: null }
+    const over = input.callerEnded?.()
+    if (over !== undefined) return { allow: false, note: null, callerEnded: over }
     const deferred = Deferred.makeUnsafe<Answer>()
     waiters.set(key, {
       chatId: deps.chatId,
@@ -480,7 +493,8 @@ export const askUser = (
       toolCallId,
       status: "used"
     })
-    return { allow: consumed, note: null }
+    const late = consumed ? input.callerEnded?.() : undefined
+    return late === undefined ? { allow: consumed, note: null } : { allow: false, note: null, callerEnded: late }
   }).pipe(
     Effect.catchTag(["NotFound", "StorageError", "RpcClientError", "ApprovalRefused"], () =>
       Effect.succeed({ allow: false, note: null })

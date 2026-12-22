@@ -1,28 +1,34 @@
 // Saved functions inside `run_js` (spec/JAVASCRIPT.md §9): the real runtime, executor, journal, storage
 // and function tools. The other tools are synthetic, except dice, and so are the chats. The runtime's
 // own part, with an in-memory table, is in javascriptFunctions.test.ts.
+import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
 import { NewVersion, type SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
+import { newCardDoc } from "@dreamspan/shared/editing.ts"
 import { type FrozenFunction, FunctionRefused } from "@dreamspan/shared/functions.ts"
 import { Type } from "@earendil-works/pi-ai"
 import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber, Logger, type Scope } from "effect"
 import type { HttpServer } from "effect/http"
 import { vi } from "vitest"
-import type { PermitInput, PermitResult } from "../src/agent/approvals.ts"
+import { makePermit, type PermitInput, type PermitResult } from "../src/agent/approvals.ts"
 import { javaScriptCatalog } from "../src/agent/javascript/catalog.ts"
 import type { ScriptFunctions } from "../src/agent/javascript/journaledFunctions.ts"
 import { type JavaScriptHost, javaScriptTool, type ScriptEndReport } from "../src/agent/javascript/runTool.ts"
 import { checkJavaScriptFunction } from "../src/agent/javascript/runtime.ts"
+import { makeLibrarySight } from "../src/agent/librarySight.ts"
 import { scriptJournal } from "../src/agent/scriptJournal.ts"
 import { toolDataParts } from "../src/agent/toolData.ts"
 import { rollDice } from "../src/agent/tools/dice.ts"
 import { functionTableAfter, functionTools } from "../src/agent/tools/functions.ts"
+import { libraryEditCard } from "../src/agent/tools/setup.ts"
 import { callState, makeToolExecutor } from "../src/agent/toolExecutor.ts"
 import { frozenTool, parallelRead, type RolloutTool, type ToolContext, type ToolOutput } from "../src/agent/tools.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
+import { ExecutionRegistry } from "../src/execution.ts"
 import { agentFunctions, FunctionBodyCheck } from "../src/functions/FunctionStore.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
+import { eventually } from "./support/generation.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { OPEN_LIBRARY } from "./support/libraryGrants.ts"
 
@@ -139,7 +145,7 @@ const setup = (dataDir: string) =>
       }),
       ([rows]) => rows!.map((row) => (JSON.parse(String(row["v"])) as { value: number }).value)
     )
-    return { context, functions, reader, writer, scripts: journal.scripts({ steps: true, detail: true }), notes }
+    return { api, context, functions, reader, writer, scripts: journal.scripts({ steps: true, detail: true }), notes }
   })
 type Setup = Effect.Success<ReturnType<typeof setup>>
 
@@ -150,6 +156,8 @@ interface Options {
   readonly host?: Partial<JavaScriptHost>
   readonly writer?: Partial<Writer["Service"]>
   readonly permit?: (input: PermitInput) => Effect.Effect<PermitResult>
+  readonly sight?: ReturnType<typeof makeLibrarySight>
+  readonly onWaiting?: (prompt: ApprovalPrompt | null) => void
   readonly outer?: string
   readonly dangling?: boolean
 }
@@ -169,6 +177,7 @@ const runJs = (t: Setup, code: string, options: Options = {}) =>
     const claimed = new Set([outer])
     const offered = tools.map(frozenTool)
     let next = table
+    const onWaiting = options.onWaiting ?? (() => {})
     const runTool = javaScriptTool({
       config: { memoryMb: 128, totalMemoryMb: 4096, activeSeconds: 30 },
       catalog: javaScriptCatalog({
@@ -200,16 +209,18 @@ const runJs = (t: Setup, code: string, options: Options = {}) =>
       quotesAll: true,
       allowsOutside: true,
       scoped: (id) => id,
-      context: (toolCallId, parentCallId) =>
-        ({
+      context: (toolCallId, parentCallId) => {
+        const base = {
           ...t.context,
           toolCallId,
           ...(parentCallId ? { parentCallId } : {}),
           cache,
           offer: { kind: "workshop", tools: offered, loaded: new Set(), cardSkills: [] }
-        }) as unknown as ToolContext,
+        } as unknown as ToolContext
+        return options.sight ? { ...base, sight: options.sight(base, onWaiting) } : base
+      },
       cache,
-      onWaiting: () => {},
+      onWaiting: (_id, prompt) => onWaiting(prompt),
       claim: (id) => !claimed.has(id) && !!claimed.add(id),
       over: () => undefined,
       irreversible: () => {},
@@ -241,7 +252,9 @@ const entry = (table: Table, name: string) => table.find((one) => one.name === n
 
 const test = (
   name: string,
-  body: (t: Setup) => Effect.Effect<void, unknown, Reader | Writer | HttpServer.HttpServer | Scope.Scope>
+  body: (
+    t: Setup
+  ) => Effect.Effect<void, unknown, Reader | Writer | ExecutionRegistry | HttpServer.HttpServer | Scope.Scope>
 ) =>
   it.live(name, () => {
     const config = testConfig()
@@ -444,11 +457,13 @@ describe("a saved function", () => {
 })
 
 describe("a call its function didn't wait for", () => {
-  /** Until the runtime says that the code of the script's first `set_note` is over. */
-  const ended = Effect.promise(async () => {
-    while (handed.find(({ name }) => name === "set_note")?.ended() === undefined)
-      await new Promise((resolve) => setTimeout(resolve, 1))
-  })
+  /** Until the runtime says that the code of the script's first call of `tool` is over. */
+  const endedOf = (tool: string) =>
+    Effect.promise(async () => {
+      while (handed.find(({ name }) => name === tool)?.ended() === undefined)
+        await new Promise((resolve) => setTimeout(resolve, 1))
+    })
+  const ended = endedOf("set_note")
   const REFUSED = { code: "caller_ended", message: "set_note: fn.act ended before this could begin" }
   const LEFT = "tools.set_note({ n: 1 }).catch(() => {})"
   /** `act` stays open until `tick` is let through (`holding`), so its call has got as far as the test means. */
@@ -568,6 +583,120 @@ describe("a call its function didn't wait for", () => {
       assert.strictEqual(declined.script.error!.code, "declined")
       assert.deepStrictEqual(declined.asked, [1])
       assert.deepStrictEqual(yield* t.notes, [100])
+    }))
+
+  /** `edit_card` on a card outside the workshop's view, asked about as a session asks. */
+  const editing = (
+    t: Setup,
+    grants: Readonly<Record<string, "allow" | "ask">>,
+    tool: AnyTool,
+    load?: Options["load"]
+  ) =>
+    Effect.gen(function* () {
+      const { userId, chatId, rolloutId } = t.context
+      const { ref } = yield* t.writer.CreateEntity({
+        userId,
+        kind: "card",
+        label: "Mara Quill",
+        subtitle: "",
+        doc: { ...newCardDoc("Mara Quill"), description: "As it was." },
+        schemaVersion: 1,
+        origin: "user",
+        sourcePath: null
+      })
+      for (const [capability, mode] of Object.entries(grants))
+        yield* t.api.SetWorkshopGrant({ chatId, capability, mode })
+      const table = yield* saved(t, {
+        act: `tools.edit_card({ card: "Mara Quill", changes: [{ field: "description", text: "Late." }] }).catch(() => {})
+              await fn.tick()`,
+        tick: HELD.tick
+      })
+      const deps = {
+        registries: yield* ExecutionRegistry,
+        reader: t.reader,
+        writer: t.writer,
+        userId,
+        chatId,
+        rolloutId
+      }
+      const permit = makePermit(deps)
+      const prompts: Array<ApprovalPrompt> = []
+      const asking = yield* Deferred.make<void>()
+      const answer = (reply: "allow" | "deny") =>
+        Effect.gen(function* () {
+          yield* eventually(() => prompts.length > 0)
+          yield* Deferred.succeed(asking, undefined)
+          yield* endedOf("edit_card")
+          const { toolCallId, digest } = prompts[0]!
+          yield* t.api.AnswerToolApproval({ rolloutId, toolCallId, digest, answer: reply })
+        })
+      const go = run(t, table, {
+        tools: [read, remember(), tool],
+        load: load ?? holding(t, asking),
+        sight: makeLibrarySight(deps),
+        permit: (input) =>
+          input.tool.id === "edit_card" ? permit(input) : Effect.succeed<PermitResult>({ run: true }),
+        onWaiting: (prompt) => void (prompt && prompts.push(prompt))
+      })
+      const description = Effect.map(t.api.OpenEditor({ refId: ref.id }), ({ doc }) => doc["description"])
+      return { go, answer, prompts, description }
+    })
+  const TOO_LATE = { code: "caller_ended", message: "edit_card: fn.act ended before this could begin" }
+
+  for (const write of ["allow", "ask"] as const)
+    test(`changes no card the user let it open too late, with changes on ${write}`, (t) =>
+      Effect.gen(function* () {
+        const grants = { "library.cards": "ask", "library.write": write } as const
+        const { go, answer, prompts, description } = yield* editing(t, grants, libraryEditCard as unknown as AnyTool)
+        yield* Effect.forkScoped(answer("allow"))
+        const made = yield* go
+        assert.strictEqual(made.text, "unfinished_calls", made.result.text)
+        assert.isUndefined(made.result.isError)
+        assert.deepStrictEqual(outcomes(made), [
+          ["refused", TOO_LATE],
+          ["completed", null]
+        ])
+        assert.deepStrictEqual(
+          prompts.map((prompt) => prompt.capability),
+          ["library.cards"]
+        )
+        assert.strictEqual(yield* description, "As it was.")
+        assert.deepStrictEqual(yield* t.notes, [100])
+      }))
+
+  test("ends the script when the user won't let it open the card, though it is late", (t) =>
+    Effect.gen(function* () {
+      const grants = { "library.cards": "ask", "library.write": "allow" } as const
+      const { go, answer, description } = yield* editing(t, grants, libraryEditCard as unknown as AnyTool)
+      yield* Effect.forkScoped(answer("deny"))
+      const made = yield* go
+      assert.isTrue(made.result.isError)
+      assert.strictEqual(made.script.error!.code, "declined")
+      assert.lengthOf(made.script.calls, 1)
+      assert.strictEqual(yield* description, "As it was.")
+      assert.isEmpty(yield* t.notes)
+    }))
+
+  test("isn't asked about when its function ends while the question is made ready", (t) =>
+    Effect.gen(function* () {
+      const reached = yield* Deferred.make<void>()
+      const slow = {
+        ...libraryEditCard,
+        describe: (context: ToolContext, args: never) =>
+          Effect.tap(libraryEditCard.describe!(context, args), () =>
+            Effect.andThen(Deferred.succeed(reached, undefined), endedOf("edit_card"))
+          )
+      } as unknown as AnyTool
+      const grants = { "library.cards": "allow", "library.write": "ask" } as const
+      const { go, prompts, description } = yield* editing(t, grants, slow, holding(t, reached))
+      const made = yield* go
+      assert.strictEqual(made.text, "unfinished_calls", made.result.text)
+      assert.deepStrictEqual(outcomes(made), [
+        ["refused", TOO_LATE],
+        ["completed", null]
+      ])
+      assert.isEmpty(prompts)
+      assert.strictEqual(yield* description, "As it was.")
     }))
 
   test("is looked at after each wait of the host's, and a closed gate still ends the script", (t) =>

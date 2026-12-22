@@ -59,6 +59,12 @@ export interface ToolContext {
   readonly toolCallId: string
   /** A nested call's: the call in the transcript it is made inside. Absent: `toolCallId` is the transcript's own. */
   readonly parentCallId?: string
+  /**
+   * A nested call's: why the code that made it can't have it go on, or undefined while it may. A tool
+   * asks it right before a question of its own to the user and again once that was allowed, and
+   * nowhere else (`askUser` and `sight.gate` do). Once it has answered, the tool does nothing more.
+   */
+  readonly callerEnded?: () => string | undefined
   /** Makes calls of this one's own (`nestedCaller` tools only), through the run's executor. */
   readonly nested?: import("./toolExecutor.ts").NestedCalls
   /** Active workflow's working-context token budget, if set (spec/WORKFLOWS.md §5.2). */
