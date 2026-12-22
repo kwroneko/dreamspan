@@ -677,7 +677,16 @@ describe("records that don't agree", () => {
         yield* t.journal.finish(ending, { status: "failed", result: { text: "other", isError: true } }),
         { ...told("ending"), replayed: true }
       )
-      yield* t.journal.finish(same, { status: "completed", result: { text: "17", isError: false } })
+      const sameResult = yield* t.journal.finish(same, {
+        status: "completed",
+        result: { text: "17", isError: false },
+        details: {
+          scratch: { outcome: "pending", read: [], missing: [], changes: [{ key: "roll", action: "added", bytes: 6 }] }
+        }
+      })
+      assert.isTrue(sameResult.replayed)
+      const replay = (yield* t.journal.scripts({ steps: true })).find((script) => script.outerCallId === "same")
+      assert.strictEqual(replay?.details?.scratch?.outcome, "discarded")
       assert.deepStrictEqual(yield* t.writer.InterruptRollouts(), { interrupted: 1, unsettledScripts: [] })
       const scripts = new Map((yield* t.journal.scripts()).map((script) => [script.outerCallId, script]))
       for (const [id, status, code] of [
