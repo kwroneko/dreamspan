@@ -14,13 +14,15 @@ import { Schema, Effect, Struct } from "effect"
 import { SubagentTypes } from "@dreamspan/shared/subagents.ts"
 import { executionRegistry } from "../../execution.ts"
 import { changesRegisteredInstructions, checkTypeList, subagentToolCatalog } from "../subagentTypeEdits.ts"
-import { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
+import { type Cast, CastChange } from "@dreamspan/shared/chatSetupApi.ts"
+import { foldState } from "@dreamspan/shared/state.ts"
 import { type GenerationDefaults, GenerationDefaultsChange } from "@dreamspan/shared/generation.ts"
 import type { EntityKind, LibraryRef } from "@dreamspan/shared/library.ts"
 import type { ToolContext, WorkshopStoryRead } from "../tools.ts"
 import type { OperationExposure } from "../operations.ts"
 import { gateListing, resolveLibrary } from "../tools/library.ts"
 import { LIBRARY_CLASSES, documentClassIds } from "../capabilities.ts"
+import { setupFacts, setupInUse } from "../setupInUse.ts"
 import { chatNotesAt } from "../../chat/chatNotesAt.ts"
 import type { ChatNote } from "@dreamspan/shared/chatSetupApi.ts"
 import type { SharedNote } from "@dreamspan/shared/editorApi.ts"
@@ -517,12 +519,33 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
     adapt: (args, ctx) => checkStoryReadScope(ctx).pipe(Effect.as({ limit: args.limit ?? 20, before: null }))
   }),
   exposure("get_cast", "GetCast", "chats.read", "read", "Read a chat's cast and settings", {
+    description:
+      "Reads a chat's cast and settings. A chat always has a prompt preset: preset is the one its replies use now, with its library id and whether the chat chose it (from) or follows a default other chats share, and stagePresets are those of workflow stages using another. model is the model in use, told the same way. Uses your saved items only. Ambiguous names must be replaced with an id.",
     parameters: Schema.Struct({ chat: name }),
     adapt: (args, ctx) =>
       Effect.gen(function* () {
         const payload = yield* chatPayload(ctx, args)
         yield* checkStoryReadScope(ctx, payload.chatId)
+        ctx.cache.set(`cast:at:${ctx.toolCallId}`, payload)
         return payload
+      }),
+    enrich: (cast, ctx) =>
+      Effect.gen(function* () {
+        const at = ctx.cache.get(`cast:at:${ctx.toolCallId}`) as Effect.Success<ReturnType<typeof chatPayload>>
+        const proof = ctx.cache.get(`operation:proof:${ctx.toolCallId}`) as { storyAt?: unknown } | undefined
+        const chat = yield* ctx.reader.GetChat({ userId: ctx.userId, chatId: at.chatId })
+        // Where GetCast read it: a story beside the workshop at the reply's position, exactly.
+        const events = yield* ctx.reader.StateEventsAt({
+          userId: ctx.userId,
+          ...at,
+          ...(proof?.storyAt ? {} : { displayEnd: true })
+        })
+        const setup = yield* setupInUse(ctx.reader, ctx.userId, foldState(events), {
+          workflow: chatKinds.get(chat.kind)?.allowsOutside !== true
+        })
+        const { preset: _preset, presetLocked: _locked, model: _model, ...rest } = cast as Cast
+        // First, so a long cast cut short never loses it.
+        return { ...(yield* setupFacts(ctx.reader, ctx.userId, setup)), ...rest }
       })
   }),
   exposure("list_revisions", "ListRevisions", null, "read", "List a library entry's revisions", {

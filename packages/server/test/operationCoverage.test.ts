@@ -55,7 +55,8 @@ it.live("classifies every RPC and registered command; a new unclassified operati
       "CancelStImportPlan",
       "ChangeSubagentSettings",
       "ChangeSubagentType",
-      "ApplyCostRecompute"
+      "ApplyCostRecompute",
+      "RunFunctionTest"
     ]
     for (const tag of protectedTags) {
       if (!AppApi.requests.has(tag as never)) continue

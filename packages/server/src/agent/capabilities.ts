@@ -130,7 +130,7 @@ export const SIDE_STORY_READ_MODE: CapabilityMode = "allow"
 
 export const workshopCapabilities = makeRegistry<CapabilityEntry>([
   // spec/WORKSHOP-CARDS.md §2.2: what the library exposes, a class at a time. What's in view
-  // (attached, made here, the workshop's own cast, a story's cast beside it) never asks.
+  // (attached, made here, the workshop's own cast, a story's cast, books and presets beside it) never asks.
   {
     id: "library.cards",
     order: 10,
@@ -153,7 +153,8 @@ export const workshopCapabilities = makeRegistry<CapabilityEntry>([
     id: "library.presets",
     order: 12,
     label: "Look through your presets",
-    explanation: "Searches and reads your prompt presets. Presets you attach, and those it makes here, never ask.",
+    explanation:
+      "Searches and reads your prompt presets. Presets you attach, those it makes here, and those used by the story it's beside never ask.",
     example: "Reads your Night preset to compare it with another.",
     scoped: { title: "Let the assistant look through your presets?", noun: "presets" }
   },

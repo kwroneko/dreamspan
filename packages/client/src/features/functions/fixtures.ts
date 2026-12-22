@@ -52,6 +52,13 @@ export const USUAL_CODE = "tool_error"
 /** The name under `tools`, however it was typed. */
 export const toolName = (text: string) => text.trim().replace(/^tools\./, "")
 
+/** A name as code calls it. Code can look a tool up by any text, which needn't be a name. */
+export const calledAs = (namespace: "tools" | "fn", name: string) =>
+  /^[A-Za-z_$][\w$]*$/.test(name) ? `${namespace}.${name}` : `${namespace}[${JSON.stringify(name)}]`
+
+/** Whether a tool's box can hold this name, so that it can be given a result. */
+export const isToolName = (name: string) => name !== "" && toolName(name) === name
+
 /** `list` with the item at `index` changed, or moved to `to`. */
 export const replaced = <A>(list: ReadonlyArray<A>, index: number, item: A) =>
   list.map((one, at) => (at === index ? item : one))
@@ -78,10 +85,14 @@ const holdsInfinity = (value: Json): boolean =>
     ? !Number.isFinite(value)
     : typeof value === "object" && value !== null && Object.values(value).some(holdsInfinity)
 
-const readJson = (text: string): { readonly value: Json } | { readonly problem: string } => {
+/** `tooDeep`: of a tool's data by default. */
+const readJson = (
+  text: string,
+  tooDeep: (value: Json) => boolean = testDataTooDeep
+): { readonly value: Json } | { readonly problem: string } => {
   try {
     const value = JSON.parse(text) as Json
-    if (testDataTooDeep(value)) return { problem: "This is nested too deeply." }
+    if (tooDeep(value)) return { problem: "This is nested too deeply." }
     return holdsInfinity(value) ? { problem: "A number in this is too large." } : { value }
   } catch (error) {
     return { problem: `This isn’t valid JSON: ${error instanceof Error ? error.message : "it can’t be read"}.` }
@@ -95,7 +106,8 @@ export const readFixtures = (
   form: FixtureForm
 ): { readonly fixtures: Fixtures | null; readonly problems: FixtureProblems } => {
   const problems = new Map<string, string>()
-  const input = readJson(form.input)
+  // The limit is on each argument.
+  const input = readJson(form.input, (value) => Object.values(value ?? {}).some((one) => testDataTooDeep(one)))
   if ("problem" in input) problems.set("input", input.problem)
   else if (typeof input.value !== "object" || input.value === null || Array.isArray(input.value))
     problems.set("input", "The input is a JSON object, in { }.")

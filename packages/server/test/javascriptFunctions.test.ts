@@ -1,7 +1,7 @@
 // Saved functions inside agent scripts (agent/javascript/functions.ts): `fn.name(args)` against
 // mock tools and an in-memory table, and the check that parses a body without running it.
 import { describe, expect, it } from "vitest"
-import type { JavaScriptFunction, JavaScriptFunctions } from "../src/agent/javascript/functions.ts"
+import type { JavaScriptFunction, JavaScriptFunctions, JavaScriptTrace } from "../src/agent/javascript/functions.ts"
 import {
   checkJavaScriptFunction,
   JavaScriptCallError,
@@ -689,6 +689,46 @@ describe("what is over", () => {
       "end 100 failed full"
     ])
     expect(result.logs).toEqual(["ToolError full Full!", ...Array(11).fill(refusedWrite("fn.a"))])
+  })
+
+  it("tells a trace what it dropped, and does the same without one", async () => {
+    const run = async (trace?: JavaScriptTrace) => {
+      const table = library({
+        a: {
+          body: `
+            for (let i = 0; i < 20; i++) tools.write({ i }).catch((e) => console.log(e.message))
+            fn.late().catch((e) => console.log(e.message))
+            throw new Error("gave up")`
+        },
+        late: { body: "return 1" }
+      })
+      const started: Array<unknown> = []
+      const result = await table.run("try { await fn.a() } catch (e) { return e.code }", {
+        names: ["write"],
+        call: async (_name, args, context) => {
+          started.push(args.i)
+          await untilEnded(context)
+        },
+        ...(trace && { trace })
+      })
+      expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+      expect(table.loaded).toEqual(["a"])
+      return { result, events: table.events }
+    }
+    const made = new Map<number, string>()
+    const ended: Array<string> = []
+    const traced = await run({
+      length: 100,
+      made: ({ id, name, args }) => void made.set(id, `${name} ${args.text}`),
+      ended: (id, outcome) => ended.push(`${made.get(id)}: ${outcome.ok ? "returned" : outcome.failure.why}`)
+    })
+    expect(made.size).toBe(22)
+    expect(ended).toEqual([
+      ...Array.from({ length: 12 }, (_, i) => `write {"i":${i + 8}}: refused`),
+      "late {}: refused",
+      "a {}: thrown"
+    ])
+    expect(await run()).toEqual(traced)
   })
 
   it("does the same for functions further down, and leaves others their turn", async () => {

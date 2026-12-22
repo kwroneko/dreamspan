@@ -1,8 +1,8 @@
 // What a workshop's assistant sees without asking, and how its library classes stand
 // (spec/WORKSHOP-CARDS.md §2.1, §2.5). Being in view is derived from the reply's path, never
 // granted: the items attached on its messages, the items its runs made (and didn't undo), and
-// what the caller names from the branch's state (the workshop's own cast, a story's cast and
-// books beside it). Allow always grants are the user's settings (`workshop.cardGrants`,
+// what the caller names from the branch's state (the workshop's own cast, a story's cast,
+// books and presets beside it). Allow always grants are the user's settings (`workshop.cardGrants`,
 // `workshop.alwaysGrants`), written only by the user's answer or Remove.
 import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"

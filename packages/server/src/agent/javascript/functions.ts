@@ -2,7 +2,7 @@
 // use each call belongs to, and that every use is allowed and recorded before its code runs. The
 // helper (helper.ts) runs the code and checks values; nothing it says is taken on trust here.
 import type { JavaScriptLimits } from "./limits.ts"
-import type { FunctionSource } from "./protocol.ts"
+import type { FunctionSource, TracedFailure, TracedText } from "./protocol.ts"
 
 /** One callable name: an exact revision and its signature, frozen for the script. */
 export interface JavaScriptFunction {
@@ -54,6 +54,41 @@ export interface JavaScriptFunctions {
   ) => Promise<unknown>
 }
 
+/**
+ * What a script asked for, for a test to show (functions/functionTest.ts): the runtime works the same
+ * without one. Called as it happens, so a hook must neither throw nor wait.
+ */
+export interface JavaScriptTrace {
+  /** The most characters of one call's arguments or result it's given. */
+  readonly length: number
+  /**
+   * A tool or function call, in the order the code made them. `caller`: the `id` of the function
+   * use whose code made it, null for the script's own.
+   */
+  readonly made: (call: {
+    readonly kind: "tool" | "function"
+    readonly id: number
+    readonly caller: number | null
+    readonly name: string
+    readonly args: TracedText
+  }) => void
+  /**
+   * What a function use came to; one still open when the script ends has no end. A tool call reports
+   * through `call`, and here only when it's refused before `call` hears of it: its code was over.
+   */
+  readonly ended: (
+    id: number,
+    outcome:
+      | { readonly ok: true; readonly result: TracedText | undefined }
+      | { readonly ok: false; readonly message: string; readonly failure: TracedFailure }
+  ) => void
+}
+
+const isText = (value: unknown, length: number): value is TracedText => {
+  const { text, bytes } = (value ?? {}) as { readonly text?: unknown; readonly bytes?: unknown }
+  return typeof text === "string" && text.length <= length && Number.isSafeInteger(bytes) && (bytes as number) >= 0
+}
+
 /** Safe as a member of `fn`, and in the file names errors are located by. */
 const isName = (name: string) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name) && name !== "then"
 
@@ -91,6 +126,7 @@ interface Conversation {
   readonly refuse: (id: number, error: unknown, otherwise: { readonly code: string; readonly message: string }) => void
   /** Ends the script, with the error's own words if it's a fatal one of ours. */
   readonly fail: (error: unknown, otherwise: string) => void
+  readonly trace: JavaScriptTrace | undefined
 }
 
 /** Whose code a call is. */
@@ -109,7 +145,7 @@ const UNRECORDED = "The script was ended because the use of a saved function cou
 export const serveFunctions = (
   functions: JavaScriptFunctions | undefined,
   limits: JavaScriptLimits,
-  { signal, over, earlierStarted, source, grant, refuse, fail }: Conversation
+  { signal, over, earlierStarted, source, grant, refuse, fail, trace }: Conversation
 ) => {
   const table = new Map(functions?.table.map((fn) => [fn.name, fn]))
   /** By the id of the request that began it, until it ends. */
@@ -162,6 +198,9 @@ export const serveFunctions = (
     const drop = (error: unknown, otherwise: { readonly code: string; readonly message: string }) => {
       uses.delete(id)
       if (parent) parent.running--
+      // The words `refuse` answers with. A fatal error ends the script instead.
+      const { message } = error instanceof Error && "code" in error && "fatal" in error ? error : otherwise
+      trace?.ended(id, { ok: false, message, failure: { why: "refused", cause: message, passed: false } })
       refuse(id, error, otherwise)
     }
     const refused = (error: unknown, message: string) =>
@@ -217,10 +256,15 @@ export const serveFunctions = (
       else scriptClosed = true
       return true
     },
-    begin: (id: number, name: string, from: number): boolean => {
+    begin: (id: number, name: string, from: number, payload: string): boolean => {
       const fn = table.get(name)
       const parent = caller(from)
       if (!fn || parent === null || endedOf(parent) !== undefined) return false
+      if (trace) {
+        const args = payload === "" ? undefined : (JSON.parse(payload) as unknown)
+        if (!isText(args, trace.length)) return false
+        trace.made({ kind: "function", id, caller: from === 0 ? null : from, name, args })
+      }
       if (++count > limits.functionCalls) {
         fail(undefined, `The script used saved functions more than ${limits.functionCalls} times`)
         return true
@@ -234,7 +278,24 @@ export const serveFunctions = (
     end: (id: number, from: number, ok: boolean, payload: string): boolean => {
       const use = caller(from)
       if (!use || use.running > 0) return false
-      const error = ok ? undefined : (JSON.parse(payload) as { readonly code?: unknown; readonly message?: unknown })
+      const error = ok
+        ? undefined
+        : (JSON.parse(payload) as {
+            readonly code?: unknown
+            readonly message?: unknown
+            readonly traced?: TracedFailure
+          })
+      if (trace && error)
+        trace.ended(from, {
+          ok: false,
+          message: String(error.message),
+          failure: error.traced ?? { why: "thrown", cause: String(error.message), passed: false }
+        })
+      else if (trace) {
+        const result = payload === "" ? undefined : (JSON.parse(payload) as unknown)
+        if (result !== undefined && !isText(result, trace.length)) return false
+        trace.ended(from, { ok: true, result })
+      }
       uses.delete(from)
       use.closed = true
       record(async () => {

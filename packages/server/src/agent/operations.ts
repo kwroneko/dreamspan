@@ -67,6 +67,8 @@ export interface OperationExposure {
     Pick<import("@dreamspan/shared/agent.ts").ApprovalPrompt, "title" | "rows" | "changes"> | null,
     unknown
   >
+  /** What the assistant is told in place of the operation's own result, before `render`. */
+  readonly enrich?: (result: unknown, ctx: ToolContext) => Effect.Effect<unknown, unknown>
   readonly render?: (result: unknown, args: Record<string, unknown>) => string
   readonly effects?: (result: unknown, args: Record<string, unknown>) => ReadonlyArray<RolloutEffectRecord>
   readonly summarize?: (args: Record<string, unknown>) => string
@@ -244,7 +246,7 @@ export const makeOperationTools = (capabilities: CapabilityRegistries, runtime: 
           if (ctx.approvalDigest && JSON.stringify(prepared) !== JSON.stringify(next))
             return { text: "The saved target changed while waiting. Read it again and ask again.", isError: true }
           if (!runtime.invoke) return { text: "Operations are unavailable in this server.", isError: true }
-          const result = yield* runtime.invoke(entry.operation, payload, ctx, {
+          const returned = yield* runtime.invoke(entry.operation, payload, ctx, {
             userId: ctx.userId,
             rolloutId: ctx.rolloutId,
             toolCallId: ctx.toolCallId,
@@ -253,6 +255,7 @@ export const makeOperationTools = (capabilities: CapabilityRegistries, runtime: 
             expected: prepared ?? next,
             ...(ctx.approvalDigest ? { approvalDigest: ctx.approvalDigest } : {})
           })
+          const result = entry.enrich ? yield* entry.enrich(returned, ctx) : returned
           const output: ToolOutput = entry.after
             ? yield* entry.after(result, args, ctx)
             : { text: entry.render?.(result, args) ?? JSON.stringify(result) ?? "Done." }

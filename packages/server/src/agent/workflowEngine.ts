@@ -8,7 +8,6 @@ import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc } from "@dreamspan/shared/doc
 import { DEFAULT_REQUEST_CAP } from "@dreamspan/shared/agentLimits.ts"
 import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
-import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { McpConnection } from "@dreamspan/shared/mcp.ts"
 import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
 import { HANDOFF_RESULT_CHARS, type ScriptHandoff } from "@dreamspan/shared/scriptHandoffs.ts"
@@ -32,6 +31,7 @@ import type { McpConnectionsShape } from "../mcp/McpConnections.ts"
 import { callsNamed } from "./callIdentity.ts"
 import { outsideEffect } from "./effects.ts"
 import { type RecordedCall, withScriptCalls } from "./scriptJournal.ts"
+import { storyWorkflowInput } from "./setupInUse.ts"
 import { toolData, toolDataParts } from "./toolData.ts"
 import type { BoundImageModel, FrozenTool, RolloutTool } from "./tools.ts"
 import { mcpEntriesForSlotItems, mcpOfferTools, readResultTool, type McpWorkshopEntry } from "./tools/mcp.ts"
@@ -952,41 +952,8 @@ export const readWorkflowStageMcpBindings = (input: {
       forkId: input.forkId
     })
     const state = foldState(events as unknown as ReadonlyArray<FoldableEvent>)
-    const mainPresetBinding = state.presetBindings[""]
-    const mainModelBinding = state.modelBindings[""]
     const wfData = yield* input.reader
-      .ReadStoryWorkflow({
-        userId: input.userId,
-        ...(state.workflowBinding
-          ? {
-              workflowBinding: {
-                ref: state.workflowBinding.ref,
-                ...(state.workflowBinding.revision ? { revision: state.workflowBinding.revision as RevisionId } : {})
-              }
-            }
-          : {}),
-        ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
-        ...(state.slotPresetBindings
-          ? {
-              slotPresetBindings: Object.fromEntries(
-                Object.entries(state.slotPresetBindings).map(([k, v]) => [
-                  k,
-                  { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
-                ])
-              )
-            }
-          : {}),
-        ...(state.slotToolBindings ? { slotToolBindings: state.slotToolBindings } : {}),
-        mainModelBinding: mainModelBinding ?? null,
-        mainPresetBinding:
-          mainPresetBinding !== undefined
-            ? {
-                ref: mainPresetBinding.ref ?? null,
-                ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
-                locked: true
-              }
-            : null
-      })
+      .ReadStoryWorkflow({ userId: input.userId, ...storyWorkflowInput(state) })
       .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
 
     if (wfData === null) {
