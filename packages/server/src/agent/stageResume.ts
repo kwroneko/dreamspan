@@ -149,7 +149,8 @@ interface StageCut {
  * Only cut the last active stage, where no later stage depends on the discarded work. */
 export const stagedStep = (input: {
   readonly transcript: string | null
-  readonly tools: ReadonlyArray<FrozenTool>
+  /** A stage's tools, its own `run_js` included. */
+  readonly tools: (stageId: string) => ReadonlyArray<FrozenTool>
   readonly stageId?: string | undefined
   readonly step: number
   readonly edit: StepEdit | undefined
@@ -162,7 +163,8 @@ export const stagedStep = (input: {
   for (const segment of segments) {
     if (input.stageId !== undefined && segment.stageId !== input.stageId) continue
     const displayed = input.stageId === undefined ? joinStages([segment]) : segment.messages
-    const steps = stepsOf(displayed, input.tools, true, input.versionId)
+    const tools = input.tools(segment.stageId)
+    const steps = stepsOf(displayed, tools, true, input.versionId)
     if (local >= steps.length) {
       local -= steps.length
       continue
@@ -175,7 +177,7 @@ export const stagedStep = (input: {
     const marked = input.stageId === undefined ? [displayed[0]!, ...run] : run
     const plan = planStepResume(
       JSON.stringify(marked),
-      input.tools,
+      tools,
       local,
       input.edit,
       input.newCallId,
@@ -270,10 +272,10 @@ export const joinStages = (segments: ReadonlyArray<TranscriptStageSegment>): Arr
     ...s.messages
   ])
 
-/** The kept stages' steps, each marked with its stage. */
+/** The kept stages' steps, each marked with its stage and named by that stage's tools. */
 export const keptStageSteps = (
   segments: ReadonlyArray<TranscriptStageSegment>,
-  tools: ReadonlyArray<FrozenTool>
+  tools: (stageId: string) => ReadonlyArray<FrozenTool>
 ): Array<RolloutStep> => {
   const replyAt = segments.findIndex((s) => s.kind === "reply")
   return segments.flatMap((segment, at) => {
@@ -284,6 +286,6 @@ export const keptStageSteps = (
           ? ("downstream" as const)
           : ("upstream" as const)
     const stage = { id: segment.stageId, name: segment.stageName, kind: segment.kind, position }
-    return stepsOf(joinStages([segment]), tools, true).map((step) => ({ ...step, stage }))
+    return stepsOf(joinStages([segment]), tools(segment.stageId), true).map((step) => ({ ...step, stage }))
   })
 }

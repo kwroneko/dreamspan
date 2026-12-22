@@ -5200,6 +5200,17 @@ A `run_js` step is one folded row with its call counts, time and the start of it
 - **The inspector is separate.** `GetRunTranscript` and `GetRolloutSteps` hold the outer call and its one result, as sent.
 - **Tests:** `packages/server/test/scriptSteps.test.ts`, `packages/client/test/scriptSteps.test.ts`, `packages/client/test/scriptStepsLive.test.ts` (mounted rows over time), and the script case in `packages/client/test/workshopApprovals.test.ts`.
 
+### Editing and restarting a saved `run_js` step (`spec/JAVASCRIPT.md` §§3, 7, 10)
+
+`run_js` is never in a run's own tools (`agent.tools`), since each actor froze its own definition with its JavaScript record. Steps after a reload and the resume of a step read it from that record's `wire`, for that actor alone. Code: `packages/server/src/agent/javascript/frozenTools.ts` (pure) and `packages/server/src/db/frozenRunTools.ts` (the Steps reads).
+
+- **Which record.** A single run, Workshop turn, background attempt or subagent uses `agent.javaScript` of its own snapshot. A stage of a turn uses its exact id in the turn's sent context (`FreezeStageJavaScript`), else in `workflow.javaScript`. A null there means no record. The Steps reads take records from the whole payload, not its metadata columns, and only for a transcript with a `run_js` call.
+- **What it changes.** `withRunJs` adds the definition to the tools that name an actor's steps and check an edit. The turn's shared tools, which planning and the kept requests use, never get it. With no usable record (Off, from before the feature, or not finished by its planner) the tools are the same array, so a plugin's own tool called `run_js` works as before. Otherwise the step falls back to the label `run_js` and its code can't be edited.
+- **Editing.** New code is checked against the frozen parameters like any edited call, and gets a new call id, so it runs as a new script. The checks for a stale version, changes that stay made, an exchange cut in half and the mode this server can run apply as for any step. The calls a script made can't be edited alone.
+- **Inside a workflow.** The rule for every tool holds: a cut that could repeat a call is refused, so a stage's script can't be edited or run again from Steps, only its result or a step after it.
+- **The inspector.** `GetRunTranscript` lists `run_js` with the actor's tools. A phase that joins several stages lists none, since each may have another.
+- **Tests:** `packages/server/test/runJavaScriptStepEdits.test.ts`.
+
 ### JavaScript availability and setup (`spec/JAVASCRIPT.md` §§3, 5)
 
 `javaScriptAvailability(config)` (`packages/server/src/agent/javascript/availability.ts`) answers whether agents can use JavaScript on this server now: `{ available: true }`, or `{ available: false, reason }` with a sentence for users, without its period. It's an Effect that never fails and needs no service. `GetJavaScriptSettings` reads it, and every planner for each run ("JavaScript mode in agent runs").

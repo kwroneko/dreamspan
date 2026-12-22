@@ -12,6 +12,7 @@ import {
   savedStageJavaScript,
   type StageJavaScript
 } from "../agent/javaScript.ts"
+import { stageRecord, withRunJs } from "../agent/javascript/frozenTools.ts"
 import { AppConfig } from "../config.ts"
 import { isDeepStrictEqual } from "node:util"
 import { outsideEffect } from "../agent/effects.ts"
@@ -274,12 +275,17 @@ const agentVersionResumer = Effect.gen(function* () {
         )
       )
         return yield* refuse("The saved stages or tool calls are ambiguous. This reply cannot be resumed safely.")
+      const sent = material.sentContext ? (JSON.parse(material.sentContext) as Record<string, unknown>) : {}
+      const sentStages = (sent.stages ?? {}) as Readonly<Record<string, Record<string, unknown>>>
+      const stageJavaScript = savedStageJavaScript(frozen.workflow?.javaScript, sent)
+      // Each stage's own `run_js` names its steps and checks an edit; `tools` stays without any.
+      const toolsOf = (id: string) => withRunJs(tools, stageRecord(stageJavaScript, id))
       const chosen =
         at.step === undefined
           ? undefined
           : stagedStep({
               transcript: material.transcript,
-              tools,
+              tools: toolsOf,
               versionId,
               stageId: at.stageId,
               step: at.step,
@@ -290,9 +296,6 @@ const agentVersionResumer = Effect.gen(function* () {
       if (chosen instanceof StepNotResumable) return yield* refuse(chosen.message)
       if (chosen && sidecars.length)
         return yield* refuse("Background stages have already run. Resume the whole turn or run a stage again.")
-      const sent = material.sentContext ? (JSON.parse(material.sentContext) as Record<string, unknown>) : {}
-      const sentStages = (sent.stages ?? {}) as Readonly<Record<string, Record<string, unknown>>>
-      const stageJavaScript = savedStageJavaScript(frozen.workflow?.javaScript, sent)
       const plan = planStagedResume({
         transcript: material.transcript,
         stages,
@@ -474,7 +477,7 @@ const agentVersionResumer = Effect.gen(function* () {
           return part ? [{ ...s, messages: part }] : kept.has(s.stageId) ? [s] : []
         })
       )
-      const steps = keptStageSteps(plan.kept, tools)
+      const steps = keptStageSteps(plan.kept, toolsOf)
       const rolloutId = uuidv7()
       const images = source.images?.filter((image) => !droppedMedia.has(image.mediaId))
       const added = yield* writer.PrepareSplitSwipe({
@@ -930,7 +933,7 @@ export const makeAgentHandlers = Effect.gen(function* () {
         (material, frozen, _model, needsSignedToolThinking, workshopRolloutId) =>
           planStepResume(
             material.transcript,
-            frozen.agent?.tools ?? [],
+            withRunJs(frozen.agent?.tools ?? [], frozen.agent?.javaScript),
             step,
             edit as StepEdit | undefined,
             uuidv7(),
