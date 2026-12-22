@@ -12,6 +12,8 @@
 - Make the capability usable on its own. Later mapmaking should be able to use it without a second execution mechanism.
 - Default new Workshops and tool-using workflow stages in new chats to Direct + JavaScript (Mixed), provided its extra prompt cost stays small. Existing chats keep their behavior.
 - RP agents can create, edit and use campaign functions without separate permissions or per-operation prompts. Share functions across agents in the campaign by default. Keep the list manageable as it grows.
+- Use the existing RP opt-in for MCP. Calling a configured tool through JavaScript or a saved function adds no approval step.
+- Try explicit scratch storage for data that needs to survive between calls in one run. Keep ordinary JavaScript locals fresh per invocation.
 - Include computational libraries beyond standard JavaScript. An agent must be able to find the available operations and learn how to call them without guessing names or trying actions.
 
 **[P]** Support reusable functions written by the agent, user or Workshop. Keep stage activation, persistent subagent design, map rendering, campaign state APIs and edits to model history separate. This does not require the proposed [story filesystem](AGENTIC-RP.md#7-future-exploration--causal-bubblewrap-sandbox-filesystem-p).
@@ -148,7 +150,7 @@ Factor the actual call path out of [session.ts](../packages/server/src/agent/ses
 4. Record intent before dispatch and attach normal effects, undo information and the sanitized result to the child (§7). Return only public tool output to JS. Preserve progress, warnings, image provenance and load points outside the guest. Do not send a model message per child.
 5. The outer call is a scheduling barrier. It never holds the chat-state mutex, preparation semaphore, database transaction or parallel-read permit while waiting for a child. Serialize calls in issue order except consecutive independently marked reads, which may overlap under the existing [parallel read rules](../packages/server/src/agent/parallelReads.ts). A write, permission question or non-independent action waits for earlier calls and blocks later ones. Keep deterministic issue order in Steps. Failures do not roll back earlier actions. Report completed, refused, failed and unknown outcomes separately.
 
-**RP runs without routine permission prompts.** Apply the same automatic allow/off checks as a direct story call, including [live MCP restrictions](../packages/server/src/agent/approvals.ts). A disallowed call fails immediately. Inspect the server and redacted arguments in Steps. Saving or editing a local function neither executes it nor grants tools. A function could later request that an enabled MCP server send data or modify an external record. Restoring a swipe cannot undo such an action. Enforce the caller's tool scope on every invocation, even after edits. Preserve the existing recovery path for an interrupted external action with an uncertain outcome. Never add a JavaScript-specific permission dialog to RP.
+**RP uses the existing tool settings.** Apply the same automatic allow/off checks as a direct story call, including [live MCP restrictions](../packages/server/src/agent/approvals.ts). A disabled tool fails immediately. Show the server and redacted arguments in Steps. Preserve the existing recovery path for an interrupted external action with an uncertain outcome.
 
 The executor must also run the existing agent-loop bookkeeping for inner calls, including irreversible-effect retry guards, quota updates, refusal accounting, tool result recovery, child ownership, mailbox delivery and Changes. A nested action cannot disappear because the outer script returned an empty string. Preserve ordinary long-running job handles only when the underlying tool normally supports them.
 
@@ -189,14 +191,14 @@ Distinguish three lifetimes.
 | What the agent writes | Lifetime | Use |
 |---|---|---|
 | `const rows = …` or `function score(row) { … }` | One `run_js` body | Ordinary local variable or helper, including closures |
-| `scratch.set("rows", rows)` | Optional experiment within one live stage run or Workshop rollout | Hold intermediate data while the model considers a result |
+| `scratch.set("rows", rows)` | One live stage run or Workshop rollout | Hold intermediate data while the model considers a result |
 | `await fn.check({target: 14})` | Saved revision on this branch, callable across turns | Reuse an authored function without re-emitting its body |
 
-Ship fresh environments first. A persistent interpreter would also keep function declarations and their captured variables alive. This overlaps saved functions and introduces dependence on the exact order earlier scripts ran. Keep the durable interface explicit.
+**Scratch experiment.** Give each call a fresh interpreter and let the agent explicitly keep selected JSON data in a store managed by the host. Announce `scratch.set/get/keys/delete` with one example in the runtime description when available. Store copies, never live objects, handles, functions, capabilities or closures. Keep keys local to one actor and execution. Publish changes only after successful script completion. Report missing keys explicitly. Start with 16 MiB total, charged to the runtime budget. Clear on run end, Stop, Resume, step edit, permission reduction or process loss. Signal a reset to the model. Never share values with sibling stages, child agents or swipes. Do not rely on scratch to preserve a roll or committed change.
 
-**Experiment only.** Compare fresh calls against a small JSON scratch store. Announce `scratch.set/get/keys/delete` with one example in the runtime description when available. Store copies, never live objects, handles, functions, capabilities or closures. Keep keys local to one actor and execution. Publish changes only after successful script completion. Report missing keys explicitly. Start with 16 MiB total, charged to the runtime budget. Clear on run end, Stop, Resume, step edit, permission reduction or process loss. Signal a reset to the model. Never share values with sibling stages, child agents or swipes. Do not rely on scratch to preserve a roll or committed change.
+**Observability.** In Steps, show which keys the invocation read, added, replaced or deleted, with serialized sizes. Distinguish committed changes from discarded writes. Allow inspection of current values on demand while the run is live, under the same viewer and spoiler rules as the parent step. Once cleared, show the reset reason and retain only bounded step metadata. Never copy the store into model history or restore it from an Inspector view.
 
-In one example a compendium search returns 200 records. The DM keeps the rows, returns three candidate titles for consideration and selects one in the next script using its stored details. This can save a repeated search or fetch and avoid copying 200 records through the prompt. If the selection is algorithmic, one script already suffices. Measure repeated reads, tokens, stale or missing keys and unaided completion over multiple model runs. Add scratch only if models use it reliably and save meaningful work. It does not block JS1–JS4.
+In one example a compendium search returns 200 records. The DM keeps the rows, returns three candidate titles for consideration and selects one in the next script using its stored details. This can save a repeated search or fetch and avoid copying 200 records through the prompt. If the selection is algorithmic, one script already suffices. Measure repeated reads, tokens, stale or missing keys and unaided completion over multiple model runs. Use these measurements to evaluate the experiment independently of JS1–JS4.
 
 ### Example of bounded computation
 
@@ -282,8 +284,10 @@ Build complete paths through UI, provider request, execution, persistence and re
 
 For each completed unit, transfer implemented behavior and remaining limits to [Architecture](../ARCHITECTURE.md) and update this status. Keep the fixtures usable for future board tools.
 
-## 11. Remaining decisions [O]
+## 11. Implementation checks [P]
 
-- Which library operations earn a place in the first release? Start with the small math and geometry set in §4 and validate the signatures against actual workloads.
-- Does the optional scratch experiment in §8 justify state across calls? Measure it independently of stored functions.
-- Which embedded runtime and limits pass startup, memory, cancellation and distribution tests? Select in JS1, pin the chosen dependency to an eligible exact version and document the measurements. The external tool and function contract is independent of that choice.
+No owner decision blocks JS1. Resolve the following during implementation.
+
+- In JS1 select the embedded runtime and tune limits using startup, memory, cancellation and packaging tests. Pin an eligible exact version and record measurements.
+- In JS3 validate the initial math and geometry operations against representative workloads and measure the incremental Mixed prompt cost.
+- For §8, run the same synthetic two-call task with and without scratch. Verify the second call can avoid a repeated fetch, a failed script leaves the old value intact, and Steps shows the change and reset without leaking data to another actor.
