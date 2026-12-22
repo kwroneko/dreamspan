@@ -5667,7 +5667,7 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
 
 ### JavaScript acceptance story and its Off baseline (`spec/JAVASCRIPT.md` §§2, 8, 10, 2026-12-22)
 
-`acceptanceStory` (`packages/server/test/support/acceptanceStory.ts`) plays the spec's game master example on a real server: a GM stage with `roll_dice` and the tools of a local MCP server, called through the real client, then a plain Writer. A test gives the `records`, any stage fields (such as `javaScript`) and a `GmStrategy`, which returns the GM's next calls, at once or as a promise, from what its last request showed. `play` adds a turn. `runStory` gives the test its server, with any setting overridden, such as `javaScriptTools`. `acceptanceWires.ts` speaks Chat Completions, Responses, Anthropic and Gemini. **Only Off is tested so far.** The dice are the real ones: against 1d20+4, AC 5 always hits and AC 25 always misses.
+`acceptanceStory` (`packages/server/test/support/acceptanceStory.ts`) plays the spec's game master example on a real server: a GM stage with `roll_dice` and the tools of a local MCP server, called through the real client, then a plain Writer. A test gives the `records`, any stage fields (such as `javaScript`) and a `GmStrategy`, which returns the GM's next calls, at once or as a promise, from what its last request showed. `play` adds a turn. `runStory` gives the test its server, with any setting overridden, such as `javaScriptTools`. `acceptanceWires.ts` speaks Chat Completions, Responses, Anthropic and Gemini. Scripts in Only and Mixed are played in "The scratch experiment, end to end" below. The dice are the real ones: against 1d20+4, AC 5 always hits and AC 25 always misses.
 
 - **Results are read by id.** `pairedResults` matches every tool result in a request to the call before it by the wire's own id. A missing, duplicate or unknown id fails the test, as does pi-ai's stand-in for a result the app never gave, or a tool name that differs from the call's on Gemini. Results of earlier turns are checked against the calls the model made, then left out of the strategy's view and the result tokens. `failed` tells an error result on Anthropic and Gemini. The other two wires have no mark for one.
 - **A broken script fails at once.** An error from the strategy or the scripted provider, thrown or rejected, answers the request with a 400, which the app doesn't retry. It ends the wait with that error rather than a time limit, and the story can't go on after it.
@@ -5689,7 +5689,7 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
 
 ### Scratch and logs of `run_js` (`spec/JAVASCRIPT.md` §§4, 7, 8, 2026-12-22)
 
-`javaScriptTool(host)` (`packages/server/src/agent/javascript/runTool.ts`) uses the run's scratch when `host.scratch` is its `ScratchActor`, and records each script's console output and scratch report with its result. **No session gives it an actor yet.**
+`javaScriptTool(host)` (`packages/server/src/agent/javascript/runTool.ts`) uses the run's scratch when `host.scratch` is its `ScratchActor`, and records each script's console output and scratch report with its result.
 
 - **Running.** The script runs inside `scratch.script`, with the store and a signal that ends with Stop or the actor's own. An actor of another user, rollout or `scope` is never touched, also when the gate closes, and the script isn't run. `scratch.denied(reason)` is called for each nested result with a reason, while its script still counts as running, and `denied("revoked")` when the gate answers that access was taken away: at the start, before a call is issued (no call is recorded) and before its tool runs. A gate's text leaves scratch as it is. A reset for `permissions` that ends the script makes it fail as `revoked`, and the run goes on. Any other reset means the run is over, so the script ends as by Stop and the tool is interrupted.
 - **Publishing.** `finish` stores the report as `pending`. Only when it answers that this result is the recorded one, and the script completed, is the runtime's own report object published. It is discarded after an error, a result that is too large, Stop, an interruption, a lost result or a receipt that already stood. A repeated call never reaches scratch. `scratchSettled` then records the outcome, tried twice, also where the answer of `finish`, or of `interrupt` after it, was lost, so no change is left waiting. If the script turns out to be still open, storage refuses that, and whatever closes the script drops its changes.
@@ -5715,30 +5715,31 @@ Tests: `javascriptScratchActors.test.ts` (lifetimes, reductions between and duri
 
 ### The scratch experiment, end to end (`spec/JAVASCRIPT.md` §§8, 10, 11, 2026-12-22)
 
-`packages/server/test/javascriptScratchAcceptance.test.ts` plays the spec's 200-record example on `acceptanceStory`, through the real server, session, script processes and MCP client. The GM's first script searches the compendium and returns three titles. The model picks one, and the second script returns that record's details. One arm keeps the rows with `scratch.set` and reads them back. The other searches again. Both are sent the same offer, so only the scripts differ.
+`packages/server/test/javascriptScratchAcceptance.test.ts` plays the spec's 200-record example on `acceptanceStory`, through the real server, session, script processes and MCP client. The GM's first script searches the compendium and returns three titles. The model picks one, and the second script returns that record's details. One arm keeps the rows with `scratch.set` and reads them back. The other searches again. Every GM request of both arms has the same definitions, word for word, which the test compares, so only the scripts differ.
 
-- **Result.** Scratch saves the second search and nothing else of note. Both arms take three GM requests and one Writer request. The 22–63 tokens between them are mostly the notice about the second search ("What this script did…"), with a random call id in it, so they vary by run. What keeps the 200 records out of the prompt is filtering in the script, with or without scratch.
-- **Measured, 2026-12-22.** Tokens are counted as for the Off baseline, over all requests of the turn, the Writer's included. Definitions are for one GM request, and results count once.
+- **Result.** The turn makes one search with scratch and two without. Both arms take three GM requests and one Writer request, and in neither does a request have any of the other 197 records.
+- **Measured, 2026-12-22.** Tokens are counted as for the Off baseline, over all requests of the turn, the Writer's included. Definitions are for one GM request, and results count once. Each row is a single run. Call ids are random and change the counts from run to run, so the 50–75 tokens between the arms are no measure of what scratch saves or costs.
 
 | Mode and wire (tokenizer) | Scratch | Searches | GM + Writer requests | All requests | Definitions | Arguments | Results |
 |---|---|---|---|---|---|---|---|
-| Off, OpenAI-compatible (`o200k_base`) | – | 1 | 4 + 1 | 33,239 | 427 | 50 | 12,434 |
-| Only, OpenAI-compatible (`o200k_base`) | yes | 1 | 3 + 1 | 3,423 | 281 | 128 | 160 |
-| | no | 2 | 3 + 1 | 3,445 | 281 | 133 | 208 |
-| Mixed, OpenAI-compatible (`o200k_base`) | yes | 1 | 3 + 1 | 3,388 | 583 | 128 | 158 |
-| | no | 2 | 3 + 1 | 3,437 | 583 | 133 | 211 |
-| Only, Responses (`o200k_base`) | yes | 1 | 3 + 1 | 3,410 | 275 | 128 | 161 |
-| | no | 2 | 3 + 1 | 3,439 | 275 | 133 | 206 |
-| Only, Anthropic (`o200k_base`) | yes | 1 | 3 + 1 | 3,658 | 324 | 128 | 158 |
-| | no | 2 | 3 + 1 | 3,714 | 324 | 133 | 215 |
-| Only, Gemini (`gemma2`) | yes | 1 | 3 + 1 | 3,710 | 280 | 151 | 203 |
-| | no | 2 | 3 + 1 | 3,773 | 280 | 162 | 269 |
+| Off, OpenAI-compatible (`o200k_base`) | – | 1 | 4 + 1 | 33,249 | 427 | 50 | 12,434 |
+| Only, OpenAI-compatible (`o200k_base`) | yes | 1 | 3 + 1 | 3,413 | 281 | 128 | 167 |
+| | no | 2 | 3 + 1 | 3,465 | 281 | 133 | 224 |
+| Mixed, OpenAI-compatible (`o200k_base`) | yes | 1 | 3 + 1 | 3,416 | 583 | 128 | 170 |
+| | no | 2 | 3 + 1 | 3,469 | 583 | 133 | 225 |
+| Only, Responses (`o200k_base`) | yes | 1 | 3 + 1 | 3,428 | 275 | 128 | 170 |
+| | no | 2 | 3 + 1 | 3,478 | 275 | 133 | 232 |
+| Only, Anthropic (`o200k_base`) | yes | 1 | 3 + 1 | 3,674 | 324 | 128 | 166 |
+| | no | 2 | 3 + 1 | 3,731 | 324 | 133 | 226 |
+| Only, Gemini (`gemma2`) | yes | 1 | 3 + 1 | 3,728 | 280 | 151 | 212 |
+| | no | 2 | 3 + 1 | 3,803 | 280 | 162 | 289 |
 
 - **What is kept.** One key of 17,405 bytes, its name included, holds all 200 rows. The first script adds it and the second reads it once, with no missing key. Steps has both, and that the end of the stage cleared one key.
 - **What reaches the models.** No request names a record beyond the three candidates or has text of the others. The Writer gets one request, without tools, with the brief alone. With direct calls all 200 records are in the prompt.
-- **When it goes or stays.** While the stage runs, `GetStepScratch` shows the key, its size and the start of its value, and null once the stage is over. The next turn's stage finds nothing, is told which key is missing, and searches again. A script that replaces the rows and then fails on an MCP error leaves them for the next one, which needs no search. Deleting the MCP server between two scripts clears them, and the next result says so.
+- **When it goes or stays.** While the stage runs, `GetStepScratch` shows the key, its size and the start of its value, and null once the stage is over. The next turn's stage finds nothing, is told that `relics` is missing, and searches again. A script that replaces the rows and then fails on an MCP error leaves them for the next one, which needs no search. Deleting the MCP server between two scripts clears them, and the next result says so.
 - **The offer.** Every run with JavaScript has `scratch`, so both arms pay for its line in the `run_js` description. No run without it was measured.
-- **Limitations.** The model is scripted: this says nothing about whether a real one uses scratch, picks good keys or avoids stale ones. One script that returned the three records whole would need neither scratch nor a second search. The search is local and instant, so wall times weren't compared, and a scripted provider has no cache. Mixed was run on Chat Completions only, Off likewise.
+- **Isolation** is tested elsewhere: `javascriptScratch.test.ts` ("keeps each store to itself": two stores, and a child agent's script run by its parent's) and `javascriptScratchActors.test.ts` ("for that owner alone": another stage, run or account finds no key).
+- **Limitations.** The records, server and model are synthetic, and no live model was tried. The model is scripted: this says nothing about whether a real one uses scratch, picks good keys or avoids stale ones. One script that returned the three records whole would need neither scratch nor a second search. The search is local and instant, so wall times weren't compared, and a scripted provider has no cache. Mixed was run on Chat Completions only, Off likewise.
 
 ### Saved functions in agent scripts (`spec/JAVASCRIPT.md` §9, runtime part of JS4, 2026-12-22)
 

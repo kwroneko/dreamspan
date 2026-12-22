@@ -2,6 +2,8 @@
 // compendium records in one script, is shown three titles, and needs the chosen record in the next.
 // The same two calls with and without `scratch`, beside direct calls, and when kept data goes or
 // stays. The model is scripted, so this measures data flow, never whether a model would use scratch.
+// That no other run, stage, subagent or account sees what is kept: javascriptScratch.test.ts ("keeps
+// each store to itself") and javascriptScratchActors.test.ts ("for that owner alone").
 import { afterAll, assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import {
@@ -141,7 +143,8 @@ const played = (keep: boolean, mode: "mixed" | "only", wire: AcceptanceWire) =>
         ]
       )
       assert.deepStrictEqual(scripts.map(returned), [CANDIDATES, CHOSEN])
-      return { turn, names, scripts, metrics: yield* turnMetrics(wire, turn) }
+      const definitions = turn.requests.filter((r) => r.from === "gm").map((r) => wire.definitions(r.recorded.body!))
+      return { turn, names, scripts, definitions, metrics: yield* turnMetrics(wire, turn) }
     })
   )
 
@@ -171,8 +174,10 @@ describe("the chosen one of 200 records, in two scripts", () => {
         assert.deepStrictEqual(kept.scripts.map(callsOf), [[lookup], []])
         assert.deepStrictEqual(again.scripts.map(callsOf), [[lookup], [lookup]])
 
-        // Both were offered the same: only the scripts differ.
-        assert.strictEqual(kept.metrics.definitionTokens, again.metrics.definitionTokens)
+        // Both were sent the same definitions, word for word, with every request: only the scripts differ.
+        assert.include(JSON.stringify(kept.definitions[0]), "scratch.set")
+        assert.deepStrictEqual(kept.definitions, again.definitions)
+        for (const sent of kept.definitions) assert.deepStrictEqual(sent, kept.definitions[0])
 
         // One key, whole, written once and read once. It goes when the stage ends.
         const [wrote, used] = kept.scripts.map((s) => s.details!.scratch)
@@ -233,7 +238,7 @@ describe("records kept in scratch", () => {
           )
         })
         assert.deepStrictEqual(next.lookups, [searched])
-        assert.include(next.requests[1]!.recorded.raw!, "Not in scratch when this script asked: ")
+        assert.include(next.requests[1]!.recorded.raw!, 'Not in scratch when this script asked: \\"relics\\".')
         const scripts = yield* opened(told, next)
         assert.deepInclude(scripts[0]!.details!.scratch, { outcome: "none", read: [], missing: ["relics"] })
         assert.deepInclude(scripts[1]!.details!.scratch, { outcome: "committed", changes: [added] })
