@@ -8,6 +8,7 @@ import { NotFound, ServerError } from "./errors.ts"
 import {
   BranchFunctionChange,
   BranchFunctionPage,
+  BranchFunctionSource,
   FunctionChanged,
   FunctionHistoryPage,
   FunctionId,
@@ -41,7 +42,7 @@ export class FunctionsApi extends RpcGroup.make(
   }),
   Rpc.make("GetBranchFunction", {
     payload: { ...Branch, name: FunctionName, revisionId: Schema.optionalKey(FunctionRevisionId) },
-    success: FunctionSourceView,
+    success: BranchFunctionSource,
     error: ReadErrors
   }),
   Rpc.make("ListBranchFunctionHistory", {

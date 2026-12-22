@@ -6706,6 +6706,24 @@ const storage: Record<
       }),
       "NotFound"
     ),
+  RecoverFunctionChange: (reader, actor, owner) =>
+    refused(
+      reader.RecoverFunctionChange({ userId: actor.user.id, rolloutId: owner.chat.rolloutId, toolCallId: "call_1" }),
+      "NotFound"
+    ),
+  LibraryFunctionSight: (reader, actor, owner) =>
+    refused(
+      reader.LibraryFunctionSight({
+        userId: actor.user.id,
+        chatId: owner.quiet.chatId,
+        rolloutId: owner.chat.rolloutId,
+        forkId: null,
+        leafSlotId: null,
+        agent: "main",
+        functionId: owner.functions.library.functionId
+      }),
+      "NotFound"
+    ),
   RolloutToolReceipt: (reader, actor, owner) =>
     refused(
       reader.RolloutToolReceipt({ userId: actor.user.id, rolloutId: owner.chat.rolloutId, toolCallId: "call_1" }),

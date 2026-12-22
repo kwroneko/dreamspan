@@ -10,17 +10,23 @@ import {
   type FrozenFunction,
   type FunctionId,
   FunctionRefused,
-  type FunctionRevisionId
+  type FunctionRevisionId,
+  type LibraryFunction
 } from "@dreamspan/shared/functions.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
+import type { ApprovalAnswer } from "@dreamspan/shared/workshopApi.ts"
 import { Effect, Fiber } from "effect"
 import { makePermit, offeredByGrants } from "../src/agent/approvals.ts"
-import type { ToolContext, ToolOutput } from "../src/agent/tools.ts"
+import { makeLibrarySight } from "../src/agent/librarySight.ts"
+import type { RolloutTool, ToolContext, ToolOutput } from "../src/agent/tools.ts"
 import {
   functionChangeOf,
+  functionErrorCode,
   functionTableAfter,
+  functionTableFrom,
   type FunctionToolAccess,
-  functionTools
+  functionTools,
+  recoverFunctionChange
 } from "../src/agent/tools/functions.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
@@ -48,12 +54,15 @@ const CHECK = {
   body: 'const roll = await tools.roll_dice({expression:"1d20"})\nreturn {margin:roll.data.total-args.target}'
 }
 
+const OBJECT = { type: "object" } as const
 type Args = Readonly<Record<string, unknown>>
 interface Row {
   readonly id: FunctionId
   readonly name: string
   readonly revision: FunctionRevisionId
   readonly source: string
+  readonly libraryId?: string
+  readonly group?: string
   readonly tools: ReadonlyArray<string>
 }
 /** Every field these tools' `data` can have; each test reads those its call returns. */
@@ -88,14 +97,24 @@ const toolNamed = (access: FunctionToolAccess, id: string) => {
   assert.isDefined(tool, id)
   return tool!
 }
+/** A tool's context, and in a workshop what its library tools may look at, for one call. */
+interface TestContext extends ToolContext {
+  readonly sightFor?: ReturnType<typeof makeLibrarySight>
+  /** The questions the calls asked about looking, in order. */
+  readonly questions: Array<ApprovalPrompt>
+}
+const forCall = (ctx: TestContext, toolCallId: string): ToolContext => {
+  const base = { ...ctx, toolCallId }
+  return ctx.sightFor ? { ...base, sight: ctx.sightFor(base, (shown) => shown && ctx.questions.push(shown)) } : base
+}
 /** As the executor calls one: the arguments checked against the tool's own schema first. */
-const call = (ctx: ToolContext, access: FunctionToolAccess, id: string, args: Args, callId = uuidv7()) => {
+const call = (ctx: TestContext, access: FunctionToolAccess, id: string, args: Args, callId = uuidv7()) => {
   const tool = toolNamed(access, id)
   const checked = validateToolArguments(
     { name: id, description: tool.description, parameters: tool.parameters },
     { type: "toolCall", id: callId, name: id, arguments: args as ToolCall["arguments"] }
   )
-  return tool.execute({ ...ctx, toolCallId: callId }, checked as never)
+  return tool.execute(forCall(ctx, callId), checked as never)
 }
 
 const setup = Effect.gen(function* () {
@@ -104,6 +123,14 @@ const setup = Effect.gen(function* () {
   const reader = yield* Reader
   const registries = yield* ExecutionRegistry
   const userId = (yield* api.Whoami()).id as UserId
+  // As the JavaScript catalog will offer them: a workshop's permissions are those its tools name.
+  const workshop = registries.orchestrationModes.get("workshop")!
+  const tools = functionTools(WORKSHOP)
+  yield* Effect.forEach(tools, (tool) => registries.rolloutTools.register(tool as RolloutTool<never>))
+  yield* registries.orchestrationModes.register({
+    ...workshop,
+    plan: (input) => ({ ...workshop.plan(input), tools: tools.map((tool) => tool.id) })
+  })
   const message = (kind: "human" | "model") =>
     new NewVersion({
       speakerEntityId: null,
@@ -175,8 +202,12 @@ const setup = Effect.gen(function* () {
             viewers: null,
             reader,
             writer,
-            cache: new Map()
-          } satisfies ToolContext
+            cache: new Map(),
+            questions: [],
+            ...(kind === "workshop"
+              ? { sightFor: makeLibrarySight({ registries, reader, writer, userId, chatId, rolloutId }) }
+              : {})
+          } satisfies TestContext
         })
       const ctx = yield* runOn(reply.slotId, reply.version.id)
       const swipe = Effect.gen(function* () {
@@ -191,11 +222,68 @@ const setup = Effect.gen(function* () {
         return yield* runOn(reply.slotId, version.id)
       })
       const permit = makePermit({ registries, reader, writer, userId, chatId, rolloutId: ctx.rolloutId })
-      const grant = (mode: "off" | "ask" | "allow") =>
-        api.SetWorkshopGrant({ chatId, capability: "library.write", mode })
-      return { chatId, forkId, ctx, runOn, reply, swipe, permit, grant }
+      const grant = (mode: "off" | "ask" | "allow", capability = "library.write") =>
+        api.SetWorkshopGrant({ chatId, capability, mode })
+      const attach = (
+        one: Pick<LibraryFunction, "functionId" | "revisionId">,
+        alias: string,
+        over: string | null = null
+      ) =>
+        api.ChangeBranchFunction({
+          chatId,
+          forkId,
+          change: {
+            _tag: "Attach",
+            alias,
+            functionId: one.functionId,
+            revisionId: one.revisionId,
+            agent: null,
+            expectedRevision: over as FunctionRevisionId | null
+          }
+        })
+      /** The run ends as it would, with its calls and their results in its transcript, and the next reply starts. */
+      const nextReply = (calls: ReadonlyArray<readonly [id: string, text: string]>) =>
+        Effect.gen(function* () {
+          const transcript = calls.flatMap(([id, text], at) => [
+            {
+              role: "assistant",
+              content: [{ type: "toolCall", id, name: "save_library_function", arguments: {} }],
+              timestamp: at
+            },
+            { role: "toolResult", toolCallId: id, toolName: "save_library_function", content: [{ type: "text", text }] }
+          ])
+          yield* fixtureSql(config.dataDir, [
+            {
+              sql: "INSERT INTO rollout_payloads(rollout_id,context_snapshot_json,transcript_json) VALUES (?,'{}',?)",
+              params: [ctx.rolloutId, JSON.stringify(transcript)]
+            },
+            { sql: "UPDATE rollouts SET status = 'completed' WHERE id = ?", params: [ctx.rolloutId] }
+          ])
+          const asked = yield* append(reply.slotId, "human")
+          const answered = yield* append(asked.slotId, "model")
+          return { ...(yield* runOn(answered.slotId, answered.version.id)), leafSlotId: asked.slotId }
+        })
+      return { chatId, forkId, ctx, runOn, reply, swipe, permit, grant, attach, nextReply }
     })
-  return { api, reader, writer, registries, userId, chatOf }
+  /** The user's own library functions, made in the app: no workshop has seen them. */
+  const library = (change: Parameters<typeof writer.ChangeLibraryFunction>[0]["change"]) =>
+    Effect.map(writer.ChangeLibraryFunction({ userId, change }), (one) => one!)
+  const users = (name: string, body = "return 'secret'") =>
+    library({ _tag: "Create", definition: { name, description: `${name} of the user's`, parameters: OBJECT, body } })
+  /** Runs a call that asks to look, answering its question. */
+  const answered = (ctx: TestContext, answer: ApprovalAnswer, id: string, args: Args) =>
+    Effect.gen(function* () {
+      const before = ctx.questions.length
+      const pending = yield* call(ctx, WORKSHOP, id, args).pipe(Effect.forkScoped)
+      yield* eventually(() => ctx.questions.length > before || pending.pollUnsafe() !== undefined)
+      assert.lengthOf(ctx.questions, before + 1, "it asks once")
+      const prompt = ctx.questions[before]!
+      assert.strictEqual(prompt.capability, "library.functions")
+      const { rolloutId, toolCallId, digest } = prompt
+      yield* api.AnswerToolApproval({ rolloutId, toolCallId, digest, answer })
+      return { prompt, output: yield* Fiber.join(pending) }
+    })
+  return { api, reader, writer, registries, userId, chatOf, library, users, answered }
 })
 
 describe("which function tools an actor gets", () => {
@@ -211,9 +299,12 @@ describe("which function tools an actor gets", () => {
     // What a read-only actor holds is read-only by its effect class too.
     for (const tool of functionTools({ read: true, write: false, workshop: true }))
       assert.strictEqual(tool.effect, "read", tool.id)
-    // A story's write asks nothing; everything of the library is under the Workshop's permission.
-    for (const tool of functionTools(WORKSHOP))
-      assert.strictEqual(tool.capability, tool.id.includes("library") ? "library.write" : undefined, tool.id)
+    // A story's write asks nothing. Looking at the library and changing it are separate permissions.
+    for (const tool of functionTools(WORKSHOP)) {
+      const inLibrary = tool.id.includes("library")
+      assert.deepStrictEqual(tool.gatedBy, inLibrary ? ["library.functions"] : undefined, tool.id)
+      assert.strictEqual(tool.capability, inLibrary && tool.effect !== "read" ? "library.write" : undefined, tool.id)
+    }
   })
 
   test("a signature is one bounded line", () => {
@@ -263,11 +354,11 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
       const [loaded] = yield* agentFunctions(ctx).load(table)
       assert.strictEqual(loaded!.body, CHECK.body)
 
-      // The same call again changes nothing and says, and tells the host, the same.
+      // The same call again changes nothing and says the same, but hands over no change to apply twice.
       const again = yield* call(ctx, STORY, "save_function", CHECK, "c1")
       assert.isTrue(again.replayed)
       assert.deepStrictEqual([again.text, dataOf(again)], [output.text, saved])
-      assert.deepStrictEqual(functionChangeOf(again), functionChangeOf(output))
+      assert.isUndefined(functionChangeOf(again))
 
       const read = ok(yield* call(ctx, { ...STORY, write: false }, "read_function", { name: "check" }))
       assert.deepInclude(read, { name: "check", body: CHECK.body, revision: saved.revision, current: true })
@@ -442,10 +533,11 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
     Effect.gen(function* () {
       const t = yield* setup
       const { ctx, permit, grant, chatId } = yield* t.chatOf("workshop")
+      yield* grant("allow", "library.functions")
       const permitted = (id: string, args: Args, toolCallId = uuidv7()) =>
         permit({
           tool: toolNamed(WORKSHOP, id),
-          context: { ...ctx, toolCallId },
+          context: forCall(ctx, toolCallId),
           args,
           dangling: false,
           onWaiting: () => undefined
@@ -460,7 +552,7 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
       )
       assert.deepStrictEqual(
         offered.tools.map((tool) => tool.id),
-        functionTools(STORY).map((tool) => tool.id)
+        tools.filter((tool) => tool.capability === undefined).map((tool) => tool.id)
       )
       for (const tool of tools.filter((one) => one.capability !== undefined))
         assert.isFalse((yield* permitted(tool.id, {})).run, tool.id)
@@ -517,7 +609,7 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
       const asked = (args: Args, toolCallId: string, meanwhile: Effect.Effect<unknown, unknown> = Effect.void) =>
         Effect.gen(function* () {
           const tool = toolNamed(WORKSHOP, "save_library_function")
-          const context = { ...ctx, toolCallId }
+          const context = forCall(ctx, toolCallId)
           let prompt = null as ApprovalPrompt | null
           const pending = yield* permit({
             tool,
@@ -582,5 +674,421 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
       assert.isNull(broken.prompt)
       assert.deepStrictEqual(broken.permitted, { run: false, text: "1:8 Unexpected end." })
     }).pipe(Effect.scoped)
+  )
+
+  it.effect("a run rebuilds its table from its receipts, in order and once each, without running anything", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const { ctx } = yield* t.chatOf("rp")
+      const kept = yield* call(ctx, STORY, "save_function", { ...CHECK, name: "kept" }, "c0")
+      const snapshot = functionTableAfter([], kept)
+      const save = (id: string, more: Args) => call(ctx, STORY, "save_function", { ...CHECK, ...more }, id)
+      const first = yield* save("c1", {})
+      const second = yield* save("c2", { expectedRevision: ok(first).revision, body: "return 2" })
+      const refused = yield* save("c3", { body: "return 3" })
+      assert.strictEqual(functionErrorCode(refused), "exists")
+      const gone = yield* save("c4", { name: "gone" })
+      const removal = { name: "gone", expectedRevision: ok(gone).revision }
+      const removed = yield* call(ctx, STORY, "remove_function", removal, "c5")
+      const now = [first, second, refused, gone, removed].reduce(functionTableAfter, snapshot)
+      assert.deepStrictEqual(now, yield* agentFunctions(ctx).table())
+
+      // The checker is broken by now: neither a repeated call nor the recovery asks it.
+      const noCheck = Effect.provideService(FunctionBodyCheck, () =>
+        Effect.fail(new FunctionRefused({ reason: "invalid", message: "No parser." }))
+      )
+      const again = yield* save("c1", {}).pipe(noCheck)
+      assert.deepStrictEqual([again.replayed, again.text], [true, first.text])
+      // Repeating the older save doesn't take the newer table back, nor bring the removed name again.
+      assert.strictEqual(functionTableAfter(now, again), now)
+      assert.strictEqual(functionTableAfter(now, yield* save("c4", { name: "gone" })), now)
+
+      const history = Effect.map(t.reader.ListRolloutEffects({ userId: t.userId, chatId: ctx.chatId }), String)
+      const before = yield* history
+      const recover = (id: string, tool = "save_function") =>
+        recoverFunctionChange(toolNamed(STORY, tool), { ...ctx, toolCallId: id }).pipe(noCheck)
+      const recovered = yield* Effect.forEach(["c1", "c2", "c3", "c4", "c5"], (id, at) =>
+        Effect.map(recover(id), (changed) => ({ order: at + 1, changed }))
+      )
+      assert.deepStrictEqual(
+        recovered.map((one) => one.changed),
+        [first, second, refused, gone, removed].map((output) => functionChangeOf(output) ?? null)
+      )
+      const [one, two, three, four, five] = recovered
+      for (const listed of [recovered, [five!, two!, four!, one!, three!], [...recovered, one!, four!]])
+        assert.deepStrictEqual(functionTableFrom(snapshot, listed), now)
+      assert.strictEqual(yield* history, before)
+      assert.deepStrictEqual(yield* agentFunctions(ctx).table(), now)
+
+      assert.isNull(yield* recover("never"))
+      assert.isNull(yield* recover("c1", "read_function"), "only a tool that changes functions has changes")
+      // Another tool's receipt that reads like one, for a function this chat doesn't have.
+      const forged = first.text.replace(ok(first).revision, uuidv7())
+      yield* t.writer.RecordRolloutEffects({
+        userId: t.userId,
+        rolloutId: ctx.rolloutId,
+        toolCallId: "forged",
+        result: forged,
+        isError: false
+      })
+      assert.isNull(yield* recover("forged"))
+      assert.strictEqual(functionErrorCode(yield* save("forged", { name: "other" })), "invalid")
+      assert.deepStrictEqual(yield* agentFunctions(ctx).table(), now)
+    })
+  )
+
+  it.effect("a call a Workshop refused stays refused, though it would work by now", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const { ctx } = yield* t.chatOf("workshop")
+      const made = ok(yield* call(ctx, WORKSHOP, "save_function", CHECK))
+      const refused = yield* call(ctx, WORKSHOP, "save_function", CHECK, "again")
+      assert.strictEqual(functionErrorCode(refused), "exists")
+      const key = { userId: t.userId, rolloutId: ctx.rolloutId, toolCallId: "again" }
+      // As the executor keeps every changing call's result there.
+      yield* t.writer.RecordRolloutEffects({ ...key, result: refused.text, isError: true })
+      ok(yield* call(ctx, WORKSHOP, "remove_function", { name: "check", expectedRevision: made.revision }))
+      const replayed = yield* call(ctx, WORKSHOP, "save_function", CHECK, "again")
+      assert.deepStrictEqual([replayed.isError, replayed.replayed, replayed.text], [true, true, refused.text])
+      assert.isUndefined(functionChangeOf(replayed))
+      const saver = toolNamed(WORKSHOP, "save_function")
+      assert.isNull(yield* recoverFunctionChange(saver, { ...ctx, toolCallId: "again" }))
+      assert.isEmpty(yield* agentFunctions(ctx).table())
+    })
+  )
+
+  it.effect("an attached function says so when read, and every way to change it gives the same reason", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const { ctx, attach, chatId, forkId } = yield* t.chatOf("rp")
+      const mine = ok(yield* call(ctx, STORY, "save_function", { ...CHECK, name: "mine" }))
+      const shared = yield* t.users(`shared_${uuidv7().slice(-6)}`)
+      yield* attach(shared, "check")
+      const read = yield* call(ctx, STORY, "read_function", { name: "check" })
+      assert.deepInclude(ok(read), {
+        source: "attached",
+        libraryId: shared.functionId,
+        revision: shared.revisionId,
+        body: "return 'secret'"
+      })
+      assert.include(read.text, "attached from the library")
+      const own = ok(yield* call(ctx, STORY, "read_function", { name: "mine" }))
+      assert.deepStrictEqual([own.source, "libraryId" in own], ["local", false])
+      const listed = ok(yield* call(ctx, STORY, "list_functions", {})).functions
+      assert.deepStrictEqual(
+        listed.map((one) => [one.name, one.source, one.libraryId]),
+        [
+          ["check", "attached", shared.functionId],
+          ["mine", "local", undefined]
+        ]
+      )
+
+      // Following one refusal's advice never leads to a different one.
+      const attempts: ReadonlyArray<readonly [string, Args]> = [
+        ["save_function", { ...CHECK, expectedRevision: shared.revisionId }],
+        ["save_function", CHECK],
+        ["remove_function", { name: "check", expectedRevision: shared.revisionId }],
+        ["remove_function", { name: "check", expectedRevision: mine.revision }],
+        ["remove_function", { name: "check", expectedRevision: shared.revisionId, action: "archive" }],
+        ["remove_function", { name: "check", expectedRevision: shared.revisionId, action: "restore" }],
+        ["remove_function", { name: "check", expectedRevision: null, action: "restore", revision: mine.revision }]
+      ]
+      for (const [id, args] of attempts) {
+        const output = yield* call(ctx, STORY, id, args)
+        assert.strictEqual(functionErrorCode(output), "name_conflict", JSON.stringify(args))
+        assert.include(output.text, "attached from the library")
+      }
+
+      // Another swipe can bring back a local function of the name: that one can still be put away.
+      yield* t.api.ChangeBranchFunction({
+        chatId,
+        forkId,
+        change: { _tag: "Detach", alias: "check", agent: null, expectedRevision: shared.revisionId }
+      })
+      const local = ok(yield* call(ctx, STORY, "save_function", CHECK))
+      yield* fixtureSql(config.dataDir, [
+        {
+          sql: `INSERT INTO state_events(id,chat_id,slot_id,version_id,seq,key,scope,value_json,origin,origin_ref,
+              created_at,slot_chain_id,slot_depth,fork_id,fork_seq,fork_label)
+            SELECT ?, chat_id, slot_id, version_id, (SELECT max(seq) + 1 FROM state_events WHERE chat_id = e.chat_id),
+              key, scope, value_json, origin, origin_ref, created_at, slot_chain_id, slot_depth, fork_id,
+              CASE WHEN fork_seq IS NULL THEN NULL
+                ELSE (SELECT max(fork_seq) + 1 FROM state_events WHERE fork_id = e.fork_id) END, fork_label
+            FROM state_events e WHERE chat_id = ? AND key = 'function.attach'`,
+          params: [uuidv7(), chatId]
+        }
+      ])
+      assert.strictEqual(ok(yield* call(ctx, STORY, "read_function", { name: "check" })).source, "attached")
+      const shadowed = ok(yield* call(ctx, STORY, "read_function", { name: "check", revision: local.revision }))
+      assert.strictEqual(shadowed.source, "local")
+      const stale = yield* call(ctx, STORY, "remove_function", { name: "check", expectedRevision: mine.revision })
+      assert.deepStrictEqual([functionErrorCode(stale), dataOf(stale).currentRevision], ["stale", local.revision])
+      const put = { name: "check", expectedRevision: local.revision }
+      assert.strictEqual(ok(yield* call(ctx, STORY, "remove_function", put)).action, "removed")
+    })
+  )
+
+  it.effect("looking at the user's library asks once a reply; what the Workshop made never does", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const { ctx, grant, nextReply } = yield* t.chatOf("workshop")
+      const tag = uuidv7().slice(-6)
+      const theirs = yield* t.users(`theirs_${tag}`)
+      const id = theirs.functionId
+
+      // With changing allowed, as it is by default, reading or changing the user's still asks to look.
+      const read = yield* t.answered(ctx, "deny", "read_library_function", { id })
+      assert.strictEqual(read.prompt.title, "Let the assistant look through your functions?")
+      assert.strictEqual(read.prompt.scoped?.line, `It wants to open the function “theirs_${tag}”.`)
+      assert.isDefined(read.prompt.scoped?.card)
+      assert.strictEqual(functionErrorCode(read.output), "unavailable")
+      assert.notInclude(read.output.text, tag)
+      // Declined for this reply: nothing more is asked, and nothing of it is told or changed.
+      const revise = { ...CHECK, name: "mine_now", id, expectedRevision: theirs.revisionId }
+      for (const [tool, args] of [
+        ["list_library_functions", {}],
+        ["save_library_function", revise],
+        ["save_library_function", { ...revise, expectedRevision: uuidv7() }],
+        ["archive_library_function", { id, expectedRevision: theirs.revisionId, archived: true }],
+        ["read_library_function", { id: uuidv7() }]
+      ] as const) {
+        const output = yield* call(ctx, WORKSHOP, tool, args)
+        assert.strictEqual(functionErrorCode(output), "unavailable", tool)
+        assert.notInclude(output.text + JSON.stringify(dataOf(output)), theirs.revisionId)
+      }
+      // The write says no on its own as well.
+      const direct = agentFunctions({ ...ctx, toolCallId: "direct" }).library
+      const change = {
+        _tag: "SetArchived",
+        functionId: id,
+        archived: true,
+        expectedRevision: theirs.revisionId
+      } as const
+      const position = yield* forCall(ctx, "direct").sight!.position!
+      for (const at of [position, undefined])
+        assert.strictEqual((yield* Effect.flip(direct.change(change, at)))._tag, "EffectUndoRefused")
+
+      // Its own functions: made, revised, read and archived with no question.
+      const made = ok(yield* call(ctx, WORKSHOP, "save_library_function", { ...CHECK, name: `own_${tag}` }, "own"))
+      const own = { ...CHECK, name: `own_${tag}`, id: made.id, expectedRevision: made.revision, body: "return 2" }
+      const edited = ok(yield* call(ctx, WORKSHOP, "save_library_function", own, "own-2"))
+      assert.strictEqual(ok(yield* call(ctx, WORKSHOP, "read_library_function", { id: made.id })).body, "return 2")
+      assert.lengthOf(ctx.questions, 1)
+
+      // Still so in the next reply on this path, which may ask about the rest again.
+      const next = yield* nextReply([["own", "{}"]])
+      ok(yield* call(next, WORKSHOP, "read_library_function", { id: made.id }))
+      assert.isEmpty(next.questions)
+      const list = yield* t.answered(next, "allow", "list_library_functions", { query: tag })
+      assert.strictEqual(
+        list.prompt.scoped?.line,
+        `It wants to search your functions for “${tag}”, and to read what it finds.`
+      )
+      assert.lengthOf(ok(list.output).functions, 2)
+      // Allowed for the reply, but not for changing: that is the other permission's.
+      yield* grant("off")
+      const off = yield* call(next, WORKSHOP, "save_library_function", { ...revise, name: `theirs_${tag}` })
+      assert.isTrue(off.isError)
+      yield* grant("allow")
+      ok(yield* call(next, WORKSHOP, "save_library_function", { ...revise, name: `theirs_${tag}` }))
+      assert.lengthOf(next.questions, 1)
+
+      // Off: what the Workshop made stays its own, the rest is refused without a question.
+      yield* grant("off", "library.functions")
+      const shut = yield* call(next, WORKSHOP, "read_library_function", { id })
+      assert.include(shut.text, "“Look through your functions” is turned off")
+      const archive = { id: made.id, expectedRevision: edited.revision, archived: true }
+      ok(yield* call(next, WORKSHOP, "archive_library_function", archive))
+      assert.lengthOf(next.questions, 1)
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect("an attachment shows the revision the user attached, not what the library has now", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const { ctx, attach } = yield* t.chatOf("workshop")
+      const name = `pinned_${uuidv7().slice(-6)}`
+      const v1 = yield* t.users(name, "return 1")
+      yield* attach(v1, "helper")
+      const id = v1.functionId
+      const libraryId = ok(yield* call(ctx, WORKSHOP, "read_function", { name: "helper" })).libraryId
+      assert.strictEqual(libraryId, id)
+      assert.strictEqual(ok(yield* call(ctx, WORKSHOP, "read_library_function", { id })).body, "return 1")
+      const save = (expectedRevision: string, body: string) => ({ ...CHECK, name, id, expectedRevision, body })
+      const v2 = ok(yield* call(ctx, WORKSHOP, "save_library_function", save(v1.revisionId, "return 2")))
+      assert.isEmpty(ctx.questions)
+
+      // The library moved on; the attachment didn't. The pinned revision is still open, the newer asks.
+      const pinned = ok(yield* call(ctx, WORKSHOP, "read_library_function", { id, revision: v1.revisionId }))
+      assert.deepStrictEqual([pinned.body, pinned.current], ["return 1", false])
+      assert.isEmpty(ctx.questions)
+      const newest = yield* t.answered(ctx, "deny", "read_library_function", { id })
+      assert.strictEqual(functionErrorCode(newest.output), "unavailable")
+      const stale = yield* call(ctx, WORKSHOP, "save_library_function", save(v1.revisionId, "return 3"))
+      assert.strictEqual(functionErrorCode(stale), "unavailable")
+      assert.notInclude(stale.text, v2.revision)
+      ok(yield* call(ctx, WORKSHOP, "read_library_function", { id, revision: v1.revisionId }))
+      // Attached anew at the newest, it is in view again.
+      yield* attach({ functionId: id, revisionId: v2.revision }, "helper", v1.revisionId)
+      ok(yield* call(ctx, WORKSHOP, "save_library_function", save(v2.revision, "return 3")))
+      assert.lengthOf(ctx.questions, 1)
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect("the permission to look has the library classes' choices, and each answer lasts as it says", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const theirs = yield* t.users(`scoped_${uuidv7().slice(-6)}`)
+      const args = { id: theirs.functionId }
+      const { api } = t
+      const standing = (chatId: ChatId) =>
+        Effect.map(api.ListWorkshopCapabilities({ chatId }), (all) => {
+          assert.deepStrictEqual(
+            all.map((one) => one.id).filter((id) => id.startsWith("library.")),
+            ["library.functions", "library.write"]
+          )
+          return all[0]!
+        })
+      const first = yield* t.chatOf("workshop")
+      const row = yield* standing(first.chatId)
+      assert.deepInclude(row, { label: "Look through your functions", mode: "ask", defaultMode: "ask", chosen: false })
+      assert.sameMembers([...row.modes], ["off", "ask", "allow"])
+
+      ok((yield* t.answered(first.ctx, "allow_chat", "read_library_function", args)).output)
+      assert.deepInclude(yield* standing(first.chatId), { mode: "allow", chosen: true })
+      const second = yield* t.chatOf("workshop")
+      ok((yield* t.answered(second.ctx, "allow_card", "read_library_function", args)).output)
+      assert.strictEqual((yield* standing(second.chatId)).standing?.from, "card")
+      const third = yield* t.chatOf("workshop")
+      ok(yield* call(third.ctx, WORKSHOP, "read_library_function", args))
+      assert.isEmpty(third.ctx.questions)
+      const { cards } = yield* api.ListLibraryGrants({})
+      assert.deepStrictEqual(cards[0]!.classes, ["library.functions"])
+      yield* api.RemoveLibraryGrant({ capability: "library.functions", entityId: cards[0]!.entityId })
+      ok((yield* t.answered(third.ctx, "allow_always", "read_library_function", args)).output)
+      const grants = yield* api.ListLibraryGrants({})
+      assert.deepStrictEqual(grants.always, ["library.functions"])
+      assert.deepInclude(grants.classes, { id: "library.functions", label: "Look through your functions" })
+      yield* api.RemoveLibraryGrant({ capability: "library.functions" })
+      assert.strictEqual((yield* standing(third.chatId)).mode, "ask")
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect("a taken library name is refused before asking only where the Workshop may know of it", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const { ctx, permit, grant } = yield* t.chatOf("workshop")
+      const name = `taken_${uuidv7().slice(-6)}`
+      const theirs = yield* t.users(name)
+      const args = { ...CHECK, name }
+      // Unseen: refused without saying what has the name, or that anything does.
+      const unseen = yield* call(ctx, WORKSHOP, "save_library_function", args)
+      assert.deepStrictEqual([functionErrorCode(unseen), "currentRevision" in dataOf(unseen)], ["name_conflict", false])
+      assert.notInclude(unseen.text, theirs.revisionId)
+      const own = ok(yield* call(ctx, WORKSHOP, "save_library_function", { ...args, name: `${name}_2` }))
+      const rename = { ...args, id: own.id, expectedRevision: own.revision }
+      assert.strictEqual(
+        functionErrorCode(yield* call(ctx, WORKSHOP, "save_library_function", rename)),
+        "name_conflict"
+      )
+      assert.isEmpty(ctx.questions)
+
+      yield* grant("ask")
+      const describe = (more: Args) => {
+        const tool = toolNamed(WORKSHOP, "save_library_function")
+        return tool.describe!(forCall(ctx, uuidv7()), more as never)
+      }
+      assert.strictEqual((yield* describe(args)).title, `Create the library function “${name}”`)
+      const mine = yield* Effect.flip(describe({ ...args, name: `${name}_2` }))
+      assert.include((mine as Error).message, own.id)
+      yield* grant("allow", "library.functions")
+      const asked: Array<ApprovalPrompt | null> = []
+      const refused = yield* permit({
+        tool: toolNamed(WORKSHOP, "save_library_function"),
+        context: forCall(ctx, "seen"),
+        args,
+        dangling: false,
+        onWaiting: (prompt) => asked.push(prompt)
+      })
+      assert.isFalse(refused.run)
+      if (!refused.run) assert.include(refused.text, theirs.functionId)
+      assert.isEmpty(asked)
+
+      // A change of only what it says it needs is shown as that.
+      const edit = { ...CHECK, name: `${name}_2`, id: own.id, expectedRevision: own.revision }
+      const needs = yield* describe({ ...edit, requires: { tools: ["roll_dice"], functions: ["odds"] } })
+      assert.deepStrictEqual(needs.changes, [
+        { field: "Requires", before: "", after: "roll_dice, fn.odds" },
+        { field: "Uses", before: "roll_dice", after: "roll_dice, fn.odds" }
+      ])
+      const declared = yield* describe({ ...edit, requires: { tools: ["roll_dice"] } })
+      assert.deepStrictEqual(declared.changes, [{ field: "Requires", before: "", after: "roll_dice" }])
+      assert.isEmpty((yield* describe({ ...edit, requires: {} })).changes!)
+    })
+  )
+
+  it.effect("a group is taken without the spaces around it, and a blank one is refused", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const { ctx } = yield* t.chatOf("rp")
+      const saved = ok(yield* call(ctx, STORY, "save_function", { ...CHECK, group: "  Dice rolls " }))
+      for (const group of ["Dice rolls", " Dice rolls  "]) {
+        const [one] = ok(yield* call(ctx, STORY, "list_functions", { group })).functions
+        assert.deepStrictEqual([one!.revision, one!.group], [saved.revision, "Dice rolls"])
+      }
+      for (const [id, args] of [
+        ["save_function", { ...CHECK, name: "blank", group: "   " }],
+        ["list_functions", { group: "   " }]
+      ] as const) {
+        const output = yield* call(ctx, STORY, id, args)
+        assert.strictEqual(functionErrorCode(output), "invalid", id)
+        assert.include(output.text, "A group needs a name")
+      }
+    })
+  )
+
+  it.effect("history keeps to the page asked for and to a page's size, and takes no filters", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const { ctx } = yield* t.chatOf("rp")
+      const saved: Array<string> = []
+      for (let i = 0; i < 60; i++) {
+        const args = {
+          ...CHECK,
+          description: "骰".repeat(200),
+          body: `return ${i}`,
+          expectedRevision: saved.at(-1) ?? null
+        }
+        saved.push(ok(yield* call(ctx, STORY, "save_function", args)).revision)
+      }
+      const newestFirst = saved.toReversed()
+      const page = (args: Args) => Effect.map(call(ctx, STORY, "list_functions", { history: "check", ...args }), ok)
+      const read = (limit: number) =>
+        Effect.gen(function* () {
+          const seen: Array<string> = []
+          for (let offset: number | null = 0; offset !== null;) {
+            const { revisions, nextOffset }: Data = yield* page({ limit, offset })
+            assert.isAtMost(revisions.length, limit)
+            assert.isAtMost(Buffer.byteLength(JSON.stringify(revisions)), 12_500)
+            assert.isAbove(revisions.length, 0)
+            seen.push(...revisions.map((one) => one.revision))
+            offset = nextOffset
+          }
+          return seen
+        })
+      const three = yield* page({ limit: 3, offset: 2 })
+      assert.deepStrictEqual(
+        [three.revisions.map((one) => one.revision as string), three.nextOffset],
+        [newestFirst.slice(2, 5), 5]
+      )
+      const full = yield* page({})
+      assert.isBelow(full.revisions.length, 20, "a page's bytes end it before its limit")
+      assert.strictEqual(full.nextOffset, full.revisions.length)
+      for (const limit of [7, 50]) assert.deepStrictEqual(yield* read(limit), newestFirst)
+      for (const filter of [{ query: "x" }, { group: "x" }, { status: "active" }]) {
+        const output = yield* call(ctx, STORY, "list_functions", { history: "check", ...filter })
+        assert.strictEqual(functionErrorCode(output), "invalid", JSON.stringify(filter))
+      }
+    })
   )
 })

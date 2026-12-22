@@ -4,18 +4,26 @@
 // what the caller names from the branch's state (the workshop's own cast, a story's cast and
 // books beside it). Allow always grants are the user's settings (`workshop.cardGrants`,
 // `workshop.alwaysGrants`), written only by the user's answer or Remove.
-import type { ChatId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
-import { capabilityDefaults, libraryClassIds, workshopCapabilities } from "../agent/capabilities.ts"
+import {
+  capabilityDefaults,
+  LIBRARY_CLASSES,
+  libraryClassIds,
+  libraryClassMode,
+  workshopCapabilities
+} from "../agent/capabilities.ts"
 import { callsFrom } from "../agent/steps.ts"
 import { inFork } from "./forkState.ts"
+import { listed, makeFunctionQueries } from "./functions.ts"
 import { lcmPath } from "./lcmPath.ts"
-import { type LibrarySightPosition, NotFound, type ReadOps, type WriteOps } from "./ops.ts"
+import { type FunctionSight, type LibrarySightPosition, NotFound, type ReadOps, type WriteOps } from "./ops.ts"
+import { rolloutTarget } from "./rolloutEffects.ts"
 import { ALWAYS_GRANTS, CARD_GRANTS, putUserSetting, readSetting } from "./settings.ts"
-import { resumeLineage } from "./subagentEffects.ts"
+import { creationsOf, type Made, resumeLineage } from "./subagentEffects.ts"
 import { query, transaction } from "./tx.ts"
 import { attributedEffects } from "./versionEffects.ts"
 
@@ -62,13 +70,15 @@ const visibleCreations = Effect.fnUntraced(function* (
   sql: Sql,
   chatId: string,
   versions: string,
-  replyId: string | null
+  replyId: string | null,
+  what: Made = "entity"
 ) {
+  const creations = sql.literal(creationsOf[what])
   // Find candidates without opening the transcript of every reply in a long chat.
   const rows = yield* sql<{ rolloutId: string; versionId: string | null }>`
     WITH RECURSIVE creation_runs(id) AS (
       SELECT r.id FROM rollouts r JOIN rollout_effects e ON e.rollout_id = r.id
-      WHERE r.chat_id = ${chatId} AND e.kind = 'library.create' AND e.target_kind = 'entity' AND e.undone_at IS NULL
+      WHERE r.chat_id = ${chatId} AND ${creations} AND e.undone_at IS NULL
       UNION SELECT r.spawned_by_rollout_id FROM creation_runs c JOIN rollouts r ON r.id = c.id
         WHERE r.spawned_by_rollout_id IS NOT NULL
       UNION SELECT v.rollout_id FROM creation_runs c JOIN versions src ON src.rollout_id = c.id
@@ -103,19 +113,28 @@ const visibleCreations = Effect.fnUntraced(function* (
           calls.set(id, result)
       }
     }
-    for (const effect of yield* attributedEffects(sql, rolloutId, transcript, calls, true))
-      if (effect.targetKind === "entity") made.add(effect.targetId)
+    for (const effect of yield* attributedEffects(sql, rolloutId, transcript, calls, what))
+      if (effect.targetKind === what) made.add(effect.targetId)
   }
   if (replyId !== null) {
     // In-flight calls may have committed their effects before saving their transcript result.
     const live = yield* descendants(sql, [replyId])
-    const effects = yield* sql<{ target_id: string }>`SELECT target_id FROM rollout_effects
-      WHERE rollout_id IN (SELECT value FROM json_each(${JSON.stringify(live)}))
-        AND kind = 'library.create' AND target_kind = 'entity' AND undone_at IS NULL`
+    const effects = yield* sql<{ target_id: string }>`SELECT e.target_id FROM rollout_effects e
+      WHERE e.rollout_id IN (SELECT value FROM json_each(${JSON.stringify(live)}))
+        AND ${creations} AND e.undone_at IS NULL`
     for (const effect of effects) made.add(effect.target_id)
   }
   return [...made]
 })
+
+/** The versions shown on the path up to `leafSlotId`, as JSON. Run inside `inFork`. */
+const shownVersions = (sql: Sql, userId: string, chatId: string, leafSlotId: string | null) =>
+  leafSlotId === null
+    ? Effect.succeed("[]")
+    : Effect.map(
+        lcmPath(sql, userId as UserId, chatId, leafSlotId, undefined, Number.MAX_SAFE_INTEGER, undefined, false),
+        (path) => JSON.stringify(path.flatMap(({ versionId }) => (versionId ? [versionId] : [])))
+      )
 
 /**
  * What's in view on a path up to `leafSlotId` (§2.1, §4.4): the items attached on its messages,
@@ -132,20 +151,7 @@ const pathView = (
   refs: ReadonlyArray<string>
 ) =>
   Effect.gen(function* () {
-    const path =
-      leafSlotId === null
-        ? []
-        : yield* lcmPath(
-            sql,
-            userId as UserId,
-            chatId,
-            leafSlotId,
-            undefined,
-            Number.MAX_SAFE_INTEGER,
-            undefined,
-            false
-          )
-    const versions = JSON.stringify(path.flatMap(({ versionId }) => (versionId ? [versionId] : [])))
+    const versions = yield* shownVersions(sql, userId, chatId, leafSlotId)
     const made = yield* visibleCreations(sql, chatId, versions, replyId)
     const seen = yield* sql<{ id: string }>`
       SELECT r.entity_id AS id FROM version_library l JOIN entity_refs r ON r.id = l.ref_id
@@ -277,11 +283,96 @@ export const libraryAccess = (
     }
   }).pipe(inFork(sql, chatId, forkId, leafSlotId))
 
+/**
+ * How much of one library function a reply has in view: all of it when this workshop made it on the
+ * reply's path (`made`), else only the revisions attached to the branch for its agent (`pinned`). An
+ * attachment shows the revision the user chose, not what the library's has become since.
+ */
+const functionSightOf = (
+  sql: Sql,
+  {
+    userId,
+    chatId,
+    rolloutId,
+    functionId,
+    agent,
+    at
+  }: {
+    readonly userId: UserId
+    readonly chatId: ChatId
+    readonly rolloutId: string
+    readonly functionId: string
+    readonly agent?: string | undefined
+    /** The reply's path. Absent: only what the reply itself made. */
+    readonly at?: Pick<LibrarySightPosition, "forkId" | "leafSlotId"> | undefined
+  }
+) =>
+  Effect.gen(function* () {
+    const { replyId } = yield* replyRuns(sql, rolloutId)
+    const made = at
+      ? yield* Effect.flatMap(shownVersions(sql, userId, chatId, at.leafSlotId), (versions) =>
+          visibleCreations(sql, chatId, versions, replyId, "function")
+        ).pipe(inFork(sql, chatId, at.forkId, at.leafSlotId))
+      : yield* visibleCreations(sql, chatId, "[]", replyId, "function")
+    if (made.includes(functionId)) return { made: true, pinned: [] }
+    if (agent === undefined) return { made: false, pinned: [] }
+    // Attachments as the reply's own message has them, which is where its tools read them too.
+    const pinned = yield* rolloutTarget(sql, userId, rolloutId).pipe(
+      Effect.flatMap((target) =>
+        makeFunctionQueries(sql).branchAt(userId, {
+          chatId,
+          forkId: target.fork_id as ForkId | null,
+          slotId: target.slot_id as SlotId,
+          versionId: target.version_id as VersionId
+        })
+      ),
+      Effect.map((branch) =>
+        listed(branch, agent).flatMap((one) =>
+          one.source === "attached" && one.functionId === functionId && one.blocked === null ? [one.revisionId] : []
+        )
+      ),
+      Effect.catchTag("NotFound", () => Effect.succeed([]))
+    )
+    return { made: false, pinned }
+  })
+
+/**
+ * Whether a workshop's change may touch a library function as it stands now, inside the change's own
+ * transaction: its current revision is in view, or the reply's class for functions is allowed.
+ */
+export const mayOpenFunction = (
+  sql: Sql,
+  key: {
+    readonly userId: UserId
+    readonly chatId: ChatId
+    readonly rolloutId: string
+    readonly sight?: FunctionSight | undefined
+  },
+  { id, head_revision_id }: { readonly id: string; readonly head_revision_id: string }
+) =>
+  Effect.gen(function* () {
+    const { sight, ...run } = key
+    const view = yield* functionSightOf(sql, { ...run, functionId: id, agent: sight?.agent, at: sight })
+    if (view.made || view.pinned.some((revision) => revision === head_revision_id)) return true
+    if (!sight) return false
+    const access = yield* libraryAccess(sql, { ...sight, ...run })
+    return libraryClassMode({ workshopCapabilities, capabilityDefaults }, access, LIBRARY_CLASSES.function) === "allow"
+  })
+
 export const makeWorkshopSightReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return {
     LibraryGrants: ({ userId }) => libraryGrantsOf(sql, userId).pipe(query("LibraryGrants")),
     LibraryAccess: (input) => libraryAccess(sql, input).pipe(query("LibraryAccess")),
+    LibraryFunctionSight: ({ userId, chatId, rolloutId, functionId, agent, forkId, leafSlotId }) =>
+      Effect.gen(function* () {
+        const [chat] = yield* sql`SELECT 1 FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId}
+          AND kind = 'workshop' AND deleted_at IS NULL`
+        if (!chat) return yield* new NotFound({ entity: "workshop", id: chatId })
+        yield* makeFunctionQueries(sql).libraryRow(userId, functionId)
+        const at = { forkId, leafSlotId }
+        return yield* functionSightOf(sql, { userId, chatId, rolloutId, functionId, agent, at })
+      }).pipe(query("LibraryFunctionSight")),
     ChangedInViewSince: ({ userId, chatId, forkId, leafSlotId, entities }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql`SELECT 1 FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId}

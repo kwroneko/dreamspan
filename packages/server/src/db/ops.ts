@@ -30,6 +30,7 @@ import {
   AgentLibraryFunctionChange,
   BranchFunctionChange,
   BranchFunctionPage,
+  BranchFunctionSource,
   FrozenFunction,
   FunctionChanged,
   FunctionHistoryPage,
@@ -467,6 +468,9 @@ const LibrarySightPosition = Schema.Struct({
 export type LibrarySightPosition = typeof LibrarySightPosition.Type
 const LibraryWriteSight = Schema.Struct({ ...LibrarySightPosition.fields, refId: RefId })
 export type LibraryWriteSight = typeof LibraryWriteSight.Type
+/** Where a reply sees library functions from, and as which agent of its branch (attachments have one). */
+const FunctionSight = Schema.Struct({ ...LibrarySightPosition.fields, agent: Schema.String })
+export type FunctionSight = typeof FunctionSight.Type
 /** An edit's thinking draft, with the thinking as it was typed, which the draft must still hold. */
 const ThinkingDraftCommit = Schema.NullOr(
   Schema.Struct({ draftId: Schema.String, session: Schema.Int, text: Schema.String })
@@ -1084,13 +1088,18 @@ const FunctionWriteOps = RpcGroup.make(
     success: Schema.NullOr(LibraryFunction),
     error: FunctionErrors
   }),
-  /** A workshop's change of the library, under its `library.write` permission, with an undo. */
+  /**
+   * A workshop's change of the library, under its `library.write` permission, with an undo. An entry
+   * outside the reply's view also needs its `library.functions` class.
+   */
   Rpc.make("AgentChangeLibraryFunction", {
     payload: {
       userId: UserId,
       rolloutId: Schema.String,
       toolCallId: Schema.String,
       approvalDigest: Schema.optionalKey(Schema.String),
+      /** Absent: only what this reply made itself can be changed. */
+      functionSight: Schema.optionalKey(FunctionSight),
       change: AgentLibraryFunctionChange
     },
     success: Schema.String,
@@ -1129,13 +1138,22 @@ const FunctionReadOps = RpcGroup.make(
       name: Schema.String,
       revisionId: Schema.optionalKey(FunctionRevisionId)
     },
-    success: FunctionSourceView,
+    success: BranchFunctionSource,
     error: Schema.Union([NotFound, StorageError])
   }),
   /** The revisions a name has had on this branch, newest first; other branches' and swipes' never. */
   Rpc.make("ListBranchFunctionHistory", {
     payload: { ...FunctionPosition, name: Schema.String, offset: Schema.optionalKey(Schema.Natural) },
     success: FunctionHistoryPage,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /**
+   * What an earlier call of the rollout changed on its branch, from the call's receipt: null without
+   * one, for a refused call's and for another tool's. Reads only.
+   */
+  Rpc.make("RecoverFunctionChange", {
+    payload: { userId: UserId, rolloutId: Schema.String, toolCallId: Schema.String },
+    success: Schema.NullOr(FunctionChanged),
     error: Schema.Union([NotFound, StorageError])
   }),
   /** Every function `agent` can call, as a run freezes them: exact revisions, no sources. */
@@ -1172,6 +1190,23 @@ const FunctionReadOps = RpcGroup.make(
   Rpc.make("GetLibraryFunction", {
     payload: { userId: UserId, functionId: FunctionId, revisionId: Schema.optionalKey(FunctionRevisionId) },
     success: Schema.Struct({ function: LibraryFunction, source: FunctionSourceView }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /**
+   * How much of one library function a workshop reply has in view (workshopSight.ts): all of it when
+   * the workshop made it, else the exact revisions attached to its branch for `agent`.
+   */
+  Rpc.make("LibraryFunctionSight", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      rolloutId: Schema.String,
+      forkId: Schema.NullOr(ForkId),
+      leafSlotId: Schema.NullOr(SlotId),
+      agent: Schema.String,
+      functionId: FunctionId
+    },
+    success: Schema.Struct({ made: Schema.Boolean, pinned: Schema.Array(FunctionRevisionId) }),
     error: Schema.Union([NotFound, StorageError])
   }),
   Rpc.make("ListLibraryFunctionHistory", {

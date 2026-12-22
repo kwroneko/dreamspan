@@ -19,7 +19,7 @@ import type { EntityKind, LibraryRef } from "@dreamspan/shared/library.ts"
 import type { ToolContext, WorkshopStoryRead } from "../tools.ts"
 import type { OperationExposure } from "../operations.ts"
 import { gateListing, resolveLibrary } from "../tools/library.ts"
-import { LIBRARY_CLASSES, libraryClassIds } from "../capabilities.ts"
+import { LIBRARY_CLASSES, documentClassIds } from "../capabilities.ts"
 import { chatNotesAt } from "../../chat/chatNotesAt.ts"
 import type { ChatNote } from "@dreamspan/shared/chatSetupApi.ts"
 import type { SharedNote } from "@dreamspan/shared/editorApi.ts"
@@ -459,7 +459,7 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
   }),
   exposure("change_generation_defaults", "ChangeGenerationDefaults", "settings", "setup", "Change generation defaults"),
   exposure("list_library", "ListLibrary", null, "read", "List your library", {
-    gatedBy: libraryClassIds,
+    gatedBy: documentClassIds,
     parameters: Schema.Struct({
       kind: Schema.Literals(["card", "preset", "lorebook", "note"]),
       query: optional(label),
@@ -507,7 +507,7 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
       })
   }),
   exposure("list_revisions", "ListRevisions", null, "read", "List a library entry's revisions", {
-    gatedBy: libraryClassIds,
+    gatedBy: documentClassIds,
     parameters: Schema.Struct(refArgs),
     adapt: (args, ctx) => refPayload(args, ctx).pipe(Effect.map(({ refId }) => ({ refId, limit: 50 })))
   }),

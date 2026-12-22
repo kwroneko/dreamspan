@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { callsFrom } from "../agent/steps.ts"
 import { recoveredOperationText } from "./operationReceipts.ts"
-import { childEffects, newestFirst, resumeLineage } from "./subagentEffects.ts"
+import { childEffects, creationsOf, type Made, newestFirst, resumeLineage } from "./subagentEffects.ts"
 import { toRolloutEffect } from "./workshopEffects.ts"
 
 export const attributedEffects = Effect.fnUntraced(function* (
@@ -12,13 +12,14 @@ export const attributedEffects = Effect.fnUntraced(function* (
   rolloutId: string,
   transcript: ReadonlyArray<AgentMessage>,
   calls: ReadonlyMap<string, string | null>,
-  creationsOnly = false
+  /** Only the standing creations of this kind of thing. */
+  made?: Made
 ) {
   if (calls.size === 0) return []
   const runs = yield* resumeLineage(sql, rolloutId)
   const rows = yield* sql<Parameters<typeof toRolloutEffect>[0]>`SELECT e.* FROM rollout_effects e
       WHERE e.rollout_id IN ${sql.in(runs.map((r) => r.id))}
-      ${creationsOnly ? sql`AND e.kind = 'library.create' AND e.target_kind = 'entity' AND e.undone_at IS NULL` : sql``}
+      ${made ? sql`AND ${sql.literal(creationsOf[made])} AND e.undone_at IS NULL` : sql``}
       ORDER BY e.created_at DESC, e.rollout_id DESC, e.tool_call_id DESC, e.seq DESC`
   const earlier = [...new Set(rows.map((r) => r.rollout_id))].filter((id) => id !== rolloutId)
   const results = new Map<string, Map<string, string | null>>()
@@ -48,8 +49,8 @@ export const attributedEffects = Effect.fnUntraced(function* (
     runs.map((r) => r.id),
     {
       kept: { calls: new Set(calls.keys()), transcript },
-      undone: !creationsOnly,
-      ...(creationsOnly ? { kind: "library.create" } : {})
+      undone: made === undefined,
+      ...(made ? { made } : {})
     }
   )
   const own = rows

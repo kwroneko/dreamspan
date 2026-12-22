@@ -709,6 +709,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 return (req: Parameters<Reader["Service"]["RolloutToolReceipt"]>[0]) =>
                   target.RolloutToolReceipt({ ...req, toolCallId: scopedCallId(req.toolCallId) })
               }
+              if (key === "RecoverFunctionChange") {
+                return (req: Parameters<Reader["Service"]["RecoverFunctionChange"]>[0]) =>
+                  target.RecoverFunctionChange({ ...req, toolCallId: scopedCallId(req.toolCallId) })
+              }
               if (key === "RolloutReceipt") {
                 return (req: Parameters<Reader["Service"]["RolloutReceipt"]>[0]) =>
                   target.RolloutReceipt({ ...req, toolCallId: scopedCallId(req.toolCallId) })

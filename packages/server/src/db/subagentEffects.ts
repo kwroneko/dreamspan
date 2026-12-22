@@ -158,6 +158,14 @@ export const retainedChildRuns = <R extends ChildRun>(
     return kept
   })
 
+export type Made = "entity" | "function"
+/** SQL: whether the `rollout_effects` row `e` made such a thing in the library. */
+export const creationsOf: Readonly<Record<Made, string>> = {
+  entity: "e.kind = 'library.create' AND e.target_kind = 'entity'",
+  // A function's one effect kind covers every change; its creation is the one with nothing before it.
+  function: "e.kind = 'function.change' AND e.target_kind = 'function' AND json_type(e.undo_json, '$.before') = 'null'"
+}
+
 /** The effects of the subagents these runs' calls started, newest first. */
 export const childEffects = (
   sql: Sql,
@@ -165,7 +173,8 @@ export const childEffects = (
   options: {
     readonly kept?: { readonly calls: ReadonlySet<string>; readonly transcript: ReadonlyArray<AgentMessage> }
     readonly undone: boolean
-    readonly kind?: RolloutEffect["kind"]
+    /** Only what created this kind of thing (`creationsOf`). */
+    readonly made?: Made
   }
 ) =>
   Effect.gen(function* () {
@@ -179,10 +188,10 @@ export const childEffects = (
       options.kept === undefined ? found : yield* retainedChildRuns(sql, runs, found, options.kept.transcript)
     if (spawns.length === 0) return []
     const byId = new Map(spawns.map((s) => [s.id, s]))
-    const rows = yield* sql<Parameters<typeof toRolloutEffect>[0]>`SELECT * FROM rollout_effects
-      WHERE rollout_id IN ${sql.in([...byId.keys()])} ${options.undone ? sql`` : sql`AND undone_at IS NULL`}
-      ${options.kind === undefined ? sql`` : sql`AND kind = ${options.kind}`}
-      ORDER BY created_at DESC, rollout_id DESC, tool_call_id DESC, seq DESC`
+    const rows = yield* sql<Parameters<typeof toRolloutEffect>[0]>`SELECT e.* FROM rollout_effects e
+      WHERE e.rollout_id IN ${sql.in([...byId.keys()])} ${options.undone ? sql`` : sql`AND e.undone_at IS NULL`}
+      ${options.made === undefined ? sql`` : sql`AND ${sql.literal(creationsOf[options.made])}`}
+      ORDER BY e.created_at DESC, e.rollout_id DESC, e.tool_call_id DESC, e.seq DESC`
     return rows.map((row): RolloutEffect => ({ ...toRolloutEffect(row), subagent: label(byId.get(row.rollout_id)!) }))
   })
 

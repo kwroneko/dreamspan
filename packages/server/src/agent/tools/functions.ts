@@ -5,13 +5,19 @@
 //   const extra = functionTools({ read: true, write: mayWriteStory && !helper, workshop })
 //   // catalog = [...the run's own tools, ...extra]; each call goes through the shared executor:
 //   const output = yield* tool.execute({ ...ctx, ...(digest ? { approvalDigest: digest } : {}) }, args)
-//   nextTable = functionTableAfter(nextTable, output) // for the run's next invocation only
+//   table = functionTableAfter(table, output) // for the run's next invocation only
+//   reject({ code: functionErrorCode(output) }) // where it failed: a projected error has no `data`
 //
 // The executor does for these what it does for any tool: checks the arguments against `parameters`,
-// asks through the permit (the library tools have a capability and a `describe`), holds the chat-state
-// mutex for `chat_state`, and announces a changed library after `library`. A call answered from its
-// receipt without running the tool carries no change for the table: run `execute` again instead,
-// which writes nothing and says what the first call did.
+// asks through the permit (the tools that change the library have a capability and a `describe`), holds
+// the chat-state mutex for `chat_state`, and announces a changed library after `library`. What the
+// library shows is gated inside the tools, through `ctx.sight`; without it they refuse.
+//
+// A call answered from its receipt carries no change, so it can't move a newer table back. Never run
+// it again for one: after a restart, rebuild the table from what the run froze before its first call.
+//
+//   const changed = yield* recoverFunctionChange(tool, { ...ctx, toolCallId }) // reads the receipt only
+//   table = functionTableFrom(snapshot, [{ order, changed }, ...]) // every recorded call of the run
 import { Type } from "@earendil-works/pi-ai"
 import {
   advanceFunctionTable,
@@ -19,12 +25,14 @@ import {
   type AgentLibraryFunctionChange,
   type BranchFunction,
   type FrozenFunction,
+  type BranchFunctionSource,
   type FunctionChanged,
   FunctionDefinition,
   type FunctionId,
-  type FunctionRefused,
+  FunctionRefused,
   type FunctionRevisionId,
   type FunctionSourceView,
+  type FunctionUses,
   functionUses,
   isFunctionName,
   type LibraryFunction
@@ -32,6 +40,7 @@ import {
 import { Effect, Schema } from "effect"
 import { agentFunctions, checkChange } from "../../functions/FunctionStore.ts"
 import { functionSignature, shorten } from "../../functions/signature.ts"
+import { LIBRARY_CLASSES } from "../capabilities.ts"
 import { parallelRead, type RolloutTool, ToolInputRefused, type ToolContext, type ToolOutput } from "../tools.ts"
 
 /** What one actor may do with functions, decided by the host for the run and never by a script. */
@@ -44,8 +53,9 @@ export interface FunctionToolAccess {
   readonly workshop: boolean
 }
 
-/** Only this module can set it: a script, a plugin or a server's result can't claim a change. */
+/** Only this module can set these: a script, a plugin or a server's result can't claim a change. */
 const functionChange = Symbol("functionChange")
+const changesFunctions = Symbol("changesFunctions")
 
 /** `data` is the result as JSON for scripts, and `returns` its shape. */
 interface FunctionToolOutput extends ToolOutput {
@@ -53,17 +63,43 @@ interface FunctionToolOutput extends ToolOutput {
   readonly [functionChange]?: FunctionChanged
 }
 export interface FunctionTool<A = never> extends RolloutTool<A> {
+  /** Its receipts hold a change of the branch's functions. */
+  readonly [changesFunctions]?: true
   readonly returns: string
   readonly execute: (context: ToolContext, args: A) => Effect.Effect<FunctionToolOutput>
 }
 
-/** What a call changed on the branch, from the write itself; undefined for anything else. */
+/** What a call changed on the branch, from the write itself; undefined for anything else, a replay too. */
 export const functionChangeOf = (output: ToolOutput): FunctionChanged | undefined =>
   (output as FunctionToolOutput)[functionChange]
 
 /**
- * A run's function table for its next invocation, after one of its own calls: a failed call, a read
- * and a library change leave it as it is. The invocation that made the call keeps the old one.
+ * What an earlier call of this run changed on the branch, read back from its receipt; null for a refused
+ * call, one without a receipt and any tool but these. `ctx` has the call's own id and the run's scoped
+ * reader. It writes nothing, checks no body and needs no arguments. A storage failure is the caller's to
+ * retry: going on without the change would give the run a table it never had.
+ */
+export const recoverFunctionChange = (tool: RolloutTool<never>, ctx: ToolContext) =>
+  (tool as FunctionTool)[changesFunctions] ? agentFunctions(ctx).recovered() : Effect.succeed(null)
+
+/**
+ * A run's table from the start: `snapshot`, frozen before the run's first call, and what each of its
+ * calls changed. `order` is the call's place in the whole run (its script, then its ordinal in it), so
+ * changes apply once each and in the order they were made however they are listed. Applying one alone to
+ * a later table would bring back an older revision, or a name removed since.
+ */
+export const functionTableFrom = (
+  snapshot: ReadonlyArray<FrozenFunction>,
+  calls: ReadonlyArray<{ readonly order: number; readonly changed: FunctionChanged | null | undefined }>
+): ReadonlyArray<FrozenFunction> =>
+  [...new Map(calls.map((call) => [call.order, call])).values()]
+    .sort((a, b) => a.order - b.order)
+    .reduce((table, { changed }) => (changed ? advanceFunctionTable(table, changed) : table), snapshot)
+
+/**
+ * A run's function table for its next invocation, right after one of its own calls, in the order they
+ * were made: a failed call, a read, a replay and a library change leave it as it is. The invocation that
+ * made the call keeps the old one.
  */
 export const functionTableAfter = (
   table: ReadonlyArray<FrozenFunction>,
@@ -73,9 +109,17 @@ export const functionTableAfter = (
   return changed === undefined ? table : advanceFunctionTable(table, changed)
 }
 
+/** Why a call of these tools failed, as the code a script catches ("stale", "exists", …). */
+export const functionErrorCode = (output: ToolOutput): string | undefined => {
+  const reason = output.isError
+    ? ((output as FunctionToolOutput).data as { reason?: unknown } | undefined)?.reason
+    : null
+  return typeof reason === "string" ? reason : undefined
+}
+
 const MAX_ERROR_CHARS = 1_500
-/** One page of a list as JSON, whatever the functions in it say. */
-const PAGE_CHARS = 12_000
+/** One page of a list as JSON in UTF-8 bytes, whatever the functions in it say. */
+const PAGE_BYTES = 12_000
 const PAGE = 20
 const MAX_PAGE = 50
 const MAX_GROUPS = 20
@@ -141,6 +185,10 @@ const answering = <E>(tool: string, body: Effect.Effect<FunctionToolOutput, E>):
 
 const refuse = (message: string) => Effect.fail(new ToolInputRefused(message))
 
+/** A changing call's receipt, before anything else of it: what was done or refused stays that. */
+const receiptOf = ({ reader, userId, rolloutId, toolCallId }: ToolContext) =>
+  reader.RolloutToolReceipt({ userId, rolloutId, toolCallId })
+
 // --- Arguments
 
 const strict = { additionalProperties: false } as const
@@ -186,19 +234,28 @@ interface PageArgs {
   readonly limit?: number
 }
 
+/** A group as it is stored, without the spaces around it. */
+const groupField = (group: string | undefined) =>
+  group === undefined
+    ? Effect.succeed({})
+    : group.trim() === ""
+      ? refuse("A group needs a name. Leave group out for none.")
+      : Effect.succeed({ group: group.trim() })
+
 const decodeDefinition = Schema.decodeUnknownEffect(FunctionDefinition)
 const definitionOf = ({ name, description, parameters, body, result, group, requires }: DefinitionArgs) =>
-  decodeDefinition({
-    name,
-    description,
-    parameters,
-    body,
-    ...(result === undefined ? {} : { result }),
-    ...(group === undefined ? {} : { group }),
-    ...(requires === undefined
-      ? {}
-      : { requires: { tools: requires.tools ?? [], functions: requires.functions ?? [] } })
-  }).pipe(Effect.mapError((error) => new ToolInputRefused(`This function can't be saved. ${error.message}`)))
+  Effect.gen(function* () {
+    const { tools = [], functions = [] } = requires ?? {}
+    return yield* decodeDefinition({
+      name,
+      description,
+      parameters,
+      body,
+      ...(result === undefined ? {} : { result }),
+      ...(yield* groupField(group)),
+      ...(tools.length + functions.length === 0 ? {} : { requires: { tools, functions } })
+    }).pipe(Effect.mapError((error) => new ToolInputRefused(`This function can't be saved. ${error.message}`)))
+  })
 
 // --- What a script gets
 
@@ -216,7 +273,26 @@ const summary = (one: BranchFunction | LibraryFunction, call: string) => ({
 })
 const SUMMARY = "signature, description, group?, revision, tools?, functions?, sourceBytes"
 
-/** What a page of functions says: whole rows up to the size of a page, and where the next starts. */
+/** Whole rows up to the size of a page, at least one, and where the next page starts. */
+const fitted = <A, Row>(
+  page: { readonly items: ReadonlyArray<A>; readonly nextOffset: number | null },
+  offset: number,
+  row: (item: A) => Row,
+  limit = page.items.length
+) => {
+  const rows: Array<Row> = []
+  let size = 0
+  for (const item of page.items.slice(0, limit)) {
+    const next = row(item)
+    size += Buffer.byteLength(JSON.stringify(next))
+    if (rows.length > 0 && size > PAGE_BYTES) break
+    rows.push(next)
+  }
+  return { rows, nextOffset: rows.length < page.items.length ? offset + rows.length : page.nextOffset }
+}
+const more = (nextOffset: number | null) => (nextOffset === null ? "" : ` More from offset ${nextOffset}.`)
+
+/** What a page of functions says. */
 const listing = <A extends { readonly name: string }, Row>(
   page: {
     readonly items: ReadonlyArray<A>
@@ -228,20 +304,11 @@ const listing = <A extends { readonly name: string }, Row>(
   status: string,
   row: (item: A) => Row
 ): FunctionToolOutput => {
-  const functions: Array<Row> = []
-  let size = 0
-  for (const item of page.items) {
-    const next = row(item)
-    size += JSON.stringify(next).length
-    if (functions.length > 0 && size > PAGE_CHARS) break
-    functions.push(next)
-  }
-  const nextOffset = functions.length < page.items.length ? offset + functions.length : page.nextOffset
+  const { rows: functions, nextOffset } = fitted(page, offset, row)
   const shown = page.items.slice(0, functions.length).map((item) => item.name)
   return {
     text:
-      `${page.total} ${status}${shown.length ? `, from ${offset + 1}: ${shown.join(", ")}` : ""}.` +
-      (nextOffset === null ? "" : ` More from offset ${nextOffset}.`),
+      `${page.total} ${status}${shown.length ? `, from ${offset + 1}: ${shown.join(", ")}` : ""}.` + more(nextOffset),
     data: {
       functions,
       total: page.total,
@@ -278,25 +345,32 @@ const sourceText = (call: string, view: FunctionSourceView) =>
 
 // --- A branch's own functions
 
-/** Saves, removes or restores, and hands the host what the write did. */
-const changeBranch = (ctx: ToolContext, change: AgentFunctionChange) =>
-  Effect.map(agentFunctions(ctx).change(change), ({ text, changed, replayed }): FunctionToolOutput => ({
-    text,
-    data: {
-      action: changed.action,
-      name: changed.name,
-      revision: changed.revisionId,
-      previousRevision: changed.previousRevisionId,
-      callable: changed.binding !== null,
-      ...(changed.binding === null ? {} : { signature: functionSignature(`fn.${changed.name}`, changed.binding) })
-    },
-    [functionChange]: changed,
-    ...(replayed ? { replayed: true as const } : {})
-  }))
+const changedData = (changed: FunctionChanged) => ({
+  action: changed.action,
+  name: changed.name,
+  revision: changed.revisionId,
+  previousRevision: changed.previousRevisionId,
+  callable: changed.binding !== null,
+  ...(changed.binding === null ? {} : { signature: functionSignature(`fn.${changed.name}`, changed.binding) })
+})
+/** Saves, removes or restores, and hands the host what the write did: once, so never for a replay. */
+const changeBranch = <E>(ctx: ToolContext, planned: Effect.Effect<AgentFunctionChange, E>) =>
+  Effect.gen(function* (): Effect.fn.Return<FunctionToolOutput, unknown> {
+    const functions = agentFunctions(ctx)
+    const receipt = yield* receiptOf(ctx)
+    if (receipt) {
+      const earlier = receipt.isError ? null : yield* functions.recovered()
+      if (earlier !== null) return { text: receipt.text, data: changedData(earlier), replayed: true }
+      return receipt.isError ? { ...receipt, replayed: true } : yield* refuse("This call id is another call's already.")
+    }
+    const { text, changed, replayed } = yield* functions.change(yield* planned)
+    return { text, data: changedData(changed), ...(replayed ? { replayed: true } : { [functionChange]: changed }) }
+  })
 const CHANGED =
   "{action:string, name:string, revision:string|null, previousRevision:string|null, callable:boolean, signature?:string}"
 
 const saveFunction: FunctionTool<DefinitionArgs & { readonly expectedRevision: string | null }> = {
+  [changesFunctions]: true,
   source: import.meta.url,
   id: "save_function",
   storyRead: "account",
@@ -320,12 +394,13 @@ const saveFunction: FunctionTool<DefinitionArgs & { readonly expectedRevision: s
   execute: (ctx, args) =>
     answering(
       "save_function",
-      Effect.flatMap(definitionOf(args), (definition) =>
-        changeBranch(ctx, {
-          _tag: "Save",
+      changeBranch(
+        ctx,
+        Effect.map(definitionOf(args), (definition) => ({
+          _tag: "Save" as const,
           definition,
           expectedRevision: args.expectedRevision as FunctionRevisionId | null
-        })
+        }))
       )
     )
 }
@@ -364,6 +439,7 @@ const removal = ({ name, expectedRevision, action = "remove", revision }: Remove
   })
 
 const removeFunction: FunctionTool<RemoveArgs> = {
+  [changesFunctions]: true,
   source: import.meta.url,
   id: "remove_function",
   storyRead: "account",
@@ -391,12 +467,15 @@ const removeFunction: FunctionTool<RemoveArgs> = {
   ),
   returns: CHANGED,
   summarize: ({ name, action }) => (action === undefined || action === "remove" ? name : `${name} (${action})`),
-  execute: (ctx, args) =>
-    answering(
-      "remove_function",
-      Effect.flatMap(removal(args), (change) => changeBranch(ctx, change))
-    )
+  execute: (ctx, args) => answering("remove_function", changeBranch(ctx, removal(args)))
 }
+
+/** Which of the two a name is here: an attachment is the library's, under the id it has there. */
+const originOf = ({ source, revision }: BranchFunctionSource) => ({
+  source,
+  ...(source === "attached" ? { libraryId: revision.functionId } : {})
+})
+const ORIGIN = 'source:"local"|"attached", libraryId?'
 
 const readFunction: FunctionTool<{ readonly name: string; readonly revision?: string }> = {
   source: import.meta.url,
@@ -409,12 +488,13 @@ const readFunction: FunctionTool<{ readonly name: string; readonly revision?: st
   [parallelRead]: true,
   description:
     "Reads one function's whole definition, source included, by name: its current revision or an earlier one it had on this branch. " +
+    "source \"attached\" is the user's library function under that name: it can't be saved over or removed here. " +
     "Calling a function doesn't need this.",
   parameters: Type.Object(
     { name: nameField, revision: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })) },
     strict
   ),
-  returns: `{name, ${SOURCE}}`,
+  returns: `{name, ${ORIGIN}, ${SOURCE}}`,
   summarize: ({ name }) => name,
   execute: (ctx, { name, revision }) =>
     answering(
@@ -424,7 +504,10 @@ const readFunction: FunctionTool<{ readonly name: string; readonly revision?: st
           name,
           ...(revision === undefined ? {} : { revisionId: revision as FunctionRevisionId })
         }),
-        (view) => ({ text: sourceText(`fn.${name}`, view), data: sourceOf(name, view) })
+        (view) => ({
+          text: sourceText(`fn.${name}`, view) + (view.source === "attached" ? " It's attached from the library." : ""),
+          data: { ...originOf(view), ...sourceOf(name, view) }
+        })
       )
     )
 }
@@ -441,7 +524,7 @@ const listFunctions: FunctionTool<
   [parallelRead]: true,
   description:
     "Lists the functions here with their signatures and revisions, never their sources: this branch's own (local) and the user's library ones attached to it. " +
-    "blocked ones can't be called; unresolved names what one needs that isn't here. history lists one local function's revisions instead, newest first.",
+    "blocked ones can't be called; unresolved names what one needs that isn't here. history lists one local function's revisions instead, newest first; only offset and limit go with it.",
   parameters: Type.Object(
     {
       ...pageFields,
@@ -455,44 +538,47 @@ const listFunctions: FunctionTool<
     strict
   ),
   returns:
-    `{functions:[{name, source:"local"|"attached", ${SUMMARY}, blocked?, unresolved?, updateAvailable?}], ${LISTING}}; ` +
+    `{functions:[{name, ${ORIGIN}, ${SUMMARY}, blocked?, unresolved?, updateAvailable?}], ${LISTING}}; ` +
     "with history: {name, revisions:[{revision, current, by, description, sourceBytes, createdAt}], nextOffset}",
   summarize: ({ query, history }) => history ?? query ?? "",
-  execute: (ctx, { history, status = "active", offset = 0, limit = PAGE, query, group }) =>
+  execute: (ctx, { history, status, offset = 0, limit = PAGE, query, group }) =>
     answering(
       "list_functions",
       Effect.gen(function* () {
         const functions = agentFunctions(ctx)
         if (history !== undefined) {
-          const page = yield* functions.history({ name: history, offset })
+          if (query !== undefined || group !== undefined || status !== undefined)
+            return yield* refuse("history lists one function's revisions: query, group and status don't go with it.")
+          const page = fitted(
+            yield* functions.history({ name: history, offset }),
+            offset,
+            (one) => ({
+              revision: one.revisionId,
+              current: one.current,
+              by: one.origin,
+              description: shorten(one.description, DESCRIPTION_CHARS),
+              sourceBytes: one.sourceBytes,
+              createdAt: one.createdAt
+            }),
+            limit
+          )
           return {
-            text:
-              `fn.${history}: ${page.items.length} revisions, from ${offset + 1}.` +
-              (page.nextOffset === null ? "" : ` More from offset ${page.nextOffset}.`),
-            data: {
-              name: history,
-              revisions: page.items.map((one) => ({
-                revision: one.revisionId,
-                current: one.current,
-                by: one.origin,
-                description: shorten(one.description, DESCRIPTION_CHARS),
-                sourceBytes: one.sourceBytes,
-                createdAt: one.createdAt
-              })),
-              nextOffset: page.nextOffset
-            }
+            text: `fn.${history}: ${page.rows.length} revisions, from ${offset + 1}.` + more(page.nextOffset),
+            data: { name: history, revisions: page.rows, nextOffset: page.nextOffset }
           }
         }
+        const wanted = status ?? "active"
         const page = yield* functions.list({
-          status,
+          status: wanted,
           offset,
           limit,
           ...(query === undefined ? {} : { query }),
-          ...(group === undefined ? {} : { group })
+          ...(yield* groupField(group))
         })
-        return listing(page, offset, `${status} functions`, (one) => ({
+        return listing(page, offset, `${wanted} functions`, (one) => ({
           name: one.name,
           source: one.source,
+          ...(one.source === "attached" ? { libraryId: one.functionId } : {}),
           ...summary(one, `fn.${one.name}`),
           ...(one.blocked === null ? {} : { blocked: one.blocked }),
           ...(one.unresolved.length ? { unresolved: one.unresolved.slice(0, MAX_USES) } : {}),
@@ -502,9 +588,53 @@ const listFunctions: FunctionTool<
     )
 }
 
-// --- The user's library, from a Workshop: always with the workshop's `library.write`
+// --- The user's library, from a Workshop (spec/WORKSHOP-CARDS.md §2). What it holds is looked at under
+// the `library.functions` class, except what is in view; changing it needs `library.write` besides.
 
-const LIBRARY = { capability: "library.write", storyRead: "library", replyTool: false } as const
+const LIBRARY = { gatedBy: [LIBRARY_CLASSES.function], storyRead: "library", replyTool: false } as const
+const LIBRARY_WRITE = { ...LIBRARY, capability: "library.write" } as const
+
+/** Asks the user's leave to look at the library, once a reply; `line` says what this call would do. */
+const lookThrough = (ctx: ToolContext, line: string) =>
+  Effect.gen(function* () {
+    const allowed = ctx.sight
+      ? yield* ctx.sight.gate(LIBRARY_CLASSES.function, line)
+      : { ok: false as const, text: "The function library isn't available here." }
+    if (!allowed.ok) return yield* new FunctionRefused({ reason: "unavailable", message: allowed.text })
+  })
+
+/**
+ * A library function's newest revision, or `revision` of it, as far as the reply may see it: in view, or
+ * after its class is allowed. An id that isn't there asks as well, so nothing about it is told before.
+ */
+const openLibrary = (ctx: ToolContext, id: string, revision?: string) =>
+  Effect.gen(function* () {
+    const { library } = agentFunctions(ctx)
+    const functionId = id as FunctionId
+    const read = library.read({
+      functionId,
+      ...(revision === undefined ? {} : { revisionId: revision as FunctionRevisionId })
+    })
+    const found = yield* read.pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+    if (found && (yield* library.inView(functionId, found.source.revision.revisionId))) return found
+    yield* lookThrough(ctx, `It wants to open the function “${found?.function.name ?? id}”.`)
+    // As it is now: the question may have waited a while.
+    return yield* read
+  })
+/** Another function in the library with this name, where the reply may know of it without asking. */
+const visibleNamesake = (ctx: ToolContext, name: string, except: string | undefined) =>
+  Effect.gen(function* () {
+    const { library } = agentFunctions(ctx)
+    for (const status of ["active", "archived"] as const) {
+      const { items } = yield* library.list({ status, query: name })
+      const one = items.find((item) => item.name === name && item.functionId !== except)
+      if (one === undefined) continue
+      if (yield* library.inView(one.functionId, one.revisionId)) return one
+      const allowed = ctx.sight && (yield* ctx.sight.gate(LIBRARY_CLASSES.function, "", "current"))
+      return allowed?.ok ? one : undefined
+    }
+    return undefined
+  })
 const LibraryAnswer = Schema.fromJsonString(
   Schema.Struct({
     id: Schema.String,
@@ -517,11 +647,14 @@ const LibraryAnswer = Schema.fromJsonString(
 /** A library change with its receipt first: a refusal kept from an earlier try is still a refusal. */
 const changeLibrary = (ctx: ToolContext, planned: Effect.Effect<AgentLibraryFunctionChange, ToolInputRefused>) =>
   Effect.gen(function* () {
-    const { userId, rolloutId, toolCallId } = ctx
-    const receipt = yield* ctx.reader.RolloutToolReceipt({ userId, rolloutId, toolCallId })
+    const receipt = yield* receiptOf(ctx)
     if (receipt?.isError) return { ...receipt, replayed: true as const }
     const change = yield* planned
-    const text = receipt?.text ?? (yield* agentFunctions(ctx).library.change(change))
+    const write = Effect.gen(function* () {
+      if (change._tag !== "Create") yield* openLibrary(ctx, change.functionId)
+      return yield* agentFunctions(ctx).library.change(change, yield* ctx.sight?.position ?? Effect.undefined)
+    })
+    const text = receipt?.text ?? (yield* write)
     const saved = yield* Schema.decodeUnknownEffect(LibraryAnswer)(text)
     return {
       text,
@@ -536,7 +669,7 @@ const changeLibrary = (ctx: ToolContext, planned: Effect.Effect<AgentLibraryFunc
 /** The entry a change names, as it is now: what an approval shows, and that the change is still of it. */
 const libraryTarget = (ctx: ToolContext, id: string, expectedRevision: string) =>
   Effect.gen(function* () {
-    const { function: one, source } = yield* agentFunctions(ctx).library.read({ functionId: id as FunctionId })
+    const { function: one, source } = yield* openLibrary(ctx, id)
     if (one.deletedAt !== null) return yield* refuse("That function is no longer in the library.")
     if (one.revisionId !== expectedRevision)
       return yield* refuse(
@@ -547,14 +680,17 @@ const libraryTarget = (ctx: ToolContext, id: string, expectedRevision: string) =
 
 const json = (value: unknown) => (value === undefined ? "" : JSON.stringify(value, null, 2))
 const shownFields = (definition: FunctionDefinition | undefined): ReadonlyArray<readonly [string, string]> => {
-  const needs = definition && functionUses(definition)
+  const list = (needs: FunctionUses | undefined) =>
+    needs ? [...needs.tools, ...needs.functions.map((name) => `fn.${name}`)].join(", ") : ""
   return [
     ["Name", definition?.name ?? ""],
     ["Description", definition?.description ?? ""],
     ["Group", definition?.group ?? ""],
     ["Input", json(definition?.parameters)],
     ["Result", json(definition?.result)],
-    ["Uses", needs ? [...needs.tools, ...needs.functions.map((name) => `fn.${name}`)].join(", ") : ""],
+    // What it says it needs, and with it what its source calls: either can change without the other.
+    ["Requires", list(definition?.requires)],
+    ["Uses", list(definition && functionUses(definition))],
     ["Source", definition?.body ?? ""]
   ]
 }
@@ -586,7 +722,7 @@ const libraryChange = (args: SaveLibraryArgs) =>
   })
 
 const saveLibraryFunction: FunctionTool<SaveLibraryArgs> = {
-  ...LIBRARY,
+  ...LIBRARY_WRITE,
   source: import.meta.url,
   id: "save_library_function",
   label: "Saved a library function",
@@ -613,17 +749,27 @@ const saveLibraryFunction: FunctionTool<SaveLibraryArgs> = {
         const change = yield* libraryChange(args)
         // A body that can't be saved is refused before the user is asked.
         yield* checkChange(change)
+        const { name } = change.definition
         const after = shownFields(change.definition)
-        if (change._tag === "Create")
+        const target =
+          change._tag === "Create" ? undefined : yield* libraryTarget(ctx, change.functionId, change.expectedRevision)
+        // Asked only for what can be saved. A name taken by one the reply hasn't seen is left to the write,
+        // which refuses it without saying what has it.
+        const taken = yield* visibleNamesake(ctx, name, target?.one.functionId)
+        if (taken)
+          return yield* refuse(
+            `The library has a function "${name}" already, with id ${taken.functionId} and current revision ${taken.revisionId}. Revise that one or pick another name.`
+          )
+        if (target === undefined)
           return {
-            title: `Create the library function “${change.definition.name}”`,
+            title: `Create the library function “${name}”`,
             rows: after.flatMap(([label, value]) => (value === "" ? [] : [{ label, value }]))
           }
-        const { one, definition } = yield* libraryTarget(ctx, change.functionId, change.expectedRevision)
+        const { one, definition } = target
         const before = new Map(shownFields(definition))
         return {
           title: `Edit the library function “${one.name}”`,
-          rows: change.message === undefined ? [] : [{ label: "Message", value: change.message }],
+          rows: args.message === undefined ? [] : [{ label: "Message", value: args.message }],
           changes: after.flatMap(([field, value]) =>
             before.get(field) === value ? [] : [{ field, before: before.get(field)!, after: value }]
           )
@@ -638,7 +784,7 @@ const archiveLibraryFunction: FunctionTool<{
   readonly expectedRevision: string
   readonly archived: boolean
 }> = {
-  ...LIBRARY,
+  ...LIBRARY_WRITE,
   source: import.meta.url,
   id: "archive_library_function",
   label: "Archived or restored a library function",
@@ -698,31 +844,18 @@ const readLibraryFunction: FunctionTool<{ readonly id: string; readonly revision
   ),
   returns: `{id, name, archived:boolean, deleted:boolean, ${SOURCE}}`,
   summarize: ({ id }) => id,
-  describe: (ctx, { id }) =>
-    described(
-      Effect.map(agentFunctions(ctx).library.read({ functionId: id as FunctionId }), ({ function: one }) => ({
-        title: `Read the library function “${one.name}”`,
-        rows: []
-      }))
-    ),
   execute: (ctx, { id, revision }) =>
     answering(
       "read_library_function",
-      Effect.map(
-        agentFunctions(ctx).library.read({
-          functionId: id as FunctionId,
-          ...(revision === undefined ? {} : { revisionId: revision as FunctionRevisionId })
-        }),
-        ({ function: one, source }) => ({
-          text: sourceText(source.definition.name, source),
-          data: {
-            id: one.functionId,
-            archived: one.archivedAt !== null,
-            deleted: one.deletedAt !== null,
-            ...sourceOf(source.definition.name, source)
-          }
-        })
-      )
+      Effect.map(openLibrary(ctx, id, revision), ({ function: one, source }) => ({
+        text: sourceText(source.definition.name, source),
+        data: {
+          id: one.functionId,
+          archived: one.archivedAt !== null,
+          deleted: one.deletedAt !== null,
+          ...sourceOf(source.definition.name, source)
+        }
+      }))
     )
 }
 
@@ -746,36 +879,38 @@ const listLibraryFunctions: FunctionTool<PageArgs & { readonly status?: "active"
   ),
   returns: `{functions:[{id, name, ${SUMMARY}}], ${LISTING}}`,
   summarize: ({ query }) => query ?? "",
-  describe: (_ctx, { query }) =>
-    Effect.succeed({
-      title: "Look through your library's functions",
-      rows: query === undefined ? [] : [{ label: "Search", value: query }]
-    }),
   execute: (ctx, { status = "active", offset = 0, limit = PAGE, query, group }) =>
     answering(
       "list_library_functions",
-      Effect.map(
-        agentFunctions(ctx).library.list({
+      Effect.gen(function* () {
+        const words = query?.trim()
+        const inGroup = yield* groupField(group)
+        yield* lookThrough(
+          ctx,
+          words
+            ? `It wants to search your functions for “${words}”, and to read what it finds.`
+            : "It wants to list your functions, and to read what it finds."
+        )
+        const page = yield* agentFunctions(ctx).library.list({
           status,
           offset,
           limit,
           ...(query === undefined ? {} : { query }),
-          ...(group === undefined ? {} : { group })
-        }),
-        (page) =>
-          listing(page, offset, `${status} library functions`, (one) => ({
-            id: one.functionId,
-            name: one.name,
-            ...summary(one, one.name)
-          }))
-      )
+          ...inGroup
+        })
+        return listing(page, offset, `${status} library functions`, (one) => ({
+          id: one.functionId,
+          name: one.name,
+          ...summary(one, one.name)
+        }))
+      })
     )
 }
 
 /**
  * The function tools one actor's scripts can call, for the JavaScript catalog. Frozen with the run
  * like the rest of the catalog, and no grant: the write itself still refuses a story's helper, and
- * the permit still asks or refuses for the library.
+ * the library still asks or refuses, for looking (`gatedBy`) and for changing (`capability`) apart.
  */
 export const functionTools = ({ read, write, workshop }: FunctionToolAccess): ReadonlyArray<FunctionTool> => {
   if (!read) return []

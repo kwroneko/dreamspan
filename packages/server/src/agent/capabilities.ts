@@ -41,10 +41,13 @@ export const LIBRARY_CLASSES = {
   card: "library.cards",
   lorebook: "library.lorebooks",
   preset: "library.presets",
-  note: "library.notes"
+  note: "library.notes",
+  function: "library.functions"
 } as const
 export type LibraryClass = (typeof LIBRARY_CLASSES)[keyof typeof LIBRARY_CLASSES]
 export const libraryClassIds: ReadonlyArray<string> = Object.values(LIBRARY_CLASSES)
+/** The classes of the documents `list_library` and the like read; stored functions have tools of their own. */
+export const documentClassIds: ReadonlyArray<string> = libraryClassIds.filter((id) => id !== LIBRARY_CLASSES.function)
 /** A preset overlay or workflow currently shares the presets library class. */
 export const classOfKind = (
   kind: "card" | "lorebook" | "preset" | "note" | "preset_overlay" | "workflow"
@@ -161,6 +164,15 @@ export const workshopCapabilities = makeRegistry<CapabilityEntry>([
     explanation: "Searches and reads your shared notes and snippets. The notes of cards in view never ask.",
     example: "Lists your shared notes to find the one on the village.",
     scoped: { title: "Let the assistant look through your notes?", noun: "notes" }
+  },
+  {
+    id: "library.functions",
+    order: 14,
+    label: "Look through your functions",
+    explanation:
+      "Searches and reads the JavaScript functions in your library. Versions you attach to the workshop, and functions it makes here, never ask.",
+    example: "Looks for a function that rolls a check before writing its own.",
+    scoped: { title: "Let the assistant look through your functions?", noun: "functions" }
   },
   {
     id: "chats.read",
@@ -321,6 +333,7 @@ export const capabilityDefaults = makeRegistry<{ readonly id: string; readonly m
   { id: "library.lorebooks", mode: "ask" },
   { id: "library.presets", mode: "ask" },
   { id: "library.notes", mode: "ask" },
+  { id: "library.functions", mode: "ask" },
   { id: "library.write", mode: "allow" },
   { id: "chats.setup", mode: "allow" },
   { id: "chats.rewrite", mode: "allow" },
