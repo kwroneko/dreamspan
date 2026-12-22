@@ -11,9 +11,9 @@ export interface NoticedCall {
   readonly recovery: ScriptRecovery
   /** As recorded; undefined when it couldn't be. */
   readonly status: ScriptOutcome | undefined
-  readonly args: Readonly<Record<string, unknown>>
-  /** The tool's structured result. */
-  readonly data?: unknown
+  /** The shipped dice's own numbers (`rollNumbers`), and whether the roll was a hidden one. */
+  readonly roll?: string | undefined
+  readonly hidden: boolean
   /** It reported changes it had already made. */
   readonly changed: boolean
 }
@@ -25,14 +25,22 @@ const LISTED = 12
 const nameOf = (tool: string) => escapeToolData(tool.slice(0, 64).replace(/\s+/g, " "))
 const named = (call: NoticedCall) => `${nameOf(call.tool)} (${call.callId})`
 
-/** "1d20+4 = 17", from the numbers alone: the reason for a roll is the script's text. */
-const rolled = (call: NoticedCall) => {
-  const { normalized, total } = (call.data ?? {}) as { readonly normalized?: unknown; readonly total?: unknown }
-  const known =
-    typeof normalized === "string" && /^[0-9dhkl+\- ]{1,120}$/.test(normalized) && Number.isSafeInteger(total)
-  const hidden = call.args["hidden"] === true ? "hidden, " : ""
-  return known ? `${normalized} = ${String(total)} (${hidden}${call.callId})` : named(call)
+/**
+ * A roll of the app's own dice, which changes nothing but matters all the same. Another tool under
+ * the name (`external`: a plugin's) is an action like any other, and nothing is known of its numbers.
+ */
+export const isRoll = (call: Pick<NoticedCall, "tool" | "recovery">) => call.tool === ROLL && call.recovery === "read"
+
+/** "1d20+4 = 17" from a roll's structured result, by the numbers alone: its reason is the script's text. */
+export const rollNumbers = (data: unknown): string | undefined => {
+  const { normalized, total } = (data ?? {}) as { readonly normalized?: unknown; readonly total?: unknown }
+  return typeof normalized === "string" && /^[0-9dhkl+\- ]{1,120}$/.test(normalized) && Number.isSafeInteger(total)
+    ? `${normalized} = ${String(total)}`
+    : undefined
 }
+
+const rolled = (call: NoticedCall) =>
+  call.roll === undefined ? named(call) : `${call.roll} (${call.hidden ? "hidden, " : ""}${call.callId})`
 
 const line = (
   title: string,
@@ -50,12 +58,12 @@ export const scriptNotice = (
   calls: ReadonlyArray<NoticedCall>,
   options: { readonly succeeded: boolean; readonly notes?: ReadonlyArray<string> }
 ): string => {
-  const acting = calls.filter((call) => call.recovery !== "read" && call.tool !== ROLL)
+  const acting = calls.filter((call) => call.recovery !== "read")
   const is = (...statuses: ReadonlyArray<ScriptOutcome | undefined>) =>
     acting.filter((c) => statuses.includes(c.status))
   const unknown = is("unknown", undefined)
   const done = is("completed")
-  const rolls = calls.filter((call) => call.tool === ROLL && call.status === "completed")
+  const rolls = calls.filter((call) => isRoll(call) && call.status === "completed")
   const failed = is("failed")
   const partly = failed.filter((call) => call.changed)
   const lines = [

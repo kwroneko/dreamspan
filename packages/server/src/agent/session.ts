@@ -22,7 +22,7 @@ import { scriptJournal, usesReservedCallId } from "./scriptJournal.ts"
 import { placedSteps } from "./steps.ts"
 import { toolData, toolDataPage, toolDataParts, TOOL_RESULT_CHARS } from "./toolData.ts"
 import { admitsEffect, mayAct, UNCERTAIN_EFFECT } from "./effects.ts"
-import { callState, isIndependent, makeToolExecutor } from "./toolExecutor.ts"
+import { callState, failureKind, isIndependent, makeToolExecutor } from "./toolExecutor.ts"
 // The agent reply strategy (spec/AGENTIC.md §3): a pi-agent-core loop over the frozen request.
 // The assembler built the context once; each provider request is that prefix plus the
 // rollout's own transcript (wire.ts), sent through the provider layer so its ledger, retries,
@@ -1655,11 +1655,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         !javaScript || pages
           ? storyMcpResultPage(text, callId, frame)
           : toolDataPage(text, { frame, more: () => SHORTENED_SCRIPT }).text || SHORTENED_SCRIPT
-      /**
-       * What a script's calls loaded, from the journal, never from what the script said: its result
-       * is their load point, also when it's answered from its receipt.
-       */
-      const scriptLoads = (callId: string) =>
+      /** What a script's calls loaded, where its receipt answers for it: read from the journal, as its host does. */
+      const recordedScriptLoads = (callId: string) =>
         journal.scripts().pipe(
           Effect.map((scripts) =>
             scriptLoadDetails(
@@ -1667,7 +1664,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             )
           ),
           Effect.catchCause((cause) =>
-            Effect.logWarning(`reading what a script of run ${rolloutId} loaded failed`, cause).pipe(
+            Effect.logWarning(`reading what a script of run ${rolloutId} loaded failed (${failureKind(cause)})`).pipe(
               Effect.as<ReturnType<typeof scriptLoadDetails>>({})
             )
           )
@@ -2064,20 +2061,18 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             const selfLoads = autoLoad() && own.text !== missingTool(tool.id)
             const raw = selfLoads && own.isError ? { ...own, text: `${own.text}\n\n${selfLoaded(tool.id)}` } : own
             const { result, serverData, quote } = await runPromise(executor.settle({ tool, id: toolCallId, own, raw }))
-            const loads = script ? await runPromise(scriptLoads(toolCallId)) : {}
+            // Whatever became of the script. Only its host can say what its calls loaded.
+            const loads = scriptLoadDetails(script ? (raw.scriptCallLoads ?? []) : [])
             const mark = await uncertainMark(tool, toolCallId, params, { own, dispatched: state.dispatched })
             // Keep the complete original in the transcript. Only its model projection is bounded.
             const fullText = serverData ? result.text : budgetResult(result.text)
             const resultRef = workshopData ? newResultRef(rolloutId) : undefined
             const recovery = resultRef ? resultRecovery(resultRef) : "[Result shortened.]"
-            // An envelope that was stored whole is opened, so a page of it is quoted once.
             const source =
-              (workshopData && result === raw) || (script && raw.replayed)
-                ? toolDataParts(fullText)
-                : { text: raw.text, frame: raw.frame }
+              workshopData && result === raw ? toolDataParts(fullText) : { text: raw.text, frame: raw.frame }
             const page = (limit: number) =>
               toolDataPage(source.text, { limit, frame: source.frame, more: () => recovery }).text
-            const quoted = quote || ((workshopData || script) && raw.replayed)
+            const quoted = quote || (workshopData && raw.replayed)
             const initial =
               quoted && fullText.length > TOOL_RESULT_CHARS
                 ? workshopData
@@ -2981,7 +2976,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 ],
                 details: withDetails(
                   yield* Effect.promise(() => receiptDetails(receipt.text, call.id, pagedReceipt)),
-                  script ? yield* scriptLoads(call.id) : {},
+                  script ? yield* recordedScriptLoads(call.id) : {},
                   mark
                 ),
                 isError: receipt.isError

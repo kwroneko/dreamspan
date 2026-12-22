@@ -271,6 +271,16 @@ export interface ToolOutput {
   readonly isError?: boolean
   /** Deferred tools this call loaded (spec/TOOL-LOADING.md): stored as the result's `details.loaded`. */
   readonly loaded?: ReadonlyArray<string>
+  /**
+   * A `run_js` result's, however its script ended: what its own calls loaded, from the script
+   * journal. The run makes the outer result's load point of it (`scriptLoadDetails`), and only for a
+   * `nestedCaller` tool. Any other tool's is ignored.
+   */
+  readonly scriptCallLoads?: ReadonlyArray<{
+    readonly tool: string
+    readonly status: string
+    readonly loads: ReadonlyArray<string>
+  }>
   /** Images for a model that accepts them, after the text (an MCP server's, spec/MCP.md §9). */
   readonly images?: ReadonlyArray<{ readonly data: string; readonly mimeType: string }>
   /** The subagent an `agent` call started: kept with the result as `details.subagent`, never sent. */
