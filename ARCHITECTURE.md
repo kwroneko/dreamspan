@@ -5499,6 +5499,21 @@ After a restart the host rebuilds the table, and never by running a tool again:
 
 Tests: `packages/server/test/functionTools.test.ts`.
 
+### The function table of each script in a run (`spec/JAVASCRIPT.md` §§7, 9, part of JS4, 2026-12-22)
+
+`runFunctions({ initial, scope, journal, context })` (`packages/server/src/agent/javascript/runFunctions.ts`) keeps one actor's table from script to script. **No session uses it yet.** `initial` is the table the run froze before its first script, `scope` the workflow stage or null, `journal` the actor's `scriptJournal`, and `context` its tool context, whose reader adds the stage to receipt ids.
+
+- **`prepare({ scriptId, restarted })`** gives the table of one invocation: `initial`, moved on by what this actor's earlier scripts in this run saved, removed or restored, also in scripts that failed. A script never sees its own changes. Asked again for the same script, or for one started once more after a restart, it gives the table that script had.
+- **Only the run's own changes count.** The branch isn't read, so changes by the user, other stages, subagents, other swipes and dropped scripts stay out. The journal's order and scope decide, never a provider's call id. An attached name stays the attachment's.
+- **`onCall` and `onEnd`** take the host's reports. When every call was reported and each save or removal either has its change or was refused by the tool (a stale revision, for example), the next table needs no read. If a report is missing or leaves it open (a lost answer, one from a receipt, a call that couldn't be recorded), only that script's record and its receipts are read. Reports are kept without their output, for the latest script alone.
+- **From storage.** The first `prepare` of a session reads the run's journal once (its scripts with their results, without code or the arguments and outputs of calls) and the receipts of its function changes. That is all Resume, a swipe or an edited copy needs. It reads again from the start only when a script started once more has others after it. The app's own `save_function` and `remove_function` read the receipts, so a run resumed with less access still has what it saved. A plugin's tool under one of those names is ignored. Nothing is written.
+- **Copies without receipts.** An edited copy and a partial swipe keep the scripts' records but not their receipts. `RecoverFunctionChange` then reads the receipt of the nearest record the script was copied from (`source_script_id`). A repeated write never looks there.
+- **When it can't be told**, `prepare` fails with `RunFunctionsUnreadable`: the journal or a receipt can't be read, a completed change has no usable receipt, or the journal doesn't have the script. It never answers a table without the change. Nothing is remembered of the failure, and the next script tries again.
+
+**For the session.** Make one per actor and live run, and freeze `initial` with the run's record; Resume and copies pass the source's. In `JavaScriptHost.prepare`, give the table both to `javaScriptCatalog` and to the host's functions, and turn a failure into a defect (`Effect.orDie`): the host then records the script as failed and doesn't run it. Pass every `onCall` and `onEnd` on. The table is no permission: each use is still loaded from the branch, so a function removed meanwhile can't run. Offer function tools only inside scripts, since a change made by a direct call isn't in the journal.
+
+Tests: `packages/server/test/runFunctions.test.ts`.
+
 ### The Functions panel
 
 The client's manager for stored functions (`packages/client/src/features/functions/`). It is mounted beside the Tool calls settings and in Settings ("Where it's mounted" below), and shows only while the server has the JavaScript settings on (`JAVASCRIPT_TOOLS`). Nothing in it runs a function.
