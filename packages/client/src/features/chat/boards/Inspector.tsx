@@ -1,5 +1,14 @@
 import { useRef, useState } from "react"
-import { BOARD_MARKS, BOARD_THEMES, type Board, type BoardImage, type BoardItem } from "@dreamspan/shared/board.ts"
+import {
+  LINE_WEIGHT,
+  PROP_RADIUS,
+  TOKEN_RADIUS,
+  BOARD_MARKS,
+  BOARD_THEMES,
+  type Board,
+  type BoardImage,
+  type BoardItem
+} from "@dreamspan/shared/board.ts"
 import { Button } from "../../../ui/Button.tsx"
 import { Field, Input } from "../../../ui/Field.tsx"
 import { Checkbox } from "../../../ui/Choice.tsx"
@@ -194,11 +203,13 @@ export function Properties({
           ))}
         </div>
       )}
-      {stroke && <NumberBox label="Thickness" value={item.weight ?? 0.15} update={(weight) => change({ weight })} />}
+      {stroke && (
+        <NumberBox label="Thickness" value={item.weight ?? LINE_WEIGHT} update={(weight) => change({ weight })} />
+      )}
       {(kind === "circle" || kind === "token" || kind === "prop") && (
         <NumberBox
           label="Radius"
-          value={item.radius ?? (kind === "prop" ? 0.45 : 0.42)}
+          value={item.radius ?? (kind === "prop" ? PROP_RADIUS : TOKEN_RADIUS)}
           update={(radius) => change({ radius })}
         />
       )}

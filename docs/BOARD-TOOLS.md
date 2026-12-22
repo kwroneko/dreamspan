@@ -26,6 +26,8 @@ A map is only worth its upkeep when positions matter to play, and the Game Maste
 
 Positions are `[x, y]` in cells from the top left: `[0,0]` is A1 and `[2,3]` is C4. A position is the middle of its cell, and fractions are allowed. A `rect` starts at the top-left corner of its cell.
 
+Token labels appear next to their pieces. Labels on walls, props and other shapes identify them on selection. Place a `text` item to print an annotation directly on the map.
+
 ### Make a map and show it
 
 ```json

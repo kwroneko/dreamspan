@@ -1,15 +1,10 @@
 // The shapes on a story map that block movement and sight (ARCHITECTURE.md "Story maps"). All
 // positions here are in cell-centre coordinates: cell [0, 0] is the square from -0.5 to 0.5.
-import type { Board, BoardItem, BoardPoint } from "./board.ts"
+import { LINE_WEIGHT, PROP_RADIUS, TOKEN_RADIUS, type Board, type BoardItem, type BoardPoint } from "./board.ts"
 
 /** Touching a shape counts as meeting it, within this rounding tolerance. */
 export const TOUCH = 1e-9
 
-/** The radius a prop or token has when its item gives none, in cells. */
-const PROP_RADIUS = 0.45
-const TOKEN_RADIUS = 0.42
-/** The thickness of a line or wall that gives no weight, in cells. */
-const LINE_WEIGHT = 0.15
 /** A door opens this much of a wall to each side of its centre: one cell in all. */
 const DOOR_REACH = 0.5
 

@@ -88,7 +88,7 @@ export function newScene(template: Template, id: string): Board {
     put({ kind: "text", x: 14, y: 8, label: "Wayfarer's camp" })
     return { ...base, name: "River crossing", theme: "forest", grid: false }
   }
-  const wall = (...points: BoardPoint[]) => put({ kind: "wall", points })
+  const wall = (...points: BoardPoint[]) => put({ kind: "wall", points, weight: 0.3 })
   put({ kind: "rect", x: 2, y: 1, width: 12, height: 10, fill: "#837f6f", opacity: 0.54 })
   put({ kind: "rect", x: 6.25, y: 2, width: 3.5, height: 8, fill: "#803f3e", stroke: "#d8b273", weight: 0.1 })
   put({ kind: "rect", x: 6.5, y: 2.25, width: 3, height: 7.5, fill: "#793839", stroke: "#c5975b", weight: 0.04 })
