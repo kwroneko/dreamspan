@@ -335,13 +335,16 @@ const agentVersionResumer = Effect.gen(function* () {
       }> = []
       const checkCalls = (id: string, messages: ReadonlyArray<AgentMessage>, child?: string) =>
         Effect.gen(function* () {
+          if (danglingCalls(messages).length === 0) return
+          // A script left open gets its receipt here, or may start once more if it had done nothing.
+          const run = child ?? material.rolloutId
+          const { restartable } = yield* writer.ReconcileRolloutScripts({ userId, rolloutId: run })
+          const mayStart = new Set(restartable.map((script) => script.receiptId))
           for (const call of danglingCalls(messages)) {
             if (call.name === FINISH_STAGE || call.name === "send_message" || call.name === "no_reply") continue
-            const receipt = yield* reader.RolloutToolReceipt({
-              userId,
-              rolloutId: child ?? material.rolloutId,
-              toolCallId: child ? call.id : scopedToolCallId(id, call.id)
-            })
+            const toolCallId = child ? call.id : scopedToolCallId(id, call.id)
+            if (mayStart.has(toolCallId)) continue
+            const receipt = yield* reader.RolloutToolReceipt({ userId, rolloutId: run, toolCallId })
             if (!receipt)
               return yield* refuse(
                 `Stage “${id}” stopped during “${call.name}”. Its result is unknown. Check the action before running the stage again.`

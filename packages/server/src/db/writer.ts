@@ -49,6 +49,7 @@ import { makeRolloutMaintenanceWriteHandlers } from "./rolloutMaintenanceWrites.
 import { makeRolloutWriteHandlers } from "./rolloutWrites.ts"
 import { makeSubagentWriteHandlers } from "./subagents.ts"
 import { makeSubagentSettingWriteHandlers } from "./subagentSettings.ts"
+import { makeScriptJournalWriteHandlers } from "./scriptJournalOps.ts"
 import { makeSubagentResumeHandlers } from "./subagentResume.ts"
 import { makeDecisionWriteHandlers } from "./decisions.ts"
 import { makeLibraryWriteHandlers } from "./libraryWrites.ts"
@@ -179,6 +180,8 @@ const makeHandlers = (binLimits: BinLimits, draftClock: SharedArrayBuffer | null
                 ...(yield* makeThinkingPreservationWriteHandlers(bin)),
                 ...(yield* makeRolloutWriteHandlers(graph.AddSelectedVersion)),
                 ...(yield* makeRolloutMaintenanceWriteHandlers),
+                // --- `run_js` scripts and their calls (spec/JAVASCRIPT.md §7)
+                ...(yield* makeScriptJournalWriteHandlers),
                 // --- Subagents (spec/SUBAGENTS.md §11)
                 ...(yield* makeSubagentWriteHandlers),
                 ...(yield* makeSubagentSettingWriteHandlers),

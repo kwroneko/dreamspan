@@ -48,6 +48,7 @@ import { makeTokenCountingWriteHandlers } from "./tokenCounting.ts"
 import type { WriteOps } from "./ops.ts"
 import { LcmSettingsInvalid } from "@dreamspan/shared/lcm.ts"
 import { orderProblem } from "./lcmEnableWrites.ts"
+import { reconcileEveryRun } from "./scriptJournal.ts"
 import { transaction } from "./tx.ts"
 import { commitStageRun } from "./thinkingPreservation.ts"
 import { authorizeAutoRequest, refuseBrokenTurn } from "./autoGuard.ts"
@@ -582,11 +583,12 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
       }).pipe(transaction(sql, "RecordRefusalRetries")),
 
     InterruptRollouts: () =>
-      sql`UPDATE rollouts SET status = 'interrupted', updated_at = ${Date.now()}
-          WHERE status IN ('created', 'running') AND kind IN ('generation', 'workshop', 'decision') RETURNING id`.pipe(
-        Effect.map((rows) => ({ interrupted: rows.length })),
-        transaction(sql, "InterruptRollouts")
-      ),
+      Effect.gen(function* () {
+        const rows = yield* sql`UPDATE rollouts SET status = 'interrupted', updated_at = ${Date.now()}
+          WHERE status IN ('created', 'running') AND kind IN ('generation', 'workshop', 'decision') RETURNING id`
+        // What their scripts did is settled now, while the MCP ledger and receipts say it best.
+        return { interrupted: rows.length, unsettledScripts: yield* reconcileEveryRun(sql) }
+      }).pipe(transaction(sql, "InterruptRollouts")),
 
     SetGenerationDefaults: ({ userId, defaults }) =>
       Effect.gen(function* () {

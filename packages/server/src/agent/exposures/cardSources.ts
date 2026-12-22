@@ -260,7 +260,7 @@ interface Rated {
   readonly usersOwn: boolean
 }
 
-export const cardSourceExposures: ReadonlyArray<OperationExposure> = [
+const exposures: ReadonlyArray<OperationExposure> = [
   {
     id: "list_card_sources",
     storyRead: "account",
@@ -612,6 +612,7 @@ export const cardSourceExposures: ReadonlyArray<OperationExposure> = [
     }
   }
 ]
+export const cardSourceExposures = exposures.map((entry) => ({ ...entry, source: import.meta.url }))
 
 /** One skill, so a request carries only its index line until the assistant needs these. */
 export const cardSourcesSkill: Skill = {

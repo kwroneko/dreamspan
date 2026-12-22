@@ -41,6 +41,8 @@ export interface OperationRuntime {
 }
 export interface OperationExposure {
   readonly storyRead?: WorkshopStoryRead
+  /** Shipped implementation, as for a tool (`RolloutTool.source`). */
+  readonly source?: string
   readonly id: string
   readonly operation: { readonly rpc: string } | { readonly command: string }
   /** Absent only for a read the library classes gate (`gatedBy`, spec/WORKSHOP-CARDS.md §2.2), or one nothing gates. */

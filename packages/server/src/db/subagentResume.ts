@@ -10,6 +10,7 @@ import { ownedModel } from "./generationSettings.ts"
 import { NotFound, type WriteOps } from "./ops.ts"
 import { cloneRolloutPayload, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { chainOf, replySubagents, resolveSubagent, spendOf } from "./subagents.ts"
+import { cloneScripts } from "./scriptJournal.ts"
 import { transaction } from "./tx.ts"
 
 interface Source {
@@ -93,6 +94,13 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
           yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
             SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
             WHERE rollout_id = ${sourceRolloutId} AND tool_call_id = ${id}`
+        const kept = new Set(keptCalls)
+        yield* cloneScripts(sql, {
+          sourceRolloutId,
+          targetRolloutId: rolloutId,
+          keep: (id) => kept.has(id),
+          receipts: true
+        })
         if (branch)
           yield* sql`INSERT INTO rollout_branches ${sql.insert({
             rollout_id: rolloutId,
@@ -205,6 +213,13 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
           yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
             SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
             WHERE rollout_id = ${sourceRolloutId} AND tool_call_id = ${id}`
+        const kept = new Set(keptCalls)
+        yield* cloneScripts(sql, {
+          sourceRolloutId,
+          targetRolloutId: rolloutId,
+          keep: (id) => kept.has(id),
+          receipts: true
+        })
         return { rolloutId, handle: source.agent_handle, existing: false }
       }).pipe(transaction(sql, "ContinueSubagent"))
   } satisfies Partial<Parameters<typeof WriteOps.of>[0]>

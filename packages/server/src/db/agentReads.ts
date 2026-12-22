@@ -42,6 +42,7 @@ import { contextExcludedIn } from "./lcmVisibility.ts"
 import { pathSegments } from "./pathSegments.ts"
 import { makeLibraryQueries } from "./library.ts"
 import { REPLACEABLE_CARD_FIELDS } from "@dreamspan/shared/docs/note.ts"
+import { childCalls } from "./scriptJournal.ts"
 import { query } from "./tx.ts"
 import { recordedPromptTotalSql } from "./requestInput.ts"
 import { transcriptEntries } from "./transcriptEntries.ts"
@@ -794,6 +795,10 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           SELECT rollout_id AS rollout,tool_call_id AS call,result_json AS result FROM rollout_receipts
           WHERE rollout_id IN (SELECT value FROM json_each(${JSON.stringify([...visible.keys()])}))`
           : []
+        // The visible scripts' calls: their ids are unique, so being kept in the run is provenance.
+        const outerOf = new Map<string, string>()
+        for (const [run, calls] of visible)
+          for (const child of yield* childCalls(sql, run, calls.keys())) outerOf.set(child.receipt, child.outer)
         // Equality alone is not provenance: independent runs commonly reuse ids and
         // return the same text (for example, two SetChatPin calls both return "Done").
         // Inherited effects must belong to the saved resume ancestry, never a future run.
@@ -815,7 +820,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           }
         const undone = candidates
           .filter((e) => {
-            if (visible.get(e.rollout)?.has(e.call)) return true
+            if (visible.get(e.rollout)?.has(e.call) || outerOf.has(e.call)) return true
             // A resumed run can retain a canonical effect through a copied receipt.
             return (
               e.result !== null &&
@@ -828,7 +833,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
               )
             )
           })
-          .map((e) => ({ call: e.call, target: e.target, state: "undone" }))
+          .map((e) => ({ call: outerOf.get(e.call) ?? e.call, target: e.target, state: "undone" }))
         return model
           ? JSON.stringify({
               model,
