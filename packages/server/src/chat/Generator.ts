@@ -1,3 +1,4 @@
+import type { StageJavaScript } from "../agent/javaScript.ts"
 import type { ResumedStage } from "../agent/stageResume.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Effect } from "effect"
@@ -108,11 +109,18 @@ export interface GenerationRequest {
       readonly stageName: string
       readonly messages: ReadonlyArray<unknown>
     }>
-    readonly workflow?: { readonly key: string; readonly stages: ReadonlyArray<ResumedStage> }
+    readonly workflow?: {
+      readonly key: string
+      readonly stages: ReadonlyArray<ResumedStage>
+      /** How each stage called its tools, as the source turn saved it (agent/javaScript.ts). */
+      readonly javaScript?: StageJavaScript
+    }
     readonly backgrounds?: ReadonlyArray<{
       readonly stageId: string
       readonly rolloutId: string
       readonly transcript: ReadonlyArray<AgentMessage>
+      /** How it called its tools, as frozen with it. */
+      readonly javaScript?: unknown
     }>
     /** `resume`: what each stage that hadn't finished had done, by stage id. */
     readonly unfinished?: Readonly<Record<string, ReadonlyArray<unknown>>>

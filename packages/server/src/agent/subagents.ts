@@ -58,6 +58,7 @@ import { detachedFileRead, FILE_TOOLS, type ApproveCopy, type SubagentWorkspaces
 import { forkStart } from "./messages.ts"
 import { danglingCalls, planResume } from "./resume.ts"
 import { runAgent, type AgentRun } from "./session.ts"
+import { childJavaScript, freezeJavaScript, priorChildJavaScript, type RunJavaScript } from "./javaScript.ts"
 import { countSteps } from "./steps.ts"
 import { escapeToolData, toolData, TOOL_RESULT_CHARS } from "./toolData.ts"
 import { PROGRESS } from "../db/subagents.ts"
@@ -429,6 +430,8 @@ interface ChildStart {
   readonly ready?: Effect.Effect<void>
   /** A fork (§2.3): its requests send its parent's tool definitions and cache layout. */
   readonly fork?: ForkWire
+  /** How it calls its tools from JavaScript, as frozen with it. */
+  readonly javaScript?: RunJavaScript
   /** Where it works on files (§3.3); a copy is made again for a run carrying it on. */
   readonly workspace?: SubagentWorkspaceRecord
 }
@@ -1101,6 +1104,12 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
           ...(host.run.recentPrefix !== undefined ? { recentPrefix: host.run.recentPrefix } : {})
         }
       : undefined
+    // Its parent's mode, over its own tools: a fork shares the wire, never what it may call.
+    const javaScript = freezeJavaScript({
+      javaScript: childJavaScript(host.run.javaScript),
+      tools,
+      offered: forkWire?.offered ?? frozen
+    })
     const generation = childGeneration(host, request, model, input.generation.leafSlotId)
     const rolloutId = uuidv7()
     const subagent: SubagentSnapshot = {
@@ -1142,7 +1151,8 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
             contract: "final_text",
             turnCap: caps.requests,
             tools: frozen,
-            cardSkills: skills
+            cardSkills: skills,
+            ...javaScript
           },
           subagent
         }),
@@ -1184,6 +1194,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
       frozen,
       skills,
       limits: { caps, runCost, runConcurrent: limits.runConcurrent, accountConcurrent: limits.accountConcurrent },
+      ...javaScript,
       ...(background ? { background: true } : {}),
       ...(workspace ? { workspace } : {}),
       // A fork starts from the reply's conversation, then its task; its own run counts from there.
@@ -1323,7 +1334,11 @@ interface Prior {
 interface ChildSnapshot {
   readonly request?: AssembledRequest
   readonly inputs?: { readonly leafSlotId?: Generation["leafSlotId"]; readonly model?: Generation["model"] }
-  readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool>; readonly cardSkills?: ReadonlyArray<Skill> }
+  readonly agent?: {
+    readonly tools?: ReadonlyArray<FrozenTool>
+    readonly cardSkills?: ReadonlyArray<Skill>
+    readonly javaScript?: unknown
+  }
   readonly subagent?: Pick<
     SubagentSnapshot,
     "caps" | "type" | "context" | "fork" | "workspace" | "instructions" | "task" | "detached" | "receiptStart"
@@ -1516,6 +1531,7 @@ const prepareCarry = (
           frozen: prepared.frozen,
           skills: prepared.skills,
           limits: prepared.limits,
+          ...prepared.javaScript,
           resume: {
             transcript: plan.transcript,
             ...(plan.continuation === undefined ? {} : { continuation: plan.continuation }),
@@ -1560,6 +1576,13 @@ const preparePriorSubagent = (
     if (snapshot.subagent?.detached)
       return { ok: false as const, error: "Detached tasks cannot be resumed or continued." }
     const fork = forkOf(snapshot)
+    const keep = !continuation || fork !== undefined
+    const planned = priorChildJavaScript({
+      parent: host.run.javaScript,
+      frozen: snapshot.agent?.javaScript,
+      keep
+    })
+    if (planned?._tag === "Refused") return { ok: false as const, error: planned.message }
     const workspace = yield* placeAgain(ctx, host, snapshot.subagent?.workspace)
     if (typeof workspace === "string") return { ok: false as const, error: workspace }
     // Its copy, if made again, goes again unless the run carrying it on takes it over (§3.3).
@@ -1578,6 +1601,9 @@ const preparePriorSubagent = (
       !fork,
       snapshot.agent?.cardSkills ?? []
     )
+    const javaScript = keep
+      ? planned && { javaScript: planned.javaScript }
+      : freezeJavaScript({ javaScript: planned?.javaScript, tools, offered: frozen })
     const now = at.limits
     const kind = continuation ?? (yield* registeredType(snapshot.subagent?.type))
     // A follow-up gets a new budget on the still-allowed model. Resume keeps
@@ -1590,6 +1616,7 @@ const preparePriorSubagent = (
       tools,
       frozen,
       skills,
+      javaScript,
       kind,
       now,
       limits: {
@@ -1706,6 +1733,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     const childRun: AgentRun = {
       plan: { strategy: "agent", tools: tools.map((t) => t.id), contract: "final_text", turnCap: caps.requests },
       mode: "subagent",
+      ...(start.javaScript ? { javaScript: start.javaScript } : {}),
       tools,
       cardSkills: start.skills,
       // A fork's requests send its parent's definitions and cache layout (§2.3); it runs only its own tools.
@@ -2682,6 +2710,7 @@ const continueChild = (
         caps: prepared.limits.caps,
         perRun: prepared.now.perRun,
         runCost: prepared.limits.runCost,
+        javaScript: prepared.javaScript?.javaScript ? JSON.stringify(prepared.javaScript.javaScript) : null,
         versionId: ctx.versionId
       })
       .pipe(Effect.option)
@@ -2721,6 +2750,7 @@ const continueChild = (
       frozen: prepared.frozen,
       skills: prepared.skills,
       limits: prepared.limits,
+      ...prepared.javaScript,
       // Its run so far is the start of this one: its limits count from here.
       resume: { transcript, historical: transcript.length, receiptStart },
       inbox: [fromParent(message)],

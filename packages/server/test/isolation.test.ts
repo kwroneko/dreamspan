@@ -6792,6 +6792,11 @@ const storage: Record<
       }),
       "NotFound"
     ),
+  FreezeStageJavaScript: (_reader, actor, owner, writer) =>
+    refused(
+      writer.FreezeStageJavaScript({ userId: actor.user.id, rolloutId: owner.chat.rolloutId, stages: "{}" }),
+      "NotFound"
+    ),
   GetThinkingHidden: (reader, actor, owner) =>
     Effect.all([
       refused(reader.GetThinkingHidden({ userId: actor.user.id, versionId: owner.chat.versionId }), "NotFound"),

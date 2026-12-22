@@ -985,11 +985,13 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           readonly sent_context: string | null
           readonly sent_context_blob: Uint8Array | null
           readonly sidecar_meta: string | null
+          readonly java_script: string | null
         }>`
           SELECT r.id, r.agent_handle, r.status, p.transcript_json AS transcript,
             EXISTS (SELECT 1 FROM stage_rollouts sr WHERE sr.rollout_id = r.id AND sr.version_id = ${versionId}) AS recorded,
             p.sent_context_json AS sent_context, p.sent_context_blob AS sent_context_blob,
-            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.sidecar') AS sidecar_meta
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.sidecar') AS sidecar_meta,
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agent.javaScript') AS java_script
           FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
           WHERE r.spawned_by_rollout_id = ${row.rollout_id} AND r.role = 'sidecar'
           ORDER BY r.created_at ASC, r.id ASC`
@@ -1018,6 +1020,8 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           return {
             rolloutId: sc.id,
             ...(workflowKey ? { workflowKey } : {}),
+            // One resumed and stopped again before it started has no snapshot of its own yet.
+            ...(sc.sidecar_meta === null ? {} : { javaScript: sc.java_script }),
             stageId,
             stageName,
             status: sc.status,

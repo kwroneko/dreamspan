@@ -3,6 +3,16 @@ import { CALL_TOOL, dispatcherDefinition } from "../agent/dispatcher.ts"
 import { serverStoryAt, storyReadStamp } from "../agent/continuity.ts"
 import { loadingWireFor } from "../agent/loadingPlan.ts"
 import { loadedSet } from "../agent/toolLoading.ts"
+import {
+  changedStageJavaScript,
+  javaScriptAvailable,
+  refusedStageChoice,
+  resumedJavaScript,
+  type RunJavaScript,
+  savedStageJavaScript,
+  type StageJavaScript
+} from "../agent/javaScript.ts"
+import { AppConfig } from "../config.ts"
 import { isDeepStrictEqual } from "node:util"
 import { outsideEffect } from "../agent/effects.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
@@ -36,6 +46,7 @@ import {
   matchesStageGraph,
   planStagedResume,
   stagedStep,
+  stageFinished,
   type ResumedStage
 } from "../agent/stageResume.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
@@ -73,9 +84,17 @@ interface Frozen {
   readonly storyStamp?: string | null
   readonly inputs?: { readonly model?: { readonly prefill?: string } | null }
   readonly continuity?: { readonly historical?: number }
-  readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool>; readonly contract?: string }
+  readonly agent?: {
+    readonly tools?: ReadonlyArray<FrozenTool>
+    readonly contract?: string
+    readonly javaScript?: unknown
+  }
   /** The stages of a turn that ran several. */
-  readonly workflow?: { readonly key?: string; readonly stages?: ReadonlyArray<ResumedStage> }
+  readonly workflow?: {
+    readonly key?: string
+    readonly stages?: ReadonlyArray<ResumedStage>
+    readonly javaScript?: StageJavaScript
+  }
 }
 
 /**
@@ -109,6 +128,7 @@ const forModel = (
 }
 
 const agentVersionResumer = Effect.gen(function* () {
+  const scripts = javaScriptAvailable(yield* AppConfig)
   const reader = yield* Reader
   const writer = yield* Writer
   const hub = yield* ChatHub
@@ -271,6 +291,7 @@ const agentVersionResumer = Effect.gen(function* () {
         return yield* refuse("Background stages have already run. Resume the whole turn or run a stage again.")
       const sent = material.sentContext ? (JSON.parse(material.sentContext) as Record<string, unknown>) : {}
       const sentStages = (sent.stages ?? {}) as Readonly<Record<string, Record<string, unknown>>>
+      const stageJavaScript = savedStageJavaScript(frozen.workflow?.javaScript, sent)
       const plan = planStagedResume({
         transcript: material.transcript,
         stages,
@@ -332,6 +353,7 @@ const agentVersionResumer = Effect.gen(function* () {
         sourceId: string
         rolloutId: string
         transcript: ReadonlyArray<AgentMessage>
+        javaScript?: unknown
       }> = []
       const checkCalls = (id: string, messages: ReadonlyArray<AgentMessage>, child?: string) =>
         Effect.gen(function* () {
@@ -351,6 +373,15 @@ const agentVersionResumer = Effect.gen(function* () {
               )
           }
         })
+      // A stage goes on as it was frozen, or not at all, before a new version is made for it. One a
+      // rerun never got to plan is a new run: the generator plans it, and only its own choice is known here.
+      const checkJavaScript = (id: string, own: unknown) => {
+        const stage = graph.byId[id]?.stage
+        const planned = own === null ? stage && refusedStageChoice(stage, scripts) : resumedJavaScript(own, scripts)
+        return planned?._tag === "Refused"
+          ? refuse(`Stage “${graph.byId[id]?.stage.name ?? id}”: ${planned.message}`)
+          : Effect.void
+      }
       for (const [id, messages] of Object.entries(unfinished)) yield* checkCalls(id, messages)
       for (const sc of pending.values()) {
         const deps = graph.byId[sc.stageId]?.effectiveAfter ?? []
@@ -359,8 +390,31 @@ const agentVersionResumer = Effect.gen(function* () {
         const transcript = backgroundCheckpoint(sc.transcript, sc.stageId)
         if (transcript instanceof StepNotResumable) return yield* refuse(transcript.message)
         yield* checkCalls(sc.stageId, transcript, sc.rolloutId)
-        backgrounds.push({ stageId: sc.stageId, sourceId: sc.rolloutId, rolloutId: uuidv7(), transcript })
+        const javaScript =
+          sc.javaScript === undefined
+            ? stageJavaScript?.[sc.stageId]
+            : sc.javaScript === null
+              ? undefined
+              : (JSON.parse(sc.javaScript) as unknown)
+        // One that had finished only has its end recorded: nothing more is sent.
+        if (!stageFinished(transcript)) yield* checkJavaScript(sc.stageId, javaScript)
+        backgrounds.push({
+          stageId: sc.stageId,
+          sourceId: sc.rolloutId,
+          rolloutId: uuidv7(),
+          transcript,
+          ...(javaScript === undefined ? {} : { javaScript })
+        })
       }
+      // A background stage's latest attempt can differ from the turn. Saved with the new version, so
+      // that stopping it again before the stage starts doesn't lose it.
+      const ownJavaScript = changedStageJavaScript(
+        stageJavaScript,
+        new Map(backgrounds.flatMap((b) => (b.javaScript ? [[b.stageId, b.javaScript as RunJavaScript]] : [])))
+      )
+      const sentJavaScript = { ...(sent.javaScript as StageJavaScript | undefined), ...ownJavaScript }
+      const newJavaScript = savedStageJavaScript(frozen.workflow?.javaScript, { javaScript: sentJavaScript })
+      const keptJavaScript = Object.keys(sentJavaScript).length > 0 ? { javaScript: sentJavaScript } : {}
       const carried = new Set([...keptSidecars.map((s) => s.rolloutId), ...backgrounds.map((b) => b.sourceId)])
       const left = sidecars.filter((s) => !carried.has(s.rolloutId))
       const messagesOf = (json: string | null) =>
@@ -370,6 +424,8 @@ const agentVersionResumer = Effect.gen(function* () {
         ...plan.kept.map((s) => s.stageId),
         ...(plan.replied && reply !== undefined ? [reply] : [])
       ])
+      for (const { id, blocking } of stages)
+        if (blocking && !kept.has(id)) yield* checkJavaScript(id, stageJavaScript?.[id])
       if (plan.replied && graph.upstreamWaves.flat().some((s) => !kept.has(s.stage.id)))
         return yield* refuse("An upstream stage has no reliable checkpoint for the written reply.")
       if (at.completed) {
@@ -445,10 +501,11 @@ const agentVersionResumer = Effect.gen(function* () {
         prepSteps: countSteps(checkpoint),
         keptSentContext: JSON.stringify(
           plan.replied || (reply !== undefined && keepContext.has(reply))
-            ? { ...sent, stages: keptSent, stageOrder: order }
+            ? { ...sent, stages: keptSent, stageOrder: order, ...keptJavaScript }
             : {
                 ...(order[0] ? keptSent[order[0]] : {}),
-                ...(order.length ? { stages: keptSent, stageOrder: order } : {})
+                ...(order.length ? { stages: keptSent, stageOrder: order } : {}),
+                ...keptJavaScript
               }
         ),
         dropCallIds: plan.cutCalls,
@@ -492,7 +549,11 @@ const agentVersionResumer = Effect.gen(function* () {
         splitSwipe: {
           mode: "resume",
           rolloutId,
-          workflow: { key: current.workflowKey, stages },
+          workflow: {
+            key: current.workflowKey,
+            stages,
+            ...(newJavaScript ? { javaScript: newJavaScript } : {})
+          },
           backgrounds,
           staleBackground,
           keptStageIds: [...kept],
@@ -586,6 +647,8 @@ const agentVersionResumer = Effect.gen(function* () {
       const chat = yield* reader.GetChat({ userId, chatId })
       const frozen = JSON.parse(material.snapshot) as ContextSnapshot
       const frozenAgent = (frozen as Frozen).agent
+      const javaScript = resumedJavaScript(frozenAgent?.javaScript, scripts)
+      if (javaScript?._tag === "Refused") return yield* refuse(javaScript.message)
       const rolloutId = uuidv7()
       const workshopRolloutId = execution.chatKinds.get(chat.kind)?.allowsOutside ? rolloutId : undefined
       let planned: ResumePlan | StepNotResumable

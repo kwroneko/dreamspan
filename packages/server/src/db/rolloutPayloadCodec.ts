@@ -225,6 +225,7 @@ export const extractSnapshotMeta = (parsed: unknown): string => {
     if (parsed.agent.tools !== undefined) agent.tools = parsed.agent.tools
     if (parsed.agent.contract !== undefined) agent.contract = parsed.agent.contract
     if (parsed.agent.turnCap !== undefined) agent.turnCap = parsed.agent.turnCap
+    if (parsed.agent.javaScript !== undefined) agent.javaScript = parsed.agent.javaScript
     if (Object.keys(agent).length > 0) meta.agent = agent
   }
 

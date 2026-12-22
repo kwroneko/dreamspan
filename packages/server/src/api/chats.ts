@@ -1,3 +1,4 @@
+import { savedStageJavaScript, type StageJavaScript, unresolvedStageJavaScript } from "../agent/javaScript.ts"
 import { compatiblePlan } from "../agent/stageResume.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
@@ -1334,6 +1335,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           readonly workflow?: {
             readonly ref?: string
             readonly key?: string
+            readonly javaScript?: StageJavaScript
             readonly stages?: ReadonlyArray<{
               readonly id: string
               readonly name: string
@@ -1404,6 +1406,21 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           })
         const saved = snapshot.workflow
         const plan = saved?.key && saved.stages ? { key: saved.key, stages: saved.stages } : undefined
+        /**
+         * How the new version's stages call their tools, saved with it (`sent`) and passed to its run
+         * (`workflow`): what it keeps, as saved (an earlier rerun's included); what it runs again, unresolved.
+         */
+        const rerunJavaScript = (keeps: (stageId: string) => boolean) => {
+          const sent = {
+            ...(rawSent.javaScript as StageJavaScript | undefined),
+            ...unresolvedStageJavaScript(plan?.stages ?? [], keeps)
+          }
+          const javaScript = savedStageJavaScript(saved?.javaScript, { javaScript: sent })
+          return {
+            sent: Object.keys(sent).length > 0 ? { javaScript: sent } : {},
+            workflow: plan ? { workflow: { ...plan, ...(javaScript ? { javaScript } : {}) } } : {}
+          }
+        }
         if (action !== "delete_stage" && (usesStageBoundaries || saved || sidecarList.length)) {
           const binding = foldState(
             yield* reader.StateEventsAt({ userId: id, chatId, slotId: before.parentSlotId, forkId: forkId ?? null })
@@ -1572,6 +1589,9 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             for (const mediaId of attachedMediaIdsIn(scMsgs)) droppedMediaIds.add(mediaId)
           }
 
+          const javaScript = rerunJavaScript(
+            (sid) => upstreamSet.has(sid) || keptSidecars.some((sc) => sc.stageId === sid)
+          )
           const keptStages = rawStages
             ? Object.fromEntries(upstreamStageIds.flatMap((sid) => (rawStages[sid] ? [[sid, rawStages[sid]!]] : [])))
             : undefined
@@ -1581,7 +1601,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           const keptSentRoot: Record<string, unknown> = {
             ...rootBase,
             ...(keptStages ? { stages: keptStages, stageOrder: [...upstreamStageIds] } : {}),
-            ...(Object.keys(keptPhases).length > 0 ? { phases: keptPhases } : {})
+            ...(Object.keys(keptPhases).length > 0 ? { phases: keptPhases } : {}),
+            ...javaScript.sent
           }
 
           const model =
@@ -1639,7 +1660,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             forkId: added.forkId,
             ...(model ? { model } : {}),
             splitSwipe: {
-              ...(plan ? { workflow: plan } : {}),
+              ...javaScript.workflow,
               mode: "rewrite_keep_upstream",
               rolloutId: newRolloutId,
               keptMessages,
@@ -1716,6 +1737,9 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             for (const mediaId of attachedMediaIdsIn(scMsgs)) droppedMediaIds.add(mediaId)
           }
 
+          const javaScript = rerunJavaScript(
+            (sid) => keptStageIds.includes(sid) || keptSidecars.some((sc) => sc.stageId === sid)
+          )
           const keptStages = rawStages
             ? Object.fromEntries(Object.entries(rawStages).filter(([sid]) => !dropStageIds.has(sid)))
             : undefined
@@ -1728,7 +1752,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           const keptSentRoot: Record<string, unknown> = {
             ...rootBase,
             ...(keptStages && Object.keys(keptStages).length > 0 ? { stages: keptStages, stageOrder: keptOrder } : {}),
-            ...(Object.keys(keptPhases).length > 0 ? { phases: keptPhases } : {})
+            ...(Object.keys(keptPhases).length > 0 ? { phases: keptPhases } : {}),
+            ...javaScript.sent
           }
 
           const model =
@@ -1782,7 +1807,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             forkId: added.forkId,
             ...(model ? { model } : {}),
             splitSwipe: {
-              ...(plan ? { workflow: plan } : {}),
+              ...javaScript.workflow,
               mode: isReplyTarget ? "rewrite_keep_upstream" : "rerun_upstream",
               targetStageId,
               keptStageIds,
@@ -1844,7 +1869,11 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             version: newVersion,
             prepTranscript: JSON.stringify(transcript),
             prepSteps: countSteps(transcript),
-            keptSentContext: JSON.stringify(rawSent),
+            keptSentContext: JSON.stringify(
+              action === "rerun_stage"
+                ? { ...rawSent, ...rerunJavaScript((sid) => !cascadeStageIds.has(sid)).sent }
+                : rawSent
+            ),
             dropCallIds: [],
             dropStageIds: recordIds(cascadeStageIds),
             ...(dropOriginPrefixes.length > 0 ? { dropOriginPrefixes } : {}),
@@ -1900,6 +1929,14 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           for (const mediaId of attachedMediaIdsIn(scMsgs)) droppedMediaIds.add(mediaId)
         }
 
+        const javaScript = rerunJavaScript(
+          (sid) =>
+            action === "delete_stage" ||
+            sid === replyStageId ||
+            upstreamSet.has(sid) ||
+            keptSegments.some((s) => s.stageId === sid) ||
+            keptSidecars.some((sc) => sc.stageId === sid)
+        )
         const keptStages = rawStages
           ? Object.fromEntries(Object.entries(rawStages).filter(([sid]) => !dropStageIds.has(sid)))
           : undefined
@@ -1913,7 +1950,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
         const keptSentRoot: Record<string, unknown> = {
           ...rawSent,
           ...(keptStages ? { stages: keptStages, stageOrder: keptStageOrder } : {}),
-          ...(rawPhases ? { phases: keptPhases } : {})
+          ...(rawPhases ? { phases: keptPhases } : {}),
+          ...javaScript.sent
         }
 
         const model =
@@ -1991,7 +2029,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
               ...(source.replySections ? { sections: source.replySections } : {})
             },
             splitSwipe: {
-              ...(plan ? { workflow: plan } : {}),
+              ...javaScript.workflow,
               mode: "rerun_stage",
               targetStageId,
               rolloutId: newRolloutId,

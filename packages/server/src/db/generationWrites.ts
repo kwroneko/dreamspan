@@ -390,7 +390,9 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
             const hasPhases = Object.keys(existingPhases).length > 0
             const envelope: Record<string, unknown> = {
               ...(hasPhases ? { phases: existingPhases } : {}),
-              ...(hasStages ? { stages: existingStages, stageOrder: existingOrder } : {})
+              ...(hasStages ? { stages: existingStages, stageOrder: existingOrder } : {}),
+              // How a rerun's stages call their tools (FreezeStageJavaScript): saved before they send anything.
+              ...(isObj(existing.javaScript) ? { javaScript: existing.javaScript } : {})
             }
 
             // Top-level sent_context holds Reply/Write's exact wire (preserving historyCheckpointSent & CacheWarmth
@@ -486,6 +488,21 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           yield* sql`UPDATE rollouts SET contract_outcome = ${contract.outcome}, contract_nudges = ${contract.nudges}
             WHERE id = ${rolloutId}`
       }).pipe(transaction(sql, "SaveRolloutTranscript")),
+
+    FreezeStageJavaScript: ({ userId, rolloutId, stages }) =>
+      Effect.gen(function* () {
+        yield* ownedRollout(userId, rolloutId)
+        const [row] = yield* sql<{ readonly json: string | null; readonly blob: Uint8Array | null }>`
+          SELECT sent_context_json AS json, sent_context_blob AS blob
+          FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
+        const sent = yield* hydratePayloadValue<{ readonly javaScript?: Record<string, unknown> }>(
+          sql,
+          row?.json,
+          row?.blob
+        )
+        const javaScript = { ...sent?.javaScript, ...(JSON.parse(stages) as Record<string, unknown>) }
+        yield* updateSentContextValue(sql, rolloutId, { ...sent, javaScript })
+      }).pipe(transaction(sql, "FreezeStageJavaScript")),
 
     FinishRollout: ({ userId, rolloutId, versionId, status, error, stage }) =>
       Effect.gen(function* () {

@@ -33,11 +33,25 @@ import {
   planWorkflowStages,
   type PlannedStage,
   type PresetSlotChoice,
-  type ResolvedWorkflowSlots
+  type ResolvedWorkflowSlots,
+  type WorkflowStagePlan
 } from "@dreamspan/shared/workflowResolution.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { defaultMode, planTurn, type OutputContract } from "../agent/modes.ts"
 import { countSteps } from "../agent/steps.ts"
+import {
+  changedStageJavaScript,
+  freezeJavaScript,
+  javaScriptAvailable,
+  type JavaScriptPlan,
+  offersWork,
+  planStageJavaScript,
+  planWorkshopJavaScript,
+  refusedStageChoice,
+  resumedJavaScript,
+  type RunJavaScript,
+  usesJavaScript
+} from "../agent/javaScript.ts"
 import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
 import {
@@ -102,6 +116,41 @@ import {
 } from "../agent/tools/mcp.ts"
 import type { LoreAdmission, LoreInput } from "../decision/points/lore.ts"
 
+/** A run that can't call its tools as chosen or as frozen fails before anything is sent for it. */
+const javaScriptRefused = (refused: Extract<JavaScriptPlan, { readonly _tag: "Refused" }>, stage?: string) =>
+  new GenerationFailed({
+    class: refused.reason === "unread" ? "server" : "unavailable",
+    message: stage === undefined ? refused.message : `Stage “${stage}”: ${refused.message}`
+  })
+
+/** Whether a stage runs in this turn, rather than on demand or as its kept run. */
+const runsInTurn = (
+  plan: WorkflowStagePlan,
+  split: GenerationRequest["splitSwipe"],
+  /** Background stages started by hand only. */
+  manual: ReadonlySet<string>,
+  planned: PlannedStage
+): boolean => {
+  const { id, blocking } = planned.stage
+  if (!blocking && split?.backgrounds?.some((b) => b.stageId === id)) return true
+  if (manual.has(id)) return false
+  if (!split) return true
+  if (!blocking) return !split.keptBackground?.some((kept) => kept.stageId === id)
+  const upstream = plan.upstreamWaves.some((wave) => wave.includes(planned))
+  switch (split.mode) {
+    case "resume":
+      return !split.keptStageIds?.includes(id)
+    case "rewrite_keep_upstream":
+      return !upstream
+    case "rerun_upstream":
+      return !upstream || !split.keptStageIds?.includes(id)
+    case "rerun_stage": {
+      const target = split.targetStageId ?? plan.downstreamWaves[0]?.[0]?.stage.id
+      return target !== undefined && !upstream && (id === target || dependsOnStage(plan, id, target))
+    }
+  }
+}
+
 /** What a failed storage or worker call says on the version: the details stay in the log. */
 const serverFailure = (operation: string) => (error: unknown) =>
   Effect.logError(`${operation} failed`, error).pipe(
@@ -120,6 +169,7 @@ export const layer = Layer.effect(
     const writer = yield* Writer
     const providers = yield* Providers
     const config = yield* AppConfig
+    const scripts = javaScriptAvailable(config)
     const hub = yield* ChatHub
     const notices = yield* Notices
     const decisions = yield* Effect.serviceOption(DecisionEngine)
@@ -243,6 +293,7 @@ export const layer = Layer.effect(
             readonly stageId?: string
             readonly persistentStage?: PersistentStage
             readonly workflowKey?: string
+            readonly javaScript?: unknown
           }
         }
         const generation = {
@@ -255,6 +306,8 @@ export const layer = Layer.effect(
           return yield* new GenerationFailed({ class: "unavailable", message: "This reply can't be resumed." })
         const { rolloutId } = resume
         yield* Effect.addFinalizer(finishing(request, rolloutId))
+        const javaScript = resumedJavaScript(frozen.javaScript, scripts)
+        if (javaScript?._tag === "Refused") return yield* javaScriptRefused(javaScript)
         const outputStrategy = execution.replies.get("reply")
         const strategy = execution.replyStrategies.get("agent")
         if (!outputStrategy || !strategy)
@@ -346,6 +399,8 @@ export const layer = Layer.effect(
               ...(frozen.turnCap === undefined ? {} : { turnCap: frozen.turnCap })
             },
             mode: frozen.mode,
+            // As it was frozen, never planned again for the offer as it is now.
+            ...(javaScript ? { javaScript: javaScript.javaScript } : {}),
             ...(snapshot.sendNudge === undefined ? {} : { sendNudge: snapshot.sendNudge }),
             ...(frozen.workingBudget !== undefined ? { workingBudget: frozen.workingBudget } : {}),
             ...(frozen.subagentModelPicks ? { subagentModelPicks: frozen.subagentModelPicks } : {}),
@@ -428,6 +483,62 @@ export const layer = Layer.effect(
         return parsed(request, generation, reply)
       })
 
+    /**
+     * The refusal a turn is certain to end in: a Workshop's or a blocking stage's own choice of
+     * JavaScript (or what a stage was frozen with) on a server that can't run it. Read before the
+     * turn waits for summaries or asks a decision model, which cost requests. Anything that can't be
+     * told yet, an account default included, is left to the plan of the whole turn.
+     */
+    const certainRefusal = (
+      request: GenerationRequest,
+      at: { readonly parent: SlotId | null; readonly speaker: string | null }
+    ): Effect.Effect<GenerationFailed | undefined> =>
+      scripts
+        ? Effect.succeed(undefined)
+        : Effect.gen(function* () {
+            const { userId, chatId, splitSwipe: split } = request
+            const forkId = request.forkId ?? null
+            const state = foldState(yield* reader.StateEventsAt({ userId, chatId, slotId: at.parent, forkId }))
+            const chat = yield* reader.GetChat({ userId, chatId })
+            const profile = execution.chatKinds.get(chat.kind)
+            const played = at.speaker !== null && (state.playedByMe as ReadonlyArray<string>).includes(at.speaker)
+            if (!profile || played || (request.initial !== undefined && !split)) return undefined
+            if (profile.allowsOutside) {
+              const planned = planTurn(execution.orchestrationModes, state, chat.kind, profile.planner, null)
+              if ("unavailable" in planned || planned.plan.strategy === "reply") return undefined
+              const own = planWorkshopJavaScript({ available: scripts, chat: state, defaults: null })
+              return own._tag === "Refused" ? javaScriptRefused(own) : undefined
+            }
+            const binding = state.workflowBinding
+            const workflow = yield* reader.ReadStoryWorkflow({
+              userId,
+              ...(binding
+                ? {
+                    workflowBinding: {
+                      ref: binding.ref,
+                      ...(binding.revision ? { revision: binding.revision as RevisionId } : {})
+                    }
+                  }
+                : {})
+            })
+            // Without a workflow of its own, a chat's agent or planner runs no stage that chose anything.
+            if (
+              !workflow.explicit &&
+              (state.agentEnabled === true || execution.orchestrationModes.get(profile.planner) !== defaultMode)
+            )
+              return undefined
+            const plan = planWorkflowStages(workflow.doc)
+            const manual = manualSkippedBackgroundIds(plan, state.stageTriggers)
+            for (const planned of [...plan.upstreamWaves.flat(), plan.reply, ...plan.downstreamWaves.flat()]) {
+              const { stage } = planned
+              if (!runsInTurn(plan, split, manual, planned)) continue
+              const frozen = split?.mode === "resume" ? split.workflow?.javaScript?.[stage.id] : null
+              const own = frozen === null ? refusedStageChoice(stage, scripts) : resumedJavaScript(frozen, scripts)
+              if (own?._tag === "Refused") return javaScriptRefused(own, stage.name)
+            }
+            return undefined
+          }).pipe(Effect.orElseSucceed(() => undefined))
+
     const generate = (request: GenerationRequest) =>
       request.resume ? Stream.unwrap(resumed(request, request.resume)) : fresh(request)
 
@@ -442,10 +553,11 @@ export const layer = Layer.effect(
             .GetSlot({ userId, slotId, forkId })
             .pipe(Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("GetSlot")))
           const parent = slot.entry.parentSlotId
+          const refused = yield* certainRefusal(request, { parent, speaker: slot.entry.version.speakerEntityId })
           // In a workflow with persistent stages this waits for nothing: each stage waits for the history
           // it reads (`stagePartialBatch`).
           const partialBatch =
-            parent && !request.replyOnly
+            parent && !request.replyOnly && !refused
               ? yield* summaries.beforeReply({
                   userId,
                   chatId,
@@ -457,7 +569,7 @@ export const layer = Layer.effect(
             .StateEventsAt({ userId, chatId, slotId: parent, forkId })
             .pipe(Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("StateEventsAt")))
           const changed =
-            !request.replyOnly && Option.isSome(decisions)
+            !request.replyOnly && !refused && Option.isSome(decisions)
               ? yield* decisions.value.beforeReply({
                   userId,
                   chatId,
@@ -484,6 +596,8 @@ export const layer = Layer.effect(
               Effect.tap(({ entry }) => Effect.sync(() => hub.publish(chatId, { _tag: "Slot", entry }))),
               Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("GetSlot"))
             )
+          // Its speaker is settled first, as for any reply that fails.
+          if (refused) return yield* refused
           const state = foldState(events)
           const chat = yield* reader
             .GetChat({ userId, chatId })
@@ -492,7 +606,9 @@ export const layer = Layer.effect(
           if (!profile)
             return yield* new GenerationFailed({ class: "unavailable", message: "This chat kind is unavailable." })
 
+          // Null only when they couldn't be read: never what an account that chose nothing gives.
           const accountDefaults = yield* reader.GetGenerationDefaults({ userId }).pipe(Effect.orElseSucceed(() => null))
+          const javaScriptFrom = { available: scripts, chat: state, defaults: accountDefaults }
           const assemblyNow = Date.now()
           const agentCallbacks = {
             onChanged: (target: typeof chatId) => {
@@ -810,6 +926,25 @@ export const layer = Layer.effect(
                 : [])
             ]
             const { tools, off } = yield* offeredByGrants({ registries: execution, reader, userId, chatId }, candidates)
+            const javaScriptPlan = !agentic
+              ? undefined
+              : profile.allowsOutside
+                ? planWorkshopJavaScript(javaScriptFrom)
+                : planStageJavaScript({
+                    ...javaScriptFrom,
+                    stage: {},
+                    hasTools: yield* offersWork(tools, {
+                      reader,
+                      userId,
+                      chatId,
+                      forkId: forkId ?? null,
+                      leafSlotId: parent,
+                      contract: plan.contract,
+                      kind: chat.kind,
+                      execution
+                    })
+                  })
+            if (javaScriptPlan?._tag === "Refused") return yield* javaScriptRefused(javaScriptPlan)
             const markerSkills = agentic
               ? skillMarkerInput(execution, chat.kind, yield* offerableTools({ reader, userId }, tools))
               : undefined
@@ -1095,6 +1230,11 @@ export const layer = Layer.effect(
                 ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                 : [])
             ]
+            const javaScript = freezeJavaScript({
+              javaScript: javaScriptPlan?.javaScript,
+              tools: offer.tools,
+              offered: frozenTools
+            })
             const { model } = generation
             if (model === null)
               return yield* new GenerationFailed({
@@ -1139,6 +1279,7 @@ export const layer = Layer.effect(
                     turnCap: plan.turnCap,
                     inspection: generation.inspection,
                     tools: frozenTools,
+                    ...javaScript,
                     ...(cardSkills.length ? { cardSkills } : {}),
                     ...(storyMcp && Object.keys(mcpChoices).length ? { mcpChoices } : {})
                   }
@@ -1176,6 +1317,7 @@ export const layer = Layer.effect(
                       plan,
                       ...(snapshotSendNudge === undefined ? {} : { sendNudge: snapshotSendNudge }),
                       mode: planned.mode,
+                      ...javaScript,
                       recentPrefix: snapshotRecentPrefix,
                       detachedScope,
                       allowsOutside: profile.allowsOutside,
@@ -1323,7 +1465,36 @@ export const layer = Layer.effect(
           }
 
           const replyToolsResolved = resolveToolsForStage(plan.reply, replyModelChoice)
-          const replyHasTools = replyToolsResolved.tools.length > 0 || isLegacyBranchAgent
+          const resuming = request.splitSwipe?.mode === "resume"
+          const savedJavaScript = request.splitSwipe?.workflow?.javaScript
+          /**
+           * A stage's mode: a resumed turn's as it was frozen, any other run's from the settings now. So is
+           * a resumed one's that has no record yet (null): its rerun stopped before planning it.
+           */
+          const stageJavaScript = (
+            stage: WorkflowStage,
+            resolved: ReturnType<typeof resolveToolsForStage>
+          ): Effect.Effect<JavaScriptPlan | undefined> =>
+            resuming && savedJavaScript?.[stage.id] !== null
+              ? Effect.succeed(resumedJavaScript(savedJavaScript?.[stage.id], scripts))
+              : offersWork(resolved.tools, {
+                  reader,
+                  userId,
+                  chatId,
+                  forkId: forkId ?? null,
+                  leafSlotId: parent,
+                  contract: "final_text",
+                  kind: chat.kind,
+                  execution,
+                  ...(resolved.subagentModelPicks ? { subagentModelPicks: resolved.subagentModelPicks } : {}),
+                  ...(resolved.availableImageModels ? { availableImageModels: resolved.availableImageModels } : {})
+                }).pipe(Effect.map((hasTools) => planStageJavaScript({ ...javaScriptFrom, stage, hasTools })))
+          // A tool run whose tools all turn out to have nothing to work on stays one, but inherits no JavaScript.
+          const replyOffersTools = replyToolsResolved.tools.length > 0 || isLegacyBranchAgent
+          const replyJavaScript = yield* stageJavaScript(replyStage, replyToolsResolved)
+          // A stage's own choice of JavaScript makes a plain reply a tool run; a default never does.
+          const replyHasTools =
+            replyOffersTools || (replyJavaScript?._tag === "Run" && usesJavaScript(replyJavaScript.javaScript))
 
           const replyRawContract: OutputContract = replyStage.outputContract ?? "send_message"
           const replySendPresence =
@@ -1456,6 +1627,38 @@ export const layer = Layer.effect(
             plan.upstreamWaves.length > 0 ||
             plan.downstreamWaves.length > 0 ||
             plan.backgroundStages.length > 0
+
+          const skippedManualBackgrounds = manualSkippedBackgroundIds(plan, state.stageTriggers)
+          const javaScriptPlans = new Map<string, JavaScriptPlan>()
+          for (const planned of [
+            ...plan.upstreamWaves.flat(),
+            plan.reply,
+            ...plan.downstreamWaves.flat(),
+            ...plan.backgroundStages
+          ].filter((stage) => runsInTurn(plan, request.splitSwipe, skippedManualBackgrounds, stage))) {
+            const { stage } = planned
+            const checkpoint = request.splitSwipe?.backgrounds?.find((b) => b.stageId === stage.id)
+            const javaScript =
+              checkpoint && checkpoint.javaScript !== null
+                ? resumedJavaScript(checkpoint.javaScript, scripts)
+                : planned === plan.reply
+                  ? replyJavaScript
+                  : yield* stageJavaScript(
+                      stage,
+                      resolveToolsForStage(
+                        planned,
+                        resolvedSlots.models[stage.modelSlot]?.models[0] ?? replyModelChoice
+                      )
+                    )
+            if (javaScript) javaScriptPlans.set(stage.id, javaScript)
+            // A background stage that can't run as chosen, or whose default can't be read, fails alone,
+            // as it does without a model.
+            if (javaScript?._tag === "Refused" && stage.blocking)
+              return yield* javaScriptRefused(javaScript, stage.name)
+          }
+          const runningJavaScript = new Map<string, RunJavaScript>(
+            [...javaScriptPlans].flatMap(([id, planned]) => (planned._tag === "Run" ? [[id, planned.javaScript]] : []))
+          )
 
           const rolloutId = request.splitSwipe?.rolloutId ?? uuidv7()
           // A failed assembly or interrupted wave may leave unconsumed claims.
@@ -1709,6 +1912,11 @@ export const layer = Layer.effect(
                 ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                 : [])
             ]
+            const javaScript = freezeJavaScript({
+              javaScript: runningJavaScript.get(replyStage.id),
+              tools: offer.tools,
+              offered: frozenTools
+            })
             const prepared = yield* prepareToolSnapshots(runTools, {
               userId,
               chatId,
@@ -1742,6 +1950,7 @@ export const layer = Layer.effect(
               turnCap: replyTurnCap,
               inspection: generation.inspection,
               tools: frozenTools,
+              ...javaScript,
               ...(cardSkills.length ? { cardSkills } : {}),
               ...(Object.keys(mcpChoices).length ? { mcpChoices } : {}),
               ...(effectiveDoc.working_budget !== undefined ? { workingBudget: effectiveDoc.working_budget } : {}),
@@ -1788,6 +1997,7 @@ export const layer = Layer.effect(
                 },
                 ...(snapshotSendNudge === undefined ? {} : { sendNudge: snapshotSendNudge }),
                 mode: "default",
+                ...javaScript,
                 recentPrefix: snapshotRecentPrefix,
                 ...persistentStageOf(replyStage),
                 ...(replyAssembly ? { assembly: replyAssembly } : {}),
@@ -1953,6 +2163,13 @@ export const layer = Layer.effect(
 
           // Open or reuse rollout
           if (request.splitSwipe) {
+            // Its snapshot is the source turn's and can't change: what runs again now is saved beside it
+            // before it starts, so a later Resume carries each stage on as it ran.
+            const changed = changedStageJavaScript(savedJavaScript, runningJavaScript)
+            if (request.splitSwipe.workflow && Object.keys(changed).length > 0)
+              yield* writer
+                .FreezeStageJavaScript({ userId, rolloutId, stages: JSON.stringify(changed) })
+                .pipe(Effect.catch(serverFailure("FreezeStageJavaScript")))
           } else {
             const baseSnapshot = JSON.parse(baseAssembled.snapshot) as ContinuousSnapshot
             const multiSnapshotJson = `${JSON.stringify({
@@ -1963,7 +2180,11 @@ export const layer = Layer.effect(
                 key: workflowKey,
                 label: wfData.workflowLabel,
                 spoilerSafe: effectiveDoc.spoiler_safe === true,
-                stages: stageGraph(effectiveDoc)
+                stages: stageGraph(effectiveDoc),
+                // Null for a background stage refused here: it never starts, so it's planned again if it's run.
+                javaScript: Object.fromEntries(
+                  [...javaScriptPlans.keys()].map((id) => [id, runningJavaScript.get(id) ?? null])
+                )
               }
             }).slice(0, -1)},"agent":${JSON.stringify({
               mode: "default",
@@ -2088,8 +2309,6 @@ export const layer = Layer.effect(
               }
             })
 
-          const skippedManualBackgrounds = manualSkippedBackgroundIds(plan, state.stageTriggers)
-
           const launchReadyBackgroundStages = (): Effect.Effect<void> =>
             Effect.gen(function* () {
               if (!sidecarRunner || turnPassed || aborted) return
@@ -2128,7 +2347,9 @@ export const layer = Layer.effect(
                 const bgHandoffs = bgContinuity === "persistent" ? "" : buildIncomingHandoffs(bg, sources)
                 const bgThinkingOverride = stageThinkingOverrideOf(bg.stage)
                 const seesReply = dependsOnStage(plan, bg.stage.id, plan.reply.stage.id)
+                const bgJavaScript = javaScriptPlans.get(bg.stage.id)
                 yield* sidecarRunner.launch({
+                  ...(bgJavaScript ? { javaScript: bgJavaScript } : {}),
                   ...(checkpoint ? { checkpoint } : {}),
                   userId,
                   chatId,
@@ -2390,6 +2611,11 @@ export const layer = Layer.effect(
                     turnCap
                   },
                   mode: "default",
+                  ...freezeJavaScript({
+                    javaScript: runningJavaScript.get(stage.id),
+                    tools: stageLoading.offer.tools,
+                    offered: stageFrozen
+                  }),
                   recentPrefix: stageSnapshot.lcm?.measure?.recentNow,
                   ...persistentStageOf(stage),
                   assembly: stageAssembly,
@@ -2468,7 +2694,6 @@ export const layer = Layer.effect(
 
           // A retry can have unfinished work in several waves. The first flush must retain all of it.
           // Manual splits can have an unmarked legacy prefix, which we carry verbatim.
-          const resuming = request.splitSwipe?.mode === "resume"
           const stageParts = new Map((resuming ? keptSegments : []).map((part) => [part.stageId, part]))
           for (const { stage } of allBlockingStages) {
             const seed = carriedOn(stage.id).resume?.transcript
@@ -2877,6 +3102,11 @@ export const layer = Layer.effect(
                       },
                       ...(writerSendNudge === undefined ? {} : { sendNudge: writerSendNudge }),
                       mode: "default",
+                      ...freezeJavaScript({
+                        javaScript: runningJavaScript.get(replyStage.id),
+                        tools: writeLoading.offer.tools,
+                        offered: writeFrozen
+                      }),
                       recentPrefix: writerRecentPrefix,
                       ...persistentStageOf(replyStage),
                       assembly: writerAssembly,
