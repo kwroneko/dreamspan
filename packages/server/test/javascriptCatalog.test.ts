@@ -2,7 +2,8 @@
 // realm, lookups over synthetic tools, untrusted definitions staying data, and what the offer
 // costs in tokens. The vm context stands in for the guest runtime here; it isn't a sandbox.
 import { mcpOfferedToolName, type McpConnection } from "@dreamspan/shared/mcp.ts"
-import { assert, describe, it } from "@effect/vitest"
+import { Type } from "@earendil-works/pi-ai"
+import { assert, describe, it, vi } from "@effect/vitest"
 import { execFileSync } from "node:child_process"
 import { runInNewContext } from "node:vm"
 import { get_encoding } from "tiktoken"
@@ -139,6 +140,54 @@ describe("lib", () => {
     }
   })
 
+  it("refuses holes in lists as it does any other missing value", () => {
+    const { geometry, math } = createLibrary()
+    const sparse = <T>(...values: ReadonlyArray<T>) => {
+      const list = [...values, ...values]
+      delete list[1]
+      return list
+    }
+    assert.throws(() => math.summary({ values: sparse(1, 2) }), /values\[1\] must be a finite number/)
+    assert.throws(() => math.quantile({ values: sparse(1, 2), q: 0.5 }), /values\[1\] must be a finite number/)
+    // Found at the first hole, without walking the rest.
+    assert.throws(() => math.summary({ values: new Array(2 ** 32 - 1) }), /values\[0\] must be a finite number/)
+    const points = sparse([0, 0], [1, 1])
+    for (const call of [geometry.bounds, geometry.pathLength])
+      assert.throws(() => call({ points }), /points\[1\] must be \[x,y\]/)
+    assert.throws(() => geometry.nearest({ from: [0, 0], points }), /points\[1\]/)
+    assert.throws(() => geometry.polygonArea({ polygon: points }), /polygon\[1\]/)
+    assert.throws(() => geometry.polygonContains({ polygon: points, point: [0, 0] }), /polygon\[1\]/)
+    assert.throws(() => math.interpolate({ points, x: 0 }), /points\[1\]/)
+  })
+
+  it("ends a disc at the last safe integers", () => {
+    const { geometry } = createLibrary()
+    const edge = Number.MAX_SAFE_INTEGER
+    for (const center of [
+      [edge, 0],
+      [-edge, 0],
+      [0, edge - 1],
+      [0, 1 - edge]
+    ])
+      assert.throws(() => geometry.disc({ center, radius: 2 }), /largest safe integers/)
+    assert.deepStrictEqual(geometry.disc({ center: [edge, -edge], radius: 0.5 }), [[edge, -edge]])
+    const cells = geometry.disc({ center: [edge - 2, 2 - edge], radius: 2, metric: "chebyshev" })
+    assert.strictEqual(new Set(cells.map(String)).size, 25)
+  })
+
+  it("keeps quantiles between their neighbours, and exact for equal values", () => {
+    const { math } = createLibrary()
+    for (const value of [0.1, 0.7, 1 / 3, 1e-320, 1.7e308, -2.3])
+      for (let i = 0; i <= 100; i++) {
+        const q = i / 100
+        assert.strictEqual(math.quantile({ values: [value, value, value], q }), value)
+        const next = value + Math.abs(value) * Number.EPSILON
+        const between = math.quantile({ values: [next, value], q })
+        assert.isTrue(between >= value && between <= next, `${value} at ${q}`)
+      }
+    assert.strictEqual(math.summary({ values: [0.1, 0.1, 0.1, 0.1] }).median, 0.1)
+  })
+
   it("draws connected lines in every direction and refuses unbounded work", () => {
     const { geometry, math } = createLibrary()
     for (let dx = -6; dx <= 6; dx++)
@@ -212,9 +261,163 @@ describe("signatures", () => {
       argumentsText(object({ "odd name": string, b: number }, ["b"]), 99),
       '{"odd name"?:string, b:number}'
     )
-    assert.strictEqual(argumentsText({ type: "object", properties: {} }, 99), "")
     assert.strictEqual(dataText(object({ total: number, other: string }), 99, ["total"]), "data.total:number")
     assert.strictEqual(dataText({ type: "array", items: string }, 99), "data:string[]")
+  })
+
+  it("shows () only for a tool that takes no arguments", () => {
+    for (const none of [
+      { type: "object", properties: {} },
+      { type: "object", additionalProperties: false },
+      { $ref: "#/$defs/none", $defs: { none: { type: "object", properties: {} } } },
+      { type: "object", allOf: [{ type: "object", properties: {} }] }
+    ])
+      assert.strictEqual(argumentsText(none, 99), "", JSON.stringify(none))
+    for (const [schema, shown] of [
+      [{ type: "object" }, "{[key]:any}"],
+      [{}, "{[key]:any}"],
+      [{ type: "object", properties: {}, additionalProperties: true }, "{[key]:any}"],
+      [Type.Record(Type.String(), Type.Number()), "{[key]:number}"],
+      [{ ...object({ a: string }), additionalProperties: number }, "{a:string, [key]:number}"],
+      [{ type: "object", required: ["a", "b"] }, "{a:any, b:any}"],
+      [object({ a: string }, ["a", "undeclared"]), "{a:string, undeclared:any}"],
+      [{ $ref: "#/$defs/missing" }, "…"],
+      [{ $ref: "https://host.invalid/schema.json" }, "…"],
+      [{ $ref: "#" }, "…"]
+    ] as const)
+      assert.strictEqual(argumentsText(schema, 99), shown, JSON.stringify(schema))
+  })
+
+  it("keeps what allOf, anyOf and oneOf add to an object, in arguments and results", () => {
+    const optional = object({ a: string, b: number }, [])
+    for (const [schema, shown] of [
+      [{ ...object({ a: string }), allOf: [object({ b: number })] }, "{a:string} & {b:number}"],
+      [
+        { ...object({ a: string }), anyOf: [object({ b: number }), object({ c: number })] },
+        "{a:string} & ({b:number}|{c:number})"
+      ],
+      [{ ...object({ a: string }), oneOf: [object({ b: number }), { $ref: "#/x" }] }, "{a:string} & ({b:number}|…)"],
+      [
+        { $ref: "#/$defs/x", properties: { b: number }, $defs: { x: object({ a: string }) } },
+        "{b?:number} & {a:string}"
+      ],
+      [{ ...object({ a: string }), if: {}, then: object({ b: number }) }, "{a:string} & …"],
+      // Conditions on declared properties: exact, and never a type of their own.
+      [{ ...optional, allOf: [{ required: ["a"] }] }, "{a:string, b?:number}"],
+      [{ ...optional, anyOf: [{ required: ["a"] }, { required: ["b"] }] }, "{a?:string, b?:number} & ({a}|{b})"],
+      [{ type: "object", required: ["a"], allOf: [{ properties: { a: string } }] }, "{a} & {a?:string}"],
+      [{ ...optional, anyOf: [{}, { description: "Anything." }] }, "{a?:string, b?:number}"]
+    ] as const) {
+      assert.strictEqual(argumentsText(schema, 99), shown)
+      assert.strictEqual(dataText(schema, 99), `data:${shown}`)
+      assert.strictEqual(
+        typeText({ type: "array", items: schema, $defs: { x: object({ a: string }) } }, 99).at(-1),
+        "]"
+      )
+    }
+    assert.strictEqual(typeText({ type: "string", oneOf: [{ const: "a" }, { const: "b" }] }, 99), '"a"|"b"')
+    assert.strictEqual(typeText({ type: "string", anyOf: [{ format: "date" }, { pattern: "x" }] }, 99), "string")
+    assert.strictEqual(
+      typeText({ type: "array", items: { allOf: [object({ a: string }), object({ b: number })] } }, 99),
+      "({a:string} & {b:number})[]"
+    )
+    assert.strictEqual(dataText({ ...object({ a: string }), type: ["object", "null"] }, 99), "data:{a:string}|null")
+    // Too long for the types: the names of every part, with the rest marked.
+    const wide = (from: string) =>
+      object(Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`${from}${i}`, string])), [`${from}9`])
+    assert.match(argumentsText({ ...wide("a"), allOf: [wide("b")] }, 80), /^\{a9, b9, a0\?, .*…\}$/)
+  })
+
+  it("does a bounded amount of work, however often a schema repeats itself", () => {
+    /** Every key listed and every property read, in the schema and all it holds. */
+    const counted = (schema: unknown) => {
+      let reads = 0
+      const seen = new Map<object, unknown>()
+      const watch = (value: unknown): unknown => {
+        if (value === null || typeof value !== "object") return value
+        if (!seen.has(value))
+          seen.set(
+            value,
+            new Proxy(value, {
+              get: (target, key) => {
+                reads++
+                return watch(Reflect.get(target, key))
+              },
+              getOwnPropertyDescriptor: (target, key) => {
+                reads++
+                return Reflect.getOwnPropertyDescriptor(target, key)
+              },
+              ownKeys: (target) => {
+                const keys = Reflect.ownKeys(target)
+                reads += keys.length
+                return keys
+              }
+            })
+          )
+        return seen.get(value)
+      }
+      return { schema: watch(schema), reads: () => reads }
+    }
+    const size = 5_000
+    const times = <T>(make: (i: number) => T) => Array.from({ length: size }, (_, i) => make(i))
+    const names = Object.fromEntries(times((i) => [`field${i}`, string]))
+    const $defs: Record<string, unknown> = { wide: object(names, []), n0: string }
+    for (let i = 1; i < 30; i++) $defs[`n${i}`] = { anyOf: [0, 1].map(() => ({ $ref: `#/$defs/n${i - 1}` })) }
+    const wide = { $ref: "#/$defs/wide" }
+    for (const [label, schema] of Object.entries({
+      names: object(names),
+      "wide references": { $defs, ...object(Object.fromEntries(times((i) => [`p${i}`, wide]))) },
+      "array of wide references": { $defs, type: "array", prefixItems: times(() => wide) },
+      "choice of wide references": { $defs, anyOf: times(() => wide) },
+      "equal choices": { anyOf: times(() => string) },
+      "equal parts": { allOf: times(() => string) },
+      conditions: { ...object({ a: string }, []), allOf: times(() => ({ required: ["a"] })) },
+      "equal values": { enum: times((i) => i % 3) },
+      "wide value": { const: names },
+      doubling: { $defs, $ref: "#/$defs/n29" }
+    })) {
+      const { schema: watched, reads } = counted(schema)
+      const shown = typeText(watched, 700)
+      assert.isAtMost(shown.length, 700, label)
+      assert.include(shown, "…", label)
+      // One reading of the names, then the same limit for each: not names times references.
+      assert.isAtMost(reads(), 60_000, label)
+    }
+  })
+
+  it("reads no further into a long name or value than it shows", () => {
+    const long = "é".repeat(1_000_000)
+    let characters = 0
+    const measure = (value: unknown) => (characters += typeof value === "string" ? value.length : 0)
+    const { from } = Array
+    const { stringify } = JSON
+    const spies = [
+      vi.spyOn(Array, "from").mockImplementation(((...args: Parameters<typeof from>) => {
+        measure(args[0])
+        return from(...args)
+      }) as typeof from),
+      vi.spyOn(JSON, "stringify").mockImplementation(((...args: Parameters<typeof stringify>) => {
+        measure(args[0])
+        return stringify(...args)
+      }) as typeof stringify)
+    ]
+    const shown = [object({ [long]: string }), { const: long }, { enum: [long, { [long]: long }] }].map((schema) =>
+      typeText(schema, 700)
+    )
+    for (const spy of spies) spy.mockRestore()
+    assert.isAtMost(characters, 5_000)
+    assert.strictEqual(shown[0], `{"${"é".repeat(63)}…":string}`)
+    assert.strictEqual(shown[1], `"${"é".repeat(57)}…"`)
+  })
+
+  it("closes a value it has to cut, however deeply it's nested", () => {
+    let deep: unknown = 1
+    for (let i = 0; i < 100_000; i++) deep = [deep]
+    const shown = typeText({ const: deep }, 99)
+    assert.match(shown, /^\[+…\]+$/)
+    assert.isAtMost(shown.length, 60)
+    assert.strictEqual(typeText({ const: { a: [1, "x"], b: null } }, 99), '{a:[1,"x"],b:null}')
+    assert.match(typeText({ enum: [{ a: "x".repeat(40), b: "y".repeat(40) }] }, 99), /^\{a:"x+",b:"y+…"\}$/)
   })
 
   it("follows local references and ends on cyclic, deep or huge schemas", () => {
@@ -333,6 +536,69 @@ describe("catalog", () => {
     assert.include(help, "Uses tools.roll_dice.")
     assert.include(help, "Needs a tool that isn't enabled here.")
     assert.notInclude(javaScriptCatalog(input).bootstrap, "hidden_tool")
+  })
+
+  it("refuses arguments that can't be written as JSON, and only notes it for results", () => {
+    let deep: unknown = 1
+    for (let i = 0; i < 100_000; i++) deep = [deep]
+    const schema = object({ a: { const: deep } })
+    assert.throws(() => javaScriptCatalog({ tools: [tool("deep", { parameters: schema })] }), CatalogRefused, /"deep"/)
+    assert.throws(
+      () => javaScriptCatalog({ tools: [], functions: [{ ...check, parameters: schema }] }),
+      CatalogRefused,
+      /"check"/
+    )
+    const input = {
+      tools: [search],
+      outputs: new Map([[search.name, schema]]),
+      functions: [{ ...check, result: schema }]
+    }
+    assert.include(text(input, 'catalog.describe("compendium_search")'), "data (JSON Schema): can't be shown")
+    assert.include(text(input, 'catalog.describe("fn.check")'), "Result (JSON Schema): can't be shown")
+  })
+
+  it("refuses a cursor once what it lists has changed, and only then", () => {
+    const functions = Array.from({ length: 300 }, (_, i) => ({ ...check, name: `check_${i}`, group: `Set ${i}` }))
+    const large = { ...check, name: "large", parameters: object({ a: { ...string, description: "x".repeat(9_000) } }) }
+    const input = { tools: [dice], functions: [...functions, large] }
+    const more = (page: string) => /\nMore \([^)]*\): (catalog\..*)$/.exec(page)![1]!
+    const changes = {
+      added: [{ ...check, name: "check_" }, ...input.functions],
+      removed: input.functions.slice(1),
+      edited: input.functions.map((fn) => ({ ...fn, description: `${fn.description} Again.` }))
+    }
+    for (const lookup of ['catalog.search("check")', 'catalog.help("fn")', 'catalog.describe("fn.large")']) {
+      const call = more(text(input, lookup))
+      assert.isNotEmpty(text(input, call))
+      // Something it doesn't list is no reason to start again.
+      assert.strictEqual(text({ ...input, tools: [dice, get] }, call), text(input, call))
+      for (const [change, changed] of Object.entries(changes))
+        if (!lookup.includes("large") || change === "edited")
+          assert.throws(
+            () => text({ ...input, functions: changed }, call),
+            /what it lists has changed/,
+            `${lookup} ${change}`
+          )
+    }
+    const groups = more(text(input, "catalog.groups()"))
+    assert.isNotEmpty(text(input, groups))
+    assert.throws(
+      () => text({ ...input, functions: [...functions, large, check] }, groups),
+      /what it lists has changed/
+    )
+  })
+
+  it("continues a lookup whose words are cut at a space", () => {
+    const functions = Array.from({ length: 300 }, (_, i) => ({ ...check, name: `check_${i}` }))
+    const query = `check ${"z".repeat(193)} and more`
+    assert.strictEqual(query[199], " ")
+    for (const method of ["help", "search"]) {
+      const first = text({ tools: [], functions }, `catalog.${method}(${JSON.stringify(query)})`)
+      const call = /\nMore \([^)]*\): (catalog\..*)$/.exec(first)![1]!
+      const second = text({ tools: [], functions }, call)
+      assert.match(second, /^(await )?fn\.check_/)
+      assert.notStrictEqual(second.split("\n")[0], first.split("\n")[0])
+    }
   })
 
   it("pages every lookup over hundreds of entries, once each and in a stable order", () => {

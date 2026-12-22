@@ -25,6 +25,8 @@ export interface GuestEntry {
   readonly help: string
   /** `describe`: everything known about it. */
   readonly detail: string
+  /** Changes with anything above. */
+  readonly digest: string
 }
 
 /** Groups and entries in the order they're listed in. */
@@ -60,31 +62,37 @@ export const createCatalog = (load: () => GuestCatalogData): GuestCatalog => {
   const text = (method: string, value: unknown) => {
     if (value === undefined) return ""
     if (typeof value !== "string") throw new TypeError(`catalog.${method}: pass the words to look up as a string.`)
-    return value.trim().slice(0, QUERY_CHARS)
+    // Trimmed after the cut too: the query in a cursor's call must come back the same.
+    return value.trim().slice(0, QUERY_CHARS).trimEnd()
   }
 
-  /** Ties a cursor to its lookup, so one from another lookup can't silently skip entries. */
+  /**
+   * Ties a cursor to its lookup and to what that found: one from another lookup, or from before a
+   * function was saved or removed, can't silently skip or repeat entries.
+   */
   const tag = (key: string) => {
     let hash = 5381
     for (let i = 0; i < key.length; i++) hash = ((hash * 33) ^ key.charCodeAt(i)) >>> 0
     return hash.toString(36)
   }
 
-  const start = (method: string, query: string, options: unknown, length: number) => {
+  const start = (key: string, method: string, options: unknown, length: number) => {
     if (options === undefined) return 0
     const cursor =
       options !== null && typeof options === "object" ? (options as { readonly cursor?: unknown }).cursor : options
     if (cursor === undefined) return 0
     const match = typeof cursor === "string" ? /^(\d{1,9})-([a-z0-9]+)$/.exec(cursor) : null
     const offset = match ? Number(match[1]) : -1
-    if (!match || match[2] !== tag(`${method}\n${query}`) || offset < 1 || offset >= length)
-      throw new RangeError(`catalog.${method}: that cursor isn't from this lookup. Start again without a cursor.`)
+    if (!match || match[2] !== tag(key) || offset < 1 || offset >= length)
+      throw new RangeError(
+        `catalog.${method}: that cursor isn't from this lookup, or what it lists has changed. Start again without a cursor.`
+      )
     return offset
   }
 
-  const next = (method: string, query: string, offset: number, shown: string) => {
+  const next = (key: string, method: string, query: string, offset: number, shown: string) => {
     const first = method === "groups" ? "" : `${JSON.stringify(query)}, `
-    return `More (${shown}): catalog.${method}(${first}{cursor:"${offset}-${tag(`${method}\n${query}`)}"})`
+    return `More (${shown}): catalog.${method}(${first}{cursor:"${offset}-${tag(key)}"})`
   }
 
   /** As many whole items as fit from the cursor on, at least one, then the call for the rest. */
@@ -93,11 +101,14 @@ export const createCatalog = (load: () => GuestCatalogData): GuestCatalog => {
     query: string,
     options: unknown,
     items: ReadonlyArray<string>,
+    /** What the items are: their entries' digests, or the items themselves. */
+    content: ReadonlyArray<string>,
     between: string,
     max: number,
     head = ""
   ) => {
-    const from = start(method, query, options, items.length)
+    const key = [method, query, ...content].join("\n")
+    const from = start(key, method, options, items.length)
     let to = from
     let length = head.length
     while (to < items.length && (to === from || length + items[to]!.length + between.length <= max)) {
@@ -105,7 +116,7 @@ export const createCatalog = (load: () => GuestCatalogData): GuestCatalog => {
       to++
     }
     const body = items.slice(from, to).join(between)
-    const more = to < items.length ? [next(method, query, to, `${from + 1}–${to} of ${items.length}`)] : []
+    const more = to < items.length ? [next(key, method, query, to, `${from + 1}–${to} of ${items.length}`)] : []
     return [...(head ? [head] : []), body, ...more].join(between)
   }
 
@@ -194,13 +205,13 @@ export const createCatalog = (load: () => GuestCatalogData): GuestCatalog => {
 
   const groups = (options?: unknown) => {
     const rows = groupRows()
-    return rows.length ? page("groups", "", options, rows, "\n", LIST_CHARS, HOW) : "Nothing is available here."
+    return rows.length ? page("groups", "", options, rows, rows, "\n", LIST_CHARS, HOW) : "Nothing is available here."
   }
 
   const nothing = (query: string) => {
     const rows = groupRows()
     if (!rows.length) return "Nothing is available here."
-    return page("groups", "", undefined, rows, "\n", LIST_CHARS, `No match for ${JSON.stringify(query)}. Groups:`)
+    return page("groups", "", undefined, rows, rows, "\n", LIST_CHARS, `No match for ${JSON.stringify(query)}. Groups:`)
   }
 
   const help = (query?: unknown, options?: unknown) => {
@@ -226,6 +237,7 @@ export const createCatalog = (load: () => GuestCatalogData): GuestCatalog => {
       asked,
       options,
       shown.map((entry) => entry.help),
+      shown.map((entry) => entry.digest),
       "\n\n",
       HELP_CHARS
     )
@@ -239,7 +251,8 @@ export const createCatalog = (load: () => GuestCatalogData): GuestCatalog => {
     const found = [...new Set([...exact, ...ranked(asked)])]
     if (!found.length) return nothing(asked)
     const rows = found.map((entry) => `${entry.name}: ${entry.purpose}`)
-    return page("search", asked, options, rows, "\n", LIST_CHARS)
+    const content = found.map((entry) => entry.digest)
+    return page("search", asked, options, rows, content, "\n", LIST_CHARS)
   }
 
   const describe = (name?: unknown, options?: unknown) => {
@@ -251,13 +264,14 @@ export const createCatalog = (load: () => GuestCatalogData): GuestCatalog => {
       return near.length ? `${say}: ${JSON.stringify(asked)}. Try one of: ${near.join(", ")}` : nothing(asked)
     }
     const entry = found[0]!
-    const from = start("describe", entry.name, options, entry.detail.length)
+    const key = ["describe", entry.name, entry.digest].join("\n")
+    const from = start(key, "describe", options, entry.detail.length)
     let to = Math.min(entry.detail.length, from + DETAIL_CHARS)
     // Never between the halves of a surrogate pair.
     if (to < entry.detail.length && /[\uD800-\uDBFF]/.test(entry.detail[to - 1]!)) to--
     const body = entry.detail.slice(from, to)
     return to < entry.detail.length
-      ? `${body}\n${next("describe", entry.name, to, `${from + 1}–${to} of ${entry.detail.length} characters`)}`
+      ? `${body}\n${next(key, "describe", entry.name, to, `${from + 1}–${to} of ${entry.detail.length} characters`)}`
       : body
   }
 

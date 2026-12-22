@@ -7,7 +7,7 @@
 // self-contained (no imports, nothing from this module's scope) and use plain ECMAScript only.
 
 /** Frozen with a run. Raise it whenever an export's behaviour or documentation changes. */
-export const LIBRARY_VERSION = "1"
+export const LIBRARY_VERSION = "2"
 
 type Point = readonly [number, number]
 type Cell = [number, number]
@@ -53,14 +53,26 @@ export const createLibrary = () => {
       : fail(name, `${key} must have integer coordinates.`)
   }
 
-  const list = (name: string, key: string, value: unknown, least: number): ReadonlyArray<unknown> =>
-    Array.isArray(value) && value.length >= least ? value : fail(name, `${key} must be an array of at least ${least}.`)
+  /** Every index is read, so a hole in a sparse array is refused like any other missing value. */
+  const list = <T>(
+    name: string,
+    key: string,
+    value: unknown,
+    least: number,
+    entry: (name: string, key: string, value: unknown) => T
+  ): ReadonlyArray<T> => {
+    if (!Array.isArray(value) || value.length < least)
+      return fail(name, `${key} must be an array of at least ${least}.`)
+    const entries: Array<T> = []
+    for (let i = 0; i < value.length; i++) entries.push(entry(name, `${key}[${i}]`, value[i]))
+    return entries
+  }
 
   const points = (name: string, key: string, value: unknown, least: number): ReadonlyArray<Point> =>
-    list(name, key, value, least).map((entry, i) => point(name, `${key}[${i}]`, entry))
+    list(name, key, value, least, point)
 
   const numbers = (name: string, key: string, value: unknown, least: number): ReadonlyArray<number> =>
-    list(name, key, value, least).map((entry, i) => number(name, `${key}[${i}]`, entry))
+    list(name, key, value, least, number)
 
   const metricOf = (name: string, value: unknown): string =>
     value === undefined
@@ -94,7 +106,8 @@ export const createLibrary = () => {
     const a = sorted[low]!
     const b = sorted[Math.min(low + 1, sorted.length - 1)]!
     const t = at - low
-    return a * (1 - t) + b * t
+    // Rounding must not move it past its neighbours.
+    return a === b ? a : Math.min(b, Math.max(a, a * (1 - t) + b * t))
   }
 
   const geometry = {
@@ -135,6 +148,10 @@ export const createLibrary = () => {
       if (radius < 0) fail(name, "radius must not be negative.")
       const reach = Math.floor(radius)
       if ((2 * reach + 1) ** 2 > MAX_CELLS) fail(name, `the area is larger than ${MAX_CELLS} cells.`)
+      // Past these, adding 1 no longer reaches the next integer.
+      for (const at of center)
+        if (!Number.isSafeInteger(at - reach) || !Number.isSafeInteger(at + reach))
+          fail(name, "the area reaches past the largest safe integers.")
       const cells: Array<Cell> = []
       for (let y = center[1] - reach; y <= center[1] + reach; y++)
         for (let x = center[0] - reach; x <= center[0] + reach; x++)

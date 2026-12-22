@@ -4,6 +4,7 @@
 // `catalog`; every name, description and schema travels in it as one JSON string, read with
 // JSON.parse, so nothing a server, card or agent wrote is ever source.
 import { MCP_TOOL_NAME_LIMIT } from "@dreamspan/shared/mcp.ts"
+import { createHash } from "node:crypto"
 import { matchPatterns, type Skill } from "../toolLoading.ts"
 import type { FrozenTool } from "../tools.ts"
 import { createCatalog, type GuestCatalogData, type GuestEntry, type GuestGroup } from "./catalogGuest.ts"
@@ -81,7 +82,7 @@ export interface JavaScriptCatalog {
   readonly libraryVersion: string
 }
 
-/** The definitions can't make an unambiguous namespace: reported before any request is sent. */
+/** The definitions can't make an exact, unambiguous namespace: reported before any request is sent. */
 export class CatalogRefused extends Error {}
 
 const checkNames = (kind: string, names: ReadonlyArray<string>, max: number) => {
@@ -127,10 +128,36 @@ const quoted = (who: string, text: string, max: number) => {
   return line ? `${who}: ${JSON.stringify(line)}` : ""
 }
 
+/** A schema as JSON, or null when it can't be written: nested too deeply, or not JSON. */
+const schemaJson = (schema: unknown): string | null => {
+  try {
+    return JSON.stringify(schema) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** Arguments must be exact, so a schema nobody could be shown or sent is refused. */
+const argumentsJson = (kind: string, name: string, schema: unknown): string => {
+  const json = schemaJson(schema)
+  if (json === null)
+    throw new CatalogRefused(
+      `The arguments of the ${kind} ${JSON.stringify(name)} can't be written as JSON: their schema is nested too deeply or isn't JSON.`
+    )
+  return `Arguments (JSON Schema): ${json}`
+}
+
+/** What comes back is only documentation: say it can't be shown. */
+const resultJson = (what: string, schema: unknown): string =>
+  `${what} (JSON Schema): ${schemaJson(schema) ?? "can't be shown; it's nested too deeply or isn't JSON."}`
+
 const lines = (parts: ReadonlyArray<string | undefined>) => parts.filter(Boolean).join("\n")
 
+/** An entry before its digest. */
+type Entry = Omit<GuestEntry, "digest">
+
 interface Documented {
-  readonly entry: GuestEntry
+  readonly entry: Entry
   readonly signature: string
 }
 
@@ -161,14 +188,14 @@ const toolEntry = (tool: FrozenTool, group: string, outputs: CatalogInput["outpu
         tool.mcp ? quoted("Server's description", tool.description, Infinity) : tool.description.trim(),
         notes,
         example,
-        `Arguments (JSON Schema): ${JSON.stringify(tool.parameters)}`,
-        output === undefined ? "Returns text; data is unspecified." : `data (JSON Schema): ${JSON.stringify(output)}`
+        argumentsJson("tool", tool.name, tool.parameters),
+        output === undefined ? "Returns text; data is unspecified." : resultJson("data", output)
       ])
     }
   }
 }
 
-const functionEntry = (fn: CatalogFunction, group: string, tools: ReadonlySet<string>): GuestEntry => {
+const functionEntry = (fn: CatalogFunction, group: string, tools: ReadonlySet<string>): Entry => {
   const name = memberText("fn", fn.name)
   const signature = `await ${name}(${argumentsText(fn.parameters, SIGNATURE_CHARS)}) → ${
     fn.result === undefined ? "result unspecified" : typeText(fn.result, SIGNATURE_CHARS)
@@ -193,13 +220,13 @@ const functionEntry = (fn: CatalogFunction, group: string, tools: ReadonlySet<st
       signature,
       quoted("Author's description", fn.description, Infinity),
       facts,
-      `Arguments (JSON Schema): ${JSON.stringify(fn.parameters)}`,
-      fn.result === undefined ? undefined : `Result (JSON Schema): ${JSON.stringify(fn.result)}`
+      argumentsJson("function", fn.name, fn.parameters),
+      fn.result === undefined ? undefined : resultJson("Result", fn.result)
     ])
   }
 }
 
-const libraryEntries: ReadonlyArray<GuestEntry> = libraryDocs.map((doc) => {
+const libraryEntries: ReadonlyArray<Entry> = libraryDocs.map((doc) => {
   const name = `lib.${doc.name}`
   const params = Object.entries(doc.params).map(([key, type]) => `${key}:${type}`)
   const help = lines([
@@ -221,7 +248,7 @@ const libraryEntries: ReadonlyArray<GuestEntry> = libraryDocs.map((doc) => {
 })
 
 const HELPERS = "script-helpers"
-const imageEntry: GuestEntry = {
+const imageEntry: Entry = {
   name: "showImage",
   bare: [],
   group: HELPERS,
@@ -234,7 +261,7 @@ const imageEntry: GuestEntry = {
   ]),
   detail: ""
 }
-const scratchEntry: GuestEntry = {
+const scratchEntry: Entry = {
   name: "scratch",
   bare: [],
   group: HELPERS,
@@ -276,6 +303,11 @@ const toolGroupOf = (tool: FrozenTool, given: ReadonlyArray<ToolGroup>): GuestGr
     : { id: "tools:other", label: "other tools", purpose: "Tools without a group.", rank: 2 }
 }
 
+const digested = (entry: Entry): GuestEntry => ({
+  ...entry,
+  digest: createHash("sha256").update(JSON.stringify(entry)).digest("base64url").slice(0, 12)
+})
+
 /** Data as a JavaScript expression: a string literal that only JSON.parse reads. */
 const embedded = (value: unknown) =>
   JSON.stringify(JSON.stringify(value)).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")
@@ -291,7 +323,7 @@ install("lib", createLibrary());
 install("catalog", createCatalog(() => parse(data)));
 })();`
 
-/** Builds the run's catalog. Throws `CatalogRefused` for duplicate or unusable names. */
+/** Builds the run's catalog. Throws `CatalogRefused` for duplicate or unusable names and unusable arguments. */
 export const javaScriptCatalog = (input: CatalogInput): JavaScriptCatalog => {
   const native = new Set([...NATIVE_TOOLS, ...(input.controls ?? [])])
   const tools = input.tools.filter((tool) => !native.has(tool.name))
@@ -316,7 +348,7 @@ export const javaScriptCatalog = (input: CatalogInput): JavaScriptCatalog => {
   const given = (input.groups ?? []).filter((group) => !group.source)
   const toolGroups = new Map<string, GuestGroup & { readonly rank: number }>()
   const signatures = new Map<string, string>()
-  const entries: Array<GuestEntry> = []
+  const entries: Array<Entry> = []
   for (const tool of byName(tools)) {
     const group = toolGroupOf(tool, given)
     toolGroups.set(group.id, group)
@@ -352,7 +384,10 @@ export const javaScriptCatalog = (input: CatalogInput): JavaScriptCatalog => {
 
   // Listed group by group, and by name within one.
   const order = new Map(groups.map((group, i) => [group.id, i]))
-  const data = { groups, entries: entries.toSorted((a, b) => order.get(a.group)! - order.get(b.group)!) }
+  const data = {
+    groups,
+    entries: entries.toSorted((a, b) => order.get(a.group)! - order.get(b.group)!).map(digested)
+  }
   return {
     tools,
     functions: input.functions ? byName(functions).map((fn) => fn.name) : null,
