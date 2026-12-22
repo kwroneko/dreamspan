@@ -4912,7 +4912,7 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
           input: {},
           tools: []
         }),
-        "FunctionTestRefused"
+        "FunctionTestRefused:unavailable"
       )
   },
   ListBranchFunctionHistory: {
