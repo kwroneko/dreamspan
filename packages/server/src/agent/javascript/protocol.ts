@@ -28,10 +28,15 @@ export interface Start {
   readonly bootstrap: string
   readonly names: ReadonlyArray<string>
   readonly limits: JavaScriptLimits
+  /** What `scratch` may hold. Absent: the script has none. */
+  readonly scratchBytes?: number
 }
 
 export type ToHelper =
-  { readonly type: "start" } | { readonly type: "result"; readonly id: number; readonly ok: boolean }
+  | { readonly type: "start" }
+  | { readonly type: "result"; readonly id: number; readonly ok: boolean }
+  /** One kept value, before `start`. */
+  | { readonly type: "scratch"; readonly key: string }
 
 /**
  * `ready`: first and once, before any guest code runs. `idle`: nothing left to run until another
@@ -44,13 +49,17 @@ export type FromHelper =
   | { readonly type: "image" }
   | { readonly type: "idle"; readonly results: number }
   | { readonly type: "done"; readonly outcome: "value" | "empty" | "error" }
+  /** What the script did with `scratch` so far, or in all. */
+  | { readonly type: "scratchActivity"; readonly final: boolean }
+  /** One change of a script that succeeded, just before `done`. */
+  | { readonly type: "scratchWrite"; readonly key: string; readonly deleted: boolean }
 
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
 
 /** The header as a message, or undefined when it isn't one. */
 export const fromHelper = (header: unknown): FromHelper | undefined => {
   if (typeof header !== "object" || header === null) return undefined
-  const { type, id, name, results, outcome } = header as Record<string, unknown>
+  const { type, id, name, results, outcome, final, key, deleted } = header as Record<string, unknown>
   switch (type) {
     case "call":
       return count(id) && typeof name === "string" ? { type, id, name } : undefined
@@ -62,6 +71,10 @@ export const fromHelper = (header: unknown): FromHelper | undefined => {
       return count(results) ? { type, results } : undefined
     case "done":
       return outcome === "value" || outcome === "empty" || outcome === "error" ? { type, outcome } : undefined
+    case "scratchActivity":
+      return typeof final === "boolean" ? { type, final } : undefined
+    case "scratchWrite":
+      return typeof key === "string" && typeof deleted === "boolean" ? { type, key, deleted } : undefined
     default:
       return undefined
   }

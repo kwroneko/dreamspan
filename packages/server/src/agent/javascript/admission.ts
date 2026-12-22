@@ -110,9 +110,10 @@ export const admit = (request: Request): Promise<Granted | Refusal> =>
 export interface Retained {
   /**
    * Changes how much this counts for, at once: false, and unchanged, when there's no room to grow.
-   * Call it before making the copy it pays for, and after dropping one.
+   * Call it before making the copy it pays for, and after dropping one. `ended`: the script whose
+   * data this keeps. Its process has ended, so its room is free already, though not yet given back.
    */
-  readonly resize: (bytes: number) => boolean
+  readonly resize: (bytes: number, ended?: Holding) => boolean
   /** Gives all of it back, for good. */
   readonly release: () => void
 }
@@ -128,10 +129,10 @@ export const retain = (total: number, script: number): Retained => {
     review()
   }
   return {
-    resize: (next) => {
+    resize: (next, ended) => {
       const more = next - bytes
       if (!open || !(next >= 0)) return false
-      if (more > 0 && (held + more > total || retained + more + script > total)) return false
+      if (more > 0 && (held - (ended?.bytes ?? 0) + more > total || retained + more + script > total)) return false
       change(next)
       return true
     },

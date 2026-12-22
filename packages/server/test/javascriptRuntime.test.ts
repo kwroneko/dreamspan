@@ -713,6 +713,9 @@ describe("memory for all scripts", () => {
     expect(other.resize(11)).toBe(false)
     // Kept data doesn't come free by waiting, so it counts against a script inside another.
     expect(await ask(20, { parent: script.holding })).toBe("nested")
+    // What the script itself leaves behind may take its room, once its process has ended.
+    expect(other.resize(41, script.holding)).toBe(false)
+    expect([other.resize(11, script.holding), other.resize(10)]).toEqual([false, true])
     const next = ask(60)
     script.release()
     ;(await granted(next)).release()

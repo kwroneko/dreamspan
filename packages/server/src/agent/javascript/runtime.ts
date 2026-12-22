@@ -8,6 +8,8 @@ import { DATA_SHAPE, type DataLimits, makeEncoder, withinShape } from "./data.ts
 import { errorCode, findProtection, type JavaScriptProtection, launchHelper, report } from "./launch.ts"
 import { HELPER_OVERHEAD_BYTES, type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./limits.ts"
 import { encodeFrame, FrameReader, fromHelper, type Start } from "./protocol.ts"
+import type { ScratchReport, ScratchStore } from "./scratch.ts"
+import { SCRATCH_ACTIVITY_BYTES } from "./scratchData.ts"
 
 /** One running script, as its calls know it. */
 export type JavaScriptInvocation = Holding
@@ -42,6 +44,8 @@ export interface JavaScriptOptions {
    * what it defines.
    */
   readonly bootstrap?: string
+  /** The running actor's own store: gives the script `scratch`. */
+  readonly scratch?: ScratchStore
   readonly limits?: Partial<JavaScriptLimits>
 }
 
@@ -51,6 +55,11 @@ export interface JavaScriptResult {
   logs: Array<string>
   /** Handles the script chose with `showImage`, in order, each from a result of this invocation. */
   images: Array<string>
+  /**
+   * With `scratch`, unless the script never started. Pass it to the store's `publish` once the
+   * script's step is done and recorded: until then nothing it changed is kept.
+   */
+  scratch?: ScratchReport
   error?: string
 }
 
@@ -70,6 +79,7 @@ export class JavaScriptCallError extends Error {
 }
 
 const STOPPED = "The script was stopped"
+const CLEARED = "The script wasn't started, because scratch was cleared while it waited"
 const CRASHED = "The JavaScript runtime stopped unexpectedly"
 const UNAVAILABLE = "JavaScript isn't available on this server: its process couldn't start"
 const REFUSALS: Record<Refusal, string> = {
@@ -205,7 +215,10 @@ export const runJavaScript = async (options: JavaScriptOptions): Promise<JavaScr
 
 const attempt = async (options: JavaScriptOptions): Promise<JavaScriptResult> => {
   const refused = (error: string): JavaScriptResult => ({ logs: [], images: [], error })
-  const { code, bootstrap = "", names, signal } = options
+  const { code, bootstrap = "", names, signal, scratch } = options
+  // As of the call: whoever clears the store means the scripts asked for by then, also those still waiting.
+  const generation = scratch?.generation
+  const stale = () => scratch?.generation !== generation
   const limits = resolveLimits(options.config, options.limits)
   if (Buffer.byteLength(code) > limits.sourceBytes)
     return refused(`The script is larger than ${limits.sourceBytes} bytes`)
@@ -228,7 +241,9 @@ const attempt = async (options: JavaScriptOptions): Promise<JavaScriptResult> =>
   })
   if (typeof admission === "string") return refused(REFUSALS[admission])
   try {
-    const start = encodeFrame({ type: "start" }, JSON.stringify({ code, bootstrap, names, limits } satisfies Start))
+    if (stale()) return refused(CLEARED)
+    const message: Start = { code, bootstrap, names, limits, ...(scratch && { scratchBytes: scratch.maxBytes }) }
+    const start = encodeFrame({ type: "start" }, JSON.stringify(message))
     let child: ChildProcess
     try {
       child = await launchHelper()
@@ -236,7 +251,7 @@ const attempt = async (options: JavaScriptOptions): Promise<JavaScriptResult> =>
       startFailed(errorCode(error))
       return refused(UNAVAILABLE)
     }
-    return await converse(child, start, options, limits, admission.holding)
+    return await converse(child, start, options, limits, admission.holding, stale())
   } finally {
     admission.release()
   }
@@ -259,10 +274,12 @@ const converse = (
   start: Buffer,
   options: JavaScriptOptions,
   limits: JavaScriptLimits,
-  invocation: JavaScriptInvocation
+  invocation: JavaScriptInvocation,
+  stale: boolean
 ): Promise<JavaScriptResult> =>
   new Promise((resolve) => {
     const result: JavaScriptResult = { logs: [], images: [] }
+    const scratch = stale ? undefined : options.scratch?.begin()
     const names = new Set(options.names)
     const handles = new Set<string>()
     const calls = new AbortController()
@@ -404,7 +421,12 @@ const converse = (
           elapsedMs += performance.now() - since
           since = undefined
           return
+        case "scratchActivity":
+          return scratch?.observe(payload, message.final) ? undefined : distrust()
+        case "scratchWrite":
+          return scratch?.write(message.key, message.deleted ? undefined : payload) ? undefined : distrust()
         case "done":
+          if (scratch && message.outcome !== "error" && !scratch.settled()) return distrust()
           if (message.outcome === "empty") return finish({})
           if (message.outcome === "error") return fail(payload.slice(0, 4000))
           if (Buffer.byteLength(payload) > limits.returnBytes || !withinShape(payload, DATA_SHAPE)) return distrust()
@@ -412,7 +434,15 @@ const converse = (
       }
     }
 
-    const reader = new FrameReader(Math.max(limits.argumentBytes, limits.returnBytes, limits.logBytes + 100, 16_384))
+    const reader = new FrameReader(
+      Math.max(
+        limits.argumentBytes,
+        limits.returnBytes,
+        limits.logBytes + 100,
+        16_384,
+        scratch ? Math.max(scratch.maxBytes, SCRATCH_ACTIVITY_BYTES) : 0
+      )
+    )
     child.stdout!.on("data", (chunk: Buffer) => {
       if (over) return
       try {
@@ -441,9 +471,13 @@ const converse = (
       }
       clearInterval(timer)
       options.signal.removeEventListener("abort", stop)
+      if (scratch) result.scratch = scratch.finish(result.error === undefined, invocation)
       resolve(result)
     })
     options.signal.addEventListener("abort", stop, { once: true })
     if (options.signal.aborted) return stop()
+    if (stale) return fail(CLEARED)
+    for (const [key, value] of scratch?.entries() ?? [])
+      child.stdin!.write(encodeFrame({ type: "scratch", key }, value))
     child.stdin!.write(start)
   })

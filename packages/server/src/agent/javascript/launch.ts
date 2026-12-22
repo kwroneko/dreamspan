@@ -172,6 +172,8 @@ export const launchHelper = async (): Promise<ChildProcess> => {
     ...Array.from(readable(), (folder) => `--allow-fs-read=${join(folder, "/")}`),
     "--disallow-code-generation-from-strings",
     "--max-old-space-size=128",
+    // For the helper itself, which drops large copies of text faster than V8 would collect them.
+    "--expose-gc",
     `--stack-size=${V8_STACK_KB}`,
     "--disable-warning=ExperimentalWarning",
     HELPER
