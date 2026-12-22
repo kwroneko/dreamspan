@@ -1,0 +1,114 @@
+// What the server makes of a helper process that fails or lies (agent/javascript/runtime.ts). The
+// real one can't be made to, so launch.ts hands over a process that writes what a test says.
+import { spawn } from "node:child_process"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { encodeFrame, type FromHelper } from "../src/agent/javascript/protocol.ts"
+import { type JavaScriptOptions, runJavaScript } from "../src/agent/javascript/runtime.ts"
+
+/** What the process does, in order. `result`: waits for the server's next frame after the first. */
+type Step =
+  { readonly send: string } | { readonly stderr: string } | { readonly exit: number } | "result" | "kill" | "hang"
+let steps: ReadonlyArray<Step> = []
+
+const HELPER = `
+  const steps = JSON.parse(process.argv[1])
+  let frames = 0, wake = () => {}
+  let input = Buffer.alloc(0)
+  process.stdin.on("data", (chunk) => {
+    input = Buffer.concat([input, chunk])
+    while (input.length >= 8 && input.length >= 8 + input.readUInt32BE(0) + input.readUInt32BE(4)) {
+      input = input.subarray(8 + input.readUInt32BE(0) + input.readUInt32BE(4))
+      frames++
+      wake()
+    }
+  })
+  let wanted = 1
+  for (const step of steps) {
+    if (step === "result") { wanted++; while (frames < wanted) await new Promise((resolve) => (wake = resolve)) }
+    else if (step === "kill") process.kill(process.pid, "SIGKILL")
+    else if (step === "hang") await new Promise(() => setInterval(() => {}, 1000))
+    else if ("exit" in step) process.exit(step.exit)
+    else if ("stderr" in step) await new Promise((resolve) => process.stderr.write(step.stderr, resolve))
+    else await new Promise((resolve) => process.stdout.write(Buffer.from(step.send, "base64"), resolve))
+  }`
+
+vi.mock("../src/agent/javascript/launch.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/agent/javascript/launch.ts")>()),
+  launchHelper: async () =>
+    spawn(process.execPath, ["--input-type=module", "-e", HELPER, JSON.stringify(steps)], {
+      stdio: ["pipe", "pipe", "pipe"]
+    })
+}))
+
+const send = (header: FromHelper, payload?: string): Step => ({
+  send: encodeFrame(header, payload).toString("base64")
+})
+const ready = send({ type: "ready" })
+const call = (id: number) => send({ type: "call", id, name: "echo" }, "{}")
+const idle = (results: number) => send({ type: "idle", results })
+const done = send({ type: "done", outcome: "empty" })
+
+const run = (script: ReadonlyArray<Step>, options: Partial<JavaScriptOptions> = {}) => {
+  steps = script
+  return runJavaScript({
+    config: { memoryMb: 64, totalMemoryMb: 1024, activeSeconds: 15 },
+    code: "SECRET-CODE",
+    names: ["echo"],
+    call: async () => "SECRET-RESULT",
+    signal: new AbortController().signal,
+    ...options
+  })
+}
+
+const CRASHED = "The JavaScript runtime stopped unexpectedly"
+const UNAVAILABLE = "JavaScript isn't available on this server: its process couldn't start"
+let logged = ""
+beforeEach(() => {
+  logged = ""
+  vi.spyOn(console, "log").mockImplementation((...parts: Array<unknown>) => void (logged += `${parts.join(" ")}\n`))
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  expect(logged).not.toContain("SECRET")
+})
+
+it("tells a process that never started from one that ended during a script", async () => {
+  expect((await run([{ stderr: "SECRET ERR_ACCESS_DENIED" }, { exit: 3 }])).error).toBe(UNAVAILABLE)
+  expect(logged).toContain("couldn't start: exit code 3, Node's permissions refused a file")
+  // Before it wrote anything of the script's.
+  expect((await run([ready, { stderr: "SECRET JavaScript heap out of memory" }, "kill"])).error).toBe(CRASHED)
+  expect(logged).toContain("ended by itself while running a script: SIGKILL, out of memory outside the guest")
+  expect((await run([ready, call(1), idle(0), "result", { exit: 1 }])).error).toBe(CRASHED)
+  expect((await run(["hang"], { limits: { launchMs: 300 } })).error).toBe(UNAVAILABLE)
+  expect(logged).toContain("couldn't start: it took too long")
+})
+
+it("takes nothing out of order", async () => {
+  for (const script of [
+    [call(1), "hang"],
+    [ready, ready, "hang"],
+    [ready, call(2), "hang"],
+    [ready, idle(1), "hang"]
+  ] as const)
+    expect((await run(script)).error).toBe(CRASHED)
+  expect(logged).toContain("it broke its protocol")
+})
+
+it("stops the clock only for a call it still owes a result", async () => {
+  const limits = { elapsedMs: 600 }
+  // Nothing was asked for, or everything was answered: that would wait without a limit.
+  expect((await run([ready, idle(0), "hang"], { limits })).error).toBe(CRASHED)
+  expect((await run([ready, call(1), idle(0), "result", idle(1), "hang"], { limits })).error).toBe(CRASHED)
+
+  // Written before a result it hadn't read yet: neither a violation nor a stop.
+  let calls = 0
+  const second = (ms: number) => () =>
+    ++calls % 2 === 1 ? Promise.resolve(1) : new Promise((resolve) => setTimeout(() => resolve(2), ms))
+  const crossed = await run([ready, call(1), call(2), "result", idle(0), "hang"], { limits, call: second(60_000) })
+  expect(crossed.error).toBe("The script ran longer than its limit of 0.6 s")
+  const waited = await run([ready, call(1), call(2), "result", idle(0), idle(1), "result", done], {
+    limits,
+    call: second(1500)
+  })
+  expect(waited).toEqual({ logs: [], images: [] })
+})

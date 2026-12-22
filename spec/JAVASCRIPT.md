@@ -4,6 +4,7 @@
 
 - The callable catalog, paged help, math and geometry libraries, and prompt builders in §4 are implemented. They are not yet connected to a live agent run. The complete request cost check in JS3 is pending.
 - Structured tool results and script projection in §§4 and 6 are implemented. Paged results can include `next` with continuation arguments. Session integration, image handle lifetime and total budget enforcement are pending.
+- The disposable QuickJS runtime, host bridge, readiness check, operator limits and memory accounting in §5 are implemented. The stack is 512 KiB on Linux and 192 KiB on Windows. The runtime is not yet exposed to agents.
 
 **[D]** records owner decisions. **[P]** is a proposed implementation, including example names, limits and defaults. **[O]** identifies choices that remain open. Section status applies to its contents unless marked otherwise.
 
