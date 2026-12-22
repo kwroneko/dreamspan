@@ -11,6 +11,7 @@ import {
   MAX_TEST_RESULTS,
   MAX_TEST_TOOLS,
   MAX_TOOL_NAME,
+  testDataHasProto,
   testDataTooDeep,
   type TestTool
 } from "../src/functionTestApi.ts"
@@ -77,10 +78,29 @@ describe("a request", () => {
     expect(fits({ input: { at: () => 1 } })).toBe(false)
     expect(fits({ input: { at: Infinity } })).toBe(false)
     let deep: unknown = 1
-    for (let i = 0; i < 64; i++) deep = [deep]
+    // One less than the 64 a script can be given: each is inside another object there.
+    for (let i = 0; i < 63; i++) deep = [deep]
     expect(testDataTooDeep(deep)).toBe(false)
     expect(testDataTooDeep([deep])).toBe(true)
+    const result = (data: unknown) => [{ ...tool("a"), results: [{ _tag: "Returns", text: "", data }] }]
+    expect(fits({ input: { deep }, tools: result(deep) })).toBe(true)
     expect(fits({ input: { deep: [deep] } })).toBe(false)
+    expect(fits({ tools: result([deep]) })).toBe(false)
+  })
+
+  it("refuses a key __proto__ in a tool's data, at any depth, but not in the input", () => {
+    const result = (data: unknown) => [{ ...tool("a"), results: [{ _tag: "Returns", text: "", data }] }]
+    for (const text of ['{"__proto__":1}', '{"__proto__":null}', '[{"a":{"b":[{"__proto__":{"c":1}}]}}]']) {
+      const data = JSON.parse(text) as unknown
+      expect(testDataHasProto(data), text).toBe(true)
+      expect(fits({ tools: result(data) }), text).toBe(false)
+      // What the function was given is for the test to report.
+      expect(fits({ input: { data } }), text).toBe(true)
+    }
+    expect(fits({ input: JSON.parse('{"__proto__":{"a":1}}') as unknown })).toBe(true)
+    // Only a key, and only that one.
+    for (const data of ["__proto__", ["__proto__"], { a: "__proto__", constructor: 1, prototype: {}, proto: null }])
+      expect(fits({ tools: result(data) })).toBe(true)
   })
 })
 
@@ -100,6 +120,16 @@ describe("an answer", () => {
 
   it("holds a missing result and the calls around it", () => {
     expect(Schema.is(FunctionTestResult)(answer())).toBe(true)
+  })
+  it("says when a missing result's tool has a longer name than it shows", () => {
+    const missing = { _tag: "MissingResult", tool: "x".repeat(MAX_TOOL_NAME), call: 1 }
+    expect(Schema.is(FunctionTestResult)(answer({ outcome: { ...missing, cut: true } }))).toBe(true)
+    expect(Schema.is(FunctionTestResult)(answer({ outcome: { ...missing, cut: false } }))).toBe(false)
+  })
+  it("tells a schema that can't be used from data that doesn't match one", () => {
+    const failed = (kind: string) => answer({ outcome: { _tag: "Failed", kind, message: "", at: null } })
+    for (const kind of ["schema", "input", "result"]) expect(Schema.is(FunctionTestResult)(failed(kind))).toBe(true)
+    expect(Schema.is(FunctionTestResult)(failed("other"))).toBe(false)
   })
   it("is bounded: calls, and the text of each", () => {
     const one = answer().calls[1]!

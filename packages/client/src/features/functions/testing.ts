@@ -1,6 +1,5 @@
 // Where a fixture runner goes in the function editor (spec/JAVASCRIPT.md §9, Editor). The editor
-// has no way to run a function: it renders what's registered here under its Save row, and nothing
-// while nothing is registered.
+// has no way to run a function: it renders what's registered here (register.ts) under its Save row.
 import type { ChatId, ForkId } from "@dreamspan/shared/chat.ts"
 import type { FunctionDefinition, FunctionId, FunctionRevisionId } from "@dreamspan/shared/functions.ts"
 import { defineSlot } from "../../slots.tsx"

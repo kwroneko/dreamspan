@@ -2,6 +2,7 @@
 // Where stored functions are mounted (spec/JAVASCRIPT.md §9, Editor): beside a stage's Tool calls
 // for the story that runs that workflow, beside a workshop's, and the library in settings, all only
 // while the server shows the JavaScript settings. Over the real URL. Synthetic data only.
+import { AppApi } from "@dreamspan/shared/api.ts"
 import type { NoteAgent } from "@dreamspan/shared/noteAudience.ts"
 import { newWorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router"
@@ -188,12 +189,12 @@ it("shows nothing until the server turns the settings on", async () => {
   expect(panels()).toEqual([])
 })
 
-it("offers the Test section once the app's API can run a test", () => {
+it("puts the Test section in the editor, over the app's own test call", () => {
   const ids = () => functionTests.snapshot().entries.map((entry) => entry.id)
-  expect(registerFunctionTests(new Map())).toEqual([])
+  expect(AppApi.requests.has("RunFunctionTest")).toBe(true)
   expect(ids()).toEqual([])
-  const registered = registerFunctionTests(new Map([["RunFunctionTest", {}]]))
+  const remove = registerFunctionTests()
   expect(ids()).toEqual(["functions.fixture"])
-  registered.forEach((remove) => remove())
+  remove()
   expect(ids()).toEqual([])
 })
