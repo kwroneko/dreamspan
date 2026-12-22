@@ -28,18 +28,36 @@ export interface Start {
   readonly bootstrap: string
   readonly names: ReadonlyArray<string>
   readonly limits: JavaScriptLimits
+  /** The names under `fn`. Absent: there is none. */
+  readonly functions?: ReadonlyArray<string> | undefined
+  /** Only parses this function, instead of running anything. The result is its problem, or null. */
+  readonly check?: FunctionSource | undefined
+}
+
+/** A saved function as the helper compiles it: the payload of `source`. */
+export interface FunctionSource {
+  readonly body: string
+  readonly parameters: unknown
+  readonly result: unknown
 }
 
 export type ToHelper =
-  { readonly type: "start" } | { readonly type: "result"; readonly id: number; readonly ok: boolean }
+  | { readonly type: "start" }
+  | { readonly type: "result"; readonly id: number; readonly ok: boolean }
+  /** Once for each function, before the first use of it is granted. */
+  | { readonly type: "source"; readonly name: string }
 
 /**
  * `ready`: first and once, before any guest code runs. `idle`: nothing left to run until another
- * result, having received `results` of them.
+ * result, having received `results` of them. `call`, `begin` and `end` each get a result, and share
+ * one count of ids. A function's use is named by its `begin`'s id: `frame` in its calls and its end,
+ * `caller` in the uses its code begins. Absent, or 0: the script's own code.
  */
 export type FromHelper =
   | { readonly type: "ready" }
-  | { readonly type: "call"; readonly id: number; readonly name: string }
+  | { readonly type: "call"; readonly id: number; readonly name: string; readonly frame?: number }
+  | { readonly type: "begin"; readonly id: number; readonly name: string; readonly caller: number }
+  | { readonly type: "end"; readonly id: number; readonly frame: number; readonly ok: boolean }
   | { readonly type: "log" }
   | { readonly type: "image" }
   | { readonly type: "idle"; readonly results: number }
@@ -50,10 +68,14 @@ const count = (value: unknown): value is number => Number.isSafeInteger(value) &
 /** The header as a message, or undefined when it isn't one. */
 export const fromHelper = (header: unknown): FromHelper | undefined => {
   if (typeof header !== "object" || header === null) return undefined
-  const { type, id, name, results, outcome } = header as Record<string, unknown>
+  const { type, id, name, results, outcome, frame = 0, caller, ok } = header as Record<string, unknown>
   switch (type) {
     case "call":
-      return count(id) && typeof name === "string" ? { type, id, name } : undefined
+      return count(id) && typeof name === "string" && count(frame) ? { type, id, name, frame } : undefined
+    case "begin":
+      return count(id) && typeof name === "string" && count(caller) ? { type, id, name, caller } : undefined
+    case "end":
+      return count(id) && count(frame) && typeof ok === "boolean" ? { type, id, frame, ok } : undefined
     case "ready":
     case "log":
     case "image":

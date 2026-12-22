@@ -5,9 +5,10 @@ import { readFile } from "node:fs/promises"
 import type { ChildProcess } from "node:child_process"
 import { admit, type Holding, type Refusal, retain, type Retained } from "./admission.ts"
 import { DATA_SHAPE, type DataLimits, makeEncoder, withinShape } from "./data.ts"
+import { type JavaScriptFunctions, serveFunctions, tableProblem } from "./functions.ts"
 import { errorCode, findProtection, type JavaScriptProtection, launchHelper, report } from "./launch.ts"
 import { HELPER_OVERHEAD_BYTES, type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./limits.ts"
-import { encodeFrame, FrameReader, fromHelper, type Start } from "./protocol.ts"
+import { encodeFrame, FrameReader, fromHelper, type FunctionSource, type Start } from "./protocol.ts"
 
 /** One running script, as its calls know it. */
 export type JavaScriptInvocation = Holding
@@ -28,8 +29,15 @@ export interface JavaScriptOptions {
   readonly call: (
     name: string,
     args: Record<string, unknown>,
-    context: { readonly signal: AbortSignal; readonly invocation: JavaScriptInvocation }
+    context: {
+      readonly signal: AbortSignal
+      readonly invocation: JavaScriptInvocation
+      /** The saved function whose code made it, as `functions.begin` answered. Absent: the script's own code. */
+      readonly frame?: number
+    }
   ) => Promise<unknown>
+  /** Gives the script `fn`. Absent: there is none. */
+  readonly functions?: JavaScriptFunctions | undefined
   /**
    * The `invocation` of the call this script runs for, however far down, when that call waits for
    * it. Without it a script inside another can wait for memory only its own end would free, until
@@ -37,9 +45,8 @@ export interface JavaScriptOptions {
    */
   readonly parent?: JavaScriptInvocation | undefined
   /**
-   * Trusted, synchronous guest code run first, for globals such as `lib`, `catalog` and `fn`. It
-   * can still compile strings (stored function bodies), can't call tools yet, and must freeze
-   * what it defines.
+   * Trusted, synchronous guest code run first, for globals such as `lib` and `catalog`. It can
+   * still compile strings, can't call tools yet, and must freeze what it defines.
    */
   readonly bootstrap?: string
   readonly limits?: Partial<JavaScriptLimits>
@@ -212,13 +219,10 @@ const attempt = async (options: JavaScriptOptions): Promise<JavaScriptResult> =>
   if (Buffer.byteLength(bootstrap) > limits.bootstrapBytes)
     return refused(`The tool catalog is larger than ${limits.bootstrapBytes} bytes; turn off some tools or servers`)
   if (new Set(names).size !== names.length) return refused("Two tools have the same name")
-  if (signal.aborted) return refused(STOPPED)
-  try {
-    if ((await untilStopped(findProtection(), signal)) === undefined) return refused(STOPPED)
-  } catch (error) {
-    startFailed(errorCode(error))
-    return refused(UNAVAILABLE)
-  }
+  const badTable = options.functions && tableProblem(options.functions.table)
+  if (badTable) return refused(badTable)
+  const unprotected = await protectionProblem(signal)
+  if (unprotected) return refused(unprotected)
   const admission = await admit({
     bytes: limits.memoryBytes + HELPER_OVERHEAD_BYTES,
     total: limits.totalMemoryBytes,
@@ -228,17 +232,104 @@ const attempt = async (options: JavaScriptOptions): Promise<JavaScriptResult> =>
   })
   if (typeof admission === "string") return refused(REFUSALS[admission])
   try {
-    const start = encodeFrame({ type: "start" }, JSON.stringify({ code, bootstrap, names, limits } satisfies Start))
-    let child: ChildProcess
-    try {
-      child = await launchHelper()
-    } catch (error) {
-      startFailed(errorCode(error))
-      return refused(UNAVAILABLE)
-    }
-    return await converse(child, start, options, limits, admission.holding)
+    const functions = options.functions?.table.map(({ name }) => name)
+    return await launch({ code, bootstrap, names, limits, functions }, options, admission.holding)
   } finally {
     admission.release()
+  }
+}
+
+/** Why no process may start now, or undefined. */
+const protectionProblem = async (signal: AbortSignal): Promise<string | undefined> => {
+  if (signal.aborted) return STOPPED
+  try {
+    return (await untilStopped(findProtection(), signal)) === undefined ? STOPPED : undefined
+  } catch (error) {
+    startFailed(errorCode(error))
+    return UNAVAILABLE
+  }
+}
+
+const launch = async (
+  start: Start,
+  options: Pick<JavaScriptOptions, "names" | "call" | "signal" | "functions">,
+  invocation: JavaScriptInvocation
+): Promise<JavaScriptResult> => {
+  const first = encodeFrame({ type: "start" }, JSON.stringify(start))
+  let child: ChildProcess
+  try {
+    child = await launchHelper()
+  } catch (error) {
+    startFailed(errorCode(error))
+    return { logs: [], images: [], error: UNAVAILABLE }
+  }
+  return converse(child, first, options, start.limits, invocation)
+}
+
+export type JavaScriptFunctionCheck =
+  | { readonly ok: true }
+  /** `invalid`: this function never works. `unavailable`: it couldn't be checked now. */
+  | { readonly ok: false; readonly reason: "invalid" | "unavailable"; readonly message: string }
+
+/** Enough to compile the largest body twice. */
+const CHECK_LIMITS = { memoryBytes: 64 * 2 ** 20, activeMs: 5000, elapsedMs: 10_000 }
+let lastCheck: Promise<unknown> = Promise.resolve()
+
+/**
+ * Whether a function can be saved: its body is one whole strict async body, and its schemas hold
+ * only what a use can check. Compiles it in a helper process and runs none of it. Never rejects.
+ *
+ * Checks go one at a time beside the scripts' own memory, not out of it: a script may be waiting
+ * for this one, and on a small server its room is all there is.
+ */
+export const checkJavaScriptFunction = async (options: {
+  readonly config: JavaScriptConfig
+  readonly body: string
+  readonly parameters: Readonly<Record<string, unknown>>
+  readonly result?: Readonly<Record<string, unknown>> | null | undefined
+  readonly signal: AbortSignal
+}): Promise<JavaScriptFunctionCheck> => {
+  const invalid = (message: string) => ({ ok: false, reason: "invalid", message }) as const
+  const unavailable = (message: string) => ({ ok: false, reason: "unavailable", message }) as const
+  const { body, parameters, result = null, signal } = options
+  let release!: () => void
+  const before = lastCheck
+  lastCheck = Promise.all([before, new Promise<void>((resolve) => (release = resolve))])
+  try {
+    const limits = resolveLimits(options.config, CHECK_LIMITS)
+    if (Buffer.byteLength(body) > limits.sourceBytes)
+      return invalid(`The body is larger than ${limits.sourceBytes} bytes`)
+    if (parameters.type !== "object") return invalid('The input schema needs type "object"')
+    const check: FunctionSource = { body, parameters, result }
+    let size: number
+    try {
+      size = Buffer.byteLength(JSON.stringify([parameters, result]))
+    } catch {
+      return invalid("The schemas can't be written as JSON")
+    }
+    if (size > limits.sourceBytes) return invalid(`The schemas are larger than ${limits.sourceBytes} bytes`)
+    if (
+      (await untilStopped(
+        before.then(() => true),
+        signal
+      )) === undefined
+    )
+      return unavailable(STOPPED)
+    const unprotected = await protectionProblem(signal)
+    if (unprotected) return unavailable(unprotected)
+    const { value, error } = await launch(
+      { code: "", bootstrap: "", names: [], limits, check },
+      { names: [], call: () => Promise.reject(new Error("No tools")), signal },
+      { parent: undefined, bytes: 0 }
+    )
+    if (error !== undefined)
+      return [STOPPED, CRASHED, UNAVAILABLE].includes(error) ? unavailable(error) : invalid(error)
+    return typeof value === "string" ? invalid(value) : { ok: true }
+  } catch (error) {
+    report("warning", `A saved function couldn't be checked: ${errorCode(error)}`)
+    return unavailable(CRASHED)
+  } finally {
+    release()
   }
 }
 
@@ -257,7 +348,7 @@ const STDERR_LENGTH = 8192
 const converse = (
   child: ChildProcess,
   start: Buffer,
-  options: JavaScriptOptions,
+  options: Pick<JavaScriptOptions, "names" | "call" | "signal" | "functions">,
   limits: JavaScriptLimits,
   invocation: JavaScriptInvocation
 ): Promise<JavaScriptResult> =>
@@ -266,12 +357,19 @@ const converse = (
     const names = new Set(options.names)
     const handles = new Set<string>()
     const calls = new AbortController()
-    const queue: Array<{ id: number; name: string; args: Record<string, unknown> }> = []
+    const queue: Array<{
+      id: number
+      name: string
+      args: Record<string, unknown>
+      by: Exclude<ReturnType<typeof functions.called>, false>
+    }> = []
     const launchedAt = performance.now()
     let over = false
     let ready = false
     let stderr = ""
+    /** Requests of any kind that the script made, and the tool calls among them. */
     let issued = 0
+    let made = 0
     let running = 0
     let sent = 0
     let logged = 0
@@ -324,24 +422,49 @@ const converse = (
       fail(`The script's tool calls and results are larger than ${limits.bridgeBytes} bytes together`)
       return false
     }
+    const write = (header: Parameters<typeof encodeFrame>[0], payload: string | Buffer) => {
+      since ??= performance.now()
+      child.stdin!.write(encodeFrame(header, payload))
+    }
     const reply = (id: number, ok: boolean, payload: string | Buffer) => {
       if (over || !bridge(Buffer.byteLength(payload))) return
       sent++
-      since ??= performance.now()
-      child.stdin!.write(encodeFrame({ type: "result", id, ok }, payload))
+      write({ type: "result", id, ok }, payload)
     }
-    const replyError = (id: number, error: unknown) => {
+    const replyError = (
+      id: number,
+      error: unknown,
+      otherwise = { code: "tool_failed", message: "The tool failed" }
+    ) => {
       const known = error instanceof JavaScriptCallError
       if (known && error.fatal) return fail(error.message.slice(0, 2000))
       const failure = known
         ? { code: error.code.slice(0, 100), message: error.message.slice(0, 2000), callId: error.callId?.slice(0, 200) }
-        : { code: "tool_failed", message: "The tool failed" }
+        : otherwise
       reply(id, false, JSON.stringify(failure))
     }
-    const perform = async ({ id, name, args }: (typeof queue)[number]) => {
+    const functions = serveFunctions(options.functions, limits, {
+      signal: calls.signal,
+      over: () => over,
+      source: (name, source) => {
+        const payload = JSON.stringify(source)
+        if (bridge(Buffer.byteLength(payload))) write({ type: "source", name }, payload)
+      },
+      grant: (id) => reply(id, true, String(id)),
+      refuse: replyError,
+      fail
+    })
+    const perform = async ({ id, name, args, by }: (typeof queue)[number]) => {
       running++
       try {
-        const value = await options.call(name, args, { signal: calls.signal, invocation })
+        const { frame } = by
+        const context = { signal: calls.signal, invocation, ...(frame === undefined ? {} : { frame }) }
+        let value: unknown
+        try {
+          value = await options.call(name, args, context)
+        } finally {
+          by.settled()
+        }
         if (over) return
         let payload: Awaited<ReturnType<typeof encodeResult>>
         const left = limits.bridgeBytes - bridged
@@ -380,13 +503,21 @@ const converse = (
         case "call": {
           if (message.id !== ++issued || !names.has(message.name) || !withinShape(payload, DATA_SHAPE))
             return distrust()
-          if (issued > limits.calls) return fail(`The script made more than ${limits.calls} tool calls`)
+          if (++made > limits.calls) return fail(`The script made more than ${limits.calls} tool calls`)
           if (!bridge(Buffer.byteLength(payload))) return
           const args = JSON.parse(payload) as unknown
           if (typeof args !== "object" || args === null || Array.isArray(args)) return distrust()
-          queue.push({ id: message.id, name: message.name, args: args as Record<string, unknown> })
+          const by = functions.called(message.frame ?? 0)
+          if (!by) return distrust()
+          queue.push({ id: message.id, name: message.name, args: args as Record<string, unknown>, by })
           return dispatch()
         }
+        case "begin":
+          if (message.id !== ++issued || !functions.begin(message.id, message.name, message.caller)) distrust()
+          return
+        case "end":
+          if (message.id !== ++issued || !functions.end(message.id, message.frame, message.ok, payload)) distrust()
+          return
         case "log":
           logged += payload.length
           if (logged > limits.logBytes + 100 || result.logs.length >= 1000) return distrust()
@@ -405,8 +536,9 @@ const converse = (
           since = undefined
           return
         case "done":
-          if (message.outcome === "empty") return finish({})
           if (message.outcome === "error") return fail(payload.slice(0, 4000))
+          if (functions.open() > 0) return distrust()
+          if (message.outcome === "empty") return finish({})
           if (Buffer.byteLength(payload) > limits.returnBytes || !withinShape(payload, DATA_SHAPE)) return distrust()
           return finish({ value: JSON.parse(payload) })
       }

@@ -2,6 +2,8 @@
 // helper installs its source text (`toString()`), so it may name nothing outside itself but
 // the guest's own globals. It keeps the built-ins it uses, since the script can replace them.
 import type { DataLimits, makeEncoder } from "./data.ts"
+import type { GuestFrame, makeFunctions, MakeBody } from "./functionsGuest.ts"
+import type { makeSchemas } from "./schemaGuest.ts"
 
 export interface GuestConfig {
   readonly names: ReadonlyArray<string>
@@ -9,12 +11,31 @@ export interface GuestConfig {
   readonly argumentLimits: DataLimits
   readonly returnLimits: DataLimits
   readonly logLimits: DataLimits
+  /** The names under `fn`, where there is one. */
+  readonly functions?: { readonly names: ReadonlyArray<string>; readonly limits: DataLimits } | undefined
+}
+
+/** A request the server hasn't answered. `reject` comes after `error` has the reason. */
+export interface Pending {
+  readonly error: Error
+  readonly resolve: (value: unknown) => void
+  readonly reject: () => void
+}
+
+export interface ThrownText {
+  readonly name: string
+  readonly message: string
+  readonly stack: string
 }
 
 /** The helper's side of the guest. Each takes strings and numbers only. */
 export interface GuestHost {
-  /** Throws, in the guest, when the arguments are too large. */
-  readonly call: (id: number, name: string, args: string) => void
+  /** Throws, in the guest, when the arguments are too large. `frame`: the function use whose code called, or 0. */
+  readonly call: (id: number, name: string, args: string, frame: number) => void
+  /** Asks to use a saved function: its use is named by this `id` from then on. */
+  readonly begin: (id: number, name: string, caller: number) => void
+  /** Reports the use's end. `error`: `{code, message}` as JSON, when it failed. */
+  readonly end: (id: number, frame: number, error: string | undefined) => void
   readonly log: (text: string) => void
   readonly image: (handle: string) => void
   readonly value: (text: string | undefined) => void
@@ -27,9 +48,22 @@ export interface Guest {
   readonly lock: () => void
   readonly run: (body: () => Promise<unknown>, source: string) => void
   readonly settle: (id: number, ok: boolean, text: string) => void
+  /** A saved function's compiled body and its schemas as JSON, or why it can't be used. */
+  readonly define: (name: string, make: MakeBody | undefined, schemas: string, problem: string) => void
 }
 
-export const guestPrelude = (host: GuestHost, configText: string, encoderFactory: typeof makeEncoder): Guest => {
+/** Installed only for a script that has `fn`. */
+interface FunctionParts {
+  readonly functions: typeof makeFunctions
+  readonly schemas: typeof makeSchemas
+}
+
+export const guestPrelude = (
+  host: GuestHost,
+  configText: string,
+  encoderFactory: typeof makeEncoder,
+  parts?: FunctionParts
+): Guest => {
   const { parse, stringify } = JSON
   const { apply } = Reflect
   const { create, defineProperty, freeze, getPrototypeOf } = Object
@@ -43,43 +77,72 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
   const encode = encoderFactory()
   const config = parse(configText) as GuestConfig
 
-  /** Calls run only between the script's first statement and its end. */
-  let open = false
+  /** The script itself. Calls run only between its first statement and its end. */
+  const script: GuestFrame = { id: 0, name: "", open: false, waiting: 0, drained: undefined }
   let issued = 0
+  /** Calls whose promise isn't settled, in the script and every function. */
   let waiting = 0
   let shown = 0
-  const pending = create(null) as Record<
-    number,
-    { resolve: (value: unknown) => void; reject: (error: Error) => void; error: Error }
-  >
+  const pending = create(null) as Record<number, Pending>
   const handles = create(null) as Record<string, true | "shown">
   const define = (target: object, name: string, value: unknown, enumerable = false) =>
     defineProperty(target, name, { value, enumerable, writable: false, configurable: false })
   const cut = (text: string, length: number): string => apply(slice, text, [0, length])
 
-  const makeTool = (name: string) => {
+  const checkOpen = (frame: GuestFrame, what: string) => {
+    if (!script.open || !frame.open)
+      throw new ErrorOf(`${what} can only be called while ${frame.id === 0 ? "the script" : `fn.${frame.name}`} runs`)
+  }
+  const hold = (frame: GuestFrame) => {
+    waiting++
+    frame.waiting++
+  }
+  const release = (frame: GuestFrame) => {
+    waiting--
+    frame.waiting--
+    const { drained } = frame
+    if (frame.waiting > 0 || !drained) return
+    frame.drained = undefined
+    drained()
+  }
+  const request = (send: (id: number) => void, entry: Pending) => {
+    const id = issued + 1
+    send(id)
+    // Only now: a call the helper refused was never made, and the server counts those made.
+    issued = id
+    pending[id] = entry
+  }
+
+  const makeTool = (name: string, frame: GuestFrame) => {
     const tool = (...input: Array<unknown>) =>
       new PromiseOf((resolve, reject) => {
         // Made here, so its stack says where the script called.
         const error = new ErrorOf()
         define(error, "name", "ToolError")
-        if (!open) throw new ErrorOf("Tools can only be called while the script runs")
+        checkOpen(frame, "Tools")
         const args = input[0] === undefined ? {} : input[0]
         if (input.length > 1 || typeof args !== "object" || args === null || isArray(args))
           throw new TypeErrorOf(`tools[${stringify(name)}] takes one object of named arguments`)
         const text = encode(args, "arguments", config.argumentLimits)
-        const id = issued + 1
-        host.call(id, name, text)
-        // Only now: a call the helper refused was never made, and the server counts those made.
-        issued = id
-        pending[id] = { resolve, reject, error }
-        waiting++
+        request((id) => host.call(id, name, text, frame.id), {
+          error,
+          resolve: (value) => {
+            release(frame)
+            resolve(value)
+          },
+          reject: () => {
+            release(frame)
+            reject(error)
+          }
+        })
+        hold(frame)
       })
     define(tool, "name", name)
     return freeze(tool)
   }
   const tools = create(null) as Record<string, unknown>
-  for (let i = 0; i < config.names.length; i++) define(tools, config.names[i]!, makeTool(config.names[i]!), true)
+  for (let i = 0; i < config.names.length; i++)
+    define(tools, config.names[i]!, makeTool(config.names[i]!, script), true)
 
   const describe = (value: unknown): string => {
     if (typeof value === "string") return value
@@ -123,8 +186,8 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
   define(globalThis, "console", freeze(console))
   define(globalThis, "showImage", freeze(showImage))
 
-  const fail = (error: unknown) => {
-    open = false
+  /** Whatever code threw, as text. `thrower` is named when it isn't an error. */
+  const readError = (error: unknown, thrower: string): ThrownText => {
     let name = "Error"
     let message = ""
     let stack = ""
@@ -134,12 +197,39 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
         name = cut(StringOf(thrown.name), 100)
         message = cut(StringOf(thrown.message), 2000)
         stack = cut(StringOf(thrown.stack), 8000)
-      } else message = `The script threw ${cut(describe(error), 2000)}`
+      } else message = `${thrower} threw ${cut(describe(error), 2000)}`
     } catch {
-      message = "The script threw a value that can't be shown"
+      message = `${thrower} threw a value that can't be shown`
     }
-    if (waiting > 0) message += `. ${waiting} unfinished tool calls were cancelled`
-    host.error(name, message, stack)
+    return { name, message, stack }
+  }
+
+  const functions =
+    config.functions &&
+    parts!.functions(
+      {
+        begin: host.begin,
+        end: host.end,
+        tools: config.names,
+        names: config.functions.names,
+        limits: config.functions.limits,
+        encode,
+        makeTool,
+        readError,
+        checkOpen,
+        hold,
+        release,
+        request
+      },
+      parts!.schemas()
+    )
+  if (functions) define(globalThis, "fn", functions.namespace(script), true)
+  const calls = functions ? "calls" : "tool calls"
+
+  const fail = (error: unknown) => {
+    script.open = false
+    const { name, message, stack } = readError(error, "The script")
+    host.error(name, waiting > 0 ? `${message}. ${waiting} unfinished ${calls} were cancelled` : message, stack)
   }
 
   return {
@@ -158,10 +248,10 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
       // A body that closes its own function early would run outside it.
       if (typeof body !== "function" || apply(toString, body, []) !== source)
         return host.error("SyntaxError", "The script has an unmatched closing bracket", "")
-      open = true
+      script.open = true
       const finish = (value: unknown) => {
-        if (waiting > 0) return fail(new ErrorOf("The script ended before all its tool calls did; await every call"))
-        open = false
+        if (waiting > 0) return fail(new ErrorOf(`The script ended before all its ${calls} did; await every call`))
+        script.open = false
         try {
           host.value(value === undefined ? undefined : encode(value, "The returned value", config.returnLimits))
         } catch (error) {
@@ -173,7 +263,6 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
     settle: (id, ok, text) => {
       const call = pending[id]!
       delete pending[id]
-      waiting--
       const value = parse(text) as unknown
       if (ok) {
         const images = typeof value === "object" && value !== null ? (value as { images?: unknown }).images : undefined
@@ -188,8 +277,9 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
         define(call.error, "message", failure.message)
         define(call.error, "code", failure.code, true)
         if (failure.callId !== undefined) define(call.error, "callId", failure.callId, true)
-        call.reject(call.error)
+        call.reject()
       }
-    }
+    },
+    define: (name, make, schemas, problem) => functions!.define(name, make, schemas, problem)
   }
 }
