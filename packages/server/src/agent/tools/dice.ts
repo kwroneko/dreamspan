@@ -5,6 +5,7 @@ import { randomInt } from "node:crypto"
 import { Type } from "@earendil-works/pi-ai"
 import { Effect } from "effect"
 import type { RolloutTool } from "../tools.ts"
+import { formatBreakdown, rollPresentation, rollReason } from "./dicePresentation.ts"
 
 const MAX_EXPR_LENGTH = 120
 const MAX_TERMS = 20
@@ -167,18 +168,6 @@ export const evaluateDice = (
   return { ok: true, result: { expression, normalized, terms: rolled, total } }
 }
 
-const formatBreakdown = (result: DiceRollResult): string =>
-  result.terms
-    .map((term, idx) => {
-      const sign = term.sign === -1 ? " - " : idx === 0 ? "" : " + "
-      if (term.kind === "flat") return `${sign}${term.value}`
-      const diceStr = term.dropped.length
-        ? `[${term.rolls.join(", ")} → kept ${term.kept.join(", ")}]`
-        : `[${term.rolls.join(", ")}]`
-      return `${sign}${term.count}d${term.sides}${term.modifier ? `${term.modifier.kind}${term.modifier.count}` : ""} ${diceStr}`
-    })
-    .join("")
-
 export const rollDice: RolloutTool<{
   readonly expression: string
   readonly reason?: string
@@ -202,7 +191,7 @@ export const rollDice: RolloutTool<{
       const evaluated = evaluateDice(args.expression)
       if (!evaluated.ok) return { text: evaluated.error, isError: true }
       const { result } = evaluated
-      const reason = args.reason?.trim().slice(0, 140) || ""
+      const reason = rollReason(args.reason)
       const breakdown = formatBreakdown(result)
       const hidden = args.hidden === true
       const lines = [
@@ -213,10 +202,7 @@ export const rollDice: RolloutTool<{
       return {
         text: lines.join("\n"),
         data: result,
-        presentation: {
-          title: `${reason ? `${reason}: ` : ""}${result.normalized} → ${result.total}`,
-          subtitle: `${hidden ? "Hidden · " : ""}${breakdown}`
-        }
+        presentation: rollPresentation(result, { reason, hidden })
       }
     })
 }

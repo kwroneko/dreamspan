@@ -73,6 +73,7 @@ import { shownModel } from "../chat/shownModel.ts"
 import { Generator } from "../chat/Generator.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import { ExecutionRegistry, toolForKind } from "../execution.ts"
+import { WorkshopFiles } from "../files/WorkshopFiles.ts"
 import { internal } from "./internal.ts"
 import { mayUse, stopSubagent, typesFor } from "../agent/subagents.ts"
 import { checkTypeEdit, subagentToolCatalog as toolCatalog } from "../agent/subagentTypeEdits.ts"
@@ -873,6 +874,7 @@ const agentVersionResumer = Effect.gen(function* () {
 export const makeAgentHandlers = Effect.gen(function* () {
   const reader = yield* Reader
   const writer = yield* Writer
+  const files = yield* WorkshopFiles
 
   const resume = yield* agentVersionResumer
 
@@ -884,6 +886,21 @@ export const makeAgentHandlers = Effect.gen(function* () {
       Effect.flatMap(CurrentUser, (user) => reader.RolloutSteps({ userId: user.id, versionId })).pipe(
         internal("GetRolloutSteps")
       ),
+
+    ListStepScripts: ({ versionId }) =>
+      Effect.flatMap(CurrentUser, (user) => reader.StepScripts({ userId: user.id, versionId })).pipe(
+        internal("ListStepScripts")
+      ),
+    GetStepScript: ({ versionId, scriptId, callId }) =>
+      Effect.flatMap(CurrentUser, (user) =>
+        Effect.map(
+          reader.StepScript({ userId: user.id, versionId, scriptId, ...(callId === undefined ? {} : { callId }) }),
+          (script) => ({
+            ...script,
+            calls: script.calls.map((call) => ({ ...call, effects: files.inspectCommands(user.id, call.effects) }))
+          })
+        )
+      ).pipe(internal("GetStepScript")),
 
     ResumeVersion: ({ versionId, forkId, expectedRowVersion, saved }) =>
       resume(

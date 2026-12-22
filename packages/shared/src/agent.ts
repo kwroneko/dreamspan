@@ -232,16 +232,16 @@ export const RefusalBranchStep = Schema.Struct({
 })
 export type RefusalBranchStep = typeof RefusalBranchStep.Type
 
+/** One tool call with its result. */
+export const ToolStep = Schema.Struct({ ...ToolStepFields, subagent: Schema.optionalKey(SubagentRow) })
+export type ToolStep = typeof ToolStep.Type
+
 /**
  * A step: thinking or intermediate text from a turn that went on to call a tool, or one tool
  * call with its result. The final turn's reasoning and text are the version's own. An `agent`
  * call carries the subagent it started (spec/SUBAGENTS.md §7).
  */
-export const RolloutStep = Schema.Union([
-  ThoughtStep,
-  Schema.Struct({ ...ToolStepFields, subagent: Schema.optionalKey(SubagentRow) }),
-  RefusalBranchStep
-])
+export const RolloutStep = Schema.Union([ThoughtStep, ToolStep, RefusalBranchStep])
 
 /** A version's steps at a glance, for its header badge: tool calls and how long the run took. */
 export type RolloutStep = typeof RolloutStep.Type

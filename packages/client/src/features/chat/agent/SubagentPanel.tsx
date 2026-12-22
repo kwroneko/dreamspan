@@ -18,6 +18,7 @@ import { FILES_PAGE } from "../../files/href.ts"
 import { effortLabel } from "../../connections/ReasoningEffort.tsx"
 import { formatCost } from "../versionMetrics.tsx"
 import type { StepActionProps } from "./stepActions.ts"
+import { StepRunContext } from "./scripts.ts"
 import { StepRow } from "./Steps.tsx"
 import { stepsText } from "./steps.ts"
 
@@ -61,7 +62,8 @@ const isActive = (row: SubagentRow) => ["running", "waiting", "queued"].includes
 export function SubagentPanel(props: StepActionProps) {
   const row = props.step.subagent
   if (!row) return null
-  return row.detached && isActive(row) ? (
+  // A script's row is read with the script, again and again while it works.
+  return row.detached && isActive(row) && !props.script ? (
     <DetachedPanel key={row.rolloutId} {...props} initial={row} />
   ) : (
     <Panel {...props} row={row} />
@@ -217,11 +219,13 @@ function Panel({ row, version, session }: StepActionProps & { row: SubagentRow }
       {!open && asking.length > 0 && (
         <div className="flex flex-col gap-1.5 pl-5" data-subagent-asking={row.handle}>
           <p className="font-medium text-text">{row.handle} is waiting for you</p>
-          <ol className="flex flex-col gap-1" aria-label={`What ${row.handle} asks`}>
-            {asking.map(({ child, i }) => (
-              <StepRow key={i} step={child} index={i} version={version} session={session} />
-            ))}
-          </ol>
+          <StepRunContext.Provider value={row.rolloutId}>
+            <ol className="flex flex-col gap-1" aria-label={`What ${row.handle} asks`}>
+              {asking.map(({ child, i }) => (
+                <StepRow key={i} step={child} index={i} version={version} session={session} />
+              ))}
+            </ol>
+          </StepRunContext.Provider>
         </div>
       )}
       {open && (
@@ -239,11 +243,13 @@ function Panel({ row, version, session }: StepActionProps & { row: SubagentRow }
           {(row.steps ?? []).length === 0 ? (
             <p className="text-muted">{live ? "No steps yet." : "It took no steps."}</p>
           ) : (
-            <ol className="flex flex-col gap-1" aria-label={`${row.handle}'s steps`}>
-              {(row.steps ?? []).map((child, i) => (
-                <StepRow key={i} step={child} index={i} version={version} session={session} />
-              ))}
-            </ol>
+            <StepRunContext.Provider value={row.rolloutId}>
+              <ol className="flex flex-col gap-1" aria-label={`${row.handle}'s steps`}>
+                {(row.steps ?? []).map((child, i) => (
+                  <StepRow key={i} step={child} index={i} version={version} session={session} />
+                ))}
+              </ol>
+            </StepRunContext.Provider>
           )}
         </div>
       )}

@@ -14,9 +14,11 @@ import { OpenAgentHistory } from "../AgentHistory.tsx"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import type { PathEntry, Version, VersionBlock } from "@dreamspan/shared/chat.ts"
 import type { ReasoningDisplay } from "@dreamspan/shared/chatApi.ts"
+import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
+import type { ScriptCallView } from "@dreamspan/shared/scriptSteps.ts"
 import { cleanToolResultDisplay, formatToolArgs } from "./toolDisplay.ts"
 import { Link } from "@tanstack/react-router"
-import { useEffect, useId, useState, useContext } from "react"
+import { type ReactNode, useEffect, useId, useState, useContext } from "react"
 import { Icon, type IconName } from "../../../ui/Icon.tsx"
 import { Spinner } from "../../../ui/Spinner.tsx"
 import { showToast } from "../../../ui/Toast.tsx"
@@ -56,7 +58,9 @@ import {
   storedStepReads,
   subagentsWaitText
 } from "./steps.ts"
-import { useStepActions, waitsForUser } from "./stepActions.ts"
+import { Ended, ScriptRow } from "./ScriptSteps.tsx"
+import { outcomeText } from "./scripts.ts"
+import { type StepActionProps, useStepActions, waitsForUser } from "./stepActions.ts"
 
 const effectIcon: Record<Extract<RolloutStep, { kind: "tool" }>["effect"], IconName> = {
   read: "search",
@@ -143,16 +147,37 @@ function PublicDicePills({ rolls }: { rolls: ReadonlyArray<Extract<RolloutStep, 
   )
 }
 
-export function StepRow({
-  step,
-  index,
-  version,
-  session
-}: {
+interface StepRowProps {
   step: RolloutStep
   index: number
   version: Version
   session: ChatSession
+}
+
+/** One step. A script's is a row over the calls its code made. */
+export function StepRow(props: StepRowProps) {
+  const { step, ...row } = props
+  return step.kind === "tool" && step.tool === RUN_JS ? (
+    <ScriptRow {...row} step={step} plain={<PlainStepRow {...props} />} />
+  ) : (
+    <PlainStepRow {...props} />
+  )
+}
+
+export function PlainStepRow({
+  step,
+  index,
+  version,
+  session,
+  call,
+  script,
+  children
+}: StepRowProps & {
+  /** A script's call: how it ended and what it changed, which a direct step reads from its reply. */
+  call?: Pick<ScriptCallView, "outcome" | "effects">
+  script?: StepActionProps["script"]
+  /** More about the step, between its line and what can be done about it. */
+  children?: ReactNode
 }) {
   const [open, setOpen] = useState(false)
   const actions = useStepActions()
@@ -270,6 +295,12 @@ export function StepRow({
               <Spinner className="size-3.5" />
             ) : step.status === "waiting" ? (
               <Icon name="help" size={14} className="text-warning" />
+            ) : call?.outcome ? (
+              <Ended
+                text={outcomeText[call.outcome]}
+                done={call.outcome === "completed"}
+                uncertain={call.outcome === "unknown"}
+              />
             ) : (
               <Icon
                 name={step.status === "done" ? "check" : "close"}
@@ -277,7 +308,7 @@ export function StepRow({
                 className={step.status === "done" ? "text-success" : "text-danger"}
               />
             )}
-            <span className="sr-only">{statusText[step.status]}</span>
+            {!call?.outcome && <span className="sr-only">{statusText[step.status]}</span>}
           </span>
         )}
       </div>
@@ -310,8 +341,18 @@ export function StepRow({
           )}
         </div>
       )}
+      {children}
       {step.kind === "tool" &&
-        actions.map((action) => <action.component key={action.id} step={step} version={version} session={session} />)}
+        actions.map((action) => (
+          <action.component
+            key={action.id}
+            step={step}
+            version={version}
+            session={session}
+            {...(call ? { effects: call.effects } : {})}
+            {...(script ? { script } : {})}
+          />
+        ))}
     </li>
   )
 }

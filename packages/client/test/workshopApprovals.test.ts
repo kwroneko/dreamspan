@@ -155,6 +155,16 @@ describe("the regenerate warning", () => {
       ok: true,
       value: [later, own]
     })
+    // A script's change goes with the `run_js` step, whichever of its calls made it.
+    const scripted = effect({ toolCallId: "dsjs_a", outerCallId: "c1" })
+    const fromLater = effect({ toolCallId: "dsjs_b", outerCallId: "c9" })
+    expect(
+      warningEffects(
+        request({ action: "resume-step", fromStep: { index: 1, keepsCall: false } }),
+        { ok: true, value: [scripted, fromLater] },
+        steps
+      )
+    ).toEqual({ ok: true, value: [fromLater] })
     expect(warningGroups([later, own, child("research-10", "c10", "child-c")]).map((g) => g.handle)).toEqual([
       null,
       "research-2",
