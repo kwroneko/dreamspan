@@ -6,7 +6,7 @@ import type { ChildProcess } from "node:child_process"
 import { admit, type Holding, type Refusal, retain, type Retained } from "./admission.ts"
 import { checkQueue } from "./checkQueue.ts"
 import { DATA_SHAPE, type DataLimits, makeEncoder, withinShape } from "./data.ts"
-import { type JavaScriptFunctions, serveFunctions, tableProblem } from "./functions.ts"
+import { CALLER_ENDED, type CallingCode, type JavaScriptFunctions, serveFunctions, tableProblem } from "./functions.ts"
 import { errorCode, findProtection, type JavaScriptProtection, launchHelper, report } from "./launch.ts"
 import { HELPER_OVERHEAD_BYTES, type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./limits.ts"
 import { encodeFrame, FrameReader, fromHelper, type FunctionSource, type Start } from "./protocol.ts"
@@ -37,6 +37,14 @@ export interface JavaScriptOptions {
       readonly invocation: JavaScriptInvocation
       /** The saved function whose code made it, as `functions.begin` answered. Absent: the script's own code. */
       readonly frame?: number
+      /**
+       * Why this call must not start any more, or undefined while it may: the code that made it, or
+       * a caller of that, is over. Never throws, and never goes back to undefined. For whoever makes
+       * the call wait again: ask just before it takes effect, and if it answers, do nothing and
+       * reject with `new JavaScriptCallError("caller_ended", answer)`. A call that has started goes
+       * on, and the function's end waits for it.
+       */
+      readonly ended: () => string | undefined
     }
   ) => Promise<unknown>
   /** Gives the script `fn`. Absent: there is none. */
@@ -450,8 +458,10 @@ const converse = (
       id: number
       name: string
       args: Record<string, unknown>
-      by: Exclude<ReturnType<typeof functions.called>, false>
+      by: CallingCode
     }> = []
+    /** The use that waits for the calls before it to start. */
+    let waiting: { readonly id: number; readonly ended: () => string | undefined; readonly go: () => void } | undefined
     const launchedAt = performance.now()
     let over = false
     let ready = false
@@ -472,6 +482,7 @@ const converse = (
       over = true
       Object.assign(result, outcome)
       queue.length = 0
+      wake()
       calls.abort()
       child.kill("SIGKILL")
     }
@@ -532,9 +543,21 @@ const converse = (
         : otherwise
       reply(id, false, JSON.stringify(failure))
     }
+    const wake = () => {
+      // In the order they were made, so the first is the earliest.
+      const next = queue[0]
+      if (!waiting || (next && next.id < waiting.id && waiting.ended() === undefined)) return
+      waiting.go()
+      waiting = undefined
+    }
     const functions = serveFunctions(options.functions, limits, {
       signal: calls.signal,
       over: () => over,
+      earlierStarted: (id, ended) =>
+        new Promise((go) => {
+          waiting = { id, ended, go }
+          wake()
+        }),
       source: (name, source) => {
         const payload = JSON.stringify(source)
         if (bridge(Buffer.byteLength(payload))) write({ type: "source", name }, payload)
@@ -544,11 +567,16 @@ const converse = (
       fail: (error, otherwise) =>
         fail(error instanceof JavaScriptCallError && error.fatal ? error.message.slice(0, 2000) : otherwise)
     })
+    const endedText = (name: string, by: CallingCode) => {
+      const ended = over ? "the script" : by.ended()
+      return ended && `${name}: ${ended} ${CALLER_ENDED}`
+    }
     const perform = async ({ id, name, args, by }: (typeof queue)[number]) => {
       running++
       try {
         const { frame } = by
-        const context = { signal: calls.signal, invocation, ...(frame === undefined ? {} : { frame }) }
+        const ended = () => endedText(name, by)
+        const context = { signal: calls.signal, invocation, ended, ...(frame === undefined ? {} : { frame }) }
         let value: unknown
         try {
           value = await options.call(name, args, context)
@@ -577,9 +605,20 @@ const converse = (
         dispatch()
       }
     }
+    /** Answers the queued calls whose code is over. They were never made, so nobody else hears of them. */
+    const refuseEnded = () => {
+      const refused = queue.filter(({ by }) => by.ended() !== undefined)
+      if (refused.length === 0) return
+      queue.splice(0, queue.length, ...queue.filter((call) => !refused.includes(call)))
+      for (const { id, name, by } of refused) {
+        by.settled()
+        replyError(id, new JavaScriptCallError("caller_ended", endedText(name, by)!))
+      }
+    }
     /** In the order the script made them, a few at a time. */
     const dispatch = () => {
       while (!over && running < limits.concurrentCalls && queue.length > 0) void perform(queue.shift()!)
+      wake()
     }
 
     const receive = (header: unknown, payload: string) => {
@@ -608,6 +647,10 @@ const converse = (
         case "end":
           if (message.id !== ++issued || !functions.end(message.id, message.frame, message.ok, payload)) distrust()
           return
+        case "closed":
+          if (!functions.close(message.frame)) return distrust()
+          refuseEnded()
+          return wake()
         case "log":
           logged += payload.length
           if (logged > limits.logBytes + 100 || result.logs.length >= 1000) return distrust()

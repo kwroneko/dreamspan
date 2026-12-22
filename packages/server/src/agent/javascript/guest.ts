@@ -89,12 +89,21 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
     readonly reject: (error: Error) => void
   }
   const pending = create(null) as Record<number, Pending>
+  /** Inherits nothing: a `get` or `value` on Object.prototype would count as the descriptor's own. */
+  const descriptor = (fields: PropertyDescriptor): PropertyDescriptor => {
+    const bare = create(null) as Record<string, unknown>
+    const names = ownKeys(fields) as Array<keyof PropertyDescriptor>
+    for (let i = 0; i < names.length; i++) bare[names[i]!] = fields[names[i]!]
+    return bare
+  }
   const define = (target: object, name: string, value: unknown, enumerable = false) =>
-    defineProperty(target, name, { value, enumerable, writable: false, configurable: false })
+    defineProperty(target, name, descriptor({ value, enumerable, writable: false, configurable: false }))
   const cut = (text: string, length: number): string => apply(slice, text, [0, length])
   /** Of plain data, whatever was done to the prototypes. */
   const own = (value: unknown, key: string): unknown =>
     typeof value === "object" && value !== null ? getOwnPropertyDescriptor(value, key)?.value : undefined
+  /** This function's name. Undefined in the script's realm, whatever Object.prototype has. */
+  const self = own(config, "fn") as string | undefined
 
   const checkOpen = (what: string) => {
     const runner = host.closed()
@@ -170,7 +179,8 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
     handler.has = (_target, key) => typeof key === "string" && known[key] === true
     handler.getOwnPropertyDescriptor = (_target, key) => {
       find(key)
-      return getOwnPropertyDescriptor(made, key)
+      const found = getOwnPropertyDescriptor(made, key)
+      return found && descriptor(found)
     }
     handler.ownKeys = () => {
       for (let i = 0; i < names.length; i++) find(names[i]!)
@@ -218,7 +228,7 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
     if (problem !== undefined) throw new ErrorOf(problem)
   }
 
-  if (config.fn === undefined) {
+  if (self === undefined) {
     const tools = create(null) as Record<string, unknown>
     for (let i = 0; i < config.names.length; i++) define(tools, config.names[i]!, makeTool(config.names[i]!), true)
     define(global, "tools", freeze(tools), true)
@@ -266,13 +276,13 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
       host.bootstrap()
       return global[name]
     }
-    defineProperty(global, name, { get, enumerable: true, configurable: true })
+    defineProperty(global, name, descriptor({ get, enumerable: true, configurable: true }))
   }
 
   /** Whatever the code threw, as text. Reading it can run code, so the realm is closed by now. */
   const fail = (error: unknown, encoding = false) => {
     host.close()
-    const thrower = config.fn === undefined ? "The script" : `fn.${config.fn}`
+    const thrower = self === undefined ? "The script" : `fn.${self}`
     const text = (key: string): string | undefined => {
       try {
         const value = (error as Record<string, unknown>)[key]
@@ -294,7 +304,7 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
     } catch {
       message = `${thrower} threw a value that can't be shown`
     }
-    if (encoding && config.fn !== undefined) host.badValue(message)
+    if (encoding && self !== undefined) host.badValue(message)
     else host.error(name, message, stack, text("code"), text("callId"))
   }
 
@@ -319,7 +329,7 @@ export const guestPrelude = (host: GuestHost, configText: string, encoderFactory
         // First, so nothing that encoding the value sets off, as a proxy can, may call any more.
         if (host.close() > 0) return host.unfinished()
         try {
-          const what = config.fn === undefined ? "The returned value" : "result"
+          const what = self === undefined ? "The returned value" : "result"
           host.value(value === undefined ? undefined : encode(value, what, config.returnLimits))
         } catch (error) {
           fail(error, true)

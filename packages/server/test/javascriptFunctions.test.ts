@@ -385,13 +385,14 @@ describe("isolation", () => {
       leave: {
         body: `
           const registry = new FinalizationRegistry(() => tools.echo())
-          globalThis.self = { registry, me: globalThis, big: new Array(20_000).fill(args.i) }
-          registry.register({}, 1)
+          const held = globalThis.self = { registry, me: globalThis, big: new Array(20_000).fill(args.i), last: {} }
+          registry.register(held.last, 1)
           Promise.resolve().then(() => null).then(() => globalThis.self)
-          return args.i`
+          // Let go once the function is over: collected any earlier, it would make a call of a running one.
+          return new Proxy({ i: args.i }, { ownKeys(target) { held.last = null; return Reflect.ownKeys(target) } })`
       }
     })
-    const code = "let sum = 0; for (let i = 0; i < 400; i++) sum += await fn.leave({ i }); return sum"
+    const code = "let sum = 0; for (let i = 0; i < 400; i++) sum += (await fn.leave({ i })).i; return sum"
     expect(await run(code, { limits: { memoryBytes: 24 * 2 ** 20 } })).toEqual({ value: 79800, logs: [], images: [] })
   })
 
@@ -406,6 +407,26 @@ describe("isolation", () => {
       delete Object.prototype.toJSON
       return value`)
     expect(result.value).toEqual({ margin: 3, message: 'fn.check: args["target"] must be an integer' })
+  })
+
+  it("settles calls whatever the script put on Object.prototype", async () => {
+    const { run } = library({ zz: { body: "throw new Error('no')" }, ok: { body: "return 1" } })
+    for (const [failing, code] of [
+      ["fn.zz({})", "function_failed"],
+      ["tools.fail()", "not_found"]
+    ])
+      for (const field of ["get", "set", "value", "writable"])
+        expect(
+          await run(`
+            const failing = ${failing}
+            Object.prototype.${field} = 1
+            let code
+            try { await failing } catch (e) { code = e.code }
+            const after = [code, await fn.ok(), "zz" in fn, Object.keys(fn).length]
+            delete Object.prototype.${field}
+            return after`)
+        ).toEqual({ value: [code, 1, true, 2], logs: [], images: [] })
+    expect((await run("Object.prototype.fn = 'x'; throw new Error('mine')")).error).toMatch(/^Error: mine/)
   })
 })
 
@@ -584,14 +605,20 @@ describe("failures", () => {
   })
 })
 
+/** Resolves once the code that made this call, or a caller of it, is over. */
+const untilEnded = async ({ ended }: Parameters<JavaScriptOptions["call"]>[2]) => {
+  const until = performance.now() + 5000
+  while (ended() === undefined && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 2))
+}
+
 describe("what is over", () => {
   it("lets nothing start for a function that failed, however far down", async () => {
     const { run, events } = library({
-      outer: { body: "fn.middle().catch(() => {}); await tools.wait({ ms: 30 }); throw new Error('gave up')" },
+      outer: { body: "fn.middle().catch(() => {}); await tools.wait({ by: 'outer' }); throw new Error('gave up')" },
       middle: { body: "return await fn.inner()" },
       inner: {
         body: `
-          await tools.wait({ ms: 120 })
+          await tools.wait({ by: "inner" })
           const said = []
           for (const use of [() => tools.echo(), () => fn.other(), () => showImage("a")])
             try { await use() } catch (e) { said.push(e.message) }
@@ -600,30 +627,273 @@ describe("what is over", () => {
       },
       other: { body: "return 1" }
     })
-    const result = await run("try { await fn.outer() } catch (e) { return e.message }")
+    let begun!: () => void
+    const innerRuns = new Promise<void>((resolve) => (begun = resolve))
+    const calls: Array<string> = []
+    const result = await run("try { await fn.outer() } catch (e) { return e.message }", {
+      call: async (name, args, context) => {
+        calls.push(`${name} ${args.by} in ${context.frame}`)
+        if (args.by === "outer") return innerRuns
+        begun()
+        await untilEnded(context)
+      }
+    })
     expect(result.value).toMatch(/^Error: gave up \(fn\.outer/)
     expect(result.logs).toEqual([
       "Tools can only be called while fn.outer runs; Functions can only be called while fn.outer runs; showImage can only be called while fn.outer runs"
     ])
+    expect(calls).toEqual(["wait outer in 100", "wait inner in 102"])
     expect(events).toEqual([
       "begin 100 outer in null",
       "begin 101 middle in 100",
-      'wait {"ms":30} in 100',
       "begin 102 inner in 101",
-      'wait {"ms":120} in 102',
       "end 102 completed",
       "end 101 completed",
       "end 100 failed function_failed"
     ])
   })
 
-  it("doesn't run a use granted after its caller failed", async () => {
-    const { run, events } = library({
-      outer: { body: "fn.late().catch((e) => {}); throw new Error('gave up')" },
-      late: { body: "await tools.echo()" }
+  /** Twenty calls at once, of which eight can run, and what became of each that failed. */
+  const writes = `
+    await Promise.all(Array.from({ length: 20 }, (_, i) => {
+      const write = tools.write({ i })
+      write.catch((e) => console.log(e.name, e.code, e.message))
+      return write
+    }))`
+  const refusedWrite = (ended: string) => `ToolError caller_ended write: ${ended} ended before this could begin`
+
+  it("starts none of the calls a function had waiting when it ended, and waits for those under way", async () => {
+    const { run, events } = library({ a: { body: writes } })
+    const started: Array<number> = []
+    const early: Array<string | undefined> = []
+    const result = await run("try { await fn.a() } catch (e) { return e.code }", {
+      names: ["write"],
+      call: async (_name, args, context) => {
+        started.push(args.i as number)
+        early.push(context.ended())
+        if (args.i === 0) throw new JavaScriptCallError("full", "Full!")
+        await untilEnded(context)
+        // Long after the refusals, which the function's end doesn't come before.
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        events.push(`wrote ${args.i}: ${context.ended()}`)
+      }
     })
-    expect((await run("try { await fn.outer() } catch (e) { return e.code }")).value).toBe("function_failed")
+    expect(result.value).toBe("full")
+    // Eight, and the one that took the first's place before the function heard that it failed.
+    expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8])
+    expect(early).toEqual(Array(9).fill(undefined))
+    // The end comes after them all, in whatever order their timers fire.
+    expect([events[0], ...events.slice(1, -1).sort(), events.at(-1)]).toEqual([
+      "begin 100 a in null",
+      ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => `wrote ${i}: write: fn.a ended before this could begin`),
+      "end 100 failed full"
+    ])
+    expect(result.logs).toEqual(["ToolError full Full!", ...Array(11).fill(refusedWrite("fn.a"))])
+  })
+
+  it("does the same for functions further down, and leaves others their turn", async () => {
+    const { run, events } = library({
+      outer: { body: "fn.inner().catch(() => {}); await tools.hold(); throw new Error('gave up')" },
+      inner: { body: writes },
+      other: {
+        body: "return (await Promise.all(Array.from({ length: 10 }, (_, i) => tools.echo({ i })))).length"
+      }
+    })
+    const seen: Record<string, Array<unknown>> = { hold: [], write: [], echo: [] }
+    let full!: () => void
+    const filled = new Promise<void>((resolve) => (full = resolve))
+    const result = await run(
+      "return await Promise.all([fn.outer().catch((e) => e.code), fn.other(), tools.echo({ i: 'own' })])",
+      {
+        names: ["hold", "write", "echo"],
+        call: async (name, args, context) => {
+          seen[name]!.push(args.i)
+          if (seen.write!.length === 7) full()
+          if (name === "hold") return filled
+          if (name === "write") await untilEnded(context)
+          return 1
+        }
+      }
+    )
+    expect(result.value).toEqual(["function_failed", 10, 1])
+    expect(seen.echo!.filter((i) => i !== "own")).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    expect(seen.echo).toHaveLength(11)
+    // All that had room beside `hold`, and at most the one that took its place.
+    expect([7, 8]).toContain(seen.write!.length)
+    expect(result.logs).toEqual(Array(20 - seen.write!.length).fill(refusedWrite("fn.outer")))
+    const ends = events.filter((event) => event.startsWith("end") && !event.endsWith("completed"))
+    expect(ends).toEqual([expect.stringMatching(/^end \d+ failed caller_ended$/), "end 100 failed function_failed"])
+  })
+
+  it("lets a host with a queue of its own refuse what the function no longer waits for", async () => {
+    const { run, events } = library({ a: { body: writes } })
+    const written: Array<unknown> = []
+    let line: Promise<unknown> = Promise.resolve()
+    const result = await run("try { await fn.a() } catch (e) { return e.code }", {
+      names: ["write"],
+      call: (_name, args, context) => {
+        const mine = line.then(async () => {
+          const ended = context.ended()
+          if (ended) throw new JavaScriptCallError("caller_ended", ended, { callId: `call-${args.i}` })
+          written.push(args.i)
+          if (args.i === 0) throw new JavaScriptCallError("full", "Full!")
+          await untilEnded(context)
+        })
+        line = mine.catch(() => undefined)
+        return mine
+      }
+    })
+    expect(result.value).toBe("full")
+    expect(written).toEqual([0, 1])
+    expect(result.logs).toEqual(["ToolError full Full!", ...Array(18).fill(refusedWrite("fn.a"))])
+    expect(events).toEqual(["begin 100 a in null", "end 100 failed full"])
+  })
+
+  it("starts nothing that waited when the script is stopped", async () => {
+    const { run, events } = library({ a: { body: writes } })
+    const stop = new AbortController()
+    const started: Array<unknown> = []
+    let ended: (() => string | undefined) | undefined
+    const result = await run("await fn.a()", {
+      names: ["write"],
+      signal: stop.signal,
+      call: async (_name, args, context) => {
+        ended = context.ended
+        if (started.push(args.i) === 8) setTimeout(() => stop.abort(), 20)
+        await new Promise((resolve) => context.signal.addEventListener("abort", resolve))
+      }
+    })
+    expect(result.error).toBe("The script was stopped")
+    expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    expect(ended!()).toBe("write: the script ended before this could begin")
+    expect(events).toEqual(["begin 100 a in null"])
+  })
+
+  it("asks for a use once every call before it has started, not finished", async () => {
+    const table = library({ one: { body: "return 1" } })
+    const { events, functions } = table
+    let running = 0
+    let runningAtBegin: number | undefined
+    let release!: () => void
+    const begun = new Promise<void>((resolve) => (release = resolve))
+    const result = await table.run(
+      `const reads = Array.from({ length: 20 }, (_, i) => tools.read({ i }))
+       const one = await fn.one()
+       return [one, (await Promise.all(reads)).length]`,
+      {
+        names: ["read"],
+        call: async (_name, args) => {
+          events.push(`read ${args.i}`)
+          running++
+          // Twelve end, so that the last can start. The other eight outlast the wait.
+          await ((args.i as number) < 12 ? new Promise((resolve) => setTimeout(resolve, 5)) : begun)
+          running--
+        },
+        functions: {
+          ...functions,
+          load: (fn, signal) => (events.push(`load ${fn.name}`), functions.load(fn, signal)),
+          begin: (fn, parent, signal) => {
+            runningAtBegin = running
+            release()
+            return functions.begin(fn, parent, signal)
+          }
+        }
+      }
+    )
+    expect(result).toEqual({ value: [1, 20], logs: [], images: [] })
     expect(events).toEqual([
+      ...Array.from({ length: 20 }, (_, i) => `read ${i}`),
+      "load one",
+      "begin 100 one in null",
+      "end 100 completed"
+    ])
+    expect(runningAtBegin).toBe(8)
+  })
+
+  it("refuses a use whose caller ends while it waits behind others' calls", async () => {
+    const table = library({
+      outer: { body: "fn.late().catch((e) => console.log(e.code)); throw new Error('gave up')" },
+      late: { body: "return 1" }
+    })
+    const { events, functions } = table
+    let release!: () => void
+    const ended = new Promise<void>((resolve) => (release = resolve))
+    const started: Array<unknown> = []
+    const result = await table.run(
+      `const outer = fn.outer().catch((e) => e.code)
+       // They take every place, and don't end before the function does.
+       const own = Array.from({ length: 20 }, (_, i) => tools.echo({ i }))
+       return [await outer, (await Promise.all(own)).length]`,
+      {
+        call: async (_name, args) => (started.push(args.i), await ended),
+        functions: {
+          ...functions,
+          end: async (...input) => {
+            events.push(`${started.length} started`)
+            release()
+            return functions.end(...input)
+          }
+        }
+      }
+    )
+    expect(result.value).toEqual(["function_failed", 20])
+    expect(result.logs).toEqual(["caller_ended"])
+    expect(table.loaded).toEqual(["outer"])
+    expect(events).toEqual(["begin 100 outer in null", "8 started", "end 100 failed function_failed"])
+    expect(started).toEqual(Array.from({ length: 20 }, (_, i) => i))
+  })
+
+  /** A function that fails once this step of `fn.late` was asked for, and before it's answered. */
+  const failsDuring = async (step: "load" | "begin") => {
+    const table = library({
+      outer: {
+        body: `
+          for (const name of ["late", "later"]) fn[name]().catch((e) => console.log(e.code, e.message))
+          tools.wait({ for: "end" }).catch(() => {})
+          await tools.wait({ for: "step" })
+          throw new Error("gave up")`
+      },
+      late: { body: "await tools.echo()" },
+      later: { body: "return 1" }
+    })
+    let asked!: () => void
+    const stepAsked = new Promise<void>((resolve) => (asked = resolve))
+    let over!: () => void
+    const outerOver = new Promise<void>((resolve) => (over = resolve))
+    const held = async (fn: JavaScriptFunction, at: "load" | "begin") => {
+      if (fn.name !== "late" || at !== step) return
+      asked()
+      await outerOver
+    }
+    const { load, begin } = table.functions
+    const result = await table.run("try { await fn.outer() } catch (e) { return e.code }", {
+      call: async (_name, args, context) => {
+        if (args.for === "step") return stepAsked
+        await untilEnded(context)
+        over()
+      },
+      functions: {
+        ...table.functions,
+        load: async (fn, signal) => (await held(fn, "load"), load(fn, signal)),
+        begin: async (fn, parent, signal) => (await held(fn, "begin"), begin(fn, parent, signal))
+      }
+    })
+    expect(result.value).toBe("function_failed")
+    // A use that was begun hears later than one that wasn't.
+    expect(result.logs.sort()).toEqual(
+      ["late", "later"].map((name) => `caller_ended fn.${name}: fn.outer ended before this could begin`)
+    )
+    // The other one was only waiting its turn.
+    expect(table.loaded).toEqual(["outer", "late"])
+    return table.events
+  }
+
+  it("begins no use its caller no longer waits for", async () => {
+    expect(await failsDuring("load")).toEqual(["begin 100 outer in null", "end 100 failed function_failed"])
+  })
+
+  it("doesn't run a use granted after its caller failed", async () => {
+    expect(await failsDuring("begin")).toEqual([
       "begin 100 outer in null",
       "begin 101 late in 100",
       "end 101 failed caller_ended",
