@@ -61,7 +61,7 @@ type SetupAt = Effect.Success<ReturnType<typeof setupAt>>
 type Find = (kind: EntityKind, value: unknown) => Effect.Effect<LibraryRef, unknown>
 
 /** A built-in by id or name, else the user's own by the rule for any library item. */
-const chosenWorkflow = (ctx: ToolContext, find: Find, wanted: string) =>
+export const chosenWorkflow = (ctx: ToolContext, find: Find, wanted: string) =>
   Effect.gen(function* () {
     const byId = isBuiltinRef(wanted) ? getBuiltinWorkflow(wanted) : undefined
     if (byId) return byId.ref
@@ -339,7 +339,8 @@ export const presetBrought = ({ reader, userId }: ToolContext, change: DefaultsI
 export const bindDefaultsChange = (ctx: ToolContext, change: DefaultsInstead) =>
   Effect.gen(function* () {
     const { sight, storyAt, reader, userId } = ctx
-    if (change.model === undefined && change.preset === undefined) return
+    // Another default changes nothing here; the writer still checks the items it chooses.
+    if (change.model === undefined && change.preset === undefined) return yield* recordOpened(ctx, [], {})
     const bring = Effect.gen(function* () {
       const brought = yield* presetBrought(ctx, change)
       return { brought, proved: brought === null ? {} : { brought: yield* versionOf(ctx, { ref: brought }) } }

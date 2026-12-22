@@ -58,6 +58,23 @@ const refusedAll = (f: Fixture, grants: Grants, steps: ReadonlyArray<Step>) =>
     assert.deepStrictEqual(yield* cast(f), before)
   })
 
+/** A preset, a workflow and a persona the assistant hasn't seen, and the default each may become. */
+const unseen = (f: Fixture) =>
+  Effect.gen(function* () {
+    const preset = yield* f.preset("Secret preset", "SECRET WORDS")
+    const { doc } = getBuiltinWorkflow("ttrpg-gm")!
+    const workflow = yield* f.api.CreateWorkflow({ label: "Secret workflow", doc })
+    const persona = yield* f.api.CreateCard({ label: "Secret persona", name: "Secret persona" })
+    yield* (yield* Writer).SetEntityTags({ userId: f.userId, entityId: persona.entityId, tags: ["persona"] })
+    const saved = Effect.map(f.api.GetGenerationDefaults(), (now) => ({
+      workflow: now.workflow ?? null,
+      summaries: now.lcm?.preset ?? null,
+      persona: now.persona ?? null
+    }))
+    return { preset, workflow, persona, saved }
+  })
+const defaultsTo = (change: Record<string, unknown>): Step => ["change_generation_defaults", { change }]
+
 describe("a setup change opens nothing by itself", () => {
   it.live("unlocking the preset: Off refuses, Ask first asks its class, Allowed says so on the card", () =>
     Effect.gen(function* () {
@@ -246,6 +263,73 @@ describe("a setup change opens nothing by itself", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
+  it.live("the default workflow, summary preset and persona are ones the assistant may open too", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const { preset, workflow, persona, saved } = yield* unseen(f)
+      const none = yield* saved
+      const choices = [
+        { change: { workflow: workflow.id }, named: { workflow: "Secret workflow" }, asks: "library.presets" },
+        {
+          change: { lcm: { preset: preset.id } },
+          named: { lcm: { preset: "Secret preset" } },
+          asks: "library.presets"
+        },
+        { change: { persona: persona.entityId }, named: { persona: "Secret persona" }, asks: "library.cards" }
+      ] as const
+      const steps = choices.map((one) => defaultsTo(one.change))
+      const off: Grants = [...OFF, { capability: "library.cards", mode: "off" }]
+      yield* refusedAll(f, off, steps)
+      const alone = yield* f.reply(yield* f.api.CreateWorkshop({ grants: off }), steps, "allow")
+      assert.deepStrictEqual(failed(alone), [true, true, true])
+      assert.lengthOf(alone.asked, 0)
+      for (const { change, named, asks } of choices) {
+        const denied = yield* f.reply(yield* f.beside(), [defaultsTo(change)], "deny")
+        assert.deepStrictEqual(failed(denied), [true], denied.results[0]!.text)
+        assert.deepStrictEqual(yield* saved, none)
+        // By name too, as any library item is, and saved by its id.
+        for (const given of [change, named]) {
+          const asked = yield* f.reply(yield* f.beside(), [defaultsTo(given)], "allow")
+          assert.deepStrictEqual(failed(asked), [false], asked.results[0]!.text)
+          assert.deepStrictEqual(
+            asked.asked.map((one) => one.capability),
+            [asks]
+          )
+          assert.include(asked.asked[0]!.scoped!.line, "Secret")
+          assert.notDeepEqual(yield* saved, none)
+          yield* f.api.ChangeGenerationDefaults({ change: { workflow: null, persona: null, lcm: { preset: null } } })
+        }
+      }
+      // The app's own, and none, are nobody's secret.
+      const free = yield* f.reply(yield* f.beside(off), [
+        defaultsTo({ workflow: "builtin:ttrpg-gm", persona: null, lcm: { preset: null, withNotes: true } }),
+        defaultsTo({ workflow: null })
+      ])
+      assert.deepStrictEqual(failed(free), [false, false], JSON.stringify(free.results))
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("a summary preset and a default workflow put nothing in view beside the story", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const { preset, workflow } = yield* unseen(f)
+      const book = yield* bookOn(f, "Secret", preset.id)
+      const change = { workflow: workflow.id, lcm: { withPreset: "specific", preset: preset.id } } as const
+      // Chosen by the user: the story's own summaries use it, and the assistant still may not look.
+      yield* f.api.ChangeGenerationDefaults({ change })
+      yield* refusedAll(f, OFF, [["read_preset", { preset: preset.id }], readBook(book.id)])
+      const facts = JSON.stringify(yield* f.facts(yield* f.beside(OFF)))
+      for (const hidden of ["Secret", preset.id, preset.entityId, workflow.id, workflow.entityId])
+        assert.notInclude(facts, hidden)
+      // Chosen by an assistant that may open presets: its books stay closed, so none is asked for.
+      yield* f.api.ChangeGenerationDefaults({ change: { workflow: null, lcm: { preset: null } } })
+      const chosen = yield* f.reply(yield* f.beside(BOOKS_OFF), [defaultsTo(change), readBook(book.id)], "allow")
+      assert.deepStrictEqual(failed(chosen), [false, true], JSON.stringify(chosen.results))
+      assert.lengthOf(chosen.asked, 0)
+      yield* refusedAll(f, OFF, [["read_preset", { preset: preset.id }], readBook(book.id)])
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
   const LORE_OFF: Grants = [{ capability: "library.lorebooks", mode: "off" }]
   /** Allowed, but only after the user did this while the question was open. */
   const answeredAfter = (
@@ -397,7 +481,7 @@ describe("a setup change opens nothing by itself", () => {
   )
 
   const config = testConfig()
-  /** `change_chat` of a running reply, with its reader and what its sight does replaced. */
+  /** A setup tool of a running reply (`change_chat`, unless named), with its reader and what its sight does replaced. */
   const running = (f: Fixture, grants: Grants, over: Partial<Reader["Service"]> = {}) =>
     Effect.gen(function* () {
       const workshop = yield* f.beside(grants)
@@ -414,17 +498,20 @@ describe("a setup change opens nothing by itself", () => {
         }
       ])
       const registry = yield* ExecutionRegistry
-      const tool = toolForKind(registry, "workshop", "change_chat")!
-      const run = (change: Record<string, unknown>, before: Effect.Effect<unknown, unknown> = Effect.void) =>
-        tool.execute(
+      const run = (
+        change: Record<string, unknown>,
+        before: Effect.Effect<unknown, unknown> = Effect.void,
+        tool = "change_chat"
+      ) =>
+        toolForKind(registry, "workshop", tool)!.execute(
           {
             ...context,
             // The last thing worked out before the write is where the reply looks from.
             sight: { ...context.sight, position: Effect.tap(context.sight.position!, () => before) as never },
             writer: yieldedWriter,
-            toolCallId: `call-${change._tag}`
+            toolCallId: `call-${JSON.stringify(change)}`
           },
-          { chat: f.story.chat.id, change } as never
+          (tool === "change_chat" ? { chat: f.story.chat.id, change } : { change }) as never
         )
       const yieldedWriter = yield* Writer
       return { workshop, run }
@@ -492,6 +579,21 @@ describe("a setup change opens nothing by itself", () => {
         assert.isTrue(refused.isError, `${change._tag}: ${refused.text}`)
         assert.include(refused.text, "no longer has access")
         assert.deepStrictEqual(yield* cast(f), before)
+      }
+      // A default it chooses goes the same way, though it changes nothing about this story.
+      const { preset, persona, saved } = yield* unseen(f)
+      const none = yield* saved
+      for (const [capability, change] of [
+        ["library.presets", { workflow: workflow.id }],
+        ["library.presets", { lcm: { preset: preset.id } }],
+        ["library.cards", { persona: persona.entityId }]
+      ] as const) {
+        const { workshop, run } = yield* running(f, [{ capability, mode: "allow" }])
+        const off = f.api.SetWorkshopGrant({ chatId: workshop.id, capability, mode: "off" })
+        const refused = yield* run(change, off, "change_generation_defaults")
+        assert.isTrue(refused.isError, `${JSON.stringify(change)}: ${refused.text}`)
+        assert.include(refused.text, "no longer has access")
+        assert.deepStrictEqual(yield* saved, none)
       }
       const { run } = yield* running(f, [
         { capability: "library.presets", mode: "allow" },
