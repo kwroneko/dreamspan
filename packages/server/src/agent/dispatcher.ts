@@ -11,9 +11,9 @@ import {
 } from "@earendil-works/pi-ai"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { isDeepStrictEqual } from "node:util"
-import { loadsAt, type ToolLoad } from "../providers/toolLoading.ts"
+import { loadsAt, type ToolLoad, type ToolLoadingRequest } from "../providers/toolLoading.ts"
 import type { FrozenTool } from "./tools.ts"
-import { LOADERS, loadPoints, loadedSet, sentCalls } from "./toolLoading.ts"
+import { LOADERS, loadedSet, loadPoints, pairedLoads, sentCalls } from "./toolLoading.ts"
 
 export const CALL_TOOL = "call_tool"
 export const dispatcherDefinition: Tool = {
@@ -180,6 +180,35 @@ export const dispatcherMessages = (
     return dispatched.get(m.toolCallId) ? { ...m, toolName: CALL_TOOL } : m
   })
 }
+
+/**
+ * How the definitions a run sends go on the wire: with `call_tool` among them, deferred ones aren't
+ * declared but travel as text at their load points (`dispatcherMessages`).
+ */
+export const wireDefinitions = (definitions: ReadonlyArray<FrozenTool>) => {
+  const dispatch = definitions.some((t) => t.name === CALL_TOOL)
+  return {
+    dispatch,
+    declared: dispatch ? definitions.filter((t) => !t.deferred) : definitions,
+    deferred: definitions.flatMap((t): Array<Tool> =>
+      t.deferred ? [{ name: t.name, description: t.description, parameters: t.parameters as Tool["parameters"] }] : []
+    )
+  }
+}
+
+/** What the provider transforms and the inspector are told of `deferred`; `messages` as recorded, not dispatched. */
+export const deferredLoading = (
+  wire: { readonly dispatch: boolean; readonly deferred: ReadonlyArray<Tool> },
+  api: string,
+  messages: ReadonlyArray<Message>
+): ToolLoadingRequest | undefined =>
+  wire.deferred.length === 0
+    ? undefined
+    : {
+        api: wire.dispatch ? "dispatcher" : api,
+        deferred: wire.deferred,
+        loads: pairedLoads(messages, new Set(wire.deferred.map((t) => t.name)))
+      }
 
 /**
  * The tools a request is counted with when a workshop decides whether to summarize its run
