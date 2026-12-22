@@ -6,7 +6,7 @@
 // The rows come from the script journal, never from the transcript, so what the model was really
 // sent stays the inspector's to show. They sit inside the Steps panel and are read once it is open,
 // so spoiler-safe mode, which keeps that panel folded, covers the script and its calls as one.
-import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
+import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import type { ScriptCallView, ScriptDetail } from "@dreamspan/shared/scriptSteps.ts"
 import type { Version } from "@dreamspan/shared/chat.ts"
@@ -25,7 +25,9 @@ import { attachmentPicture } from "../attachmentPictures.ts"
 import { bytesLabel } from "../../mcp/data.ts"
 import { storedStepsRevision, type ChatSession } from "../session.ts"
 import {
-  ownStep,
+  atWork,
+  placed,
+  readSoon,
   SCRIPT_POLL_MS,
   scriptDetailAtom,
   scriptEnd,
@@ -36,7 +38,8 @@ import {
   StepRunContext,
   tookText,
   useScriptSections,
-  versionScriptsAtom
+  versionScriptsAtom,
+  waits
 } from "./scripts.ts"
 import { PlainStepRow } from "./Steps.tsx"
 import { useStepActions } from "./stepActions.ts"
@@ -50,6 +53,7 @@ const unread = Atom.make(AsyncResult.initial<ScriptDetail, never>())
 
 /** The step's script: read again when the step changes, and every so often while it runs. */
 function useStepScript(version: Version, step: ToolStep) {
+  const registry = useContext(RegistryContext)
   const atom = versionScriptsAtom(version.id)
   const result = useAtomValue(atom)
   const refresh = useAtomRefresh(atom)
@@ -59,49 +63,71 @@ function useStepScript(version: Version, step: ToolStep) {
   const scripts = Option.getOrNull(AsyncResult.value(result))
   const script = scripts && scriptOf(scripts, step, run)
   const missing = scripts !== null && script === null
-  const seen = `${step.status}:${step.progress ?? ""}:${step.approval?.toolCallId ?? ""}:${revision}`
+  // What a call says of its progress, several times a second, changes nothing in the list.
+  const seen = `${step.status}:${step.approval?.toolCallId ?? ""}:${step.subagent?.status ?? ""}:${revision}`
   const last = useRef<string | null>(null)
   useEffect(() => {
     const before = last.current
     last.current = seen
     // Another row's earlier read may be older than this script.
-    if (before === null ? missing : before !== seen) refresh()
-  }, [seen, missing, refresh])
-  const live = step.status === "running" || step.status === "waiting" || script?.status === "running"
+    if (before === null ? missing : before !== seen) readSoon(`scripts ${version.id}`, refresh)
+  }, [seen, missing, refresh, version.id])
+  const live =
+    step.status === "running" ||
+    step.status === "waiting" ||
+    script?.status === "running" ||
+    // Its detached subagents work on after it.
+    (script?.working ?? 0) > 0
   useEffect(() => {
     // After the last read ends, so a slow connection still gets one through.
     if (!live || result.waiting) return
-    const timer = setTimeout(refresh, AsyncResult.isFailure(result) ? 3 * SCRIPT_POLL_MS : SCRIPT_POLL_MS)
+    // One read serves every script of the reply: the first row whose time is up asks for it.
+    const read = () => {
+      if (!registry.get(atom).waiting) refresh()
+    }
+    const timer = setTimeout(read, AsyncResult.isFailure(result) ? 3 * SCRIPT_POLL_MS : SCRIPT_POLL_MS)
     return () => clearTimeout(timer)
-  }, [live, result, refresh])
+  }, [live, result, refresh, registry, atom])
   return { script, missing, failed: AsyncResult.isFailure(result) && scripts === null, refresh }
 }
 
-/** The opened script, read again when a call of it was made, asked or ended. */
-function useScriptDetail(version: Version, script: ReturnType<typeof scriptOf>, wanted: boolean) {
+/**
+ * The opened script, read again when a call of it was made, asked or ended, and after a failed read.
+ * What an earlier read showed stays, with the failure said beside it.
+ */
+function useScriptDetail(version: Version, script: ReturnType<typeof scriptOf>, step: ToolStep, wanted: boolean) {
   const atom = wanted && script ? scriptDetailAtom(`${version.id} ${script.id}`) : unread
   const result = useAtomValue(atom)
   const refresh = useAtomRefresh(atom)
+  const detail = Option.getOrNull(AsyncResult.value(result))
+  const failed = AsyncResult.isFailure(result)
   const stamp = wanted && script ? scriptStamp(script) : null
+  // The live step hears of a question or subagent before the list does.
+  const seen =
+    stamp &&
+    `${stamp} ${step.approval?.toolCallId ?? ""} ${step.subagent?.rolloutId ?? ""}:${step.subagent?.status ?? ""}`
+  // One read while the row was open before may be older than the script is now.
+  const behind = stamp !== null && detail !== null && scriptStamp(detail) !== stamp
   const last = useRef<string | null>(null)
   useEffect(() => {
     const before = last.current
-    last.current = stamp
-    if (before !== null && stamp !== null && before !== stamp) refresh()
-  }, [stamp, refresh])
-  const detail = Option.getOrNull(AsyncResult.value(result))
+    last.current = seen
+    if (seen !== null && (before === null ? behind : before !== seen)) refresh()
+  }, [seen, behind, refresh])
   // A subagent at work changes nothing the script counts.
-  const delegating = detail?.calls.some((call) => call.step.status === "running" && call.step.subagent) ?? false
+  const delegating = detail?.calls.some((call) => atWork(call.step.subagent)) ?? false
   useEffect(() => {
-    if (!delegating || result.waiting) return
-    const timer = setTimeout(refresh, SCRIPT_POLL_MS)
+    if (result.waiting || !(failed || delegating)) return
+    const timer = setTimeout(refresh, failed ? 3 * SCRIPT_POLL_MS : SCRIPT_POLL_MS)
     return () => clearTimeout(timer)
-  }, [delegating, result, refresh])
-  return {
-    detail,
-    failed: AsyncResult.isFailure(result) && detail === null,
-    refresh
-  }
+  }, [failed, delegating, result, refresh])
+  return { detail, failed, refresh }
+}
+
+/** The code as the step has it, before its script is read. */
+const submitted = (args: unknown) => {
+  const code = (args as { readonly code?: unknown } | null | undefined)?.code
+  return typeof code === "string" && code !== "" ? code : null
 }
 
 function Unreadable({ retry }: { retry: () => void }) {
@@ -134,8 +160,13 @@ export function ScriptRow({
   const actions = useStepActions()
   const sections = useScriptSections()
   const { script, missing, failed, refresh } = useStepScript(version, step)
-  const waiting = (script?.counts.waiting ?? 0) > 0
-  const read = useScriptDetail(version, script, open || waiting)
+  const asks = (script?.counts.waiting ?? 0) > 0
+  const read = useScriptDetail(
+    version,
+    script,
+    step,
+    open || asks || step.status === "waiting" || step.subagent?.status === "waiting"
+  )
   // A run refuses a call before its script starts, and older runs had no journal.
   if (missing && step.status !== "running" && step.status !== "waiting") return plain
   if (failed)
@@ -150,8 +181,14 @@ export function ScriptRow({
 
   const end = script ? scriptEnd(script.status) : null
   const result = cleanToolResultDisplay(step.result ?? script?.preview ?? "").text
-  const asking = read.detail?.calls.filter((call) => call.step.status === "waiting") ?? []
-  const own = ownStep(step, read.detail?.calls ?? [])
+  const now = placed(step, read.detail?.calls ?? [], { asking: asks && !read.failed, open })
+  const detail = read.detail && { ...read.detail, calls: now.calls }
+  const asking = now.calls.filter(waits)
+  // Shown on this row only while the call it belongs to isn't read yet.
+  const own = now.own
+  const ownAsks = own.approval !== undefined || own.subagent?.status === "waiting"
+  const waiting = asks || own.status === "waiting" || asking.length > 0 || ownAsks
+  const source = detail?.source ?? submitted(step.args)
   return (
     <li
       className="flex flex-col gap-1"
@@ -184,47 +221,54 @@ export function ScriptRow({
           </button>
         </Tooltip>
         <span className="mt-0.5 ml-auto flex shrink-0 items-center gap-1" data-step-status={step.status}>
-          {waiting || step.status === "waiting" ? (
+          {waiting ? (
             <>
               <Icon name="help" size={14} className="text-warning" />
               <span className="sr-only">Waiting for you</span>
             </>
-          ) : end === null && step.status === "running" ? (
+          ) : end === null && own.status === "running" ? (
             <>
               <Spinner className="size-3.5" />
               <span className="sr-only">Running</span>
             </>
           ) : (
-            <Ended text={end?.text ?? "Failed"} done={end?.done ?? step.status === "done"} />
+            <Ended
+              text={end?.text ?? (step.status === "done" ? "Done" : "Failed")}
+              done={end?.done ?? step.status === "done"}
+            />
           )}
         </span>
       </div>
-      {!open && asking.length > 0 && (
-        <div className="ml-5 flex flex-col gap-1.5" data-script-asking={script!.id}>
-          <Disclosure title="The code this comes from" hint="Shows the whole script this call is part of.">
-            <Code text={read.detail!.source} />
-          </Disclosure>
-          <Calls calls={asking} script={read.detail!} version={version} session={session} label="What it asks" />
+      {!open && (asking.length > 0 || ownAsks) && (
+        <div className="ml-5 flex flex-col gap-1.5" data-script-asking={script?.id ?? step.id}>
+          {source !== null && (
+            <Disclosure title="The code this comes from" hint="Shows the whole script this call is part of.">
+              <Code text={source} />
+            </Disclosure>
+          )}
+          {detail && asking.length > 0 && (
+            <Calls calls={asking} script={detail} version={version} session={session} label="What it asks" />
+          )}
         </div>
       )}
       {open && (
         <div id={id} className="ml-5 flex flex-col gap-2 border-l-2 border-border pl-3 text-xs">
-          {read.detail
+          {detail
             ? sections.map((section) => (
-                <section.component
-                  key={section.id}
-                  script={read.detail!}
-                  step={step}
-                  version={version}
-                  session={session}
-                />
+                <section.component key={section.id} script={detail} step={step} version={version} session={session} />
               ))
             : !read.failed && <p className="text-muted">Loading the script…</p>}
         </div>
       )}
       {read.failed && <Unreadable retry={read.refresh} />}
       {actions.map((action) => (
-        <action.component key={action.id} step={own} version={version} session={session} />
+        <action.component
+          key={action.id}
+          step={own}
+          version={version}
+          session={session}
+          {...(script ? { script: { id: script.id, changes: script.changes } } : {})}
+        />
       ))}
     </li>
   )
@@ -299,7 +343,7 @@ function Calls({
         <Call
           key={call.step.id}
           call={call}
-          index={script.calls.indexOf(call)}
+          index={script.calls.findIndex((one) => one.step.id === call.step.id)}
           script={script}
           version={version}
           session={session}
@@ -322,19 +366,31 @@ function Call({
   version: Version
   session: ChatSession
 }) {
-  const [whole, setWhole] = useState<Pick<ScriptCallView, "step" | "data"> | null>(null)
-  const [loading, setLoading] = useState<"no" | "yes" | "failed">("no")
-  const showAll = async () => {
-    setLoading("yes")
-    const result = await session.call((client) =>
-      client("GetStepScript", { versionId: version.id, scriptId: script.id, callId: read.step.id })
-    )
-    const found = result.ok ? result.value.calls[0] : undefined
-    if (found) setWhole(found)
-    setLoading(found ? "no" : "failed")
-  }
+  const [wanted, setWanted] = useState(0)
+  const [got, setGot] = useState<{ readonly key: string; readonly call: ScriptCallView | null } | null>(null)
+  const callId = read.step.id
+  const settled = read.outcome !== null
+  // Asked again once the call has ended: what was read before then lacks its result.
+  const key = `${script.id} ${callId} ${settled} ${wanted}`
+  useEffect(() => {
+    if (wanted === 0) return
+    let current = true
+    void session
+      .call((client) => client("GetStepScript", { versionId: version.id, scriptId: script.id, callId }))
+      .then((result) => {
+        if (current) setGot({ key, call: result.ok ? (result.value.calls[0] ?? null) : null })
+      })
+    return () => {
+      current = false
+    }
+  }, [wanted, key, session, version.id, script.id, callId])
+  const whole = got?.call && (got.call.outcome !== null || !settled) ? got.call : null
+  const loading = wanted > 0 && got?.key !== key
+  const failed = wanted > 0 && !loading && whole === null
   // The uncut bodies, with everything else as last read.
-  const step = whole ? { ...read.step, args: whole.step.args, result: whole.step.result ?? "" } : read.step
+  const { result: cut, ...rest } = read.step
+  const result = whole ? whole.step.result : cut
+  const step = { ...rest, ...(whole ? { args: whole.step.args } : {}), ...(result === undefined ? {} : { result }) }
   const data = whole ? whole.data : read.data
   const facts = [
     ...(read.ms !== null && read.ms >= 1000 ? [tookText(read.ms)] : []),
@@ -350,7 +406,14 @@ function Call({
     ...(read.truncated ? ["Only the start of its result was kept"] : [])
   ]
   return (
-    <PlainStepRow step={step} index={index} version={version} session={session} call={read}>
+    <PlainStepRow
+      step={step}
+      index={index}
+      version={version}
+      session={session}
+      call={read}
+      script={{ id: script.id, changes: script.changes, effects: script.calls.flatMap((call) => call.effects) }}
+    >
       {(facts.length > 0 || (read.error && read.outcome !== "completed")) && (
         <div className="ml-5 text-xs text-muted [overflow-wrap:anywhere]">
           {read.error && read.outcome !== "completed" && <p className="text-text">{read.error.message}</p>}
@@ -367,13 +430,13 @@ function Call({
           <Button
             size="chip"
             variant="ghost"
-            pending={loading === "yes"}
+            pending={loading}
             hint="This call’s arguments and result are long: loads the rest of them."
-            onClick={() => void showAll()}
+            onClick={() => setWanted(wanted + 1)}
           >
             Show all of it
           </Button>
-          {loading === "failed" && (
+          {failed && (
             <span role="alert" className="text-danger">
               It couldn’t be read. Try again.
             </span>

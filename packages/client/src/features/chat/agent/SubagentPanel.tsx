@@ -62,7 +62,8 @@ const isActive = (row: SubagentRow) => ["running", "waiting", "queued"].includes
 export function SubagentPanel(props: StepActionProps) {
   const row = props.step.subagent
   if (!row) return null
-  return row.detached && isActive(row) ? (
+  // A script's row is read with the script, again and again while it works.
+  return row.detached && isActive(row) && !props.script ? (
     <DetachedPanel key={row.rolloutId} {...props} initial={row} />
   ) : (
     <Panel {...props} row={row} />

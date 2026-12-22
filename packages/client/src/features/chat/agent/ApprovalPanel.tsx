@@ -4,10 +4,11 @@
 // assistant do this kind of thing here without asking; Decline tells it not to, with a note if the
 // user writes one. The answer names the call's arguments' digest, so it holds for this call only.
 import { syncClientPlugins } from "../../../pluginLifecycle.ts"
-import { useCaller } from "../../editor/caller.ts"
+import { type Caller, useCaller } from "../../editor/caller.ts"
 import { useDurableText } from "../../editor/durable.tsx"
 import { StoryScope } from "../../workshop/StoryScope.tsx"
 import type { ApprovalAnswer } from "@dreamspan/shared/workshopApi.ts"
+import type { Version } from "@dreamspan/shared/chat.ts"
 import { type ReactNode, useState } from "react"
 import { ErrorAlert, useAction } from "../../../actions.tsx"
 import { Button } from "../../../ui/Button.tsx"
@@ -31,12 +32,60 @@ const rerunFacts = (rerun: NonNullable<NonNullable<StepActionProps["step"]["appr
     : `The app had sent it to ${rerun.connection} at ${at} and got no answer.`
 }
 
-export function ApprovalPanel({ step, version }: StepActionProps) {
+export function ApprovalPanel({ step, version, script }: StepActionProps) {
   const approval = step.status === "waiting" ? step.approval : undefined
-  return approval ? <WaitingApproval approval={approval} version={version} /> : null
+  // One call may ask again: its permit first, then what its work needs.
+  return approval ? (
+    <WaitingApproval
+      key={`${approval.toolCallId} ${approval.digest}`}
+      approval={approval}
+      version={version}
+      stepId={step.id}
+      scriptId={script?.id}
+    />
+  ) : null
 }
 
-function WaitingApproval({ approval, version }: { approval: Prompt; version: StepActionProps["version"] }) {
+/**
+ * Whether the plugin an allowed call turns on is on: null while the call goes on, false once it
+ * ended without, or can't be followed. A script's call is in no transcript, so it is read alone from
+ * its script; before the script is known, the step it is shown on ends after it.
+ */
+const pluginOn = async (
+  call: Caller,
+  versionId: Version["id"],
+  toolCallId: string,
+  stepId: string,
+  scriptId: string | undefined
+): Promise<boolean | null> => {
+  if (scriptId !== undefined) {
+    const read = await call((client) => client("GetStepScript", { versionId, scriptId, callId: toolCallId }))
+    const child = read.ok ? read.value.calls[0] : undefined
+    if (!child) return false
+    return child.effects.some((e) => e.kind === "plugin.enable") || (child.outcome === null ? null : false)
+  }
+  const nested = toolCallId !== stepId
+  const steps = await call((client) => client("GetRolloutSteps", { versionId }))
+  const effects = await call((client) => client("ListVersionEffects", { versionId }))
+  if (!steps.ok || !effects.ok) return false
+  if (effects.value.some((e) => e.toolCallId === toolCallId && e.kind === "plugin.enable")) return true
+  const ended = steps.value.some(
+    (s) => s.kind === "tool" && s.id === stepId && (s.status === "error" || (nested && s.status === "done"))
+  )
+  return ended ? false : null
+}
+
+function WaitingApproval({
+  approval,
+  version,
+  stepId,
+  scriptId
+}: {
+  approval: Prompt
+  version: Version
+  stepId: string
+  scriptId: string | undefined
+}) {
   const action = useAction()
   const call = useCaller()
   const [answering, setAnswering] = useState<ApprovalAnswer | null>(null)
@@ -70,20 +119,11 @@ function WaitingApproval({ approval, version }: { approval: Prompt; version: Ste
       // even if the completed steps fold and unmount this panel. Other tabs keep their reload notice.
       void (async () => {
         const until = Date.now() + 60000
-        while (Date.now() < until) {
-          const effects = await call((client) => client("ListVersionEffects", { versionId: version.id }))
-          if (!effects.ok) return
-          if (effects.value.some((e) => e.toolCallId === approval.toolCallId && e.kind === "plugin.enable")) {
-            await syncClientPlugins()
-            return
-          }
-          const steps = await call((client) => client("GetRolloutSteps", { versionId: version.id }))
-          if (
-            !steps.ok ||
-            steps.value.some((s) => s.kind === "tool" && s.id === approval.toolCallId && s.status === "error")
-          )
-            return
-          await new Promise((resolve) => setTimeout(resolve, 200))
+        for (let wait = 200; Date.now() < until; wait = Math.min(2000, wait * 1.5)) {
+          const on = await pluginOn(call, version.id, approval.toolCallId, stepId, scriptId)
+          if (on) await syncClientPlugins()
+          if (on !== null) return
+          await new Promise((resolve) => setTimeout(resolve, wait))
         }
       })().catch(() => undefined)
     }

@@ -60,7 +60,7 @@ import {
 } from "./steps.ts"
 import { Ended, ScriptRow } from "./ScriptSteps.tsx"
 import { outcomeText } from "./scripts.ts"
-import { useStepActions, waitsForUser } from "./stepActions.ts"
+import { type StepActionProps, useStepActions, waitsForUser } from "./stepActions.ts"
 
 const effectIcon: Record<Extract<RolloutStep, { kind: "tool" }>["effect"], IconName> = {
   read: "search",
@@ -170,10 +170,12 @@ export function PlainStepRow({
   version,
   session,
   call,
+  script,
   children
 }: StepRowProps & {
   /** A script's call: how it ended and what it changed, which a direct step reads from its reply. */
   call?: Pick<ScriptCallView, "outcome" | "effects">
+  script?: StepActionProps["script"]
   /** More about the step, between its line and what can be done about it. */
   children?: ReactNode
 }) {
@@ -348,6 +350,7 @@ export function PlainStepRow({
             version={version}
             session={session}
             {...(call ? { effects: call.effects } : {})}
+            {...(script ? { script } : {})}
           />
         ))}
     </li>

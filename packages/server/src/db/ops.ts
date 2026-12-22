@@ -8975,12 +8975,13 @@ const ThinkingPreservationReadOps = RpcGroup.make(
 
 /** The script journal as Steps, Inspector and handoffs read it (db/scriptJournalOps.ts). */
 const ScriptJournalReadOps = RpcGroup.make(
-  /** A run's scripts in the order they were made; bodies only with `detail`. */
+  /** A run's scripts in the order they were made; bodies only with `detail`, and with `callIds` only theirs. */
   Rpc.make("RolloutScripts", {
     payload: {
       userId: UserId,
       rolloutId: Schema.String,
       scriptIds: Schema.optionalKey(Schema.Array(Schema.String)),
+      callIds: Schema.optionalKey(Schema.Array(Schema.String)),
       detail: Schema.optionalKey(Schema.Boolean)
     },
     success: Schema.Array(ScriptRun),

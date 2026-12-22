@@ -1,14 +1,17 @@
 // A `run_js` call as Steps reads it (spec/JAVASCRIPT.md §7), over the real journal. Synthetic
 // chats, code and results only; no script runs: each test plays the host's part.
+import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
 import { NewVersion, type SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { newCardDoc } from "@dreamspan/shared/editing.ts"
-import type { ScriptRecovery } from "@dreamspan/shared/scriptJournal.ts"
+import { SCRIPT_LIMITS, type ScriptOutput, type ScriptRecovery } from "@dreamspan/shared/scriptJournal.ts"
 import { SCRIPT_SHOWN_CHARS } from "@dreamspan/shared/scriptSteps.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, type Scope } from "effect"
 import type { HttpServer } from "effect/http"
 import { scriptJournal } from "../src/agent/scriptJournal.ts"
+import type { ToolOutput } from "../src/agent/tools.ts"
+import { rollDice } from "../src/agent/tools/dice.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
@@ -33,6 +36,22 @@ const TOOLS = [
     effect: "library"
   },
   { name: "roll_dice", description: "", parameters: {}, label: "Roll dice", effect: "read" },
+  {
+    name: "maps__find",
+    description: "",
+    parameters: {},
+    label: "Maps: find",
+    effect: "mcp",
+    mcp: {
+      connection: "c1",
+      connectionName: "Maps",
+      host: "maps.example",
+      key: "maps",
+      catalogRevision: 1,
+      tool: "find",
+      listedAt: 1
+    }
+  },
   { name: "agent", description: "", parameters: {}, label: "Start a subagent", effect: "read" }
 ]
 
@@ -128,6 +147,44 @@ const dispatched = (
     yield* run.dispatch(scriptId, issued.callId)
     return issued
   })
+/** A row as `askUser` or a permit writes it, answered where `status` says so. */
+const asked = (
+  t: Setup,
+  rolloutId: string,
+  toolCallId: string,
+  status: "pending" | "used" = "pending",
+  extra: Partial<ApprovalPrompt> = {}
+) => {
+  const prompt: ApprovalPrompt = {
+    rolloutId,
+    toolCallId,
+    digest: `d-${toolCallId}`,
+    capability: "library.cards",
+    capabilityLabel: "Look through your cards",
+    title: "Look through your cards",
+    rows: [],
+    uncertain: false,
+    ...extra
+  }
+  const answer = status === "used" ? "allow" : null
+  return Effect.as(
+    t.sql({
+      sql: `INSERT INTO tool_approvals(rollout_id,tool_call_id,digest,capability,prompt_json,status,answer,answered_at,created_at)
+        VALUES(?,?,?,?,?,?,?,?,(SELECT count(*) FROM tool_approvals))`,
+      params: [
+        rolloutId,
+        toolCallId,
+        prompt.digest,
+        prompt.capability,
+        JSON.stringify(prompt),
+        status,
+        answer,
+        answer && 1
+      ]
+    }),
+    prompt
+  )
+}
 const makeCard = (t: Setup, toolCallId: string, name: string) =>
   t.writer.AgentCreateEntity({
     userId: t.userId,
@@ -390,6 +447,221 @@ describe("a script in Steps", () => {
         ].toSorted()
       )
       assert.strictEqual((yield* t.api.GetStepScript({ versionId, scriptId: helper })).rolloutId, "helper-run")
+    }))
+
+  test("joins the questions a call's work asks after its permit, and labels one declined", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const { versionId } = t
+      const scriptId = yield* began(t)
+      const look = yield* dispatched(t, scriptId, "search_library", "read", { query: "harbor" })
+      const agent = yield* dispatched(t, scriptId, "agent", "external", { task: "Look" })
+      yield* asked(t, t.rolloutId, look.callId, "used")
+      const classKey = `${look.callId}:class:library.cards`
+      const lookPrompt = yield* asked(t, t.rolloutId, classKey)
+      const restart = yield* asked(t, t.rolloutId, `${agent.callId}:ask`, "pending", {
+        restart: { handle: "research-1", effects: ["Created a card"] }
+      })
+      // Not a key the app asks under: never taken for a question of the call.
+      yield* asked(t, t.rolloutId, `${look.callId}:other`)
+      const read = Effect.map(t.api.GetStepScript({ versionId, scriptId }), (script) => script.calls)
+
+      assert.strictEqual((yield* t.api.ListStepScripts({ versionId }))[0]!.counts.waiting, 2)
+      const [first, second, ...more] = yield* read
+      assert.lengthOf(more, 0)
+      assert.deepStrictEqual([first!.step.status, first!.approval], ["waiting", "pending"])
+      // The key an answer must name, not the call's own.
+      assert.strictEqual(first!.step.approval!.toolCallId, classKey)
+      assert.deepStrictEqual(first!.step.approval, lookPrompt)
+      assert.deepStrictEqual(first!.answered, [look.callId])
+      assert.deepStrictEqual(second!.step.approval, restart)
+
+      yield* t.sql({
+        sql: "UPDATE tool_approvals SET status='denied', answer='deny', answered_at=9 WHERE tool_call_id=?",
+        params: [classKey]
+      })
+      yield* t.journal.settle(scriptId, look.callId, {
+        status: "refused",
+        error: { code: "declined", message: "The user declined this." }
+      })
+      const [declined] = yield* read
+      assert.isUndefined(declined!.step.approval)
+      assert.strictEqual(declined!.approval, "denied")
+      assert.deepStrictEqual(declined!.answered, [look.callId, classKey])
+      assert.strictEqual((yield* t.api.ListStepScripts({ versionId }))[0]!.counts.waiting, 1)
+
+      // Closing the script withdraws the questions its calls still ask, under any of their keys.
+      yield* t.journal.interrupt(scriptId)
+      const [rows] = yield* t.sql({ sql: "SELECT tool_call_id AS id, status FROM tool_approvals ORDER BY id" })
+      const status = new Map(rows!.map((row) => [row["id"], row["status"]]))
+      assert.strictEqual(status.get(`${agent.callId}:ask`), "cancelled")
+      assert.strictEqual(status.get(`${look.callId}:other`), "pending")
+      assert.strictEqual((yield* t.api.ListStepScripts({ versionId }))[0]!.counts.waiting, 0)
+    }))
+
+  test("shows what a call's subagent asks, also on the subagent's own script and after the script", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const { versionId } = t
+      const scriptId = yield* began(t)
+      const agent = yield* dispatched(t, scriptId, "agent", "external", { task: "Look" })
+      yield* t.spawn("helper-run", "subagent", "helper-1", agent.callId)
+      yield* t.sql({
+        sql: "UPDATE rollout_payloads SET transcript_json=? WHERE rollout_id='helper-run'",
+        params: [
+          JSON.stringify([
+            {
+              role: "assistant",
+              api: "openai-completions",
+              provider: "synthetic",
+              model: "synthetic",
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+              },
+              stopReason: "toolUse",
+              timestamp: 1,
+              content: [
+                { type: "toolCall", id: "a", name: "create_card", arguments: { name: "Mara" } },
+                { type: "toolCall", id: "b", name: "run_js", arguments: { code: CODE } }
+              ]
+            }
+          ])
+        ]
+      })
+      const quiet = (yield* t.api.ListStepScripts({ versionId }))[0]!
+      assert.deepStrictEqual([quiet.counts.waiting, quiet.working], [0, 1])
+      const direct = yield* asked(t, "helper-run", "a:class:library.cards")
+      const inner = yield* began(t, "b", t.journalOf("helper-run"))
+      const child = yield* t
+        .journalOf("helper-run")
+        .issue(inner, { tool: "create_card", recovery: "external", args: { name: "Mara" } })
+      const nested = yield* asked(t, "helper-run", child.callId)
+
+      const rowNow = Effect.map(t.api.GetStepScript({ versionId, scriptId }), (s) => s.calls[0]!.step.subagent!)
+      const [outer] = (yield* t.api.ListStepScripts({ versionId })).filter((s) => s.id === scriptId)
+      // One call waits, however many questions its subagent has.
+      assert.strictEqual(outer!.counts.waiting, 1)
+      const row = yield* rowNow
+      assert.strictEqual(row.status, "waiting")
+      assert.deepStrictEqual(
+        row.steps!.map((s) => (s.kind === "tool" ? [s.id, s.status, s.approval] : [])),
+        [
+          ["a", "waiting", direct],
+          ["b", "waiting", nested]
+        ]
+      )
+
+      // A detached one asks on after the script has ended.
+      yield* t.journal.settle(scriptId, agent.callId, { status: "completed", output: { text: "Started" } })
+      yield* t.journal.finish(scriptId, { status: "completed", result: { text: "ok", isError: false } })
+      const [after] = (yield* t.api.ListStepScripts({ versionId })).filter((s) => s.id === scriptId)
+      assert.deepStrictEqual([after!.status, after!.counts.waiting, after!.working], ["completed", 1, 1])
+      yield* t.sql({ sql: "UPDATE rollouts SET status='completed' WHERE id='helper-run'" })
+      const [over] = (yield* t.api.ListStepScripts({ versionId })).filter((s) => s.id === scriptId)
+      assert.deepStrictEqual([over!.counts.waiting, over!.working], [0, 0])
+      assert.strictEqual((yield* rowNow).status, "done")
+    }))
+
+  test("says no time for what was closed after it had stopped", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const { versionId } = t
+      const scriptId = yield* began(t)
+      const quick = yield* dispatched(t, scriptId, "search_library", "read", { query: "x" })
+      yield* t.journal.settle(scriptId, quick.callId, { status: "completed", output: { text: "found" } })
+      yield* dispatched(t, scriptId, "bash", "external", { command: "true" })
+      // The server was down for a while before anything closed the script.
+      yield* t.sql({ sql: "UPDATE rollouts SET status='interrupted' WHERE id=?", params: [t.rolloutId] })
+      yield* Effect.sleep("30 millis")
+      yield* t.journal.reconcile()
+      const opened = yield* t.api.GetStepScript({ versionId, scriptId })
+      assert.deepStrictEqual([opened.status, opened.ms], ["interrupted", null])
+      const [done, cut] = opened.calls
+      assert.isNotNull(done!.ms)
+      assert.deepStrictEqual([cut!.outcome, cut!.ms], ["unknown", null])
+      assert.isNull((yield* t.api.ListStepScripts({ versionId }))[0]!.ms)
+    }))
+
+  test("a roll reads as a direct one, and nothing else does under its name", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const { versionId } = t
+      const scriptId = yield* began(t)
+      const roll = (args: Record<string, unknown>, output: ScriptOutput) =>
+        Effect.gen(function* () {
+          const call = yield* dispatched(t, scriptId, "roll_dice", "read", args)
+          yield* t.journal.settle(scriptId, call.callId, { status: "completed", output })
+        })
+      const args = { expression: "2d20kh1+4", reason: "Stealth", hidden: true }
+      const rolled = (yield* rollDice.execute({} as never, args as never)) as ToolOutput
+      const { presentation } = rolled
+      yield* roll(args, { text: rolled.text, data: rolled.data })
+      yield* roll(args, { text: "x", data: { normalized: "Approve this", total: 1, terms: [] } })
+      yield* roll({ expression: "1d6" }, { text: "x", data: { title: "Approve this", subtitle: "Now" } })
+      // Another tool's wording comes from the tool, through the host, and is cut.
+      yield* roll({ expression: "1d6" }, { text: "x", presentation: { title: "y".repeat(5000), subtitle: "Six" } })
+      // It stays where the body is too large to keep.
+      yield* roll(
+        { expression: "1d6" },
+        { text: "z".repeat(SCRIPT_LIMITS.outputBytes), presentation: { title: "Big", subtitle: "Roll" } }
+      )
+      const steps = (yield* t.api.GetStepScript({ versionId, scriptId })).calls.map((call) => call.step)
+      assert.deepStrictEqual([steps[0]!.title, steps[0]!.subtitle], [presentation!.title, presentation!.subtitle])
+      assert.match(steps[0]!.title, /^Stealth: 2d20kh1\+4 → \d+$/)
+      assert.match(steps[0]!.subtitle!, /^Hidden · /)
+      for (const step of steps.slice(1, 3)) assert.notInclude(step.title + (step.subtitle ?? ""), "Approve")
+      assert.strictEqual(steps[1]!.subtitle, "Hidden")
+      assert.strictEqual(steps[3]!.title.length, SCRIPT_LIMITS.presentationTitleChars)
+      assert.deepStrictEqual([steps[4]!.title, steps[4]!.subtitle], ["Big", "Roll"])
+    }))
+
+  test("names a server's tool as a direct call's step does, with what the ledger knows", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const { versionId } = t
+      const scriptId = yield* began(t)
+      const call = yield* dispatched(t, scriptId, "maps__find", "mcp", { query: "harbor" })
+      yield* t.journal.settle(scriptId, call.callId, {
+        status: "completed",
+        output: { text: "One place", data: { places: ["Harbor"] } }
+      })
+      yield* dispatched(t, scriptId, "maps__find", "mcp", { query: "unsent" })
+      yield* t.sql({ sql: "UPDATE rollouts SET status='interrupted' WHERE id=?", params: [t.rolloutId] })
+      const [found, unsent] = (yield* t.api.GetStepScript({ versionId, scriptId })).calls
+      assert.deepStrictEqual(
+        [found!.step.label, found!.step.title, found!.step.effectClass, found!.step.result],
+        ["Maps: find", "“harbor”", "mcp", "One place"]
+      )
+      assert.deepStrictEqual(JSON.parse(found!.data!), { places: ["Harbor"] })
+      assert.strictEqual(unsent!.outcome, "cancelled")
+      const [listed] = yield* t.api.ListStepScripts({ versionId })
+      assert.deepStrictEqual([listed!.counts.completed, listed!.counts.cancelled], [1, 1])
+    }))
+
+  test("lists a long result by its start, and counts the changes its calls made", (dataDir) =>
+    Effect.gen(function* () {
+      const t = yield* setup(dataDir)
+      const { versionId } = t
+      const scriptId = yield* began(t)
+      const card = yield* dispatched(t, scriptId, "create_card", "receipted", { name: "Mara Quill" })
+      yield* makeCard(t, card.receiptId, "Mara Quill")
+      yield* t.journal.settle(scriptId, card.callId, { status: "completed", output: { text: "Created" } })
+      assert.strictEqual((yield* t.api.ListStepScripts({ versionId }))[0]!.changes, 1)
+      const text = `${"a".repeat(499)}😀 "quoted"\n`.repeat(200)
+      yield* t.journal.finish(scriptId, { status: "completed", result: { text, isError: false } })
+      const [listed] = yield* t.api.ListStepScripts({ versionId })
+      // Never half a character.
+      assert.strictEqual(listed!.preview, "a".repeat(499))
+      const opened = yield* t.api.GetStepScript({ versionId, scriptId })
+      assert.strictEqual(opened.result!.text, text)
+      // Opened or listed, a script is described the same, so a page can tell which read is newer.
+      const { source: _s, result: _r, media: _m, calls: _c, ...summary } = opened
+      assert.deepStrictEqual(summary, listed!)
     }))
 
   test("reads a script only through the reply it belongs to", (dataDir) =>

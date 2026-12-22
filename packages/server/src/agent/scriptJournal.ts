@@ -184,6 +184,10 @@ export const scriptJournal = (run: {
       callId: string,
       outcome: {
         readonly status: ScriptOutcome
+        /**
+         * `text` and `data` as the code got them, and `presentation` from the tool's own
+         * `ToolOutput.presentation` for the call's step: never made from what a server returned.
+         */
         readonly output?: ScriptOutput
         /** The tool itself cut its output. */
         readonly truncated?: boolean

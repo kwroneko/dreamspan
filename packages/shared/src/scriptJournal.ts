@@ -12,10 +12,24 @@ export const RUN_JS = "run_js"
  */
 export const SCRIPT_CALL_PREFIX = "dsjs_"
 
+/**
+ * Whether a question to the user is one `callId` asks: its own permit, kept under the call's id, or
+ * one asked while it runs, kept beside it (server agent/approvals.ts `askUser`): a subagent's
+ * restart (`:ask`), a subagent's copy (`:copy`) or a look at part of the library (`:class:<id>`).
+ * The questions table's join is db/scriptJournal.ts `asks`, which must know the same ones.
+ */
+export const asksOf = (callId: string, questionId: string) =>
+  questionId === callId ||
+  questionId === `${callId}:ask` ||
+  questionId === `${callId}:copy` ||
+  questionId.startsWith(`${callId}:class:`)
+
 export const SCRIPT_LIMITS = {
   sourceBytes: 256 * 1024,
   calls: 256,
   toolChars: 200,
+  presentationTitleChars: 300,
+  presentationSubtitleChars: 1_000,
   /** One call's arguments as kept. Larger ones run, and only their size and digest are kept. */
   argsBytes: 256 * 1024,
   /** One call's output as kept; a larger one keeps the start of its text, marked `truncated`. */
@@ -65,8 +79,20 @@ const ScriptStatus = Schema.Literals(["running", ...ScriptFinish.literals, "inte
 export const ScriptError = Schema.Struct({ code: Schema.String, message: Schema.String })
 export type ScriptError = typeof ScriptError.Type
 
+/**
+ * How the tool words its result's step: `ToolOutput.presentation`, as a direct call's step shows
+ * it. The host passes only that field on, never anything out of the result's text or data.
+ */
+export const ScriptPresentation = Schema.Struct({ title: Schema.String, subtitle: Schema.optionalKey(Schema.String) })
+export type ScriptPresentation = typeof ScriptPresentation.Type
+
 /** What a call gave the script, with secrets already taken out by the host. */
-export const ScriptOutput = Schema.Struct({ text: Schema.String, data: Schema.optionalKey(Schema.Unknown) })
+export const ScriptOutput = Schema.Struct({
+  text: Schema.String,
+  data: Schema.optionalKey(Schema.Unknown),
+  /** For its step alone: the code never gets it. A longer one is cut (`presentation*Chars`). */
+  presentation: Schema.optionalKey(ScriptPresentation)
+})
 export type ScriptOutput = typeof ScriptOutput.Type
 
 /** Numbers the host measured: active time, elapsed time, bridge bytes, tokens. */

@@ -9,7 +9,10 @@ import { RolloutEffect } from "./workshopApi.ts"
 /** Characters of one call's arguments, text or data shown before the user asks for all of it. */
 export const SCRIPT_SHOWN_CHARS = 4_000
 
-/** How the script's calls stand. `open`: issued and not settled; `waiting`: those of them that ask the user. */
+/**
+ * How the script's calls stand. `open`: issued and not settled; `waiting`: calls that ask the user,
+ * by themselves or through a subagent they started.
+ */
 const ScriptCounts = Schema.Struct({
   total: Schema.Int,
   completed: Schema.Int,
@@ -34,7 +37,14 @@ export const ScriptStep = Schema.Struct({
   stageId: Schema.NullOr(Schema.String),
   status: ScriptRun.fields.status,
   counts: ScriptCounts,
-  /** From its start to its end; null while it runs or when it never started. */
+  /** Its calls whose subagent is still at work, which may outlast the script. */
+  working: Schema.Int,
+  /** Changes outside the chat its calls made in this run. */
+  changes: Schema.Int,
+  /**
+   * From its start to its end; null while it runs or when it never started, and for one that was
+   * stopped or interrupted: its record was closed later, so how long it ran isn't known.
+   */
   ms: Schema.NullOr(Schema.Int),
   /** The start of its result; null without one. */
   preview: Schema.NullOr(Schema.String),
@@ -47,6 +57,7 @@ export const ScriptCallView = Schema.Struct({
   step: ToolStep,
   /** How it ended; null while it's open. A direct step only has done and failed. */
   outcome: Schema.NullOr(ScriptOutcome),
+  /** Null also when it was closed after its script had stopped, so nobody saw when it ended. */
   ms: Schema.NullOr(Schema.Int),
   /** The structured value the code got beside the text, as JSON. */
   data: Schema.optionalKey(Schema.String),
@@ -57,8 +68,10 @@ export const ScriptCallView = Schema.Struct({
   /** Its arguments' size, when they were too large to keep. */
   droppedArgsBytes: Schema.optionalKey(Schema.Int),
   error: Schema.NullOr(ScriptError),
-  /** What became of the question it asked the user; null when it asked none. */
+  /** What became of its questions to the user, a pending or declined one first; null when it asked none. */
   approval: Schema.NullOr(Schema.Literals(["pending", "allowed", "denied", "cancelled", "used"])),
+  /** The questions of it that no longer wait, by the id an answer names: a live step may still show one. */
+  answered: Schema.Array(Schema.String),
   media: ScriptRun.fields.media,
   loads: Schema.Array(Schema.String),
   /** What it changed outside the chat, each as Changes lists it. */

@@ -16,6 +16,7 @@ import { SqlClient } from "effect/sql"
 import { mediaHeldBy, rolloutMediaHeldBy } from "./media.ts"
 import { NotFound, type ReadOps, type WriteOps } from "./ops.ts"
 import {
+  asks,
   attachedImage,
   callDigest,
   callEvidence,
@@ -41,7 +42,7 @@ import { query, transaction } from "./tx.ts"
 type Sql = SqlClient.SqlClient
 
 const refuse = (reason: ScriptRefused["reason"], message: string) => new ScriptRefused({ reason, message })
-const live = (status: string) => status === "running" || status === "created"
+export const live = (status: string) => status === "running" || status === "created"
 
 const ownedRun = Effect.fnUntraced(function* (sql: Sql, userId: string, rolloutId: string) {
   const [run] = yield* sql<{ chat_id: string; status: string }>`SELECT r.chat_id, r.status
@@ -326,12 +327,20 @@ const grouped = <Row, Key>(rows: ReadonlyArray<Row>, key: (row: Row) => Key) => 
   return groups
 }
 
+type ApprovalStatus = "pending" | "allowed" | "denied" | "cancelled" | "used"
+
+/** A call that asked more than once stands by the question that decides it. */
+const APPROVAL_ORDER: ReadonlyArray<ApprovalStatus> = ["pending", "denied", "cancelled", "allowed", "used"]
+
+export const standing = (statuses: ReadonlyArray<ApprovalStatus>): ApprovalStatus | null =>
+  APPROVAL_ORDER.find((status) => statuses.includes(status)) ?? null
+
 export const makeScriptJournalReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const within = (values: Iterable<string>) => sql`(SELECT value FROM json_each(${JSON.stringify([...values])}))`
 
   return {
-    RolloutScripts: ({ userId, rolloutId, scriptIds, detail }) =>
+    RolloutScripts: ({ userId, rolloutId, scriptIds, callIds: bodiesOf, detail }) =>
       Effect.gen(function* () {
         const run = yield* ownedRun(sql, userId, rolloutId)
         const scripts = yield* sql<RunRow>`SELECT s.*, r.chat_id, r.status AS rollout_status
@@ -342,25 +351,29 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
           WHERE script_id IN ${within(scripts.map((script) => script.id))} ORDER BY script_id, ordinal`
         const callIds = calls.map((call) => call.call_id)
         const receiptIds = calls.map((call) => call.receipt_id)
+        const withBody = (call: CallRow) => detail === true && bodiesOf?.includes(call.call_id) !== false
         const payloads = yield* readPayloads(sql, run.chat_id, [
           ...scripts.flatMap((script) => [
             ...(script.result_hash === null ? [] : [script.result_hash]),
             ...(detail ? [script.source_hash] : [])
           ]),
-          ...(detail ? calls.flatMap((call) => [call.args_hash, call.output_hash].filter((hash) => hash !== null)) : [])
+          ...calls.flatMap((call) =>
+            withBody(call) ? [call.args_hash, call.output_hash].filter((hash) => hash !== null) : []
+          )
         ])
         // A copied call's question and changes stay with the run that made them, under the same id.
         const answered = new Set(
           (yield* sql<{ id: string }>`SELECT tool_call_id AS id FROM rollout_receipts WHERE rollout_id = ${rolloutId}
             AND tool_call_id IN ${within(scripts.map((script) => script.receipt_id))}`).map((row) => row.id)
         )
-        const approvals = new Map(
-          (yield* sql<{ call: string; status: "pending" | "allowed" | "denied" | "cancelled" | "used" }>`
-            SELECT a.tool_call_id AS call, a.status FROM tool_approvals a JOIN rollouts r ON r.id = a.rollout_id
-            WHERE a.tool_call_id IN ${within(callIds)} AND r.chat_id = ${run.chat_id}`).map((row) => [
-            row.call,
-            row.status
-          ])
+        const approvals = grouped(
+          // The range finds a call's questions by index; `asks` then keeps the ones the app asks.
+          yield* sql<{ call: string; status: ApprovalStatus }>`
+            SELECT i.value AS call, a.status FROM json_each(${JSON.stringify(callIds)}) i
+            CROSS JOIN tool_approvals a ON a.tool_call_id >= i.value AND a.tool_call_id < i.value || ';'
+              AND ${asks(sql, "a.tool_call_id", "i.value")}
+            JOIN rollouts r ON r.id = a.rollout_id AND r.chat_id = ${run.chat_id}`,
+          (row) => row.call
         )
         const effects = grouped(
           yield* sql<{
@@ -446,15 +459,15 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
               recovery: call.recovery,
               status: call.status,
               argsBytes: call.args_bytes,
-              ...(detail && call.args_hash !== null ? { args: payloads.get(call.args_hash) } : {}),
-              ...(detail && call.output_hash !== null
+              ...(withBody(call) && call.args_hash !== null ? { args: payloads.get(call.args_hash) } : {}),
+              ...(withBody(call) && call.output_hash !== null
                 ? { output: payloads.get(call.output_hash) as ScriptOutput }
                 : {}),
               truncated: call.truncated === 1,
               error: error(call.error_json),
               media: media(call.media_json),
               loads: ids(call.loads_json),
-              approval: approvals.get(call.call_id) ?? null,
+              approval: standing((approvals.get(call.call_id) ?? []).map((row) => row.status)),
               effects: (effects.get(call.receipt_id) ?? []).map((row) => ({
                 rolloutId: row.rollout_id,
                 seq: row.seq,

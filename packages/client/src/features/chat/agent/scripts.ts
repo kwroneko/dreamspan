@@ -1,8 +1,8 @@
 // The scripts behind `run_js` steps (spec/JAVASCRIPT.md §7): reading them, which one a step is, and
 // what its row says. Apart from React's parts, so it's tested on its own. Nothing is read until a
 // script's row is on screen, which is inside an open Steps panel.
-import type { RolloutStep } from "@dreamspan/shared/agent.ts"
-import type { ScriptOutcome } from "@dreamspan/shared/scriptJournal.ts"
+import type { RolloutStep, SubagentRow } from "@dreamspan/shared/agent.ts"
+import { asksOf, type ScriptOutcome } from "@dreamspan/shared/scriptJournal.ts"
 import type { ScriptCallView, ScriptDetail, ScriptStep } from "@dreamspan/shared/scriptSteps.ts"
 import type { Version } from "@dreamspan/shared/chat.ts"
 import { Atom } from "effect/reactivity"
@@ -80,14 +80,84 @@ export const scriptEnd = (status: ScriptStep["status"]): { readonly text: string
       }
 
 /** Changes whenever a call was made, asked or ended, so an open script is read again only then. */
-export const scriptStamp = ({ id, status, counts }: ScriptStep) =>
-  [id, status, counts.total, counts.open, counts.waiting].join(":")
+export const scriptStamp = ({ id, status, counts, working }: ScriptStep) =>
+  [id, status, counts.total, counts.open, counts.waiting, working].join(":")
 
-/** The outer step without a question that one of its script's calls asks: that call's row has it. */
-export const ownStep = (step: ToolStep, calls: ReadonlyArray<ScriptCallView>): ToolStep => {
-  if (!step.approval || !calls.some((call) => call.step.approval?.toolCallId === step.approval!.toolCallId)) return step
-  const { approval: _asked, ...own } = step
-  return own
+const soon = new Set<string>()
+/** Several rows that want the same thing read again at once ask for it once. */
+export const readSoon = (key: string, refresh: () => void) => {
+  if (soon.has(key)) return
+  soon.add(key)
+  queueMicrotask(() => {
+    soon.delete(key)
+    refresh()
+  })
+}
+
+/** Whether a subagent is still at work, or waits for the user or its turn. */
+export const atWork = (row: SubagentRow | undefined) =>
+  row !== undefined && ["queued", "running", "waiting"].includes(row.status)
+
+type ChildStep = NonNullable<SubagentRow["steps"]>[number]
+const unasked = <S extends ToolStep | ChildStep>(step: S): S => {
+  if (step.kind !== "tool" || step.status !== "waiting") return step
+  const { approval: _asked, ...rest } = step
+  return { ...rest, status: "running" } as S
+}
+const withStep = (call: ScriptCallView, step: ToolStep): ScriptCallView => ({ ...call, step })
+
+/** A call that waits for the user, by itself or through its subagent. */
+export const waits = (call: ScriptCallView) =>
+  call.step.status === "waiting" || call.step.subagent?.status === "waiting"
+
+/**
+ * The step and its script's calls as they stand now. The live step of a script shows the newest
+ * question or subagent of any call inside it, ahead of the last read of the calls: each goes to the
+ * row of the call it belongs to, and stays on the step only while that call isn't known yet. One
+ * the read says was answered is nobody's, though the live step may still show it for a moment.
+ *
+ * `asking`: whether the calls' own questions may be shown as open. Not after a failed read, or once
+ * the newer list of scripts says nothing waits: an answer to such a question goes nowhere.
+ * `open`: every call has its row. Folded, only those that wait do, so a working subagent stays on
+ * the step, where it can be stopped.
+ */
+export const placed = (
+  step: ToolStep,
+  calls: ReadonlyArray<ScriptCallView>,
+  { asking, open }: { readonly asking: boolean; readonly open: boolean }
+) => {
+  let own = step
+  const live = step.status === "running" || step.status === "waiting"
+  let rows = asking
+    ? calls
+    : calls.map((call) => {
+        const { subagent } = call.step
+        const waits = subagent?.status === "waiting"
+        if (!waits && call.step.status !== "waiting") return call
+        return withStep(call, {
+          ...unasked(call.step),
+          ...(waits ? { subagent: { ...subagent, status: "running", steps: (subagent.steps ?? []).map(unasked) } } : {})
+        })
+      })
+  const put = (owner: ScriptCallView, next: ToolStep) => {
+    rows = rows.map((call) => (call.step.id === owner.step.id ? withStep(call, next) : call))
+  }
+  const { approval } = step
+  const asker = approval && rows.find((call) => asksOf(call.step.id, approval.toolCallId))
+  if (approval && asker) {
+    own = unasked(own)
+    if (live && asker.outcome === null && !asker.answered.includes(approval.toolCallId))
+      put(asker, { ...asker.step, ...approval.presentation, status: "waiting", approval })
+  }
+  const { subagent } = step
+  const starter = subagent && rows.find((call) => call.step.subagent?.rolloutId === subagent.rolloutId)
+  const moved = starter && live ? withStep(starter, { ...starter.step, subagent }) : undefined
+  if (subagent && (!live || (moved && (open || waits(moved))))) {
+    const { subagent: _theirs, ...rest } = own
+    own = rest
+    if (moved) put(moved, moved.step)
+  }
+  return { own, calls: rows }
 }
 
 export interface ScriptSectionProps {

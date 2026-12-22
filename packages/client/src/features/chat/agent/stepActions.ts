@@ -18,6 +18,17 @@ export interface StepActionProps {
   readonly session: ChatSession
   /** What a script's call changed, read with it; absent: a direct call's are among the reply's changes. */
   readonly effects?: ReadonlyArray<RolloutEffect>
+  /**
+   * On a script's own row and on its calls' (spec/JAVASCRIPT.md §7). None of its calls is in the
+   * reply's steps: what follows one reads the script.
+   */
+  readonly script?: {
+    readonly id: string
+    /** How many changes its calls made. */
+    readonly changes: number
+    /** On a call's row: the changes of all of them, so far as they are read. */
+    readonly effects?: ReadonlyArray<RolloutEffect>
+  }
 }
 
 export interface StepAction {

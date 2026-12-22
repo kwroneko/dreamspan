@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { AsyncResult } from "effect/reactivity"
 import { Cause, Option } from "effect"
 import type { Version } from "@dreamspan/shared/chat.ts"
-import type { ScriptCallView, ScriptCounts, ScriptDetail, ScriptStep } from "@dreamspan/shared/scriptSteps.ts"
+import { approval, call, detail, NONE, script, step, subagent, type Step } from "./scriptFixtures.ts"
 
 const reads = vi.hoisted(() => ({
   list: undefined as unknown,
@@ -30,7 +30,7 @@ vi.mock("@effect/atom-react", async (original) => ({
     atom === "list" ? reads.list : atom === "detail" ? reads.detail : AsyncResult.initial(false)
 }))
 import {
-  ownStep,
+  placed,
   scriptFacts,
   scriptOf,
   scriptSections,
@@ -38,76 +38,9 @@ import {
   tookText
 } from "../src/features/chat/agent/scripts.ts"
 import { ScriptCalls, ScriptCode, ScriptResultSection } from "../src/features/chat/agent/ScriptSteps.tsx"
-import { stepActions, type StepActionProps } from "../src/features/chat/agent/stepActions.ts"
+import { stepActions } from "../src/features/chat/agent/stepActions.ts"
 import { StepRow } from "../src/features/chat/agent/Steps.tsx"
 
-const NONE: ScriptCounts = {
-  total: 0,
-  completed: 0,
-  failed: 0,
-  refused: 0,
-  cancelled: 0,
-  unknown: 0,
-  open: 0,
-  waiting: 0
-}
-const script = (over: Partial<ScriptStep> = {}): ScriptStep => ({
-  id: "s1",
-  callId: "1",
-  rolloutId: "r1",
-  subagent: false,
-  stageId: null,
-  status: "completed",
-  counts: { ...NONE, total: 2, completed: 2 },
-  ms: 2000,
-  preview: "Two harbors",
-  error: null,
-  ...over
-})
-type Step = StepActionProps["step"]
-const step = (over: Partial<Step> = {}): Step => ({
-  kind: "tool",
-  id: "1",
-  tool: "run_js",
-  label: "Run code",
-  title: "",
-  args: { code: "return 1" },
-  effect: "external",
-  status: "done",
-  result: "Two harbors",
-  ...over
-})
-const approval = {
-  rolloutId: "r1",
-  toolCallId: "dsjs_a",
-  digest: "d",
-  capability: "library.write",
-  capabilityLabel: "Create and edit library items",
-  title: "Create the card",
-  rows: [],
-  uncertain: false
-}
-const call = (id: string, over: Partial<ScriptCallView> = {}): ScriptCallView => ({
-  step: step({ id, tool: "search_library", label: "Search the library", title: id, result: "found" }),
-  outcome: "completed",
-  ms: 10,
-  clipped: false,
-  truncated: false,
-  error: null,
-  approval: null,
-  media: [],
-  loads: [],
-  effects: [],
-  ...over
-})
-const detail = (calls: ReadonlyArray<ScriptCallView>, over: Partial<ScriptDetail> = {}): ScriptDetail => ({
-  ...script(),
-  source: "await tools.create_card({})",
-  result: { text: "Two harbors", isError: false },
-  media: [],
-  calls,
-  ...over
-})
 const version = { id: "v1" } as Version
 const common = { version, session: {} as never }
 const row = (of: Step) => renderToStaticMarkup(createElement(StepRow, { step: of, index: 0, ...common }))
@@ -152,11 +85,61 @@ describe("what a script's row says", () => {
     expect(scriptStamp(script({ counts: { ...NONE, total: 2, open: 1, waiting: 1 } }))).not.toBe(before)
   })
 
-  it("leaves a call's question to the call's own row", () => {
+  it("puts a call's question on the call's own row, under whichever key it was asked", () => {
+    const shown = { asking: true, open: false }
+    for (const key of ["dsjs_a", "dsjs_a:ask", "dsjs_a:class:library.cards"]) {
+      const asked = step({ status: "waiting", approval: { ...approval, toolCallId: key } })
+      // Not read yet: the step keeps it.
+      expect(placed(asked, [], shown).own).toBe(asked)
+      expect(placed(asked, [call("dsjs_ab")], shown).own.approval).toBeDefined()
+      const working = call("dsjs_a", { outcome: null, step: step({ id: "dsjs_a", status: "running" }) })
+      const now = placed(asked, [working], shown)
+      expect([now.own.approval, now.own.status]).toEqual([undefined, "running"])
+      expect(now.calls[0]!.step.approval!.toolCallId).toBe(key)
+      expect(now.calls[0]!.step.status).toBe("waiting")
+    }
+  })
+
+  it("shows an answered question nowhere, while the call may ask the next one", () => {
+    const shown = { asking: true, open: true }
     const asked = step({ status: "waiting", approval })
-    expect(ownStep(asked, [])).toBe(asked)
-    const waiting = call("dsjs_a", { outcome: null, step: step({ id: "dsjs_a", status: "waiting", approval }) })
-    expect(ownStep(asked, [waiting]).approval).toBeUndefined()
+    const allowed = call("dsjs_a", {
+      outcome: null,
+      answered: ["dsjs_a"],
+      step: step({ id: "dsjs_a", status: "running" })
+    })
+    const now = placed(asked, [allowed], shown)
+    expect([now.own.approval, now.calls[0]!.step.approval]).toEqual([undefined, undefined])
+    const next = step({ status: "waiting", approval: { ...approval, toolCallId: "dsjs_a:ask" } })
+    expect(placed(next, [allowed], shown).calls[0]!.step.approval!.toolCallId).toBe("dsjs_a:ask")
+    // One that ended asks nothing.
+    expect(placed(asked, [call("dsjs_a")], shown).calls[0]!.step.approval).toBeUndefined()
+  })
+
+  it("shows a subagent once, on the call that started it; folded, a working one stays on the step", () => {
+    const helper = call("dsjs_a", {
+      outcome: null,
+      step: step({ id: "dsjs_a", status: "running", subagent: subagent({ status: "queued" }) })
+    })
+    const live = step({ status: "running", subagent: subagent() })
+    const opened = placed(live, [helper], { asking: true, open: true })
+    expect(opened.own.subagent).toBeUndefined()
+    expect(opened.calls[0]!.step.subagent!.status).toBe("running")
+    expect(placed(live, [helper], { asking: true, open: false }).own.subagent).toBeDefined()
+    // Another call's isn't this one.
+    const other = step({ status: "running", subagent: subagent({ rolloutId: "other" }) })
+    expect(placed(other, [helper], { asking: true, open: true }).own.subagent).toBeDefined()
+    // Waiting, its call shows folded too, so the step has none.
+    const waiting = step({ status: "waiting", subagent: subagent({ status: "waiting" }) })
+    const folded = placed(waiting, [helper], { asking: true, open: false })
+    expect(folded.own.subagent).toBeUndefined()
+    expect(folded.calls[0]!.step.subagent!.status).toBe("waiting")
+  })
+
+  it("offers no answer to what can no longer take one", () => {
+    const own = call("dsjs_a", { outcome: null, step: step({ id: "dsjs_a", status: "waiting", approval }) })
+    const [shown] = placed(step({ status: "running" }), [own], { asking: false, open: true }).calls
+    expect([shown!.step.approval, shown!.step.status]).toEqual([undefined, "running"])
   })
 })
 

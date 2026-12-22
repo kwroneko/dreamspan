@@ -7,6 +7,7 @@ import {
   type ScriptError,
   type ScriptOutcome,
   type ScriptOutput,
+  type ScriptPresentation,
   type ScriptRecovery,
   type ScriptResult
 } from "@dreamspan/shared/scriptJournal.ts"
@@ -111,6 +112,11 @@ const SHARED_BYTES = SCRIPT_LIMITS.retainedBytes - SCRIPT_LIMITS.calls * CALL_RE
 export const fits = (bytes: number, reserved: number, most: number, retained: number) =>
   bytes <= reserved || (bytes <= most && retained + bytes <= SHARED_BYTES)
 
+const boundedPresentation = ({ title, subtitle }: ScriptPresentation): ScriptPresentation => ({
+  title: excerpt(title, SCRIPT_LIMITS.presentationTitleChars),
+  ...(subtitle === undefined ? {} : { subtitle: excerpt(subtitle, SCRIPT_LIMITS.presentationSubtitleChars) })
+})
+
 /** The start of a text, short enough that `value` made of it is stored within `max` bytes. */
 const fitText = <A>(text: string, max: number, value: (text: string) => A): A => {
   let [low, high] = [0, text.length]
@@ -123,9 +129,16 @@ const fitText = <A>(text: string, max: number, value: (text: string) => A): A =>
 }
 
 /** An output as the journal keeps it, within the call's own limit and what the script has left. */
-const boundedOutput = (output: ScriptOutput, retained: number) => {
+const boundedOutput = (given: ScriptOutput, retained: number) => {
+  // How its step is worded stays, also where its body is cut.
+  const shown = given.presentation ? { presentation: boundedPresentation(given.presentation) } : {}
+  const output = { ...given, ...shown }
   const whole = fits(jsonBytes(output), SCRIPT_LIMITS.callOutputBytes, SCRIPT_LIMITS.outputBytes, retained)
-  const kept = whole ? output : fitText(excerpt(output.text), SCRIPT_LIMITS.callOutputBytes, (text) => ({ text }))
+  const cut = (extra: Partial<ScriptOutput>) =>
+    fitText<ScriptOutput>(excerpt(output.text), SCRIPT_LIMITS.callOutputBytes, (text) => ({ text, ...extra }))
+  const worded = whole ? output : cut(shown)
+  // Text that escapes to many bytes could fill the call's room by itself.
+  const kept = whole || jsonBytes(worded) <= SCRIPT_LIMITS.callOutputBytes ? worded : cut({})
   return { output: kept, bytes: jsonBytes(kept), truncated: !whole }
 }
 
@@ -297,6 +310,12 @@ export const writeOutcome = Effect.fnUntraced(function* (
     WHERE script_id = ${script.id} AND ordinal = ${call.ordinal}`
 })
 
+/** SQL for shared/scriptJournal.ts `asksOf`: whether an approval's id is a question a script's call asks. */
+export const asks = (sql: Sql, question: string, call: string) => {
+  const [q, c] = [sql.literal(question), sql.literal(call)]
+  return sql`(${q} IN (${c}, ${c} || ':ask', ${c} || ':copy') OR substr(${q}, 1, length(${c}) + 7) = ${c} || ':class:')`
+}
+
 /** Settle every open call of a script from what storage proves, and withdraw its open questions. */
 const reconcileCalls = Effect.fnUntraced(function* (sql: Sql, script: ScriptRow, now: number) {
   const open = yield* sql<ScriptCallRow>`SELECT * FROM script_calls
@@ -304,7 +323,9 @@ const reconcileCalls = Effect.fnUntraced(function* (sql: Sql, script: ScriptRow,
   for (const call of open) {
     // An answer given to a script that's gone is no permission for anything else.
     yield* sql`UPDATE tool_approvals SET status = 'cancelled'
-      WHERE rollout_id = ${script.rollout_id} AND tool_call_id = ${call.call_id} AND status = 'pending'`
+      WHERE rollout_id = ${script.rollout_id} AND status = 'pending'
+        AND EXISTS (SELECT 1 FROM script_calls c WHERE c.script_id = ${script.id} AND c.ordinal = ${call.ordinal}
+          AND ${asks(sql, "tool_approvals.tool_call_id", "c.call_id")})`
     yield* writeOutcome(sql, script, call, yield* callEvidence(sql, script.rollout_id, call), now)
   }
 })
