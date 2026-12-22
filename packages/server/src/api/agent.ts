@@ -865,7 +865,8 @@ const agentVersionResumer = Effect.gen(function* () {
           rolloutId,
           snapshot,
           transcript: planned.transcript,
-          ...(planned.continuation === undefined ? {} : { continuation: planned.continuation })
+          ...(planned.continuation === undefined ? {} : { continuation: planned.continuation }),
+          ...(planned.edited === undefined ? {} : { edited: planned.edited })
         }
       })
       return entry

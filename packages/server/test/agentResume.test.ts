@@ -167,6 +167,8 @@ describe("resume policies", () => {
     })
     assert.strictEqual(content.length, 2)
     assert.deepStrictEqual(plan.keptCalls, [])
+    // No run made this call before, so nothing says that it may have happened.
+    assert.strictEqual(plan.edited, "new")
   })
 
   it("refuses edited arguments outside the frozen schema before creating a resume", () => {

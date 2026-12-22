@@ -14,8 +14,9 @@ import {
   wireDefinitions
 } from "../src/agent/dispatcher.ts"
 import { RUN_JS } from "../src/agent/javascript/catalog.ts"
+import { countedOffer } from "../src/agent/javascript/liveRun.ts"
 import { loadedTools, requestLoading, scriptLoads, wireMessages } from "../src/agent/javascript/wireOffer.ts"
-import { liveSuffix } from "../src/agent/messages.ts"
+import { liveSuffix, runProjection } from "../src/agent/messages.ts"
 import { planResume, planStepResume, StepNotResumable } from "../src/agent/resume.ts"
 import { rolloutBudget } from "../src/agent/rolloutBudget.ts"
 import {
@@ -532,6 +533,48 @@ describe("summarizing a run", () => {
       ])
       assert.include(names(compacted[0]!.context!.tools ?? []), "edit_card")
       assert.notInclude(JSON.stringify(compacted[0]!.context!.messages), CALL_TOOL)
+    })
+  )
+
+  // What the session itself counts and hands over (`countedOffer`), on the offer it sends.
+  it.effect("sends a live run's own definitions: a loaded one still marked, and none in JavaScript only", () =>
+    Effect.gen(function* () {
+      for (const mode of ["mixed", "only"] as const) {
+        const { offer } = plan(live, mode)
+        const waits = new Set(names(offer.deferred))
+        const tools = countedOffer(offer, history)
+        const marked = names(tools.filter((t) => t.deferred))
+        assert.deepStrictEqual(marked, mode === "mixed" ? ["edit_card"] : [], mode)
+        assert.isEmpty(countedOffer(offer, [start]).filter((t) => t.deferred))
+        const count = (list: ReadonlyArray<FrozenTool>) =>
+          rolloutBudget(
+            { ...model, settings: {} } as never,
+            { messages: [], breakpoints: [], samplers: {}, prefill: null } as never,
+            history,
+            list
+          )
+        if (mode === "mixed")
+          // The same count as today's direct tools with run_js beside them.
+          assert.deepStrictEqual(
+            [...names(count(tools).declared)].sort(),
+            [...names(count(countedTools([...work, finish, runJs(live)], deferred, history, null)).declared)].sort()
+          )
+        else assert.deepStrictEqual(names(count(tools).declared), names(offer.tools))
+
+        const { sent, compacted, messages } = yield* compact(tools, true)
+        for (const { tools: declared } of [compacted[0]!.context!, sent[0]!.context]) {
+          assert.deepStrictEqual(names(declared ?? []), names(tools), mode)
+          assert.strictEqual(names(declared ?? []).includes("edit_card"), mode === "mixed")
+        }
+        assert.deepStrictEqual(
+          compacted[0]!.toolLoading?.loads ?? [],
+          mode === "mixed" ? [{ toolCallId: callId(live, 1), names: ["edit_card"], loader: RUN_JS }] : []
+        )
+        // The next request loads it again from a stub, or in Only has nothing to load.
+        const next = runProjection(undefined, waits).convert(messages, "")
+        assert.deepStrictEqual([...loadedSet(next, waits)], marked, mode)
+        assert.strictEqual(JSON.stringify(next).includes("scriptLoads"), mode === "mixed", mode)
+      }
     })
   )
 })

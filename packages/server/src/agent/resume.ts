@@ -41,6 +41,8 @@ export interface ResumePlan {
   readonly cut: ReadonlyArray<AgentMessage>
   /** Tool calls the kept transcript holds: their receipts and effects carry over. */
   readonly keptCalls: ReadonlyArray<string>
+  /** The call given new arguments, by its new id: no run made it before, so it can't have happened. */
+  readonly edited?: string
 }
 
 /** A step's change before resuming from it (§4.4). */
@@ -301,7 +303,8 @@ export const planStepResume = (
     policy: danglingCalls(kept).length > 0 ? "rerun" : "continue",
     transcript: kept,
     cut: messages.slice(at),
-    keptCalls: callsOf(kept.slice(historical)).filter((id) => id !== newCallId && !replayedCalls.has(id))
+    keptCalls: callsOf(kept.slice(historical)).filter((id) => id !== newCallId && !replayedCalls.has(id)),
+    ...(edit?.kind === "arguments" ? { edited: newCallId } : {})
   }
 }
 

@@ -1145,7 +1145,14 @@ describe("subagents and JavaScript", () => {
       id: "spawn"
     }
   })
-  const FOLLOW = { call: { name: "message_agent", args: { agent: "cards", message: "Which is newest?" }, id: "msg" } }
+  // The account is on JavaScript only by then, so the follow-up goes through a script.
+  const FOLLOW = {
+    call: {
+      name: "run_js",
+      args: { code: `return (await tools.message_agent({ agent: "cards", message: "Which is newest?" })).text` },
+      id: "msg"
+    }
+  }
 
   for (const fork of [false, true])
     it.live(
