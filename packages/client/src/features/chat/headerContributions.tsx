@@ -72,6 +72,16 @@ export const registerChatHeader = () => [
     run: ({ onRename }) => onRename?.()
   }),
   chatCommands.register({
+    id: "chat.maps",
+    needsStarted: true,
+    label: "Maps",
+    description: "Explore the current scene or create a map for this story.",
+    order: 2.2,
+    icon: "map",
+    available: ({ onMaps }) => !!onMaps,
+    run: ({ onMaps }) => onMaps?.()
+  }),
+  chatCommands.register({
     id: "chat.branches",
     needsStarted: true,
     label: "Branches…",

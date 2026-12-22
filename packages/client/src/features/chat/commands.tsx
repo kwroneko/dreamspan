@@ -30,6 +30,7 @@ export interface ChatCommandContext {
   readonly saveMessageEdit?: () => void
   /** Renames the chat where its name is shown (the header's title). */
   readonly onRename?: () => void
+  readonly onMaps?: (() => void) | null
   readonly navigate?: ReturnType<typeof useNavigate>
   /** Says something went to the bin, with Undo. */
   readonly deleted?: (item: BinItem) => void

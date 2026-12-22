@@ -255,18 +255,31 @@ export function boardArt(board: Board, prefix: string, options: BoardArtOptions 
       const d =
         "M" + t.points!.map(([px, py]) => `${px + 0.5} ${py + 0.5}`).join("L") + (t.kind === "polygon" ? "Z" : "")
       if (t.kind === "wall") {
-        const thickness = t.weight ?? 0.31
+        const thickness = t.weight ?? 0.15
         shape.push(
           draw(d, "none", dark, thickness + 0.12),
           draw(d, "none", pigment(t.stroke, "#ada994"), thickness),
           draw(d, "none", "#fff3ce", 0.03, { opacity: 0.64, strokeDasharray: ".14 .18" })
         )
-      } else shape.push(draw(d, t.kind === "line" ? "none" : fill, pigment(t.stroke, ink), t.weight ?? 0.07))
+      } else
+        shape.push(
+          draw(
+            d,
+            t.kind === "line" ? "none" : fill,
+            pigment(t.stroke, ink),
+            t.weight ?? (t.kind === "line" ? 0.15 : 0.07)
+          )
+        )
     } else {
       const items: Ink[] = []
       switch (t.kind) {
         case "prop":
-          items.push(...prop(t.mark ?? "rock", fill))
+          {
+            const r = t.radius ?? 0.45
+            const image = t.mediaId && picture(t.mediaId)
+            if (image) items.push(group([image], { transform: `scale(${2 * r}) translate(-.5 -.5)` }))
+            else items.push(group(prop(t.mark ?? "rock", fill), { transform: `scale(${r / 0.45})` }))
+          }
           break
         case "door":
           items.push(

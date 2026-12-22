@@ -89,7 +89,7 @@ interface ImagesState {
 const ImagesContext = createContext<ImagesState | null>(null)
 
 /** Uploads an image's bytes (`POST /chat/image`) and returns its media id. */
-const uploadImage = async (file: Blob) => {
+export const uploadImage = async (file: Blob) => {
   const response = await fetch("/chat/image", {
     method: "POST",
     headers: { "content-type": "application/octet-stream" },

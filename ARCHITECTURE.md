@@ -6131,3 +6131,11 @@ Where a story's maps are kept, who may change them, and how a change survives sw
 **Limitations.** Every saved state of a map is kept while its message is, up to 256 KiB each, so a client saves finished edits and not each step of a drag. Chat export, import and merges don't carry maps. Two edits to different maps from the same revision conflict, and the second must be made again.
 
 Tests: `packages/server/test/boards.test.ts` and the account probes in `isolation.test.ts`.
+
+### Player map and editor
+
+[ChatPage](packages/client/src/features/chat/ChatPage.tsx) offers Maps in Chat actions for started roleplay chats outside blind play. The active name above the composer opens the same workspace. [BoardWorkspace](packages/client/src/features/chat/boards/BoardWorkspace.tsx) loads on demand. It reads through GetBoards when opened or when the branch position or revision changes. The workspace docks when the chat has at least 920 px available and can cover the conversation. The editor always uses the larger view. The open place is scoped to the chat and fork. An open chat side panel takes precedence.
+
+- Play and library illustrations use publicBoard. Explore uses only that projection for picking, token navigation, route measurement and draft references. A dedicated browser worker runs each measurement and is terminated on replacement. The keyboard cursor, pointer, pinch and wheel share a single map transform. Adding a reference types into the current composer workspace without submitting.
+- The editor deliberately shows hidden pieces. Player view hides the inspector and draws only visible objects. The blank, chapel and crossing templates are ordinary editable documents. Background and piece uploads use the chat image endpoint. The editor maintains up to 30 local undo steps and uses a private compound form for unsaved work. Only Save writes the scene. The starting revision travels with the draft. After another change the editor offers to save a new, inactive copy. The last library or save action can also be undone while its exact resulting revision is current, through a normal compensating ChangeBoard.
+- Tests use synthetic scenes in packages/client/test/boardScenes.test.ts and real tabs at desktop and phone dimensions in packages/client/e2e/boards.spec.ts.

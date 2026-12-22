@@ -2,6 +2,14 @@
 // accessible name (and a tooltip), so the icon itself is hidden from assistive technology.
 
 const paths = {
+  map: ["M3 5l6-3 6 3 6-3v17l-6 3-6-3-6 3z", "M9 2v17M15 5v17"],
+  mapGrid: ["M3 3h18v18H3z", "M9 3v18M15 3v18M3 9h18M3 15h18"],
+  route: [
+    "M8 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0zM21 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0z",
+    "M8 6h9a3 3 0 0 1 0 6H7a3 3 0 0 0 0 6h9"
+  ],
+  fitMap: ["M4 9V4h5M15 4h5v5M4 15v5h5m6 0h5v-5", "M9 9h6v6H9z"],
+
   monitor: ["M3 4h18v13H3z", "M12 17v4", "M8 21h8"],
   sun: [
     "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0",

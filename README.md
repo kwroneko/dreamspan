@@ -35,7 +35,7 @@ See [docker/README.md](docker/README.md) for a Docker Compose setup, reverse-pro
 
 ## Documentation
 
-- [User guide](docs/GUIDE.md) — connecting models, importing from SillyTavern, summaries, workshops, JavaScript tool calls, and exports
+- [User guide](docs/GUIDE.md) — connecting models, importing from SillyTavern, summaries, workshops, [story maps](docs/GUIDE.md#play-on-a-map), JavaScript tool calls, and exports
 - [Network access & LAN hosting](docs/NETWORKING.md) — listening on `0.0.0.0`, phone/LAN access, reverse proxies, and environment variables
 - [Preset macros](docs/MACROS.md) — supported, stubbed, and unsupported SillyTavern `{{macros}}` in presets
 - [Local model servers](docs/LOCAL-MODELS.md) — connecting LM Studio, `llama.cpp`, or MLX
