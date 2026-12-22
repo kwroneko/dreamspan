@@ -106,13 +106,13 @@ An imported workflow can suggest a mode. It has no effect until you choose **Use
 A script can use only the tools its agent already has. It has no direct access to files, commands or the network.
 
 - **In a workshop**, anything set to ask first still asks, one action at a time, and what you already allowed stays allowed. The question shows the script it comes from. If you decline, the script ends and anything it already did stays.
-- **In a story**, scripts follow the tools you turned on for the workflow and never ask during play. MCP servers still need to be on for that story.
+- **In a story**, scripts follow the tools you turned on for the workflow and never ask during play. An MCP server works only for a stage that has it in a tool slot. Choose **Tools** by the composer and add the server to that stage's slot.
 
 ### Save a function for reuse
 
 Agents can save a script as a named function and call it again in later turns. In a story they do this without asking. You can also write one yourself. This example gives a Game Master a skill check.
 
-1. In a new story that uses **TTRPG (GM + Writer)**, or an older one that follows your account default, open the workflow, expand **Game Master** and choose **Functions** under **Tool calls**. In a workshop, **Functions** is beside **Tool calls** in **Model access**.
+1. In a new story that uses **TTRPG (GM + Writer)**, or an older one that follows your account default, open the workflow and expand **Game Master**. Check that **Tool calls** shows **Direct + JavaScript** or **JavaScript only**, by itself or after **Inherit**. Then choose **Functions** below it. In a workshop, **Functions** is beside **Tool calls** in **Model access**.
 2. Choose **New**. Name it `check` and describe it as "Rolls a d20 skill check and reports the margin."
 3. Fill in **Input**:
 
@@ -139,11 +139,12 @@ A function belongs to this branch from that point on. Earlier messages and other
 
 To use a function elsewhere, choose **Publish to library**. In the other chat, open **Functions → Library**, select it and choose **Attach to this story** or **Attach to this workshop**. The chat keeps that exact revision until you choose **Review update**. Deleting a library function stops it in every chat that attached it. **Settings → Assistant tools → Functions** opens your library without a chat. Chat exports and merges leave functions out.
 
-A workshop's assistant can write library functions too. **Look through your functions** asks first by default, and **Create and edit library items** controls changes.
+A workshop's assistant can use your library too. By default it asks before it looks through your functions, but creates new ones without asking. To change this for the workshop, open **What the assistant may do** by the composer and set **Look through your functions** or **Create and edit library items** to **Off**, **Ask first** or **Allowed**.
 
 ### What is sent, saved and spent
 
-- **Sent to your model provider:** the script the model wrote, what the script returned, any image it chose to show the model, and a short note of rolls, changes and problems. Results the script used but didn't return stay in Dreamspan. An MCP server receives what a script puts in a call to it, as with a direct call.
+- **Sent to your model provider:** the script the model wrote, what the script returned, any image it chose to show the model, and a short note of rolls, changes and problems. The names of saved functions the agent can call may be sent too, and their descriptions and code when it looks them up.
+- **Passed on by a script:** results it used but didn't return aren't sent to that model automatically. A script can still put them in other calls, which send them to an image provider, a subagent's model or an MCP server. It can also save them, for example in a note, and later requests may include that.
 - **Passed between stages:** the next stage gets the brief, along with rolls and saved changes where the workflow includes them. It doesn't get the script or its lookups unless the agent selects them.
 - **Saved with the chat:** the script, its calls and results, its log and the functions it ran. An agent can also keep data between scripts while it works. Dreamspan holds those values in memory, clears them when the agent finishes or stops, and records only their names and sizes.
 - **Cost:** JavaScript adds a short definition to each request from an agent that can use it, and scripts count as model output. It saves requests when several steps depend on each other, and can cost slightly more when one direct call would do. Running a script has no charge of its own. Image generation, subagents and paid services it calls cost what they usually do.
@@ -156,11 +157,11 @@ By default a script can run for 15 seconds, not counting time spent waiting for 
 
 Open **Steps** and expand the script to see its code, each call under **What it did**, any **Log** and its result.
 
-- **A script failed or ran too long.** Changes and rolls it made before that stay. The model is told what was done and can correct the script. If it keeps failing, set **Tool calls** to **Off** for that stage or workshop and generate a new reply.
+- **A script failed or ran too long.** Changes and rolls it made before that stay. The model is told what was done and can correct the script. If it keeps failing, set **Tool calls** to **Off** for that stage or workshop and generate a new reply. The stages of a built-in workflow can't be edited. Turn off **Follow account default for JavaScript** in **This chat → Model access** instead, or duplicate the workflow first.
 - **A call says "May have happened".** Dreamspan lost the answer, usually from an outside service. Check there before you ask for the action again.
 - **A reply was interrupted.** Choose **Resume**. Once a script has called a tool, Dreamspan doesn't run it again. It keeps the finished calls and the model continues from there. A resumed reply keeps the JavaScript mode it started with, so it can't resume while the server has scripts turned off. Generate a new reply instead.
 - **You want to take changes back.** Use **Undo** or **Revert** on a change where it's offered, or generate a new swipe to start from the story as it was before the reply. Neither reverses what an outside service did.
-- **Inherit shows Off.** Either the chat doesn't follow your account default or the server can't run scripts now. The explanation beside the setting says which. In the second case agents call their tools directly until it's back.
+- **Inherit shows Off.** The explanation beside the setting says why. The chat may not follow your account default, that default may be **Off**, or the stage may have no tools to call. If the server can't run scripts now, agents call their tools directly until it can.
 - **A workshop can't reply, or a stage can't run.** It has a JavaScript mode of its own and the server can't run scripts. Set **Tool calls** to **Off** or **Inherit**, or ask your host.
 - **A function can't be called.** Its row in **Functions** says why, such as an attached function with the same name or a deleted library original.
 
