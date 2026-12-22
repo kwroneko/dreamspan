@@ -15,6 +15,7 @@ import {
 import { AppConfig } from "../config.ts"
 import { isDeepStrictEqual } from "node:util"
 import { outsideEffect } from "../agent/effects.ts"
+import { ScratchActors } from "../agent/javascript/scratchActors.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 type RetryModel = { readonly connection: ConnectionId; readonly model: ModelId }
 import type { AssembledRequest, ContextSnapshot, ModelInput } from "../assembler/types.ts"
@@ -876,6 +877,7 @@ export const makeAgentHandlers = Effect.gen(function* () {
   const reader = yield* Reader
   const writer = yield* Writer
   const files = yield* WorkshopFiles
+  const scratch = yield* ScratchActors
 
   const resume = yield* agentVersionResumer
 
@@ -894,14 +896,49 @@ export const makeAgentHandlers = Effect.gen(function* () {
       ),
     GetStepScript: ({ versionId, scriptId, callId }) =>
       Effect.flatMap(CurrentUser, (user) =>
-        Effect.map(
-          reader.StepScript({ userId: user.id, versionId, scriptId, ...(callId === undefined ? {} : { callId }) }),
-          (script) => ({
-            ...script,
-            calls: script.calls.map((call) => ({ ...call, effects: files.inspectCommands(user.id, call.effects) }))
+        Effect.gen(function* () {
+          const { scratchOwner, ...script } = yield* reader.StepScript({
+            userId: user.id,
+            versionId,
+            scriptId,
+            ...(callId === undefined ? {} : { callId })
           })
-        )
+          return {
+            ...script,
+            calls: script.calls.map((call) => ({ ...call, effects: files.inspectCommands(user.id, call.effects) })),
+            scratchLive:
+              scratchOwner !== null && (yield* scratch.inspect({ userId: user.id, ...scratchOwner })) !== null
+          }
+        })
       ).pipe(internal("GetStepScript")),
+
+    GetStepScratch: ({ versionId, scriptId, key }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        // The version finds the script, and the script's own record says whose scratch it used.
+        const found = yield* reader.StepScriptScratch({ userId: user.id, versionId, scriptId })
+        if (found === null) return null
+        const owner = { userId: user.id, ...found }
+        const value = key === undefined ? null : yield* scratch.inspectValue(owner, key)
+        // Read last: a value whose key has gone meanwhile isn't shown.
+        const kept = yield* scratch.inspect(owner)
+        if (kept === null) return null
+        return {
+          bytes: kept.bytes,
+          maxBytes: kept.maxBytes,
+          entries: kept.entries,
+          value:
+            key !== undefined && value !== null && kept.entries.some((entry) => entry.key === key)
+              ? { key, ...value }
+              : null,
+          reset: kept.reset ?? null
+        }
+      }).pipe(internal("GetStepScratch")),
+
+    GetStepFunction: ({ versionId, scriptId, frame }) =>
+      Effect.flatMap(CurrentUser, (user) =>
+        reader.StepScriptFunction({ userId: user.id, versionId, scriptId, frame })
+      ).pipe(internal("GetStepFunction")),
 
     ResumeVersion: ({ versionId, forkId, expectedRowVersion, saved }) =>
       resume(

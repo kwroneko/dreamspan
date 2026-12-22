@@ -2,6 +2,7 @@
 // what its row says. Apart from React's parts, so it's tested on its own. Nothing is read until a
 // script's row is on screen, which is inside an open Steps panel.
 import type { RolloutStep, SubagentRow } from "@dreamspan/shared/agent.ts"
+import type { ScriptDetails } from "@dreamspan/shared/scriptDetails.ts"
 import { asksOf, type ScriptOutcome } from "@dreamspan/shared/scriptJournal.ts"
 import type { ScriptCallView, ScriptDetail, ScriptStep } from "@dreamspan/shared/scriptSteps.ts"
 import type { Version } from "@dreamspan/shared/chat.ts"
@@ -79,9 +80,43 @@ export const scriptEnd = (status: ScriptStep["status"]): { readonly text: string
         text: { completed: "Done", failed: "Failed", stopped: "Stopped", interrupted: "Interrupted" }[status]
       }
 
-/** Changes whenever a call was made, asked or ended, so an open script is read again only then. */
-export const scriptStamp = ({ id, status, counts, working }: ScriptStep) =>
-  [id, status, counts.total, counts.open, counts.waiting, working].join(":")
+/**
+ * Changes whenever a call was made, asked or ended, or anything recorded beside the calls did, also
+ * after the script's end. An open script is read again only then.
+ */
+export const scriptStamp = ({ id, status, counts, working, runLive, noted }: ScriptStep) =>
+  [id, status, counts.total, counts.open, counts.waiting, working, runLive, noted].join(":")
+
+type FunctionUse = ScriptDetails["functions"][number]
+
+/** The names from the script's own code down to a frame: "check", "roll". */
+export const framePath = (functions: ReadonlyArray<FunctionUse>, frame: number): ReadonlyArray<string> => {
+  const names: Array<string> = []
+  const byFrame = new Map(functions.map((use) => [use.frame, use]))
+  // A caller always has an earlier frame, so this ends.
+  for (let use = byFrame.get(frame); use; use = use.parent === null ? undefined : byFrame.get(use.parent))
+    names.unshift(use.name)
+  return names
+}
+
+/** The frame whose code made a call; undefined: the script's own code did. */
+export const callerOf = (functions: ReadonlyArray<FunctionUse>, callId: string) =>
+  functions.find((use) => use.callIds.includes(callId))?.frame
+
+/** Function calls by caller, and all of them with each caller before what it called. */
+export const functionTree = (functions: ReadonlyArray<FunctionUse>) => {
+  const under = Map.groupBy(functions, (use) => use.parent)
+  const walk = (parent: number | null): ReadonlyArray<FunctionUse> =>
+    (under.get(parent) ?? []).flatMap((use) => [use, ...walk(use.frame)])
+  return { under, order: walk(null) }
+}
+
+/** "Roll dice (3), Search the library", the first few kinds. */
+export const listed = (labels: ReadonlyArray<string>, most = 5) => {
+  const kinds = [...Map.groupBy(labels, (label) => label)]
+  const shown = kinds.slice(0, most).map(([label, all]) => (all.length === 1 ? label : `${label} (${all.length})`))
+  return [...shown, ...(kinds.length > most ? [`${kinds.length - most} more`] : [])].join(", ")
+}
 
 const soon = new Set<string>()
 /** Several rows that want the same thing read again at once ask for it once. */

@@ -233,6 +233,9 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   GetStImport: "Not in W6's first exposures; use the bounded workshop read tools.",
   GetStImportPlan: "Not in W6's first exposures; use the bounded workshop read tools.",
   GetStImportPlanMessages: "Not in W6's first exposures; use the bounded workshop read tools.",
+  GetStepFunction:
+    "A stored function as a script ran it, for the user's Steps; agents read functions with their tools.",
+  GetStepScratch: "An agent's temporary values, shown to the user alone; a script reads its own.",
   GetStepScript: "Its calls' arguments and outputs never enter model context by themselves; the user reads them.",
   GetSubagentRun:
     "The run inspector's own read of a child's run; the parent gets the child's report from the agent call.",

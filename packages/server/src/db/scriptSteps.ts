@@ -3,6 +3,7 @@
 // `RolloutScripts` (scriptJournalOps.ts); nothing here writes, so opening Steps settles nothing.
 import { ApprovalPrompt, type SubagentRow, type ToolStep } from "@dreamspan/shared/agent.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
+import type { FunctionRevisionId } from "@dreamspan/shared/functions.ts"
 import { asksOf, type ScriptError, type ScriptOutcome, type ScriptRun } from "@dreamspan/shared/scriptJournal.ts"
 import {
   SCRIPT_SHOWN_CHARS,
@@ -12,12 +13,14 @@ import {
 } from "@dreamspan/shared/scriptSteps.ts"
 import type { RolloutEffect } from "@dreamspan/shared/workshopApi.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
+import { createHash } from "node:crypto"
 import { Effect, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { callStep } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { storedRollPresentation } from "../agent/tools/dicePresentation.ts"
 import { withReversions } from "./changeReversals.ts"
+import { makeFunctionQueries, toDefinition } from "./functions.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { asks, callEvidence, excerpt } from "./scriptJournal.ts"
@@ -38,6 +41,16 @@ interface StepRun {
   readonly stageId: string | null
   readonly subagent: boolean
 }
+
+/** The live run that ran a script itself, and so whose scratch it used: a copy used another run's. */
+const scratchOwner = (sql: Sql, scriptId: string) =>
+  Effect.map(
+    sql<{ rolloutId: string; scope: string | null }>`SELECT s.rollout_id AS rolloutId, s.scope FROM script_runs s
+      JOIN rollouts r ON r.id = s.rollout_id AND r.status IN ('created', 'running')
+      LEFT JOIN script_runs p ON p.id = s.source_script_id
+      WHERE s.id = ${scriptId} AND s.started_at IS NOT NULL AND (s.source_script_id IS NULL OR s.starts > p.starts)`,
+    ([owner]) => owner ?? null
+  )
 
 /** The runs whose scripts a version's steps show: its own, each background stage's latest, and their subagents'. */
 const stepRuns = Effect.fnUntraced(function* (sql: Sql, userId: UserId, versionId: string) {
@@ -170,6 +183,30 @@ const summaries = Effect.fnUntraced(function* (sql: Sql, runs: ReadonlyArray<Ste
       JOIN rollout_effects e ON e.rollout_id = s.rollout_id AND e.tool_call_id = c.receipt_id
       WHERE s.id IN ${listed} GROUP BY s.id`).map((row) => [row.id, row.n])
   )
+  // What is kept beside the calls. An ended script's output and report are fixed; a running one's
+  // are few enough to read each time.
+  const saved = new Map(
+    (yield* sql<{ script_id: string; scratch: number; text: string | null; settled: number; resets: number }>`
+      SELECT s.id AS script_id, d.scratch_json IS NOT NULL AS scratch,
+        CASE WHEN s.status = 'running' THEN d.logs_truncated || d.logs_json || coalesce(d.scratch_json, '') END AS text,
+        EXISTS (SELECT 1 FROM script_scratch_outcomes o WHERE o.script_id = s.id) AS settled,
+        (SELECT count(*) FROM script_scratch_resets x WHERE x.script_id = s.id) AS resets
+      FROM script_runs s LEFT JOIN script_details d ON d.script_id = s.id WHERE s.id IN ${listed}`).map(
+      (row) => [row.script_id, row] as const
+    )
+  )
+  const uses = new Map(
+    (yield* sql<{ script_id: string; n: number; ended: number }>`SELECT script_id, count(*) AS n,
+        count(ended_at) AS ended FROM script_function_uses WHERE script_id IN ${listed} GROUP BY script_id`).map(
+      (row) => [row.script_id, row] as const
+    )
+  )
+  const noted = (id: string) => {
+    const { text, settled, resets } = saved.get(id)!
+    const used = uses.get(id)
+    const digest = text ? createHash("sha256").update(text).digest("base64url").slice(0, 12) : ""
+    return [used?.n ?? 0, used?.ended ?? 0, settled, resets, digest].join("/")
+  }
   const position = new Map(runs.map((run, i) => [run.id, i]))
   return scripts
     .toSorted((a, b) => position.get(a.rollout_id)! - position.get(b.rollout_id)!)
@@ -183,6 +220,9 @@ const summaries = Effect.fnUntraced(function* (sql: Sql, runs: ReadonlyArray<Ste
         subagent: run.subagent,
         stageId: run.stageId ?? script.scope,
         status,
+        runLive: live(script.rollout_status),
+        scratch: saved.get(script.id)!.scratch === 1,
+        noted: noted(script.id),
         counts: countsOf(script.id),
         working: working.get(script.id)?.size ?? 0,
         changes: changes.get(script.id) ?? 0,
@@ -330,6 +370,16 @@ const stepStatus = (outcome: ScriptOutcome | null, waiting: boolean): ToolStep["
 export const makeScriptStepReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const journal = yield* makeScriptJournalReadHandlers
+  const functions = makeFunctionQueries(sql)
+
+  /** That the script is among those the version's steps show. */
+  const shownScript = Effect.fnUntraced(function* (userId: UserId, versionId: string, scriptId: string) {
+    const runs = yield* stepRuns(sql, userId, versionId)
+    const [found] = yield* sql<{ chat_id: string }>`SELECT r.chat_id FROM script_runs s
+      JOIN rollouts r ON r.id = s.rollout_id WHERE s.id = ${scriptId}
+        AND s.rollout_id IN (SELECT value FROM json_each(${JSON.stringify(runs.map((run) => run.id))}))`
+    return found ?? (yield* new NotFound({ entity: "script", id: scriptId }))
+  })
 
   const callView = (
     script: ScriptRun,
@@ -399,7 +449,7 @@ export const makeScriptStepReadHandlers = Effect.gen(function* () {
           userId,
           rolloutId: run.id,
           scriptIds: [scriptId],
-          ...(callId === undefined ? {} : { callIds: [callId] }),
+          ...(callId === undefined ? { steps: true } : { callIds: [callId] }),
           detail: true
         })
         if (!stored) return yield* missing
@@ -439,8 +489,37 @@ export const makeScriptStepReadHandlers = Effect.gen(function* () {
           source: script.source ?? "",
           result: script.result,
           media: script.media,
-          calls: views.map((view, i) => ({ ...view, step: steps[i]! }))
+          calls: views.map((view, i) => ({ ...view, step: steps[i]! })),
+          ...(script.details ? { details: script.details } : {}),
+          scratchOwner: callId === undefined ? yield* scratchOwner(sql, scriptId) : null
         }
-      }).pipe(query("StepScript"))
+      }).pipe(query("StepScript")),
+
+    StepScriptScratch: ({ userId, versionId, scriptId }) =>
+      Effect.andThen(shownScript(userId, versionId, scriptId), scratchOwner(sql, scriptId)).pipe(
+        query("StepScriptScratch")
+      ),
+
+    StepScriptFunction: ({ userId, versionId, scriptId, frame }) =>
+      Effect.gen(function* () {
+        const { chat_id } = yield* shownScript(userId, versionId, scriptId)
+        const [use] = yield* sql<{ function_id: string; revision_id: string }>`SELECT function_id, revision_id
+          FROM script_function_uses WHERE script_id = ${scriptId} AND ordinal = ${frame}`
+        if (!use) return yield* new NotFound({ entity: "script function", id: `${scriptId}:${frame}` })
+        // The record is only names: the function must still be this user's, of this chat or the library.
+        const [owned] = yield* sql`SELECT 1 FROM js_functions WHERE id = ${use.function_id}
+          AND owner_user_id = ${userId} AND (chat_id IS NULL OR chat_id = ${chat_id})`
+        if (!owned) return null
+        const row = yield* functions
+          .revisionOf(use.function_id, use.revision_id)
+          .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+        return (
+          row && {
+            revisionId: row.id as FunctionRevisionId,
+            definition: toDefinition(row, row.body),
+            createdAt: row.created_at
+          }
+        )
+      }).pipe(query("StepScriptFunction"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
 })
