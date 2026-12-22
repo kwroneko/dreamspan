@@ -1,3 +1,5 @@
+import { type FrozenJavaScript, offeredTools } from "../agent/javascript/wireOffer.ts"
+import type { JavaScriptAssembly } from "../assembler/javaScriptPrompt.ts"
 import { isStretchView } from "./knowers.ts"
 import { blockedSummaries, combinedNotes, excludedNotes, noteAccess, noteAudiencesAt } from "./lcmNotes.ts"
 import { summaryTip } from "./lcmStage.ts"
@@ -812,6 +814,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           | { readonly instructions: string; readonly facts?: WorkshopFacts; readonly tools: ReadonlyArray<FrozenTool> }
           | undefined
         let liveReplyTools: ReadonlyArray<FrozenTool> = []
+        let liveJavaScript: JavaScriptAssembly | undefined
         let precedingSlotId: string | null = null
         if (liveCompactionPrefix && useNativeCompaction && onDemandNativeSupported) {
           const compPath = yield* activePathSlots(sql, job.chatId, job.lastSlotId)
@@ -878,20 +881,28 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 readonly request?: {
                   readonly agent?: { readonly instructions?: string; readonly facts?: WorkshopFacts }
                 }
-                readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool> }
+                readonly agent?: {
+                  readonly tools?: ReadonlyArray<FrozenTool>
+                  readonly javaScript?: { readonly wire?: FrozenJavaScript | null }
+                }
               }>(sql, latestRollout.context_snapshot_json, latestRollout.context_snapshot_blob).pipe(
                 Effect.orElseSucceed(() => null)
               )
             : null
+          // The definitions the run was sent: its cached prefix starts with them.
+          const wire = prevSnap?.agent?.javaScript?.wire ?? null
+          const sentTools = offeredTools(prevSnap?.agent?.tools ?? [], [], wire, wire?.tool)
+          const ranWith = prevSnap?.agentAssembly?.javaScript
+          if (ranWith?.guidance !== undefined) liveJavaScript = ranWith
           if (liveWorkshopPrefix) {
             const saved = prevSnap?.agentAssembly ?? prevSnap?.request?.agent
             liveWorkshopAgent = {
               instructions: saved?.instructions ?? "",
               ...(saved?.facts ? { facts: saved.facts } : {}),
-              tools: prevSnap?.agent?.tools ?? []
+              tools: sentTools
             }
           } else {
-            liveReplyTools = prevSnap?.agent?.tools ?? []
+            liveReplyTools = sentTools
           }
         }
         const transcript =
@@ -957,6 +968,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                   }
                 }
               : {}),
+            ...(liveJavaScript ? { javaScript: liveJavaScript } : {}),
             summaryClipTokens: clipTokens,
             summaryInstruction: {
               target: job.target,

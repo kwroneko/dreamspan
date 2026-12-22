@@ -253,6 +253,8 @@ export const assembleFixture = (
     readonly assembler?: Assembler
     /** An agent reply mode's changes (card-swap's tail card, its instructions). */
     readonly agent?: AgentAssembly
+    /** An earlier run's JavaScript, for a request that begins as that run's did. */
+    readonly javaScript?: AgentAssembly["javaScript"]
     /** The workflow stage it's for (spec/NOTE-AUDIENCES.md). */
     readonly noteAgent?: string
   } = {}
@@ -266,6 +268,7 @@ export const assembleFixture = (
       ...(options.summarizing ? { summarizing: true } : {}),
       ...(options.summaryJob ? { summaryJob: options.summaryJob } : {}),
       ...(options.agent ? { agent: options.agent } : {}),
+      ...(options.javaScript ? { javaScript: options.javaScript } : {}),
       ...(options.noteAgent === undefined ? {} : { noteAgent: options.noteAgent }),
       random: options.random ?? (() => 0.5)
     })

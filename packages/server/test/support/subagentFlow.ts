@@ -33,7 +33,7 @@ export type Reply = { readonly call: Call } | string
 const TRIGGER = "Workshop task:"
 const CHILD = "You are a subagent"
 
-const isChild = (body: Body) => JSON.stringify(body.messages[0]?.content ?? "").includes(CHILD)
+export const isChild = (body: Body) => JSON.stringify(body.messages[0]?.content ?? "").includes(CHILD)
 export const text = (m: Message) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? ""))
 /** The reply's messages since the last task. */
 const sinceTask = (messages: ReadonlyArray<Message>) =>
@@ -246,7 +246,7 @@ export const childRollouts = (dataDir: string) =>
     ([rows]) => rows!
   )
 
-const completions = (requests: ReadonlyArray<Recorded>) =>
+export const completions = (requests: ReadonlyArray<Recorded>) =>
   requests.filter((r) => r.path === "/v1/chat/completions").map((r) => r.body as unknown as Body)
 export const parents = (requests: ReadonlyArray<Recorded>) =>
   completions(requests).filter((b) => !isChild(b) && JSON.stringify(b.messages).includes(TRIGGER))

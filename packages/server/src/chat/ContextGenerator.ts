@@ -2,6 +2,13 @@ import { Notices } from "./Notices.ts"
 import { admitsEffect, outsideEffect } from "../agent/effects.ts"
 import { toolForKind } from "../execution.ts"
 import { storyReadStamp, type ContinuousSnapshot } from "../agent/continuity.ts"
+import {
+  finalJavaScript,
+  javaScriptAssembly,
+  type JavaScriptPrompt,
+  sameRunModel,
+  tellJavaScript
+} from "../assembler/javaScriptPrompt.ts"
 import { AppConfig } from "../config.ts"
 import { hydrateMessageImages } from "./messageImages.ts"
 import { executionRegistry } from "../execution.ts"
@@ -723,12 +730,8 @@ export const layer = Layer.effect(
 
           type AssembledResult = Effect.Success<ReturnType<typeof reader.AssembleContext>>
 
-          const checkpointAndDecideLore = (
-            assembleFn: (admitted?: {
-              readonly stamp: string
-              readonly lore: ReadonlyArray<LoreAdmission>
-            }) => Effect.Effect<AssembledResult, GenerationFailed>
-          ) =>
+          /** Assembles until no message that the request holds has text a live stream may still change. */
+          const checkpointed = (assembleFn: () => Effect.Effect<AssembledResult, GenerationFailed>) =>
             Effect.gen(function* () {
               let assembled = yield* assembleFn()
               let generation = JSON.parse(assembled.generation) as Generation
@@ -752,6 +755,50 @@ export const layer = Layer.effect(
                 assembled = yield* assembleFn()
                 generation = JSON.parse(assembled.generation) as Generation
               }
+              return { assembled, generation }
+            })
+
+          /**
+           * A run's prompt assembled again where its frozen JavaScript isn't what `told` said: Only's
+           * guidance is known now, or a default it can't use became Off. Undefined: the prompt stands.
+           * `assembleAgain` takes what to tell it now. The plan was made for the first prompt's model.
+           */
+          const finalPrompt = (
+            told: JavaScriptPrompt,
+            record: RunJavaScript | undefined,
+            first: Generation,
+            assembleAgain: (
+              final: JavaScriptPrompt
+            ) => Effect.Effect<
+              { readonly assembled: AssembledResult; readonly generation: Generation },
+              GenerationFailed
+            >
+          ) =>
+            Effect.gen(function* () {
+              const final = finalJavaScript(told, record)
+              if (final === undefined) return undefined
+              const again = yield* assembleAgain(final)
+              if (!sameRunModel(first.model, again.generation.model))
+                return yield* new GenerationFailed({
+                  class: "unavailable",
+                  message: "The model's settings changed while this reply was prepared. Try again."
+                })
+              return again
+            })
+
+          const withGeneration = (assembled: AssembledResult) => ({
+            assembled,
+            generation: JSON.parse(assembled.generation) as Generation
+          })
+
+          const checkpointAndDecideLore = (
+            assembleFn: (admitted?: {
+              readonly stamp: string
+              readonly lore: ReadonlyArray<LoreAdmission>
+            }) => Effect.Effect<AssembledResult, GenerationFailed>
+          ) =>
+            Effect.gen(function* () {
+              let { assembled, generation } = yield* checkpointed(assembleFn)
               let admittedLore: { readonly stamp: string; readonly lore: ReadonlyArray<LoreAdmission> } | undefined
               if (
                 !request.replyOnly &&
@@ -1120,6 +1167,7 @@ export const layer = Layer.effect(
               // In append-only mode, reminders live in `turn_reminders` (or `pendingReminders`), never volatile `turnNotes`.
               turnNotes = []
             }
+            let told: JavaScriptPrompt = agentic ? javaScriptAssembly(javaScriptPlan?.javaScript) : {}
             const assembleWith = (admitted?: { readonly stamp: string; readonly lore: ReadonlyArray<LoreAdmission> }) =>
               reader
                 .AssembleContext({
@@ -1157,7 +1205,8 @@ export const layer = Layer.effect(
                           ...(turnNotes.length ? { turnNotes } : {}),
                           ...(pendingReminders?.length ? { pendingReminders } : {}),
                           ...(plan.assembly?.response ? { response: plan.assembly.response } : {}),
-                          ...(markerSkills ? { skills: markerSkills } : {})
+                          ...(markerSkills ? { skills: markerSkills } : {}),
+                          ...told
                         }
                       }
                     : {})
@@ -1173,61 +1222,14 @@ export const layer = Layer.effect(
                   ),
                   Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
                 )
-            const { assembled, generation: initGen, decisionsOff } = yield* checkpointAndDecideLore(assembleWith)
+            const {
+              assembled,
+              generation: initGen,
+              admittedLore,
+              decisionsOff
+            } = yield* checkpointAndDecideLore(assembleWith)
             let generation = initGen
             let snapshot: ContinuousSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
-            // Persist assembler-generated Workshop reminders (append-on-trigger lore / mid-epoch note updates).
-            if (snapshot.pendingPersistReminders?.length) {
-              const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>([
-                "stage_handoff",
-                "direction",
-                "turn_cue",
-                "ephemeral_tail"
-              ])
-              const userBound = snapshot.pendingPersistReminders.filter((r) => !WORKSHOP_REPLY_BOUND.has(r.kind))
-              const replyBound = snapshot.pendingPersistReminders.filter((r) => WORKSHOP_REPLY_BOUND.has(r.kind))
-              if (userBound.length > 0) {
-                const parentSlot = parent
-                  ? yield* reader.GetSlot({ userId, slotId: parent, forkId }).pipe(Effect.orElseSucceed(() => null))
-                  : null
-                const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
-                yield* writer
-                  .RecordTurnReminders({
-                    userId,
-                    chatId,
-                    slotId: attachToParent ? parentSlot.entry.slotId : slotId,
-                    versionId: attachToParent ? parentSlot.entry.version.id : versionId,
-                    stageId: "",
-                    reminders: userBound.map((r) => ({
-                      kind: r.kind,
-                      dedupeKey: r.dedupeKey,
-                      title: r.title,
-                      content: r.content
-                    }))
-                  })
-                  .pipe(Effect.ignore)
-              }
-              if (replyBound.length > 0) {
-                yield* writer
-                  .RecordTurnReminders({
-                    userId,
-                    chatId,
-                    slotId,
-                    versionId,
-                    stageId: "",
-                    reminders: replyBound
-                  })
-                  .pipe(Effect.ignore)
-              }
-            }
-            if (request.storyAt)
-              snapshot = {
-                ...snapshot,
-                storyStamp:
-                  (yield* storyReadStamp(reader, request.userId, request.storyAt).pipe(
-                    Effect.catch(serverFailure("StoryReadStamp"))
-                  )) ?? null
-              }
             const runTools = agentic
               ? yield* offeredFor(tools, {
                   reader,
@@ -1290,6 +1292,66 @@ export const layer = Layer.effect(
               outputs: mcpOutputs(mcpServers.map((entry) => entry.connection)),
               images: model.vision !== false
             })
+            const sent = yield* finalPrompt(told, scriptRun.javaScript, generation, (final) => {
+              told = final
+              return checkpointed(() => assembleWith(admittedLore))
+            })
+            if (sent) {
+              generation = sent.generation
+              snapshot = JSON.parse(sent.assembled.snapshot) as ContinuousSnapshot
+            }
+            // Persist assembler-generated Workshop reminders (append-on-trigger lore / mid-epoch note updates).
+            if (snapshot.pendingPersistReminders?.length) {
+              const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>([
+                "stage_handoff",
+                "direction",
+                "turn_cue",
+                "ephemeral_tail"
+              ])
+              const userBound = snapshot.pendingPersistReminders.filter((r) => !WORKSHOP_REPLY_BOUND.has(r.kind))
+              const replyBound = snapshot.pendingPersistReminders.filter((r) => WORKSHOP_REPLY_BOUND.has(r.kind))
+              if (userBound.length > 0) {
+                const parentSlot = parent
+                  ? yield* reader.GetSlot({ userId, slotId: parent, forkId }).pipe(Effect.orElseSucceed(() => null))
+                  : null
+                const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
+                yield* writer
+                  .RecordTurnReminders({
+                    userId,
+                    chatId,
+                    slotId: attachToParent ? parentSlot.entry.slotId : slotId,
+                    versionId: attachToParent ? parentSlot.entry.version.id : versionId,
+                    stageId: "",
+                    reminders: userBound.map((r) => ({
+                      kind: r.kind,
+                      dedupeKey: r.dedupeKey,
+                      title: r.title,
+                      content: r.content
+                    }))
+                  })
+                  .pipe(Effect.ignore)
+              }
+              if (replyBound.length > 0) {
+                yield* writer
+                  .RecordTurnReminders({
+                    userId,
+                    chatId,
+                    slotId,
+                    versionId,
+                    stageId: "",
+                    reminders: replyBound
+                  })
+                  .pipe(Effect.ignore)
+              }
+            }
+            if (request.storyAt)
+              snapshot = {
+                ...snapshot,
+                storyStamp:
+                  (yield* storyReadStamp(reader, request.userId, request.storyAt).pipe(
+                    Effect.catch(serverFailure("StoryReadStamp"))
+                  )) ?? null
+              }
             if (agentic && plan.assembly?.workshop) {
               const turnEvents = notes.flatMap((note, i) =>
                 snapshot.pieces.some((piece) => piece.id === `workshop:turn-note:${i}` && piece.messages.length)
@@ -1590,14 +1652,15 @@ export const layer = Layer.effect(
           // The stage's own text is the workflow's and replaces all of it; without one, the preset may
           // word the guidance and the app adds how the reply is given.
           const replyInstructions = (
-            offeredIds: ReadonlyArray<string>
+            offeredIds: ReadonlyArray<string>,
+            told: JavaScriptPrompt
           ): { readonly instructions: string; readonly guidance?: string } => {
             const custom = replyStage.instructions.trim()
             if (custom) return { instructions: custom }
             if (!replyHasTools) return { instructions: "" }
             return {
               instructions: replyContractText(replyContract, { noReply: replyNoReply }),
-              guidance: toolGuidance(offeredIds)
+              guidance: toolGuidance(offeredIds, told.javaScript?.mode === "only")
             }
           }
 
@@ -1843,6 +1906,7 @@ export const layer = Layer.effect(
             yield* pinRun(replyStage)
             const singlePartialBatch = yield* stagePartialBatch(replyStage)
             let replyAssembly: StageAssembly | undefined
+            let told: JavaScriptPrompt = replyHasTools ? javaScriptAssembly(runningJavaScript.get(replyStage.id)) : {}
             const assembleSingle = (admitted?: {
               readonly stamp: string
               readonly lore: ReadonlyArray<LoreAdmission>
@@ -1853,7 +1917,10 @@ export const layer = Layer.effect(
                 ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
                 ...(admitted ? { decisions: admitted } : {}),
                 agent: {
-                  ...replyInstructions(replyToolsResolved.tools.map((t) => t.id)),
+                  ...replyInstructions(
+                    replyToolsResolved.tools.map((t) => t.id),
+                    told
+                  ),
                   speakerCardOnly: state.cardsRotation === true,
                   stageId: replyStage.id,
                   stageName: replyStage.name,
@@ -1871,7 +1938,8 @@ export const layer = Layer.effect(
                   ...(replyStage.sendNudge?.trim() ? { sendNudge: replyStage.sendNudge.trim() } : {}),
                   ...(replyToolsResolved.hasRefTools && referenceManifest ? { referenceManifest } : {}),
                   ...(replyAssetsManifest ? { assetsManifest: replyAssetsManifest } : {}),
-                  ...(markerSkills ? { skills: markerSkills } : {})
+                  ...(markerSkills ? { skills: markerSkills } : {}),
+                  ...told
                 }
               }
               replyAssembly = assembly
@@ -1901,7 +1969,12 @@ export const layer = Layer.effect(
                   Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
                 )
             }
-            const { assembled, generation: initGen, decisionsOff } = yield* checkpointAndDecideLore(assembleSingle)
+            const {
+              assembled,
+              generation: initGen,
+              admittedLore,
+              decisionsOff
+            } = yield* checkpointAndDecideLore(assembleSingle)
             let generation = initGen
             let snapshot: ContinuousSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
             const { model } = generation
@@ -1981,6 +2054,14 @@ export const layer = Layer.effect(
               outputs: mcpOutputs(replyToolsResolved.mcpServers.map((entry) => entry.connection)),
               images: model.vision !== false
             })
+            const sent = yield* finalPrompt(told, scriptRun.javaScript, generation, (final) => {
+              told = final
+              return checkpointed(() => assembleSingle(admittedLore))
+            })
+            if (sent) {
+              generation = sent.generation
+              snapshot = JSON.parse(sent.assembled.snapshot) as ContinuousSnapshot
+            }
             const prepared = yield* prepareToolSnapshots(runTools, {
               userId,
               chatId,
@@ -2569,7 +2650,7 @@ export const layer = Layer.effect(
                 stContinuity === "persistent" ? undefined : buildIncomingHandoffs(plannedStage, sources)
 
               const waitedPartialBatch = yield* stagePartialBatch(stage)
-              const stageAssembly: StageAssembly = {
+              const stageAssembly = {
                 partialBatch: waitedPartialBatch,
                 includeVersionState: true,
                 workflowKey,
@@ -2600,35 +2681,38 @@ export const layer = Layer.effect(
                     ? { writtenReasoning: tracker.writtenReasoning() }
                     : {})
                 }
-              }
-              const assembled = yield* reader
-                .AssembleContext({
-                  noteAgent: noteAgentId(wfData.workflowRef, stage),
-                  userId,
-                  chatId,
-                  slotId,
-                  versionId,
-                  forkId,
-                  now: assemblyNow,
-                  timeZone: "UTC",
-                  frozen: null,
-                  model: stageModelChoice,
-                  ...stageAssembly
-                })
-                .pipe(
-                  Effect.catchTag("AssemblyFailed", (error) =>
-                    Effect.fail(new GenerationFailed({ class: error.reason, message: error.message }))
-                  ),
-                  Effect.catchTag("NotFound", () =>
-                    Effect.fail(
-                      new GenerationFailed({ class: "not_found", message: "The message being generated is gone." })
-                    )
-                  ),
-                  Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
-                )
+              } satisfies StageAssembly
+              let stageTold = javaScriptAssembly(runningJavaScript.get(stage.id))
+              const assembleStage = () =>
+                reader
+                  .AssembleContext({
+                    noteAgent: noteAgentId(wfData.workflowRef, stage),
+                    userId,
+                    chatId,
+                    slotId,
+                    versionId,
+                    forkId,
+                    now: assemblyNow,
+                    timeZone: "UTC",
+                    frozen: null,
+                    model: stageModelChoice,
+                    ...tellJavaScript(stageAssembly, stageTold)
+                  })
+                  .pipe(
+                    Effect.catchTag("AssemblyFailed", (error) =>
+                      Effect.fail(new GenerationFailed({ class: error.reason, message: error.message }))
+                    ),
+                    Effect.catchTag("NotFound", () =>
+                      Effect.fail(
+                        new GenerationFailed({ class: "not_found", message: "The message being generated is gone." })
+                      )
+                    ),
+                    Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
+                  )
 
+              const assembled = yield* assembleStage()
               let stageGen = JSON.parse(assembled.generation) as Generation
-              const stageSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
+              let stageSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
               const stageModel = stageGen.model
               if (stageModel === null) {
                 return yield* new GenerationFailed({
@@ -2658,6 +2742,22 @@ export const layer = Layer.effect(
                   ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                   : [])
               ]
+              const { run: stageScripts, offer: stageOffer } = yield* freezeStage(stage, {
+                offered: stageDirect,
+                tools: stageLoading.offer.tools,
+                cardSkills: stageLoading.cardSkills,
+                model: stageModel,
+                noteAgent: stageGen.noteAgent,
+                mcpServers: stageTools.mcpServers
+              })
+              const sent = yield* finalPrompt(stageTold, stageScripts.javaScript, stageGen, (final) => {
+                stageTold = final
+                return Effect.map(assembleStage(), withGeneration)
+              })
+              if (sent) {
+                stageGen = sent.generation
+                stageSnapshot = JSON.parse(sent.assembled.snapshot) as ContinuousSnapshot
+              }
 
               const prepared = yield* prepareToolSnapshots(offeredTools, {
                 userId,
@@ -2676,14 +2776,6 @@ export const layer = Layer.effect(
                 writer: toolWriter(writer)
               }).pipe(Effect.catchCause((cause) => serverFailure("PrepareToolSnapshots")(cause)))
               if (Object.keys(prepared.state).length > 0) stageGen = { ...stageGen, agentToolState: prepared.state }
-              const { run: stageScripts, offer: stageOffer } = yield* freezeStage(stage, {
-                offered: stageDirect,
-                tools: stageLoading.offer.tools,
-                cardSkills: stageLoading.cardSkills,
-                model: stageModel,
-                noteAgent: stageGen.noteAgent,
-                mcpServers: stageTools.mcpServers
-              })
 
               let donePayload:
                 | {
@@ -2722,7 +2814,7 @@ export const layer = Layer.effect(
                   ...stageScripts,
                   recentPrefix: stageSnapshot.lcm?.measure?.recentNow,
                   ...persistentStageOf(stage),
-                  assembly: stageAssembly,
+                  assembly: tellJavaScript(stageAssembly, stageTold),
                   ...carriedOn(stage.id),
                   allowsOutside: false,
                   ...stageOffer,
@@ -3051,14 +3143,20 @@ export const layer = Layer.effect(
                   replyContinuity === "persistent" ? undefined : buildIncomingHandoffs(plan.reply, sources)
 
                 const writerPartialBatch = yield* stagePartialBatch(replyStage)
-                const writerAssembly: StageAssembly = {
+                let writerTold: JavaScriptPrompt = replyHasTools
+                  ? javaScriptAssembly(runningJavaScript.get(replyStage.id))
+                  : {}
+                const writerAssembly = (): StageAssembly => ({
                   partialBatch: writerPartialBatch,
                   includeVersionState: true,
                   workflowKey,
                   ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
                   ...(admittedLore ? { decisions: admittedLore } : {}),
                   agent: {
-                    ...replyInstructions(replyOfferedTools.map((t) => t.id)),
+                    ...replyInstructions(
+                      replyOfferedTools.map((t) => t.id),
+                      writerTold
+                    ),
                     speakerCardOnly: state.cardsRotation === true,
                     stageId: replyStage.id,
                     stageName: replyStage.name,
@@ -3081,39 +3179,40 @@ export const layer = Layer.effect(
                     ...(volatileReplyHandoffs ? { stageHandoffs: volatileReplyHandoffs } : {}),
                     ...(replyToolsResolved.hasRefTools && referenceManifest ? { referenceManifest } : {}),
                     ...(replyAssetsManifest ? { assetsManifest: replyAssetsManifest } : {}),
-                    ...(replyMarkerSkills ? { skills: replyMarkerSkills } : {})
+                    ...(replyMarkerSkills ? { skills: replyMarkerSkills } : {}),
+                    ...writerTold
                   }
-                }
-                const writerAssembled = yield* reader
-                  .AssembleContext({
-                    noteAgent: WRITER_AGENT,
-                    userId,
-                    chatId,
-                    slotId,
-                    versionId,
-                    forkId,
-                    now: assemblyNow,
-                    timeZone: "UTC",
-                    frozen: null,
-                    model: effectiveMainModel,
-                    ...writerAssembly
-                  })
-                  .pipe(
-                    Effect.catchTag("AssemblyFailed", (error) =>
-                      Effect.fail(new GenerationFailed({ class: error.reason, message: error.message }))
-                    ),
-                    Effect.catchTag("NotFound", () =>
-                      Effect.fail(
-                        new GenerationFailed({ class: "not_found", message: "The message being generated is gone." })
-                      )
-                    ),
-                    Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
-                  )
+                })
+                const assembleWriter = () =>
+                  reader
+                    .AssembleContext({
+                      noteAgent: WRITER_AGENT,
+                      userId,
+                      chatId,
+                      slotId,
+                      versionId,
+                      forkId,
+                      now: assemblyNow,
+                      timeZone: "UTC",
+                      frozen: null,
+                      model: effectiveMainModel,
+                      ...writerAssembly()
+                    })
+                    .pipe(
+                      Effect.catchTag("AssemblyFailed", (error) =>
+                        Effect.fail(new GenerationFailed({ class: error.reason, message: error.message }))
+                      ),
+                      Effect.catchTag("NotFound", () =>
+                        Effect.fail(
+                          new GenerationFailed({ class: "not_found", message: "The message being generated is gone." })
+                        )
+                      ),
+                      Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
+                    )
 
-                const writerGen = JSON.parse(writerAssembled.generation) as Generation
+                const writerAssembled = yield* assembleWriter()
+                let writerGen = JSON.parse(writerAssembled.generation) as Generation
                 const writerSnapshot = JSON.parse(writerAssembled.snapshot) as ContinuousSnapshot
-                const writerSendNudge = writerSnapshot.sendNudge
-                const writerRecentPrefix = writerSnapshot.lcm?.measure?.recentNow
                 const writerModel = writerGen.model
                 if (writerModel === null) {
                   return yield* new GenerationFailed({
@@ -3121,10 +3220,10 @@ export const layer = Layer.effect(
                     message: "No model is chosen: bind one to this chat, or choose a default model."
                   })
                 }
-                yield* recordRun(replyStage, writerSnapshot, replyPendingHandoffs)
 
                 let innerStream: Stream.Stream<GenerationChunk, GenerationFailed>
                 if (!replyHasTools) {
+                  yield* recordRun(replyStage, writerSnapshot, replyPendingHandoffs)
                   const writerOutput = outputStrategy.create({
                     prefix: writerModel.prefill === "tool_schema" ? writerGen.request.prefill : null,
                     request,
@@ -3178,6 +3277,17 @@ export const layer = Layer.effect(
                     noteAgent: writerGen.noteAgent,
                     mcpServers: replyToolsResolved.mcpServers
                   })
+                  // The Reply as it's sent, on what the plan made of its JavaScript.
+                  const sentWriter = yield* finalPrompt(writerTold, writeScripts.javaScript, writerGen, (final) => {
+                    writerTold = final
+                    return Effect.map(assembleWriter(), withGeneration)
+                  })
+                  if (sentWriter) writerGen = sentWriter.generation
+                  const sentSnapshot = sentWriter
+                    ? (JSON.parse(sentWriter.assembled.snapshot) as ContinuousSnapshot)
+                    : writerSnapshot
+                  yield* recordRun(replyStage, sentSnapshot, replyPendingHandoffs)
+                  const writerSendNudge = sentSnapshot.sendNudge
                   const writerOutput = outputStrategy.create({
                     prefix: null,
                     request,
@@ -3213,9 +3323,9 @@ export const layer = Layer.effect(
                       ...(writerSendNudge === undefined ? {} : { sendNudge: writerSendNudge }),
                       mode: "default",
                       ...writeScripts,
-                      recentPrefix: writerRecentPrefix,
+                      recentPrefix: sentSnapshot.lcm?.measure?.recentNow,
                       ...persistentStageOf(replyStage),
-                      assembly: writerAssembly,
+                      assembly: writerAssembly(),
                       ...carriedOn(replyStage.id),
                       allowsOutside: false,
                       ...writeOffer,
