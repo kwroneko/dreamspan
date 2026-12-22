@@ -4,6 +4,7 @@ import { newResultRef, resultRecovery } from "./resultRecovery.ts"
 import { detachedReports } from "./detachedWork.ts"
 import { workshopBlocks } from "./workshopBlocks.ts"
 import { claimCall, DUPLICATE_CALL, nameOfCall, registerCalls, sharedCallId } from "./callIdentity.ts"
+import { recoverScriptResult, type ScriptImageAccess } from "./javascript/recordedResult.ts"
 import { type JavaScriptHost, javaScriptTool } from "./javascript/runTool.ts"
 import {
   actionDigest,
@@ -90,7 +91,7 @@ import {
 } from "./workshopInputs.ts"
 import type { Clarification, ApprovalPrompt, RolloutStep, SubagentRow } from "@dreamspan/shared/agent.ts"
 import type { VersionStage } from "@dreamspan/shared/chat.ts"
-import type { Permit } from "./approvals.ts"
+import { type Permit, stillAllowed } from "./approvals.ts"
 import {
   budgetResult,
   finishPostDefinition,
@@ -1216,6 +1217,35 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         const clean = scrubServers || run.scriptHost?.scrub ? scrubbedArgs(args, scrub) : args
         return run.scriptHost?.redact?.(tool, clean as Readonly<Record<string, unknown>>) ?? clean
       }
+      /** The grants, servers and live bindings this run goes by. */
+      const access = run.permit?.access ?? {
+        registries: execution,
+        userId: request.userId,
+        chatId: request.chatId,
+        rolloutId
+      }
+      /**
+       * Whether an image a script chose may be seen here now, asked when it is first shown and each
+       * time its result is given again, by `run_js` or from its receipt. It asks the user nothing.
+       */
+      const imageAllowed = (image: ScriptImageAccess): Effect.Effect<boolean> =>
+        Effect.gen(function* () {
+          const tool = callable.has(image.tool) ? runTools.find((t) => t.id === image.tool) : undefined
+          if (!tool || tool[nestedCaller] || !admits(tool.effect)) return false
+          const authorize = run.subagent?.authorize
+          if (authorize && !(yield* authorize)) return false
+          // Detached work has no one to ask, so only what is allowed outright counts for it.
+          if (!(yield* stillAllowed({ ...access, reader: run.reader }, tool, { asks: authorize === undefined })))
+            return false
+          return yield* run.scriptHost?.imageAllowed?.(image) ?? Effect.succeed(true)
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.as(
+              Effect.logWarning(`checking whether a script's image may be shown failed (${failureKind(cause)})`),
+              false
+            )
+          )
+        )
       /** What this run's scripts keep between them. Set before the first script can start. */
       let scratch: ScratchActor | undefined
       const scriptTool =
@@ -1235,6 +1265,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               writer,
               scope: receiptScope ?? null,
               resolve: (name) => runTools.find((t) => t.id === name),
+              imageAllowed,
               gate: (tool) =>
                 Effect.gen(function* () {
                   const over = runOver()
@@ -1739,6 +1770,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       const outsideClasses = execution.chatKinds.get(run.kind ?? "")?.outsideClasses ?? []
       const admits = (effect: string) =>
         admitsEffect({ allowsOutside: run.allowsOutside === true, outsideClasses }, effect)
+      /** The model that answers now, which a fallback may have changed, is sent images (wire.ts). */
+      const seesImages = () => activeModel.vision !== false
       const cache = new Map<string, unknown>()
       const deliveredContent = new WeakSet<object>()
       const fitResult = async (initial: string, recovery: string, page: (limit: number, marker: string) => string) => {
@@ -1960,7 +1993,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           else progressOf.set(toolCallId, text)
           showProgress()
         },
-        vision: activeModel.vision !== false,
+        vision: seesImages(),
         countTokens: (text: string) =>
           run.reader.CountRolloutContext({
             model: JSON.stringify(activeModel),
@@ -3005,12 +3038,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         const acquired = actors
           ? yield* actors
               .acquire({
-                permit: run.permit?.access ?? {
-                  registries: execution,
-                  userId: request.userId,
-                  chatId: request.chatId,
-                  rolloutId
-                },
+                permit: access,
                 scope: receiptScope ?? null,
                 tools: runTools.filter((t) => callable.has(t.id)),
                 card,
@@ -3164,16 +3192,34 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           const blocked = workshop && turn?.role === "assistant" && questionBatchRefusal(turn, call)
           const indirect = directRefusal(offer, call.name)
           const refusal = indirect ?? (blocked || (terminalRefusal() ?? dispatchRefusal(call)))
+          // A script's comes back as `run_js` itself would give it again: with the images it chose, where
+          // they may still be seen, and otherwise with the reason in its frame.
+          const again =
+            receipt && script
+              ? yield* recoverScriptResult({
+                  reader: run.reader,
+                  media: run.media,
+                  userId: request.userId,
+                  rolloutId,
+                  scope: receiptScope ?? null,
+                  outerCallId: call.id,
+                  recorded: receipt,
+                  vision: seesImages(),
+                  allowed: imageAllowed
+                })
+              : undefined
+          const receiptText = again ? toolData(again.text, again.frame) : (receipt?.text ?? "")
           const result = receipt
             ? {
                 content: [
                   {
                     type: "text" as const,
-                    text: workshopData || pagedReceipt ? receipt.text : budgetResult(receipt.text)
-                  }
+                    text: workshopData || pagedReceipt ? receiptText : budgetResult(receiptText)
+                  },
+                  ...(again?.images ?? []).map((image) => ({ type: "image" as const, ...image }))
                 ],
                 details: withDetails(
-                  yield* Effect.promise(() => receiptDetails(receipt.text, call.id, pagedReceipt)),
+                  yield* Effect.promise(() => receiptDetails(receiptText, call.id, pagedReceipt)),
                   script ? yield* recordedScriptLoads(call.id) : {},
                   mark
                 ),

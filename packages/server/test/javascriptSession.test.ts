@@ -23,7 +23,6 @@ import {
 } from "../src/agent/javascript/liveRun.ts"
 import { TOOL_DATA_NOTICE, toolDataParts } from "../src/agent/toolData.ts"
 import { type FrozenTool, frozenTool, type RolloutTool } from "../src/agent/tools.ts"
-import { ExecutionRegistry } from "../src/execution.ts"
 import { client, serverLayer } from "./support/config.ts"
 import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
 import { eventually, generateReply } from "./support/generation.ts"
@@ -40,6 +39,7 @@ import {
   edit,
   editCode,
   changeRuns,
+  offerTool,
   scriptsMay,
   TOTAL
 } from "./support/javascriptSession.ts"
@@ -64,20 +64,6 @@ import {
   workshop
 } from "./support/subagentFlow.ts"
 
-/** Offers a synthetic tool in workshops. */
-const offerTool = (tool: RolloutTool) =>
-  Effect.gen(function* () {
-    const registry = yield* ExecutionRegistry
-    yield* registry.rolloutTools.register(tool)
-    const planner = registry.orchestrationModes.get("workshop")!
-    yield* registry.orchestrationModes.register({
-      ...planner,
-      plan: (input) => {
-        const plan = planner.plan(input)
-        return { ...plan, tools: [...plan.tools, tool.id] }
-      }
-    })
-  })
 const transcriptOf = (dataDir: string, versionId: VersionId) =>
   Effect.map(
     fixtureSql(
