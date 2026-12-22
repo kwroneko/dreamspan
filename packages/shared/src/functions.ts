@@ -372,6 +372,12 @@ export const FunctionHistoryPage = Schema.Struct({
   nextOffset: Schema.NullOr(Schema.Int)
 })
 
+/**
+ * How many stories and workshops, and branches of them, have a library function attached at the end
+ * of what they show: what deleting it takes it from. Chats and branches in the bin aren't counted.
+ */
+export const FunctionAttachmentCount = Schema.Struct({ chats: Schema.Int, branches: Schema.Int })
+
 /** One page of `all`, name order: an exact name first, then names that match, then the rest. */
 export const searchFunctions = <A extends { name: string; group: string | null; description: string }>(
   all: ReadonlyArray<A>,

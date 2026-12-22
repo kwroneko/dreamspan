@@ -1,5 +1,6 @@
 // The stored-function reads (ops.ts, FunctionReadOps): lists without sources, one source at a time
 // for people and agents, and the exact sources a run's frozen table names.
+import type { ChatId, ForkId } from "@dreamspan/shared/chat.ts"
 import { FunctionRefused, FUNCTION_PAGE, searchFunctions } from "@dreamspan/shared/functions.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
@@ -10,10 +11,13 @@ import {
   makeFunctionQueries,
   type RevisionRow,
   sourceView,
+  stillGiven,
   toFrozen,
   toLibraryFunction,
   toRevision
 } from "./functions.ts"
+import { labelVisibleSql } from "./forkState.ts"
+import { listedSql } from "./listedChats.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { query } from "./tx.ts"
 
@@ -40,9 +44,15 @@ export const makeFunctionReadHandlers = Effect.gen(function* () {
     GetBranchFunction: ({ userId, agent, name, revisionId, ...at }) =>
       Effect.gen(function* () {
         const branch = yield* branchAt(userId, at)
-        const attached = listed(branch, agent).find((one) => one.source === "attached" && one.name === name)
-        if (attached && attached.blocked === null && (revisionId === undefined || revisionId === attached.revisionId))
-          return sourceView(yield* revisionOf(attached.functionId, attached.revisionId), true)
+        // One alias can be attached for several stages, each at its own revision.
+        const attached = listed(branch, agent).find(
+          (one) =>
+            one.source === "attached" &&
+            one.name === name &&
+            one.blocked === null &&
+            (revisionId === undefined || revisionId === one.revisionId)
+        )
+        if (attached) return sourceView(yield* revisionOf(attached.functionId, attached.revisionId), true)
         const held = branch.functions.get(name)
         const wanted =
           held === undefined
@@ -89,14 +99,11 @@ export const makeFunctionReadHandlers = Effect.gen(function* () {
               reason: "unavailable",
               message: `fn.${asked.name} is no longer available here.`
             })
-            // Still the same function in reach; a newer revision or pin waits for a fresh run.
+            // Still the same function in reach; a newer revision or pin waits for a fresh run. And a
+            // revision this path gave the name since it was last taken away: never another branch's,
+            // swipe's or stage's, nor one from before a removal.
             if (now?.functionId !== asked.functionId || now.source !== asked.source) return yield* unavailable
-            // A local revision must be one this path has had: never another branch's or swipe's.
-            if (
-              asked.source === "local" &&
-              !branch.had.get(asked.name)?.some((one) => one.revision === asked.revisionId)
-            )
-              return yield* unavailable
+            if (!stillGiven(branch, agent, asked)) return yield* unavailable
             const row = yield* revisionOf(asked.functionId, asked.revisionId).pipe(
               Effect.catchTag("NotFound", () => Effect.fail(unavailable))
             )
@@ -126,6 +133,26 @@ export const makeFunctionReadHandlers = Effect.gen(function* () {
         const shown = revisionId === undefined ? head : yield* revisionOf(functionId, revisionId)
         return { function: toLibraryFunction(row, head), source: sourceView(shown, shown.id === head.id) }
       }).pipe(query("GetLibraryFunction")),
+
+    CountFunctionAttachments: ({ userId, functionId }) =>
+      Effect.gen(function* () {
+        yield* libraryRow(userId, functionId)
+        const forks = yield* sql<{ chat_id: ChatId; id: ForkId }>`
+          WITH pins AS MATERIALIZED (
+            SELECT e.chat_id, e.fork_id, e.fork_label FROM chats c CROSS JOIN state_events e ON e.chat_id = c.id
+            WHERE c.owner_user_id = ${userId} AND ${sql.literal(listedSql("c"))} AND e.key = 'function.attach'
+              AND e.value_json ->> '$.function' = ${functionId}
+          )
+          SELECT DISTINCT f.chat_id, f.id FROM pins p JOIN forks f ON f.chat_id = p.chat_id
+          WHERE f.deleted_at IS NULL AND f.purged_at IS NULL
+            AND (p.fork_id IS NULL OR ${sql.literal(labelVisibleSql("f.id", "p.fork_id", "p.fork_label"))})`
+        const attached = yield* Effect.filter(forks, ({ chat_id, id }) =>
+          Effect.map(branchAt(userId, { chatId: chat_id, forkId: id }), ({ attachments }) =>
+            attachments.some((one) => one.function === functionId)
+          )
+        )
+        return { chats: new Set(attached.map((fork) => fork.chat_id)).size, branches: attached.length }
+      }).pipe(query("CountFunctionAttachments")),
 
     ListLibraryFunctionHistory: ({ userId, functionId, offset }) =>
       Effect.gen(function* () {

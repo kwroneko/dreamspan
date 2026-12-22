@@ -102,7 +102,7 @@ export const stateOfKeys = (
 /**
  * The stored-function events (`function.*`) on the fork's display path through `slotId`, in fold
  * order. `versionId`: as the reply of that version sees them, its own included when another swipe
- * is shown by now, and no other swipe's of its message.
+ * is shown by now, and no other swipe's of its message. Each says the message and version it is on.
  */
 export const functionEventsThrough = (
   sql: SqlClient.SqlClient,
@@ -112,12 +112,12 @@ export const functionEventsThrough = (
   versionId: string | null
 ) =>
   Effect.flatMap(displayIn(sql, chatId, slotId, fork), (shown) =>
-    eventsOnPath<StateEventRow>(
+    eventsOnPath<StateEventRow & Pick<ProvenancedEventRow, "slot_id" | "version_id">>(
       sql,
       chatId,
       slotId,
       fork,
-      "ev.key, ev.scope, ev.value_json",
+      "ev.key, ev.scope, ev.value_json, ev.slot_id, ev.version_id",
       shown,
       FUNCTION_KEYS,
       versionId

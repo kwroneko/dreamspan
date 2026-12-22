@@ -31,6 +31,7 @@ import {
   BranchFunctionChange,
   BranchFunctionPage,
   FrozenFunction,
+  FunctionAttachmentCount,
   FunctionChanged,
   FunctionHistoryPage,
   FunctionId,
@@ -1174,6 +1175,12 @@ const FunctionReadOps = RpcGroup.make(
   Rpc.make("GetLibraryFunction", {
     payload: { userId: UserId, functionId: FunctionId, revisionId: Schema.optionalKey(FunctionRevisionId) },
     success: Schema.Struct({ function: LibraryFunction, source: FunctionSourceView }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Where a library function is attached now (functions.ts `FunctionAttachmentCount`). */
+  Rpc.make("CountFunctionAttachments", {
+    payload: { userId: UserId, functionId: FunctionId },
+    success: FunctionAttachmentCount,
     error: Schema.Union([NotFound, StorageError])
   }),
   Rpc.make("ListLibraryFunctionHistory", {

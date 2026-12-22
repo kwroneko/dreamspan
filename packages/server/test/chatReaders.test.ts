@@ -68,6 +68,7 @@ const SCOPED: Readonly<Record<string, number>> = {
   "db/forks.ts": 1,
   "db/forkState.ts": 3,
   "db/forkSummaries.ts": 5,
+  "db/functions.ts": 1,
   "db/generationWrites.ts": 3,
   "db/graphWrites.ts": 9,
   "db/historyChanges.ts": 3,

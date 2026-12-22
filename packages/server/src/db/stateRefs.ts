@@ -424,6 +424,13 @@ export const withoutPurged = <E extends FoldableEvent>(
         const entities = event.data.value.entities.filter((id) => !gone.has(id) || routing.has(id))
         return [{ ...event, data: { key: event.data.key, value: { entities } } }]
       }
+      // A name whose revision is gone is gone too: dropping the event would bring back what it replaced.
+      if (event.data.key === "function.attach") {
+        const { alias, agent } = event.data.value
+        return [{ ...event, data: { key: "function.detach", value: { alias, agent } } }]
+      }
+      if (event.data.key === "function.bind")
+        return [{ ...event, data: { key: "function.remove", value: { name: event.data.value.name } } }]
       return []
     })
   })

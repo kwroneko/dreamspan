@@ -4940,6 +4940,10 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
     probe: (actor, owner) =>
       refused(actor.api.ListLibraryFunctionHistory({ functionId: owner.functions.library.functionId }), "NotFound")
   },
+  CountFunctionAttachments: {
+    probe: (actor, owner) =>
+      refused(actor.api.CountFunctionAttachments({ functionId: owner.functions.library.functionId }), "NotFound")
+  },
   ChangeLibraryFunction: {
     probe: (actor, owner) =>
       Effect.gen(function* () {
