@@ -392,7 +392,7 @@ const workflowKind = folded({
     if (JSON.stringify(before.workflowBinding) !== JSON.stringify(after.workflowBinding)) {
       changes.push({
         id: "workflow",
-        text: `Workflow: ${ref ? (getBuiltinWorkflow(ref)?.label ?? name(ref) ?? "Library workflow") : "Plain chat"}`,
+        text: `Workflow: ${ref ? (getBuiltinWorkflow(ref)?.label ?? name(ref) ?? "a deleted workflow") : "Plain chat"}`,
         explanation: "This branch uses this workflow from here on."
       })
     }
@@ -449,7 +449,7 @@ const workflowKind = folded({
           : preset
             ? preset === SLOT_SAME
               ? "Same as Main"
-              : (getBuiltinPreset(preset)?.label ?? name(preset) ?? "Library preset")
+              : (getBuiltinPreset(preset)?.label ?? name(preset) ?? "a deleted preset")
             : items
               ? `${items.length} selected`
               : undefined

@@ -19,7 +19,14 @@ const idsOf = (key: string, value: unknown, into: Record<Table, Set<string>>) =>
   const declared = stateKeyDeclaration(key)?.ids
   if (declared === undefined || typeof value !== "object" || value === null) return
   for (const [field, id] of Object.entries(declared)) {
-    if (id === undefined || !(id.table in into)) continue
+    if (id === undefined) continue
+    // A workflow's or a stage preset's `ref` may also name one of the app's own, so its key declares
+    // it only through the revision pinned beside it. The app's own has no library entry to find.
+    if (id.table === "revision" && id.ref !== undefined) {
+      const ref = (value as Record<string, unknown>)[id.ref]
+      if (typeof ref === "string") into.ref.add(ref)
+    }
+    if (!(id.table in into)) continue
     const held = (value as Record<string, unknown>)[field]
     for (const one of Array.isArray(held) ? held : [held]) if (typeof one === "string") into[id.table as Table].add(one)
   }
