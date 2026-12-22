@@ -384,6 +384,7 @@ import { ModelPatches, ModelPatchResult } from "@dreamspan/shared/modelPatch.ts"
 import { Schema } from "effect"
 import { CardTextHit, CardTextPart, CardTextQuery } from "@dreamspan/shared/cardTextSearch.ts"
 import { Rpc, RpcGroup } from "effect/rpc"
+import { ImageSource } from "./imageSource.ts"
 import { mergeOps } from "./opsOf.ts"
 import { CastCard, ChatSummary, FrozenMacros, QueuedMessage } from "@dreamspan/shared/chat.ts"
 import {
@@ -6018,7 +6019,13 @@ const ScriptJournalWriteOps = RpcGroup.make(
        */
       images: Schema.optionalKey(
         Schema.Array(
-          Schema.Struct({ callId: Schema.String, mediaId: Schema.NullOr(Schema.String), sha256: Schema.String })
+          Schema.Struct({
+            callId: Schema.String,
+            mediaId: Schema.NullOr(Schema.String),
+            sha256: Schema.String,
+            /** The file its tool read it from, as the host saw it. */
+            source: Schema.optionalKey(ImageSource)
+          })
         ).check(Schema.isMaxLength(SCRIPT_LIMITS.images))
       ),
       counters: Schema.optionalKey(ScriptCounters),
@@ -9363,7 +9370,8 @@ const ScriptJournalReadOps = RpcGroup.make(
   /**
    * The images the completed script behind this outer call chose for its result, in order, with the
    * tool that gave each. `mediaId` is null once the file is gone. Whether the user may still see one
-   * is asked when it is read (agent/javascript/recordedResult.ts).
+   * is asked when it is read (agent/javascript/recordedResult.ts). `source` is an `ImageSource` as it
+   * was stored, for that check alone: it never goes to a model, a script or a client.
    */
   Rpc.make("ScriptImages", {
     payload: {
@@ -9379,7 +9387,8 @@ const ScriptJournalReadOps = RpcGroup.make(
         mediaId: Schema.NullOr(Schema.String),
         mimeType: Schema.NullOr(Schema.String),
         width: Schema.NullOr(Schema.Int),
-        height: Schema.NullOr(Schema.Int)
+        height: Schema.NullOr(Schema.Int),
+        source: Schema.NullOr(Schema.Unknown)
       })
     ),
     error: Schema.Union([NotFound, StorageError])

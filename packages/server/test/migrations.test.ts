@@ -220,7 +220,8 @@ describe("0002_files", () => {
           "script_journal",
           "stored_functions",
           "script_details",
-          "script_images"
+          "script_images",
+          "script_image_sources"
         ]
       )
       // The existing row is kept, an image by default.
@@ -647,7 +648,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0061_script_journal",
       "0062_stored_functions",
       "0063_script_details",
-      "0064_script_images"
+      "0064_script_images",
+      "0065_script_image_sources"
     ])
   }).pipe(Effect.provide(layer()))
 )
@@ -895,6 +897,25 @@ describe("0064_script_images", () => {
         { rollout_id: "r", media_id: "m", owner_user_id: "u", created_at: 7, replay_only: 0 }
       ])
       assert.isEmpty(yield* sql`SELECT * FROM script_images`)
+    }).pipe(Effect.provide(layer()))
+  )
+})
+
+describe("0065_script_image_sources", () => {
+  it.effect("keeps the images there were, none with a source, and lets nothing add one later", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* migrate(upTo(64))
+      yield* sql`PRAGMA foreign_keys = OFF`
+      yield* sql`INSERT INTO script_images (script_id, position, call_ordinal, media_id) VALUES ('s', 0, 2, 'm')`
+      yield* Effect.scoped(Layer.build(Migrations))
+      const kept = { script_id: "s", position: 0, call_ordinal: 2, media_id: "m", source_json: null }
+      assert.deepStrictEqual(yield* sql`SELECT * FROM script_images`, [kept])
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(sql`UPDATE script_images SET media_id = NULL, source_json = '{}'`))
+      )
+      yield* sql`UPDATE script_images SET media_id = NULL`
+      assert.deepStrictEqual(yield* sql`SELECT * FROM script_images`, [{ ...kept, media_id: null }])
     }).pipe(Effect.provide(layer()))
   )
 })

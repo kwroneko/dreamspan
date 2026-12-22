@@ -31,6 +31,7 @@ import { type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./l
 import { isRoll, type NoticedCall, rollNumbers, scriptNotice } from "./notice.ts"
 import { runJavaScriptDefinition } from "./offer.ts"
 import {
+  imageSourceStands,
   keepScriptImages,
   recoverScriptResult,
   type ScriptImageAccess,
@@ -142,9 +143,10 @@ export interface JavaScriptHost {
   readonly scratch?: ScratchActor | undefined
   /**
    * Whether the user and the model may still see an image, asked when the script chose to show it and
-   * each time its recorded result is given again.
+   * each time its recorded result is given again. Fails where that can't be read: the image isn't
+   * shown, and the notice says that it couldn't be loaded, not that it is gone.
    */
-  readonly imageAllowed?: (image: ScriptImageAccess) => Effect.Effect<boolean>
+  readonly imageAllowed?: (image: ScriptImageAccess) => Effect.Effect<boolean, unknown>
   readonly prepare?: (script: {
     readonly scriptId: string
     readonly callId: string
@@ -314,8 +316,7 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       const withLoads = (output: ToolOutput, loads: ToolOutput["scriptCallLoads"]): ToolOutput =>
         loads?.length ? { ...output, scriptCallLoads: loads } : output
 
-      const imageAllowed = (image: ScriptImageAccess) =>
-        (host.imageAllowed?.(image) ?? Effect.succeed(true)).pipe(Effect.catchCause(() => Effect.succeed(false)))
+      const imageAllowed = (image: ScriptImageAccess) => host.imageAllowed?.(image) ?? Effect.succeed(true)
       /** What the journal has, given again with the images the script chose. */
       const recordedOutput = (recorded: ScriptResult) =>
         recoverScriptResult({
@@ -328,7 +329,9 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
           recorded,
           vision: context.vision === true,
           // A tool that isn't there any more shows nothing new to a model either.
-          allowed: (image) => (host.resolve(image.tool) === undefined ? Effect.succeed(false) : imageAllowed(image))
+          allowed: (image) => (host.resolve(image.tool) === undefined ? Effect.succeed(false) : imageAllowed(image)),
+          resolve: host.resolve,
+          context
         })
 
       /** Its process went with an earlier run of this very call, which nothing closed. */
@@ -732,11 +735,28 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
       const chosen = yield* Effect.gen(function* () {
         if (failure || ran.images.length === 0) return { output: {}, notes: [], kept: [] }
         const allowed = new Map<string, HostImage>()
+        /** Whose check failed: not shown, and not known to be gone. */
+        const unchecked = new Set<string>()
         for (const handle of ran.images) {
           const kept = images.get(handle)
           if (!kept) continue
-          const { data: _data, ...info } = kept.image
-          if (yield* imageAllowed({ ...info, tool: kept.tool })) allowed.set(handle, kept.image)
+          const { data: _data, source, ...info } = kept.image
+          const may = yield* Effect.gen(function* () {
+            if (!(yield* imageAllowed({ ...info, tool: kept.tool }))) return false
+            // The script may have waited since it read the file, and its access may be gone.
+            return yield* imageSourceStands(host.resolve(kept.tool), context, source)
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.as(
+                Effect.logWarning(
+                  `run_js: whether a chosen image may be shown couldn't be read (${failureKind(cause)})`
+                ),
+                undefined
+              )
+            )
+          )
+          if (may === undefined) unchecked.add(handle)
+          else if (may) allowed.set(handle, kept.image)
         }
         const selected = selectResultImages({
           handles: ran.images,
@@ -745,9 +765,14 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
           maxImages: shownImages(limits.images),
           maxBytes: SHOWN_IMAGE_BYTES
         })
-        return selected.ok
-          ? { output: selected.output, notes: [], kept: ran.images.flatMap((handle) => images.get(handle) ?? []) }
-          : { output: {}, notes: [`No image is shown. ${selected.error.message}`], kept: [] }
+        if (selected.ok)
+          return { output: selected.output, notes: [], kept: ran.images.flatMap((handle) => images.get(handle) ?? []) }
+        // One that is known to be gone comes first: showing the same images again can't work then.
+        const unread =
+          selected.error.code === "image_unavailable" &&
+          ran.images.every((handle) => allowed.has(handle) || unchecked.has(handle))
+        const why = unread ? "An image couldn't be loaded." : selected.error.message
+        return { output: {}, notes: [`No image is shown. ${why}`], kept: [] }
       })
       const { value } = ran
       const said =
