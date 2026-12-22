@@ -19,6 +19,7 @@ import {
   insertRolloutPayload,
   sqlSnapshotMeta
 } from "./rolloutPayloadCodec.ts"
+import { capturedNames, recordedDefinitions, recordedJavaScript } from "../agent/javascript/recordedOffer.ts"
 import { inspectorUsageOf, requestToolDisplay, rolloutUsage } from "./inspectorReads.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
 import type { ModelInput } from "../assembler/types.ts"
@@ -705,7 +706,11 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
         const child = yield* childOfVersion(sql, userId, versionId, rolloutId)
         const snapshot = parse<{
           readonly subagent?: SubagentSnapshot
-          readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool>; readonly turnCap?: number }
+          readonly agent?: {
+            readonly tools?: ReadonlyArray<FrozenTool>
+            readonly turnCap?: number
+            readonly javaScript?: unknown
+          }
           readonly inputs?: { readonly model?: ModelInput }
         }>(child.snapshot, {})
         const tools = snapshot.subagent?.fork?.offered ?? snapshot.agent?.tools ?? []
@@ -722,8 +727,18 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
           sent?.sent_context_blob
         )
         const declarations = sentObj?.toolDeclarations
+        const fork = snapshot.subagent?.fork?.offered
+        const javaScript = recordedJavaScript(snapshot.agent?.javaScript, capturedNames(declarations), {
+          own: (snapshot.agent?.tools ?? []).map((tool) => tool.name),
+          ...(fork ? { fork: fork.map((tool) => tool.name) } : {})
+        })
         const toolDeclarations = declarations
-          ? yield* requestToolDisplay(declarations, tools, assembler, model)
+          ? yield* requestToolDisplay(
+              declarations,
+              [...tools, ...recordedDefinitions(snapshot.agent?.javaScript)],
+              assembler,
+              model
+            )
           : undefined
         const count = tools.length > 0 ? yield* prepareTextTokens(assembler.textCounters.list(), model) : () => 0
         const messages = parse<ReadonlyArray<AgentMessage>>(child.transcript, [])
@@ -733,6 +748,7 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
           startedBy: { versionId, toolCallId: child.spawned_by_call_id },
           instructions: snapshot.subagent?.instructions ?? "",
           ...(toolDeclarations ? { toolDeclarations } : {}),
+          ...(javaScript ? { javaScript } : {}),
           tools: tools.map((t) => ({
             name: t.name,
             label: t.label,

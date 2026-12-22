@@ -65,6 +65,9 @@ import { pairedLoads } from "../agent/toolLoading.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
 import { type CapturedRequestTools, type CapturedTool, toolText } from "../providers/requestTools.ts"
 import type { FrozenTool } from "../agent/tools.ts"
+import { savedStageJavaScript, type StageJavaScript } from "../agent/javaScript.ts"
+import { capturedNames, recordedDefinitions, recordedJavaScript } from "../agent/javascript/recordedOffer.ts"
+import { usesScripts } from "@dreamspan/shared/javaScriptOffer.ts"
 
 const unique = <A>(list: ReadonlyArray<A>) => [...new Set(list)]
 
@@ -526,6 +529,29 @@ export function legacyRequestToolCapture(
       ])
     )
   }
+}
+
+/**
+ * The JavaScript record a run froze for what's shown. A turn of several stages has one per stage,
+ * and what a rerun resolved again is saved with its sent context (`savedStageJavaScript`). Any
+ * other run has its own beside its tools, a background stage's too. Undefined: none was recorded.
+ */
+const frozenJavaScript = (
+  snapshot: ContinuousSnapshot | null,
+  sent: WireContext | null,
+  view: { readonly background: boolean; readonly stageId: string | undefined; readonly reply: boolean }
+): unknown => {
+  const { agent, workflow } = (snapshot ?? {}) as {
+    readonly agent?: { readonly javaScript?: unknown; readonly stageId?: string }
+    readonly workflow?: { readonly javaScript?: StageJavaScript }
+  }
+  const stages = view.background
+    ? undefined
+    : savedStageJavaScript(workflow?.javaScript, sent as { javaScript?: unknown })
+  if (stages === undefined) return agent?.javaScript
+  const own = view.stageId === undefined ? undefined : stages[view.stageId]
+  // A turn that stopped before it sent anything shows its Reply, by no stage id.
+  return own ?? (view.reply && agent?.stageId !== undefined ? stages[agent.stageId] : undefined)
 }
 
 type ResponsePart = SummaryRunContext["summary"]["responses"][number]["parts"][number]
@@ -1032,11 +1058,27 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       const activeStatus = activeSidecar ? activeSidecar.row.status : row.status
       const activeStartedAt = activeSidecar ? activeSidecar.row.started_at : row.started_at
       const isReplyView = activeStageKind === "reply" || activePhase === "write"
+      const scriptRecord = frozenJavaScript(activeSnapshot, rootWire, {
+        background: activeSidecar !== null,
+        stageId: activeStageId,
+        reply: isReplyView || activeStageKind === undefined
+      })
+      const javaScript = recordedJavaScript(scriptRecord, capturedNames(wire?.toolDeclarations))
       const writeHasTools =
         isReplyView && wire?.toolDeclarations !== undefined && Object.keys(wire.toolDeclarations.definitions).length > 0
-      const frozenTools = isReplyView && !writeHasTools ? [] : (activeSnapshot?.agent?.tools ?? [])
+      const frozenTools =
+        isReplyView && !writeHasTools
+          ? []
+          : [...(activeSnapshot?.agent?.tools ?? []), ...recordedDefinitions(scriptRecord)]
       let capturedTools = isReplyView && !writeHasTools ? undefined : wire?.toolDeclarations
-      if (!isReplyView && activeSnapshot && capturedTools === undefined && frozenTools.length > 0) {
+      // With scripts, the frozen tools aren't what was sent, so nothing is worked out from them.
+      if (
+        !isReplyView &&
+        activeSnapshot &&
+        capturedTools === undefined &&
+        frozenTools.length > 0 &&
+        !usesScripts(javaScript)
+      ) {
         const [legacy] = yield* sql<{ transcript_json: string | null }>`
           SELECT transcript_json FROM rollout_payloads WHERE rollout_id = ${activeRolloutId}`
         capturedTools = legacyRequestToolCapture(
@@ -1140,6 +1182,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           }),
           requests: requests.map(inspectorUsageOf)
         } satisfies InspectedRequest,
+        ...(javaScript ? { javaScript } : {}),
         ...(activePhase ? { phase: activePhase } : {}),
         ...(phases && phases.length > 1 ? { phases } : {}),
         ...(activeStageId ? { stageId: activeStageId } : {}),
@@ -1178,7 +1221,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       if (!row) return yield* new NotFound({ entity: "context", id: versionId })
       const snapshot = yield* hydratePayloadValue<ContinuousSnapshot>(sql, row.snapshot, row.snapshot_blob)
       if (!snapshot) return yield* new NotFound({ entity: "context", id: versionId })
-      const { request, phase, phases, stageId, stageName, stageKind, stages } = yield* inspect(
+      const { request, javaScript, phase, phases, stageId, stageName, stageKind, stages } = yield* inspect(
         userId,
         row,
         snapshot,
@@ -1201,6 +1244,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
         versionId,
         ...speakerPickOf(row.speaker_pick_json),
         ...decisionsOffOf(snapshot),
+        ...(javaScript ? { javaScript } : {}),
         ...(phase ? { phase } : {}),
         ...(phases ? { phases } : {}),
         ...(stageId ? { stageId } : {}),
