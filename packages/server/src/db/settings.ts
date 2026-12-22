@@ -25,6 +25,7 @@ import { LcmDefaults, ModelChoice } from "@dreamspan/shared/lcmSettings.ts"
 import { RefusalRetrySettings } from "@dreamspan/shared/refusalRetry.ts"
 import { GlobalScripts } from "@dreamspan/shared/regexScripts.ts"
 import { SubagentLimits, SubagentModels, SubagentTypes } from "@dreamspan/shared/subagents.ts"
+import { ThinkingPreservationDefaults } from "@dreamspan/shared/thinkingPreservation.ts"
 import { SlotBindingsDoc } from "@dreamspan/shared/workflowResolution.ts"
 import { StaleWrite } from "@dreamspan/shared/errors.ts"
 import { StorageError } from "./ops.ts"
@@ -151,6 +152,8 @@ const definitions: ReadonlyArray<SettingDefinition> = [
   // Refusal auto-retry, ordered fallback chains, and soft-refusal settings (spec/REFUSAL-RETRY.md).
   { id: "refusal.retry", scope: "user", schema: RefusalRetrySettings },
   { id: "generation.lcm", scope: "user", schema: Schema.NullOr(LcmDefaults) },
+  // How much of the model's thinking chats without their own choice send back (spec/THINKING-PRESERVATION.md).
+  { id: "generation.thinking", scope: "user", schema: Schema.NullOr(ThinkingPreservationDefaults) },
   // How agents that inherit call their tools (spec/JAVASCRIPT.md §3): the user's, so no `agent` entry.
   { id: "generation.javascript", scope: "user", schema: Schema.NullOr(JavaScriptMode) },
   { id: "regex.global", scope: "user", schema: GlobalScripts },

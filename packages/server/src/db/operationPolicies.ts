@@ -23,7 +23,7 @@ import { noteHere } from "./noteAt.ts"
 import type { StoredStateEventData } from "@dreamspan/shared/state.ts"
 import { EffectUndoRefused } from "@dreamspan/shared/workshopApi.ts"
 import { makeLibraryQueries } from "./library.ts"
-import { DEFAULT_WORKFLOW } from "./generationSettings.ts"
+import { DEFAULT_THINKING, DEFAULT_WORKFLOW } from "./generationSettings.ts"
 
 export const refuseOperation = (message: string) => new EffectUndoRefused({ message })
 /** A library operation's own refusal, as the one an operation or its Undo gives. */
@@ -697,7 +697,7 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
     ],
     undefined,
     undefined,
-    [DEFAULT_WORKFLOW]
+    [DEFAULT_WORKFLOW, DEFAULT_THINKING]
   ),
   settingsPolicy("SetCardFavourite", ["cards.favourites"], "library.write", "Changed card favourites"),
   refPolicy("RenameRef"),
