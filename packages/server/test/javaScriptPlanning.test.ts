@@ -51,7 +51,7 @@ import {
 } from "./support/javaScriptPlanner.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import type { Recorded } from "./support/mockProvider.ts"
-import { callIn, changeRuns, type Mode, names as sentNames } from "./support/javascriptSession.ts"
+import { callIn, type Mode, names as sentNames } from "./support/javascriptSession.ts"
 import {
   completions,
   type Message,
@@ -116,11 +116,6 @@ const swipe = (
     return yield* ended(events, again.version.id)
   })
 
-/** Saved functions aren't bound to runs yet, and a plan with some is refused where no host does it: this one does. */
-const bindFunctions = changeRuns(() => ({
-  scriptHost: { prepare: () => Effect.succeed({ bootstrap: "globalThis.fn = {}" }) }
-}))
-
 type Agent = Snapshot["agent"]
 const STAGE: PlanOwner = { _tag: "Stage", started: true }
 const runOf = (agent: Agent): PlanOwner => ({ _tag: "Run", offered: agent!.tools! })
@@ -171,7 +166,6 @@ describe("a reply's plan", () => {
     const dataDir = tempDir("javascript-planning")
     return Effect.gen(function* () {
       const { api, requests, runs, story } = yield* setup
-      yield* bindFunctions
       const { chat, version, events } = yield* story([stage({ id: "reply", ...DICE })])
       yield* saveFunction(api, chat.id, "bonus")
       const again = yield* swipe(api, events, version)
@@ -266,7 +260,6 @@ describe("a reply's plan", () => {
     const dataDir = tempDir("javascript-planning")
     return Effect.gen(function* () {
       const { api, control, requests, runs, story } = yield* setup
-      yield* bindFunctions
       const { chat, version, events } = yield* story([stage({ id: "reply", ...DICE })])
       const first = yield* saveFunction(api, chat.id, "bonus")
       control.answer = failAfterRoll
@@ -465,7 +458,6 @@ describe("the stages of a turn", () => {
     const dataDir = tempDir("javascript-planning")
     return Effect.gen(function* () {
       const { api, story } = yield* setup
-      yield* bindFunctions
       const { chat, version, events } = yield* story([
         stage({ id: "scout", ...DICE }),
         stage({ id: "reply", after: ["scout"], ...DICE })

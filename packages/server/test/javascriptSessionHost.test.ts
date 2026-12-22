@@ -1,15 +1,20 @@
-// What a run with JavaScript owns beside its loop (spec/JAVASCRIPT.md §§5, 6, 8): the `fn` its table
-// allows, the scratch its scripts share and when it goes, the secrets kept out of its record, and
+// What a run with JavaScript owns beside its loop (spec/JAVASCRIPT.md §§5, 6, 8, 9): the saved
+// functions its scripts write and call, the scratch its scripts share and when it goes, the secrets kept out of its record, and
 // what a subagent's scripts may call. The real server, runtime and journal; the provider and the
 // MCP server are local. Synthetic data only.
+import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
+import type { VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
+import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
+import type { BranchFunctionChange, FunctionRevisionId } from "@dreamspan/shared/functions.ts"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Fiber } from "effect"
 import type { RunJavaScript } from "../src/agent/javaScript.ts"
 import { toolDataParts } from "../src/agent/toolData.ts"
 import { Reader } from "../src/db/Database.ts"
-import { serverLayer } from "./support/config.ts"
+import { client, serverLayer } from "./support/config.ts"
 import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
-import { eventually } from "./support/generation.ts"
+import { eventually, generateReply } from "./support/generation.ts"
 import {
   MODES,
   config,
@@ -20,53 +25,301 @@ import {
   chosen,
   description,
   edit,
-  changeRuns,
-  TOTAL
+  changeRuns
 } from "./support/javascriptSession.ts"
+import { completionChunks, type Recorded, sse } from "./support/mockProvider.ts"
 import {
+  type Api,
   type Body,
   gate,
+  mockProvider,
   parents,
+  type Reply,
   resume,
   scripted,
+  stepsEvents,
   task,
+  toolCall,
   toolResults,
   toolsDone,
   workshop
 } from "./support/subagentFlow.ts"
 
+/** Saves a new function from a script. */
+const saving = (name: string, body: string) =>
+  `await tools.save_function(${JSON.stringify({ name, description: "Synthetic.", parameters: { type: "object" }, body, expectedRevision: null })})`
+/** What the reply's last script returned, as its model was told. */
+const lastResult = (requests: ReadonlyArray<Recorded>) =>
+  toolDataParts(toolResults(parents(requests).at(-1)?.messages ?? []).at(-1) ?? "").text
+/** The function uses that Steps shows of a reply. */
+const functionUses = (api: Api, versionId: VersionId) =>
+  Effect.gen(function* () {
+    const reader = yield* Reader
+    const userId = (yield* api.Whoami()).id
+    const { rolloutId } = yield* reader.RolloutMaterial({ userId, versionId })
+    const scripts = yield* reader.RolloutScripts({ userId, rolloutId, steps: true })
+    return scripts.flatMap((script) => script.details?.functions ?? [])
+  })
+const stage = (id: string, after: ReadonlyArray<string>): WorkflowStage => ({
+  id,
+  name: id,
+  enabled: true,
+  kind: id === "reply" ? "reply" : "stage",
+  after: [...after],
+  blocking: true,
+  modelSlot: "main",
+  presetSlot: "main",
+  builtinTools: ["roll_dice"],
+  toolSlots: [],
+  instructions: id === "reply" ? "" : `STAGE_${id}`,
+  handoffs: [],
+  javaScript: "only"
+})
+
 describe("a run's scripts", () => {
-  it.live("has fn only as its table was frozen, and saved functions only where its host binds them", () => {
+  it.live("has fn only where its run froze a table, with an empty one too", () => {
     const settings = config()
     return Effect.gen(function* () {
       let functions: Required<RunJavaScript>["functions"] = []
-      let binds = false
-      yield* changeRuns((agent) => ({
-        javaScript: { ...agent.javaScript!, functions },
-        ...(binds
-          ? { scriptHost: { prepare: () => Effect.succeed({ bootstrap: "globalThis.fn = { total: () => 42 }" }) } }
-          : {})
-      }))
-      const code = `return typeof fn + " " + (typeof fn === "object" ? Object.keys(fn).join() : "")`
+      yield* changeRuns((agent) => ({ javaScript: { ...agent.javaScript!, functions } }))
+      const code = `if (typeof fn !== "object") return typeof fn
+        try { fn.added = 1 } catch {}
+        return Object.keys(fn).length + " " + ("added" in fn)`
       const { api, chat, events, mock } = yield* workshop(turns(run(code)))
       yield* chosen(api, "only")
       const ask = Effect.gen(function* () {
         const version = yield* outcome(events, yield* task(api, chat, "run it"))
-        const last = parents(mock.requests()).at(-1)
-        return { version, result: toolDataParts(toolResults(last?.messages ?? []).at(-1) ?? "").text }
+        assert.strictEqual(version.status, "complete")
+        return lastResult(mock.requests())
       })
-      assert.match((yield* ask).result, /^object\s*$/)
+      assert.strictEqual(yield* ask, "0 false")
       functions = null
-      assert.match((yield* ask).result, /^undefined\s*$/)
+      assert.strictEqual(yield* ask, "undefined")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
 
-      functions = [TOTAL]
-      const sent = parents(mock.requests()).length
-      const { version } = yield* ask
-      assert.strictEqual(version.status, "failed")
-      assert.include(JSON.stringify(version.error), "saved JavaScript functions")
-      assert.lengthOf(parents(mock.requests()), sent)
-      binds = true
-      assert.include((yield* ask).result, "object total")
+  for (const mode of MODES)
+    it.live(`saves a function and calls it in the next script and the next reply in ${mode}, without asking`, () => {
+      const settings = config()
+      return Effect.gen(function* () {
+        // Its host's own reports go on beside the session's, and one that fails changes nothing.
+        const called: Array<string> = []
+        yield* changeRuns(() => ({
+          scriptHost: {
+            onCall: ({ tool }) => Effect.sync(() => void called.push(tool)),
+            onEnd: () => Effect.die(new Error("Synthetic fault"))
+          }
+        }))
+        const source = "synthetic-source-7c1"
+        const flow = scripted({
+          // The provider gives the same call ids in both replies.
+          parent: (messages) => {
+            const again = JSON.stringify(messages).includes("once more")
+            const done = toolsDone(messages)
+            if (again) return done === 0 ? run(`return await fn.double({ n: 4 })`, "one") : "Done."
+            return done === 0
+              ? run(`${saving("double", `/* ${source} */ return args.n * 2`)}; return typeof fn.double`, "one")
+              : done === 1
+                ? run(`return [await fn.double({ n: 2 }), await fn.double({ n: 3 }), catalog.help("double")]`, "two")
+                : "Done."
+          },
+          child: () => ""
+        })
+        const { api, chat, events, mock } = yield* workshop(flow.handler)
+        yield* chosen(api, mode)
+        const first = yield* task(api, chat, "run it")
+        assert.strictEqual((yield* outcome(events, first)).status, "complete")
+        const [saved, used] = toolResults(parents(mock.requests()).at(-1)!.messages)
+        assert.include(saved!, "undefined", "a script keeps the table it started with")
+        assert.match(toolDataParts(used!).text, /^\[4,6,/)
+        assert.include(used!, "fn.double(")
+        const second = yield* task(api, chat, "once more")
+        assert.strictEqual((yield* outcome(events, second)).status, "complete")
+        assert.strictEqual(lastResult(mock.requests()), "8")
+        assert.deepStrictEqual(called, ["save_function"])
+
+        const sent = parents(mock.requests())
+        for (const body of sent) {
+          assert.deepStrictEqual(names(body), names(sent[0]!))
+          assert.notInclude(names(body), "save_function")
+          // The source is where the model wrote it, and nowhere else.
+          assert.notInclude(
+            JSON.stringify({ ...body, messages: body.messages.filter((m) => m.role !== "assistant") }),
+            source
+          )
+        }
+        assert.isTrue(
+          stepsEvents(events).every((e) => e.steps.every((s) => s.kind !== "tool" || s.status !== "waiting")),
+          "nothing was asked of the user"
+        )
+        // Steps has the exact revision of each use.
+        const uses = yield* Effect.forEach([first, second], (versionId) => functionUses(api, versionId))
+        const [revision] = uses[0]!.map((use) => use.revisionId)
+        assert.deepStrictEqual(
+          uses.map((of) => of.map(({ name, revisionId, status }) => [name, revisionId === revision, status])),
+          [
+            [
+              ["double", true, "completed"],
+              ["double", true, "completed"]
+            ],
+            [["double", true, "completed"]]
+          ]
+        )
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+    })
+
+  it.live("keeps the revisions a run froze, and stops what was removed or detached meanwhile", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      const held = gate()
+      const why = `(e) => e.code`
+      const { api, chat, events, mock } = yield* workshop(
+        turns(
+          run(`return [await fn.rate({}), await fn.gone({}), await fn.pinned({})]`, "before"),
+          () =>
+            held.promise.then(() =>
+              run(
+                `return [await fn.rate({}), await fn.gone({}).catch(${why}), await fn.pinned({}).catch(${why}), typeof fn.late]`,
+                "after"
+              )
+            ),
+          run(
+            `const { data } = await tools.read_function({ name: "rate" })
+             await tools.remove_function({ name: "rate", expectedRevision: data.revision })
+             return await fn.rate({}).catch(${why})`,
+            "remove"
+          ),
+          run(`return [typeof fn.rate, typeof fn.late]`, "last")
+        )
+      )
+      const change = (one: BranchFunctionChange) =>
+        api.ChangeBranchFunction({ chatId: chat.id, forkId: chat.currentForkId, change: one })
+      const save = (name: string, body: string, expectedRevision: FunctionRevisionId | null = null) =>
+        change({
+          _tag: "Save",
+          definition: { name, description: "", parameters: { type: "object" }, body },
+          expectedRevision
+        })
+      const rate = yield* save("rate", "return 1")
+      const gone = yield* save("gone", "return 2")
+      const shared = yield* api.ChangeLibraryFunction({
+        change: {
+          _tag: "Create",
+          definition: { name: "shared", description: "", parameters: { type: "object" }, body: "return 3" }
+        }
+      })
+      const { functionId, revisionId } = shared!
+      yield* change({ _tag: "Attach", alias: "pinned", functionId, revisionId, agent: null, expectedRevision: null })
+      yield* chosen(api, "only")
+      const versionId = yield* task(api, chat, "run it")
+      yield* eventually(() => parents(mock.requests()).length === 2)
+      yield* save("rate", "return 10", rate.revisionId)
+      yield* change({ _tag: "Remove", name: "gone", expectedRevision: gone.revisionId! })
+      yield* change({ _tag: "Detach", alias: "pinned", agent: null, expectedRevision: revisionId })
+      yield* save("late", "return 4")
+      held.open()
+      assert.strictEqual((yield* outcome(events, versionId)).status, "complete")
+      assert.deepStrictEqual(
+        toolResults(parents(mock.requests()).at(-1)!.messages).map((result) => toolDataParts(result).text),
+        [
+          "[1,2,3]",
+          '[1,"function_unavailable","function_unavailable","undefined"]',
+          "function_unavailable",
+          '["undefined","undefined"]'
+        ]
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+
+  it.live("has what its earlier scripts saved after Stop and Resume, and saves nothing twice", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      const held = gate()
+      const { api, chat, events, mock } = yield* workshop(
+        turns(
+          run(saving("one", "return 1"), "one"),
+          () =>
+            held.promise.then(() =>
+              run(`${saving("two", "return await fn.one({}) + 1")}; return await fn.one({})`, "two")
+            ),
+          run(`return await fn.two({})`, "three")
+        )
+      )
+      yield* chosen(api, "mixed")
+      const versionId = yield* task(api, chat, "run it")
+      yield* eventually(() => parents(mock.requests()).length === 2)
+      yield* api.StopGeneration({ versionId })
+      yield* outcome(events, versionId)
+      held.open()
+      const resumed = yield* resume(api, chat, versionId)
+      assert.strictEqual((yield* outcome(events, resumed)).status, "complete")
+      const results = toolResults(parents(mock.requests()).at(-1)!.messages).map((r) => toolDataParts(r).text)
+      assert.deepStrictEqual(results.slice(1), ["1", "2"])
+      const { total } = yield* api.ListBranchFunctions({
+        chatId: chat.id,
+        forkId: chat.currentForkId,
+        status: "active"
+      })
+      assert.strictEqual(total, 2)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+  })
+
+  it.live("gives each stage of a story its own table, also after a Resume with the same call ids", () => {
+    const settings = config()
+    return Effect.gen(function* () {
+      const held = gate()
+      let holding = false
+      const mock = yield* mockProvider((request, res) => {
+        const body = request.body as unknown as Body
+        const done = toolsDone(body.messages.slice(body.messages.findLastIndex((m) => m.role === "user")))
+        const scout = names(body).includes("finish_stage")
+        const send = (reply: Reply) =>
+          sse(res, typeof reply === "string" ? completionChunks([reply], {}) : toolCall(reply.call, {}))
+        if (done === 0) return send(run(saving(scout ? "scouted" : "own", `return "${scout ? "scout" : "reply"}"`)))
+        if (scout) return send({ call: { name: "finish_stage", args: {}, id: "finish" } })
+        if (done > 1) return send({ call: { name: "send_message", args: { message: "Mira nods." }, id: "send" } })
+        holding = true
+        void held.promise.then(
+          () => res.destroyed || send(run(`return [await fn.scouted({}), await fn.own({})]`, "uses"))
+        )
+      })
+      const api = yield* client()
+      const workflow = yield* api.CreateWorkflow({
+        label: "Synthetic",
+        doc: {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: { models: [builtinModelSlot("main")], presets: [builtinPresetSlot("main")], tools: [] },
+          stages: [stage("scout", []), stage("reply", ["scout"])]
+        }
+      })
+      const events: Array<ChatEvent> = []
+      const generated = yield* Effect.forkChild(
+        generateReply(api, {
+          connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1`, providerSettings: { toolLoading: "every" } },
+          model: { tools: true, context: 200_000 },
+          preset: { openai_max_context: 200_000, openai_max_tokens: 500 },
+          events,
+          before: (chat) =>
+            api.ChangeCast({
+              chatId: chat.id,
+              forkId: chat.currentForkId,
+              slotId: chat.activeLeafSlotId,
+              change: { _tag: "Workflow", ref: workflow.id }
+            })
+        })
+      )
+      yield* eventually(() => holding)
+      yield* api.StopGeneration({ versionId: stepsEvents(events).at(-1)!.versionId })
+      const { version, chat } = yield* Fiber.join(generated)
+      assert.strictEqual(version.status, "stopped")
+      held.open()
+      const resumed = yield* outcome(events, yield* resume(api, chat, version.id))
+      assert.strictEqual(resumed.status, "complete", JSON.stringify(resumed.error))
+      const last = mock
+        .requests()
+        .map((r) => r.body as unknown as Body)
+        .findLast((body) => names(body).includes("send_message"))!
+      assert.strictEqual(toolDataParts(toolResults(last.messages).at(-1)!).text, '["scout","reply"]')
     }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
   })
 
@@ -176,47 +429,59 @@ describe("a run's scripts", () => {
 
   for (const mode of MODES)
     for (const fork of [false, true])
-      it.live(`gives a ${fork ? "fork" : "subagent"} in ${mode} scripts with its own tools only`, () => {
-        const settings = config()
-        return Effect.gen(function* () {
-          const spawn = {
-            type: "research",
-            task: "List the cards.",
-            name: "cards",
-            ...(fork ? { context: "fork" } : {})
-          }
-          const script = `
+      it.live(
+        `gives a ${fork ? "fork" : "subagent"} in ${mode} scripts with its own tools only, and the branch's functions`,
+        () => {
+          const settings = config()
+          return Effect.gen(function* () {
+            const spawn = {
+              type: "research",
+              task: "List the cards.",
+              name: "cards",
+              ...(fork ? { context: "fork" } : {})
+            }
+            const script = `
             const found = await tools.list_library({ kind: "card" })
             let edited = "edited"
             try { await tools.edit_card(${JSON.stringify(edit("Never made."))}) } catch { edited = "not edited" }
-            return (found.text.includes("Assistant") ? "Found, " : "None, ") + edited`
-          const ran = (messages: Body["messages"]) =>
-            messages.some((m) => m.role === "tool" && JSON.stringify(m).includes("child-run"))
-          const flow = scripted({
-            // Only spawns in a script: the agent tool isn't one of its native controls.
-            parent: (messages) =>
-              toolsDone(messages) > 0
-                ? "Done."
-                : mode === "only"
-                  ? run(`return (await tools.agent(${JSON.stringify(spawn)})).text`, "spawn")
-                  : { call: { name: "agent", args: spawn, id: "spawn" } },
-            child: (messages) => (ran(messages) ? "Two cards." : run(script, "child-run")),
-            // A fork's requests are its parent's and then its own task.
-            isChild: ({ messages }) =>
-              messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes("List the cards."))
-          })
-          const { api, chat, events, mock } = yield* workshop(flow.handler)
-          yield* chosen(api, mode)
-          const before = yield* description(api)
-          const versionId = yield* task(api, chat, "look")
-          assert.strictEqual((yield* outcome(events, versionId)).status, "complete")
-          const last = mock
-            .requests()
-            .map((r) => r.body as unknown as Body)
-            .findLast((body) => ran(body.messages ?? []))!
-          assert.include(toolResults(last.messages).at(-1)!, "Found, not edited")
-          assert.strictEqual(yield* description(api), before)
-          assert.include(names(last), "run_js")
-        }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
-      })
+            return (found.text.includes("Assistant") ? "Found, " : "None, ") + edited + ", " + (await fn.shown({}))`
+            const ran = (messages: Body["messages"]) =>
+              messages.some((m) => m.role === "tool" && JSON.stringify(m).includes("child-run"))
+            const flow = scripted({
+              // Only spawns in a script: the agent tool isn't one of its native controls.
+              parent: (messages) =>
+                toolsDone(messages) > 0
+                  ? "Done."
+                  : mode === "only"
+                    ? run(`return (await tools.agent(${JSON.stringify(spawn)})).text`, "spawn")
+                    : { call: { name: "agent", args: spawn, id: "spawn" } },
+              child: (messages) => (ran(messages) ? "Two cards." : run(script, "child-run")),
+              // A fork's requests are its parent's and then its own task.
+              isChild: ({ messages }) =>
+                messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes("List the cards."))
+            })
+            const { api, chat, events, mock } = yield* workshop(flow.handler)
+            yield* chosen(api, mode)
+            yield* api.ChangeBranchFunction({
+              chatId: chat.id,
+              forkId: chat.currentForkId,
+              change: {
+                _tag: "Save",
+                definition: { name: "shown", description: "", parameters: { type: "object" }, body: `return "both"` },
+                expectedRevision: null
+              }
+            })
+            const before = yield* description(api)
+            const versionId = yield* task(api, chat, "look")
+            assert.strictEqual((yield* outcome(events, versionId)).status, "complete")
+            const last = mock
+              .requests()
+              .map((r) => r.body as unknown as Body)
+              .findLast((body) => ran(body.messages ?? []))!
+            assert.include(toolResults(last.messages).at(-1)!, "Found, not edited, both")
+            assert.strictEqual(yield* description(api), before)
+            assert.include(names(last), "run_js")
+          }).pipe(Effect.scoped, Effect.provide(serverLayer(settings)))
+        }
+      )
 })

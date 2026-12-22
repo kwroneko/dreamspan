@@ -16,7 +16,7 @@ import { Reader, Writer } from "../src/db/Database.ts"
 import { decodePayloadFromDbSync } from "../src/db/rolloutPayloadCodec.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { posted } from "./support/config.ts"
-import { eventually, finished } from "./support/generation.ts"
+import { eventually } from "./support/generation.ts"
 import {
   account,
   type Api,
