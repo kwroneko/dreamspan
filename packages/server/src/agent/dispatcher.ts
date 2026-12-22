@@ -133,13 +133,17 @@ export const resolveDispatch = (
   })
 })
 
-/** The canonical transcript is unchanged. Only the actual request wraps calls and adds definitions. */
+/**
+ * The canonical transcript is unchanged. Only the actual request wraps calls and adds definitions,
+ * at `points` when the caller knows of loads the transcript doesn't show (a script's).
+ */
 export const dispatcherMessages = (
   messages: ReadonlyArray<Message>,
-  deferred: ReadonlyArray<Tool>
+  deferred: ReadonlyArray<Tool>,
+  points?: ReturnType<typeof loadPoints>
 ): ReadonlyArray<Message> => {
   const names = new Set(deferred.map((t) => t.name))
-  const loads = new Map(loadPoints(messages, names).map((p) => [p.toolCallId, p.names]))
+  const loads = new Map((points ?? loadPoints(messages, names)).map((p) => [p.toolCallId, p.names]))
   // Results on name-bearing wires (Google) must follow the rewritten call, including refusals.
   const dispatched = new Map<string, boolean>()
   return messages.map((m): Message => {
