@@ -21,11 +21,11 @@ const SOURCES: Readonly<Record<NonNullable<JavaScriptOffer["source"]>, string>> 
   unread: "Your account default couldn't be read"
 }
 
-/** Where the mode came from, and what was inherited instead when it couldn't run. */
+/** Where the mode came from, and what was inherited but couldn't be used: the record doesn't say why. */
 export const javaScriptSourceText = ({ source, withheld, actor }: JavaScriptOffer): string =>
   [
     source && `${SOURCES[source]}${actor ? ", from the run that started it" : ""}.`,
-    withheld && `${JAVASCRIPT_MODE_LABELS[withheld]} was inherited but wasn't available on this server.`
+    withheld && `${JAVASCRIPT_MODE_LABELS[withheld]} was inherited but couldn't be used for this run.`
   ]
     .filter(Boolean)
     .join(" ")
@@ -37,8 +37,18 @@ export interface OfferAttempt {
   readonly label: string
 }
 
-export const attemptsOf = (requests: ReadonlyArray<Pick<InspectorUsage, "id">>): ReadonlyArray<OfferAttempt> =>
-  requests.map(({ id }, i) => ({ id, label: `Attempt ${i + 1}` }))
+/**
+ * A run's requests, after those that only its definitions were captured with: a stage kept from an
+ * earlier message, or carried on, still has what it was sent then, and those requests aren't this run's.
+ */
+export const attemptsOf = (
+  requests: ReadonlyArray<Pick<InspectorUsage, "id">>,
+  declarations: Pick<RequestTools, "attempts"> | undefined
+): ReadonlyArray<OfferAttempt> => {
+  const own = requests.map(({ id }) => id)
+  const earlier = Object.keys(declarations?.attempts ?? {}).filter((id) => !own.includes(id))
+  return [...earlier, ...own].map((id, i) => ({ id, label: `Attempt ${i + 1}` }))
+}
 
 /** What a definition is to the model in this run. */
 export const definitionRole = (tool: Pick<RequestTool, "name" | "loadedBy">, offer: JavaScriptOffer): string =>

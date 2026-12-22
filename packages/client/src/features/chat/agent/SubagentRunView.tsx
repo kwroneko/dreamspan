@@ -96,7 +96,7 @@ export function SubagentRunView({
               <JavaScriptOfferCard
                 offer={run.javaScript}
                 declarations={run.toolDeclarations}
-                attempts={attemptsOf(run.requests)}
+                attempts={attemptsOf(run.requests, run.toolDeclarations)}
               />
             )}
             <RequestTools

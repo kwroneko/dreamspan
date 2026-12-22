@@ -109,7 +109,23 @@ describe.each(wires)("$label", (wire) => {
       assert.includeMembers([...shown.refused!], names([ask, finish]))
       for (const name of [RUN_JS, CALL_TOOL, dice.name]) assert.notInclude(shown.refused!, name)
       if (mode === "mixed") assert.includeMembers([...shown.refused!], names([remote, ...deferredTools]))
+      assert.notProperty(shown, "loading", "its parent's deferred tools never load for it")
     }
+  })
+
+  it("says a fork loads only the deferred tools it has itself", () => {
+    const own: ReadonlyArray<FrozenTool> = [dice, deferredTools[0]!]
+    const parent = planned(wire, "mixed")
+    const offer = forkOffer({ parent: parent.offer, javaScript: parent.javaScript, own })
+    const shown = recordedJavaScript(stored({ ...parent, offer }, "mixed", { catalog: { tools: own } }), [], {
+      own: names(own),
+      fork: names(offered)
+    })!
+    assert.deepStrictEqual(shown.loading, {
+      how: wire.loading === "dispatcher" ? "dispatcher" : "native",
+      names: [deferredTools[0]!.name]
+    })
+    assert.include(shown.refused!, deferredTools[1]!.name)
   })
 })
 
@@ -131,6 +147,15 @@ describe("what a record doesn't hold", () => {
     assert.deepStrictEqual(recordedJavaScript(early, [dice.name, finish.name, CALL_TOOL, RUN_JS])!.controls, [
       finish.name
     ])
+    // Nor are a fork's its parent's, in Only as in Mixed, before its offer is frozen.
+    for (const mode of ["mixed", "only"] as const) {
+      const fork = { own: [dice.name], fork: names([dice, ask, finish]) }
+      const shown = recordedJavaScript({ ...early, mode }, names([dice, ask, finish]), fork)!
+      assert.deepStrictEqual(shown.controls, [])
+      assert.deepStrictEqual(shown.refused, names([ask, finish]))
+      const asks = { ...fork, own: names([dice, ask]) }
+      assert.deepStrictEqual(recordedJavaScript({ ...early, mode }, [], asks)!.controls, [ask.name])
+    }
     // A subagent's is marked its own even with nothing more recorded.
     assert.strictEqual(recordedJavaScript(early, [], { own: [] })!.actor, "subagent")
   })

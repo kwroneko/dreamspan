@@ -15,6 +15,9 @@ import { TooltipProvider } from "../src/ui/Tooltip.tsx"
 vi.hoisted(() => {
   vi.stubGlobal("location", { protocol: "http:", host: "127.0.0.1" })
 })
+// The server's answer needs a page to stay current; these render without one, with the settings hidden.
+const settings = vi.hoisted(() => ({ enabled: false }))
+vi.mock("../src/features/pickers/javaScript.ts", () => ({ useJavaScriptSettings: () => settings }))
 // Folded sections mount their contents only once opened: open them all to read what they hold.
 const folded = vi.hoisted(() => ({ open: false }))
 vi.mock("../src/ui/Surface.tsx", async (original) => {
@@ -72,7 +75,7 @@ const card = (over: Partial<JavaScriptOffer> = {}, ids = ["a", "b"]) =>
   createElement(JavaScriptOfferCard, {
     offer: { ...offer, ...over },
     declarations,
-    attempts: attemptsOf(ids.map((id) => ({ id }) as never))
+    attempts: ids.map((id, i) => ({ id, label: `Attempt ${i + 1}` }))
   })
 
 describe("the JavaScript offer of a request", () => {
@@ -81,7 +84,7 @@ describe("the JavaScript offer of a request", () => {
     expect(row).toContain("Direct + JavaScript.")
     expect(row).toContain("Your account default.")
     expect(javaScriptSourceText({ ...offer, mode: "off", withheld: "only" })).toBe(
-      "Your account default. JavaScript only was inherited but wasn't available on this server."
+      "Your account default. JavaScript only was inherited but couldn't be used for this run."
     )
     expect(javaScriptSourceText({ ...offer, source: "stage", actor: "fork" })).toBe(
       "Set on the stage, from the run that started it."
@@ -96,6 +99,9 @@ describe("the JavaScript offer of a request", () => {
     const off = { mode: "off", source: "chat", callable: null, controls: null } as const
     // The settings aren't on here, so an Off nobody chose has no row.
     expect(render(createElement(JavaScriptModeRow, { offer: off })).trim()).toBe("")
+    settings.enabled = true
+    expect(render(createElement(JavaScriptModeRow, { offer: off }))).toContain("Off.")
+    settings.enabled = false
     expect(render(createElement(JavaScriptModeRow, { offer: { ...off, withheld: "mixed" } }))).toContain("Off.")
     expect(render(card(off)).trim()).toBe("")
     expect(render(card({ mode: null, callable: null, controls: null })).trim()).toBe("")
@@ -122,6 +128,24 @@ describe("the JavaScript offer of a request", () => {
     expect(definitionRole({ name: "agent" }, { ...offer, refused: ["agent"] })).toBe("can't be called here")
     expect(definitionRole({ name: "roll_dice" }, offer)).toBe("direct")
     expect(render(card({}, []))).toContain("Nothing was sent")
+  })
+
+  it("counts requests only the capture names, before the run's own and once each", () => {
+    const ids = (requests: ReadonlyArray<string>, captured: typeof declarations | undefined) =>
+      attemptsOf(
+        requests.map((id) => ({ id }) as never),
+        captured
+      ).map((attempt) => attempt.id)
+    expect(ids(["a", "lost"], undefined)).toEqual(["a", "lost"])
+    expect(ids(["b", "lost"], declarations)).toEqual(["a", "c", "b", "lost"])
+    // A stage a rewrite kept has none of its own.
+    const kept = render(
+      createElement(JavaScriptOfferCard, { offer, declarations, attempts: attemptsOf([], declarations) })
+    )
+    expect(kept).toContain("Attempt 1: 2 definitions, about 150 tokens")
+    expect(kept).toContain("Attempt 2: 3 definitions")
+    expect(kept).not.toContain("Nothing was sent")
+    expect(attemptsOf([], undefined)).toEqual([])
   })
 
   it("says what wasn't recorded, and what a fork can't call", () => {

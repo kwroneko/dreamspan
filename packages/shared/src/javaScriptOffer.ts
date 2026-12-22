@@ -12,7 +12,7 @@ export const JavaScriptOffer = Schema.Struct({
   source: Schema.optionalKey(
     Schema.Literals(["stage", "workshop", "chat", "account", "release", "no_tools", "unread"])
   ),
-  /** The inherited mode the server couldn't run: the run kept direct calls. */
+  /** The inherited mode that couldn't be used, for whatever reason: the run kept direct calls. */
   withheld: Schema.optionalKey(JavaScriptMode),
   /** Whose offer it is, where not the reply's or stage's own. A fork's requests repeat its parent's definitions. */
   actor: Schema.optionalKey(Schema.Literals(["subagent", "fork"])),
@@ -32,7 +32,7 @@ export const JavaScriptOffer = Schema.Struct({
   ),
   /** The controls called natively, never from a script. Null: off, or not recorded. */
   controls: Schema.NullOr(Schema.Array(Schema.String)),
-  /** Direct tools that wait for a loading call, and how they then reach the model. */
+  /** Direct tools of this actor's own that wait for a loading call, and how they then reach the model. */
   loading: Schema.optionalKey(
     Schema.Struct({ how: Schema.Literals(["native", "dispatcher"]), names: Schema.Array(Schema.String) })
   ),

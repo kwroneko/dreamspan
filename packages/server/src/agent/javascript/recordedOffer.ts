@@ -61,13 +61,16 @@ export const recordedJavaScript = (
   const control = (name: string) =>
     name !== RUN_JS && name !== CALL_TOOL && (NATIVE_TOOLS.has(name) || extra.includes(name))
 
-  const waiting = namesIn(offer?.deferred) ?? []
-  const declared = [...(namesIn(offer?.tools) ?? child?.fork ?? []), ...waiting]
-  // Only's direct calls are the frozen list's; elsewhere a fork may call what it has itself.
-  const allowed = native ?? (mode === "mixed" && child?.fork ? child.own : undefined)
+  const deferred = namesIn(offer?.deferred) ?? []
+  const declared = [...(namesIn(offer?.tools) ?? child?.fork ?? []), ...deferred]
+  // Only's direct calls are the frozen list's. Elsewhere, and without that list, a fork's are what it
+  // has itself: its parent's controls are never its own.
+  const allowed = native ?? (child?.fork ? child.own : undefined)
   const refused = allowed
     ? [...new Set(declared)].filter((name) => name !== RUN_JS && name !== CALL_TOOL && !allowed.includes(name))
     : []
+  // A fork's requests repeat its parent's load points too: only its own tools can be loaded for it.
+  const waiting = deferred.filter((name) => !refused.includes(name))
 
   const evidence = declared.length > 0 ? declared : sent
   const controls =

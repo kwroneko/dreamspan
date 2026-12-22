@@ -10,7 +10,7 @@ import { inFork } from "./forkState.ts"
 import { selectSummaryLayer } from "./lcmLayer.ts"
 import { tokensOf } from "../assembler/st.ts"
 import { contextImage, wireImages } from "../assembler/imageTokens.ts"
-import { hydratePayloadValue, sqlHasSnapshot } from "./rolloutPayloadCodec.ts"
+import { hydratePayloadValue, sentWire, sqlHasSnapshot } from "./rolloutPayloadCodec.ts"
 // The request inspector's reads (DESIGN §7.4; ARCHITECTURE §15): a version's context as it
 // was sent, from its rollout's stored snapshot, with each piece's source named for the user.
 import { createHash } from "node:crypto"
@@ -533,12 +533,13 @@ export function legacyRequestToolCapture(
 
 /**
  * The JavaScript record a run froze for what's shown. A turn of several stages has one per stage,
- * and what a rerun resolved again is saved with its sent context (`savedStageJavaScript`). Any
- * other run has its own beside its tools, a background stage's too. Undefined: none was recorded.
+ * and what a rerun resolved again is saved with its sent context (`savedStageJavaScript`), so give
+ * that as stored, sent or not. Any other run has its own beside its tools, a background stage's
+ * too: `snapshot` is then that stage's, never its turn's. Null or undefined: none was recorded.
  */
 const frozenJavaScript = (
   snapshot: ContinuousSnapshot | null,
-  sent: WireContext | null,
+  saved: WireContext | null,
   view: { readonly background: boolean; readonly stageId: string | undefined; readonly reply: boolean }
 ): unknown => {
   const { agent, workflow } = (snapshot ?? {}) as {
@@ -547,11 +548,11 @@ const frozenJavaScript = (
   }
   const stages = view.background
     ? undefined
-    : savedStageJavaScript(workflow?.javaScript, sent as { javaScript?: unknown })
+    : savedStageJavaScript(workflow?.javaScript, saved as { javaScript?: unknown })
   if (stages === undefined) return agent?.javaScript
-  const own = view.stageId === undefined ? undefined : stages[view.stageId]
+  if (view.stageId !== undefined && Object.hasOwn(stages, view.stageId)) return stages[view.stageId]
   // A turn that stopped before it sent anything shows its Reply, by no stage id.
-  return own ?? (view.reply && agent?.stageId !== undefined ? stages[agent.stageId] : undefined)
+  return view.reply && agent?.stageId !== undefined ? stages[agent.stageId] : undefined
 }
 
 type ResponsePart = SummaryRunContext["summary"]["responses"][number]["parts"][number]
@@ -621,7 +622,10 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
     Effect.gen(function* () {
       const chatId = row.chat_id as ChatId
       const allRequests = yield* rolloutUsage(sql, userId, row.rollout_id)
-      const rootWire = yield* hydratePayloadValue<WireContext>(sql, row.sent_context_json, row.sent_context_blob)
+      // A rerun saves how its stages call their tools here before it sends anything: `frozenJavaScript`
+      // alone reads that, and everything else only what was sent.
+      const saved = yield* hydratePayloadValue<WireContext>(sql, row.sent_context_json, row.sent_context_blob)
+      const rootWire = sentWire(saved)
 
       // Multi-stage workflow runs and legacy split-model runs have separate contexts per stage/phase.
       let activePhase: SplitPhase | undefined
@@ -690,10 +694,12 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       for (const sid of sidecarOrder) {
         const item = latestSidecarByStage.get(sid)!
         const reqs = yield* rolloutUsage(sql, userId, item.row.id)
-        const raw = yield* hydratePayloadValue<
-          WireContext & { readonly phases?: Partial<Record<SplitPhase, WireContext>> }
-        >(sql, item.row.sent_context_json, item.row.sent_context_blob).pipe(
-          Effect.catchDefect(() => Effect.succeed(null))
+        const raw = sentWire(
+          yield* hydratePayloadValue<WireContext & { readonly phases?: Partial<Record<SplitPhase, WireContext>> }>(
+            sql,
+            item.row.sent_context_json,
+            item.row.sent_context_blob
+          ).pipe(Effect.catchDefect(() => Effect.succeed(null)))
         )
         const scWire: WireContext | null = raw ? (raw.stages?.[sid] ?? raw.phases?.sidecar ?? raw) : null
         sidecarInfos.push({
@@ -1058,9 +1064,10 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       const activeStatus = activeSidecar ? activeSidecar.row.status : row.status
       const activeStartedAt = activeSidecar ? activeSidecar.row.started_at : row.started_at
       const isReplyView = activeStageKind === "reply" || activePhase === "write"
-      const scriptRecord = frozenJavaScript(activeSnapshot, rootWire, {
+      const scriptRecord = frozenJavaScript(activeSidecar ? activeSidecar.snapshot : snapshot, saved, {
         background: activeSidecar !== null,
-        stageId: activeStageId,
+        // Before anything is sent there are no stages to choose from: the one asked for.
+        stageId: activeStageId ?? requestedStageId,
         reply: isReplyView || activeStageKind === undefined
       })
       const javaScript = recordedJavaScript(scriptRecord, capturedNames(wire?.toolDeclarations))
@@ -1071,10 +1078,12 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           ? []
           : [...(activeSnapshot?.agent?.tools ?? []), ...recordedDefinitions(scriptRecord)]
       let capturedTools = isReplyView && !writeHasTools ? undefined : wire?.toolDeclarations
-      // With scripts, the frozen tools aren't what was sent, so nothing is worked out from them.
+      // With scripts, the frozen tools aren't what was sent, so nothing is worked out from them. Nor
+      // is it for a background stage without a snapshot, whose tools aren't its turn's.
       if (
         !isReplyView &&
         activeSnapshot &&
+        activeSidecar?.snapshot !== null &&
         capturedTools === undefined &&
         frozenTools.length > 0 &&
         !usesScripts(javaScript)

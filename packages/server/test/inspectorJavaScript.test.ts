@@ -11,6 +11,7 @@ import { Effect, Stream } from "effect"
 import { RUN_JS } from "../src/agent/javascript/catalog.ts"
 import { runJavaScriptDefinition } from "../src/agent/javascript/offer.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
+import { StorageError } from "../src/db/ops.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
@@ -37,6 +38,12 @@ const stage = (over: Partial<WorkflowStage> & { readonly id: string }): Workflow
   ...over
 })
 const DICE = { builtinTools: ["roll_dice"] }
+
+/**
+ * What scripts could call, for a run as today's planners freeze it: only the mode and its source. Once
+ * they freeze the catalog, each use of this is that run's own tools instead.
+ */
+const NOT_FROZEN_YET = null
 
 const SECRET = "synthetic-function-source"
 const callable = {
@@ -73,7 +80,26 @@ const full = (mode: "mixed" | "only") => {
   }
 }
 
-/** Rewrites a version's frozen snapshot, which the app itself never does. */
+/** Changes a rollout's stored snapshot, which the app itself never does. Null removes it. */
+const storeSnapshot = (dataDir: string, rolloutId: string, snapshot: unknown) =>
+  Effect.gen(function* () {
+    const [trigger] = yield* fixtureSql(
+      dataDir,
+      [{ sql: "SELECT sql FROM sqlite_schema WHERE name = 'rollout_snapshot_frozen'" }],
+      { readOnly: true }
+    )
+    yield* fixtureSql(dataDir, [
+      { sql: "DROP TRIGGER rollout_snapshot_frozen" },
+      {
+        sql: `UPDATE rollout_payloads SET context_snapshot_json = ?, context_snapshot_blob = NULL, snapshot_meta_json = NULL
+              WHERE rollout_id = ?`,
+        params: [snapshot === null ? null : JSON.stringify(snapshot), rolloutId]
+      },
+      { sql: String(trigger![0]!.sql) }
+    ])
+  })
+
+/** Rewrites a version's frozen agent record. */
 const rewriteSnapshot = (
   dataDir: string,
   api: Api,
@@ -84,20 +110,12 @@ const rewriteSnapshot = (
     const { id: userId } = yield* api.Whoami()
     const material = yield* (yield* Reader).RolloutMaterial({ userId, versionId })
     const snapshot = JSON.parse(material.snapshot) as { agent: Record<string, unknown> }
-    const [trigger] = yield* fixtureSql(
+    const [rows] = yield* fixtureSql(
       dataDir,
-      [{ sql: "SELECT sql FROM sqlite_schema WHERE name = 'rollout_snapshot_frozen'" }],
+      [{ sql: "SELECT rollout_id FROM versions WHERE id = ?", params: [versionId] }],
       { readOnly: true }
     )
-    yield* fixtureSql(dataDir, [
-      { sql: "DROP TRIGGER rollout_snapshot_frozen" },
-      {
-        sql: `UPDATE rollout_payloads SET context_snapshot_json = ?, context_snapshot_blob = NULL, snapshot_meta_json = NULL
-              WHERE rollout_id = (SELECT rollout_id FROM versions WHERE id = ?)`,
-        params: [JSON.stringify({ ...snapshot, agent: change(snapshot.agent) }), versionId]
-      },
-      { sql: String(trigger![0]!.sql) }
-    ])
+    yield* storeSnapshot(dataDir, String(rows![0]!["rollout_id"]), { ...snapshot, agent: change(snapshot.agent) })
   })
 
 describe("the JavaScript offer in the Request Inspector", () => {
@@ -151,7 +169,7 @@ describe("the JavaScript offer in the Request Inspector", () => {
       assert.deepStrictEqual(scout.javaScript, {
         mode: "mixed",
         source: "release",
-        callable: null,
+        callable: NOT_FROZEN_YET,
         controls: ["finish_stage"]
       })
       assert.deepStrictEqual((yield* read(version.id)).javaScript, {
@@ -207,6 +225,127 @@ describe("the JavaScript offer in the Request Inspector", () => {
     }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
   })
 
+  it.live("is a kept, stopped or background stage's own, with only what was sent", () => {
+    const dataDir = tempDir("inspector-javascript")
+    return Effect.gen(function* () {
+      const mock = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startMockProvider((request: Recorded, res) =>
+            JSON.stringify(request.body?.["messages"]).includes("STAGE_")
+              ? sse(res, toolCall({ name: "finish_stage", args: {}, id: "finish" }, {}))
+              : sse(res, completionChunks(["Mira nods."], {}))
+          )
+        ),
+        (m) => Effect.promise(() => m.close())
+      )
+      const api = yield* client()
+      const workflow = yield* api.CreateWorkflow({
+        label: "Synthetic",
+        doc: {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: { models: [builtinModelSlot("main")], presets: [builtinPresetSlot("main")], tools: [] },
+          stages: [
+            stage({ id: "scout", ...DICE }),
+            stage({ id: "reply", after: ["scout"] }),
+            stage({ id: "ledger", after: ["reply"], blocking: false, ...DICE, javaScript: "only" })
+          ]
+        }
+      })
+      const { version, events } = yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1`, providerSettings: { toolLoading: "every" } },
+        model: { tools: true },
+        state: [{ key: "agent.javascript_default", value: { on: true } }],
+        before: (chat) =>
+          api.ChangeCast({
+            chatId: chat.id,
+            forkId: chat.currentForkId,
+            slotId: chat.activeLeafSlotId,
+            change: { _tag: "Workflow", ref: workflow.id }
+          })
+      })
+      const ledgerDone = (versionId: VersionId) =>
+        eventually(() => events.some((e) => e._tag === "Sidecar" && e.versionId === versionId && e.status === "done"))
+      yield* ledgerDone(version.id)
+      const { id: userId } = yield* api.Whoami()
+      const again = (action: "rewrite_keep_upstream" | "rerun_stage", stageId?: string) =>
+        Effect.gen(function* () {
+          const slot = yield* (yield* Reader).GetSlot({ userId, slotId: version.slotId as SlotId })
+          const made = yield* api.SplitSwipe({
+            versionId: version.id,
+            expectedRowVersion: slot.entry.rowVersion,
+            action,
+            ...(stageId ? { stageId } : {})
+          })
+          yield* eventually(() => finished(events, made.version.id) !== undefined)
+          return finished(events, made.version.id)!
+        })
+      const read = (versionId: VersionId, stageId?: string) =>
+        api.GetRunContext({ versionId, ...(stageId ? { stageId } : {}) })
+      const scout = yield* read(version.id, "scout")
+
+      // A rewrite keeps the stage with its capture, but the requests stay the first message's.
+      const rewritten = yield* again("rewrite_keep_upstream")
+      assert.strictEqual(rewritten.status, "complete")
+      yield* ledgerDone(rewritten.id)
+      const kept = yield* read(rewritten.id, "scout")
+      assert.isEmpty(kept.requests)
+      assert.isNotEmpty(kept.messages)
+      assert.deepStrictEqual(Object.keys(kept.toolDeclarations!.attempts), [scout.requests[0]!.id])
+      assert.deepStrictEqual(kept.toolDeclarations, scout.toolDeclarations)
+      assert.deepStrictEqual(kept.javaScript, scout.javaScript)
+
+      // A rerun that stops before it sends anything, first with nothing resolved, then with its records saved.
+      const reader = (yield* Reader) as { AssembleContext: Reader["Service"]["AssembleContext"] }
+      const assemble = reader.AssembleContext
+      reader.AssembleContext = (() =>
+        Effect.fail(new StorageError({ reason: "other", operation: "AssembleContext", message: "Synthetic" }))) as never
+      const stopped = yield* again("rerun_stage", "scout")
+      reader.AssembleContext = assemble
+      assert.strictEqual(stopped.status, "failed")
+      const { rolloutId } = yield* (yield* Reader).SplitSwipeMaterial({ userId, versionId: stopped.id })
+      // Its source's snapshot says Mixed for the stage; it never shows here.
+      assert.notProperty(yield* read(stopped.id, "scout"), "javaScript")
+      yield* (yield* Writer).FreezeStageJavaScript({
+        userId,
+        rolloutId,
+        stages: JSON.stringify({ scout: full("only"), reply: { mode: "off", source: "stage", apiVersion: 1 } })
+      })
+      const saved = yield* read(stopped.id, "scout")
+      assert.strictEqual(saved.capture, "unavailable")
+      assert.isEmpty(saved.messages)
+      assert.isEmpty(saved.requests)
+      assert.notProperty(saved, "toolDeclarations")
+      assert.deepStrictEqual(saved.javaScript, {
+        mode: "only",
+        source: "account",
+        callable: { tools: [{ name: "roll_dice" }], functions: ["scout_room"] },
+        controls: ["finish_stage"]
+      })
+      assert.strictEqual((yield* read(stopped.id)).javaScript?.source, "stage", "the Reply where no stage is asked for")
+
+      // A background stage has its own record or none, never its turn's.
+      const [rows] = yield* fixtureSql(
+        dataDir,
+        [
+          {
+            sql: `SELECT r.id FROM rollouts r JOIN versions v ON v.rollout_id = r.spawned_by_rollout_id
+                  WHERE v.id = ? AND r.role = 'sidecar'`,
+            params: [version.id]
+          }
+        ],
+        { readOnly: true }
+      )
+      const ledger = String(rows![0]!["id"])
+      yield* rewriteSnapshot(dataDir, api, version.id, (agent) => ({ ...agent, javaScript: full("mixed") }))
+      assert.strictEqual((yield* read(version.id, "ledger")).javaScript?.mode, "only")
+      yield* storeSnapshot(dataDir, ledger, null)
+      const bare = yield* read(version.id, "ledger")
+      assert.strictEqual(bare.stageId, "ledger")
+      assert.notProperty(bare, "javaScript")
+      assert.isNotEmpty(bare.messages, "what it was sent still shows")
+    }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
+  })
+
   it.live("is a workshop's and its fork's own, and absent from a run made before the feature", () => {
     const dataDir = tempDir("inspector-javascript")
     return Effect.gen(function* () {
@@ -224,7 +363,7 @@ describe("the JavaScript offer in the Request Inspector", () => {
       const run = yield* api.GetRunContext({ versionId })
       assert.strictEqual(run.javaScript?.mode, "mixed")
       assert.strictEqual(run.javaScript?.source, "workshop")
-      assert.isNull(run.javaScript?.callable)
+      assert.strictEqual(run.javaScript?.callable, NOT_FROZEN_YET)
       const [child] = yield* childRollouts(dataDir)
       const subagent = yield* api.GetSubagentRun({ versionId, rolloutId: String(child!["id"]) })
       assert.strictEqual(subagent.javaScript?.actor, "subagent")
@@ -284,6 +423,7 @@ describe("the JavaScript offer in the Request Inspector", () => {
         (id) => fork.toolDeclarations!.definitions[id]!.name
       )
       assert.include(sent, "agent", "it's declared all the same")
+      assert.strictEqual(fork.javaScript!.callable, NOT_FROZEN_YET)
     }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
   })
 })

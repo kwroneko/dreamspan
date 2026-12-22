@@ -1317,7 +1317,7 @@ function Inspector({ run }: { run: RunContext | SummaryRunContext }) {
           key={`javascript:${requestKey}`}
           offer={reply.javaScript}
           declarations={run.toolDeclarations}
-          attempts={attemptsOf(run.requests)}
+          attempts={attemptsOf(run.requests, run.toolDeclarations)}
         />
       )}
       <RequestTools key={requestKey} tools={tools} />
