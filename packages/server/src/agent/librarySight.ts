@@ -24,9 +24,15 @@ export interface LibrarySight {
   /**
    * The class's standing for this call, asking the user first where it says so; `line` says what
    * the call does ("search your characters and personas for “lighthouse”"). Use `current` to
-   * recheck consent without opening a new question.
+   * recheck consent without opening a new question. `callerEnded` is `ToolContext.callerEnded`, which
+   * a nested call's executor passes: asked before a question is shown or joined, and once it was allowed.
    */
-  readonly gate: (capability: LibraryClass, line: string, mode?: "current") => Effect.Effect<Decision>
+  readonly gate: (
+    capability: LibraryClass,
+    line: string,
+    mode?: "current",
+    callerEnded?: () => string | undefined
+  ) => Effect.Effect<Decision>
 }
 
 type Decision =
@@ -34,8 +40,11 @@ type Decision =
   | {
       readonly ok: false
       readonly text: string
-      /** The user refused it for this reply, or access it had was withdrawn. Absent: off, or it couldn't be checked. */
-      readonly reason?: "declined" | "revoked"
+      /**
+       * The user refused it for this reply, access it had was withdrawn, or the code that made the call
+       * was over (`callerEnded`). Absent: off, or it couldn't be checked.
+       */
+      readonly reason?: "declined" | "revoked" | "caller_ended"
     }
 
 /** One displayed question for a class across the reply and its subagents. */
@@ -126,7 +135,7 @@ export const makeLibrarySight =
           Effect.map((found) => found.inView.includes(entityId)),
           Effect.orElseSucceed(() => false)
         ),
-      gate: (capability, line, mode) =>
+      gate: (capability, line, mode, callerEnded) =>
         Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
             const entry = deps.registries.workshopCapabilities.get(capability)
@@ -148,6 +157,11 @@ export const makeLibrarySight =
               const decided = decide(found)
               return decided?.ok === false ? { ...decided, reason: decided.reason ?? "revoked" } : decided
             }
+            /** A question's outcome for this call: allowed too late counts for nothing, but a refusal stands. */
+            const timely = (decided: Decision): Decision => {
+              const over = decided.ok ? callerEnded?.() : undefined
+              return over === undefined ? decided : { ok: false, text: over, reason: "caller_ended" }
+            }
             let found = yield* restore(access)
             const key = `${found.replyId}:${capability}`
             while (true) {
@@ -159,18 +173,19 @@ export const makeLibrarySight =
                   text: `“${label}” needs a current approval. Try again.`,
                   reason: "revoked"
                 } as const
+              const over = callerEnded?.()
+              if (over !== undefined) return { ok: false, text: over, reason: "caller_ended" } as const
               const pending = questions.get(key)
               if (pending) {
                 const answered = yield* restore(Deferred.await(pending))
                 found = yield* restore(access)
-                const fresh = recheck(found)
-                if (fresh) return fresh
-                if (answered) return answered
+                const fresh = recheck(found) ?? answered
+                if (fresh) return timely(fresh)
                 continue
               }
               const answer = Deferred.makeUnsafe<Decision | null>()
               questions.set(key, answer)
-              return yield* restore(
+              const own = yield* restore(
                 Effect.gen(function* () {
                   // Another call may have settled between our read and taking over this key.
                   const fresh = yield* access
@@ -181,6 +196,7 @@ export const makeLibrarySight =
                     capability,
                     key: `class:${capability}`,
                     onWaiting,
+                    callerEnded,
                     prompt: {
                       capabilityLabel: label,
                       title: entry?.scoped?.title ?? label,
@@ -189,8 +205,11 @@ export const makeLibrarySight =
                       scoped: { line, ...(fresh.card ? { card: fresh.card } : {}) }
                     }
                   })
+                  const now = recheck(yield* access)
+                  // Over before it was asked: whoever waits for the same answer asks for itself.
+                  if (!now && asked.callerEnded !== undefined) return null
                   return (
-                    recheck(yield* access) ??
+                    now ??
                     (asked.allow
                       ? ({ ok: true } as const)
                       : ({ ok: false, text: declinedText(noun, asked.note), reason: "declined" } as const))
@@ -204,6 +223,7 @@ export const makeLibrarySight =
                   })
                 )
               )
+              if (own) return timely(own)
             }
           })
         ).pipe(

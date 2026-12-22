@@ -3,12 +3,13 @@
 // and stops. nestedCalls.test.ts runs it inside real agent loops.
 import { assert, describe, it } from "@effect/vitest"
 import { Type } from "@earendil-works/pi-ai"
-import { Data, Effect, Exit, Fiber, Logger, Option, Scheduler, Semaphore } from "effect"
+import { Data, Deferred, Effect, Exit, Fiber, Logger, Option, Scheduler, Semaphore } from "effect"
 import type { PermitInput, PermitResult } from "../src/agent/approvals.ts"
 import { BAD_ARGS, missingTool } from "../src/agent/dispatcher.ts"
 import { issueOrder } from "../src/agent/parallelReads.ts"
 import { toolData } from "../src/agent/toolData.ts"
 import {
+  CallerEnded,
   callState,
   isIndependent,
   makeToolExecutor,
@@ -699,6 +700,123 @@ describe("nested calls", () => {
     })
   )
 
+  it.live("a call whose own code ended is refused at each step before its tool, and the caller goes on", () =>
+    Effect.gen(function* () {
+      const seen: Array<string> = []
+      const closed = new Set<string>()
+      const close = (id: string) => Effect.sync(() => void closed.add(id))
+      const mark = (what: string) => Effect.sync(() => void seen.push(what))
+      const asked = yield* Deferred.make<void>()
+      const answer = yield* Deferred.make<void>()
+      const change = tool(
+        "change",
+        // Its code ends while the first runs: that one goes on.
+        ({ toolCallId }) =>
+          mark(`tool ${toolCallId}`).pipe(Effect.andThen(close("queue")), Effect.as({ text: "Done." })),
+        { effect: "library" }
+      )
+      const permit = ({ context: { toolCallId: id }, validate }: PermitInput) =>
+        Effect.gen(function* () {
+          if (id === "outer") return { run: true } as PermitResult
+          const invalid = validate?.()
+          if (invalid) return { run: false, text: invalid } as PermitResult
+          seen.push(`permit ${id}`)
+          if (id !== "asked" && id !== "declined") return { run: true } as PermitResult
+          yield* Deferred.succeed(asked, undefined)
+          if (id === "asked") yield* Deferred.await(answer)
+          else closed.add(id)
+          return id === "asked"
+            ? ({ run: true } as PermitResult)
+            : ({ run: false, text: "No.", reason: "declined" } as PermitResult)
+        })
+      const own = (id: string, code = id): Partial<NestedCall> => ({
+        callerEnded: () => (closed.has(code) ? `${id}: over` : undefined),
+        beforeDispatch: mark(`dispatch ${id}`)
+      })
+      const { out, log, irreversible } = yield* nesting(
+        [change],
+        (_nested, call) =>
+          Effect.gen(function* () {
+            const queued = yield* Effect.all(
+              [call("first", "change", own("first", "queue")), call("queued", "change", own("queued", "queue"))],
+              { concurrency: "unbounded" }
+            )
+            const recorded = yield* call("recorded", "change", {
+              ...own("recorded"),
+              record: () => Effect.as(close("recorded"), true)
+            })
+            const waiting = yield* Effect.forkChild(call("asked", "change", own("asked")))
+            yield* Deferred.await(asked)
+            closed.add("asked")
+            yield* Deferred.succeed(answer, undefined)
+            const answered = yield* Fiber.join(waiting)
+            // The hook found it out itself, after its own last wait.
+            const hook = yield* call("hook", "change", {
+              beforeDispatch: Effect.fail(new CallerEnded({ message: "hook: over" }))
+            })
+            const open = yield* call("open", "change", own("open"))
+            const declined = yield* call("declined", "change", own("declined"))
+            return [...queued, recorded, answered, hook, open, declined, yield* call("after", "change", own("queued"))]
+          }),
+        { permit }
+      )
+      const late = ["refused", "caller_ended", false]
+      assert.deepStrictEqual(
+        out.map((r) => [r.outcome, r.reason, r.fatal]),
+        [
+          ["completed", undefined, false],
+          late,
+          late,
+          late,
+          late,
+          ["completed", undefined, false],
+          // What ends the caller still does.
+          ["refused", "declined", true],
+          ["refused", "ended", true]
+        ]
+      )
+      assert.isTrue(out.slice(1, 5).every((r) => r.output.text === `${r.id}: over`))
+      assert.deepStrictEqual(seen, [
+        "permit first",
+        "dispatch first",
+        "tool first",
+        "permit asked",
+        "permit hook",
+        "permit open",
+        "dispatch open",
+        "tool open",
+        "permit declined"
+      ])
+      // `queued` was over before its turn: its host settles that one.
+      assert.isFalse(log.some((line) => line.endsWith(" queued")))
+      assert.includeMembers(log, ["refused recorded", "refused asked", "refused hook"])
+      assert.lengthOf(irreversible, 6)
+    })
+  )
+
+  it.effect("a record that can't be saved ends the caller, also once the call's own code has ended", () =>
+    Effect.gen(function* () {
+      let open = true
+      const change = tool("change", () => Effect.sync(() => ((open = false), { text: "Done." })), { effect: "library" })
+      const callerEnded = () => (open ? undefined : "over")
+      const unsettled = yield* nesting([change], (_nested, call) =>
+        call("a", "change", { callerEnded, settled: () => Effect.fail("synthetic") })
+      )
+      assert.deepStrictEqual(
+        [unsettled.out.outcome, unsettled.out.unsaved, unsettled.out.fatal],
+        ["completed", true, true]
+      )
+      open = true
+      const undispatched = yield* nesting([change], (_nested, call) =>
+        call("a", "change", {
+          callerEnded,
+          beforeDispatch: Effect.suspend(() => ((open = false), Effect.fail("synthetic")))
+        })
+      )
+      assert.deepStrictEqual([undispatched.out.reason, undispatched.out.fatal], ["unsaved", true])
+    })
+  )
+
   it.effect("a look at the library the user denies ends the caller, but not one that is off", () =>
     Effect.gen(function* () {
       type Gate = Effect.Success<ReturnType<NonNullable<ToolContext["sight"]>["gate"]>>
@@ -739,6 +857,76 @@ describe("nested calls", () => {
         const reason = decision.ok ? undefined : decision.reason
         assert.deepStrictEqual([out[0]!.outcome, out[0]!.reason, out[0]!.fatal], [outcome, reason, fatal])
         assert.strictEqual(out[1]!.reason === "ended", fatal)
+      }
+    })
+  )
+
+  it.effect("a question of the tool's own that its code didn't live to see tells what the tool still did", () =>
+    Effect.gen(function* () {
+      let over = false
+      let asked = 0
+      const late = { ok: false, text: "over", reason: "caller_ended" } as const
+      const sight = {
+        inView: () => Effect.succeed(false),
+        gate: (_class: string, _line: string, _mode: undefined, callerEnded: () => string | undefined) =>
+          Effect.sync(() => {
+            asked++
+            over = true
+            return callerEnded() === undefined ? { ok: true } : late
+          })
+      }
+      const asks =
+        (refused: ToolOutput): Execute =>
+        (context) =>
+          Effect.gen(function* () {
+            const first = yield* context.sight!.gate("library.cards", "It wants to look.")
+            // It asks no more, whatever the tool makes of the first answer.
+            const second = yield* context.sight!.gate("library.lorebooks", "It wants to look.")
+            assert.deepStrictEqual([first, second], [late, late])
+            return refused
+          })
+      const no = { text: "Not done.", isError: true } as const
+      const effects = [{ kind: "x", targetKind: "x", targetId: "x", title: "Did a part", undo: null }]
+      const tools = [
+        tool("look", asks(no)),
+        tool("part", asks({ text: "The rest." })),
+        tool("change", asks(no), { effect: "library" }),
+        tool("changed", asks({ ...no, effects }), { effect: "library" }),
+        // Nothing says what it did before it asked.
+        tool("outside", asks(no), { effect: "outside" }),
+        tool("agent", asks(no)),
+        tool("plain", says("Fine."), { effect: "library" })
+      ]
+      for (const [id, outcome, text] of [
+        ["look", "refused", "over"],
+        ["part", "completed", "The rest."],
+        ["change", "refused", "over"],
+        ["changed", "failed", "Not done."],
+        ["outside", "failed", "Not done."],
+        ["agent", "refused", "over"]
+      ] as const) {
+        over = false
+        asked = 0
+        const { out, log } = yield* nesting(
+          tools,
+          (_nested, call) =>
+            Effect.gen(function* () {
+              return [
+                yield* call("a", id, { callerEnded: () => (over ? "over" : undefined) }),
+                yield* call("b", "plain")
+              ]
+            }),
+          { context: (toolCallId) => ({ toolCallId, sight }) as never }
+        )
+        const [own, after] = out
+        assert.deepStrictEqual(
+          [own!.outcome, own!.reason, own!.fatal, own!.output.text],
+          [outcome, "caller_ended", false, text],
+          id
+        )
+        assert.strictEqual(after!.outcome, "completed")
+        assert.strictEqual(asked, 1)
+        assert.include(log, `${outcome} a`)
       }
     })
   )

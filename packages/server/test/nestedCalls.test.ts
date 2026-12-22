@@ -9,12 +9,15 @@ import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { Deferred, Effect } from "effect"
 import type { NestedResult } from "../src/agent/toolExecutor.ts"
 import { nestedCaller, type RolloutTool } from "../src/agent/tools.ts"
-import { Reader } from "../src/db/Database.ts"
+import { newCardDoc } from "@dreamspan/shared/editing.ts"
+import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
+import { linuxBwrap } from "../src/sandbox/linuxBwrap.ts"
 import { completionChunks, sse } from "./support/mockProvider.ts"
+import { filesWorkshop, scripted as filesScripted, startTask } from "./support/subagentFiles.ts"
 import {
   children,
   cutAfterCall,
@@ -34,6 +37,7 @@ interface Made {
   readonly id: string
   readonly tool: string
   readonly args?: unknown
+  readonly callerEnded?: () => string | undefined
 }
 
 /** Offers `batch`, which makes `calls` in turn until one ends it, and returns nothing of them. */
@@ -90,7 +94,8 @@ const promptOn = (events: ReadonlyArray<ChatEvent>, versionId: string, callId: s
     ?.steps.find((s) => s.kind === "tool" && s.id === callId)
   return step?.kind === "tool" && step.status === "waiting" ? step.approval : undefined
 }
-const edit = (text: string) => ({ card: "Assistant", changes: [{ field: "description", text }] })
+const edit = (text: string, card = "Assistant") => ({ card, changes: [{ field: "description", text }] })
+const commands = (await linuxBwrap.available()).ok
 
 describe("nested calls in a run", () => {
   it.live("ask on the caller's step about the real action, and a refusal ends the caller", () => {
@@ -163,6 +168,125 @@ describe("nested calls in a run", () => {
         { readOnly: true }
       )
       assert.strictEqual(rows![0]!["n"], 0)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  // The question is the tool's own, asked inside its work (write allowed) or while its change is described (ask).
+  for (const [write, reply] of [
+    ["allow", "allow"],
+    ["ask", "allow"],
+    ["allow", "deny"],
+    ["ask", "deny"]
+  ] as const)
+    it.live(`code over while the user is asked to open a card: ${reply}, with changes on ${write}`, () => {
+      const config = testConfig()
+      return Effect.gen(function* () {
+        let over = false
+        const { journal, results } = yield* offerBatch("workshop", [
+          {
+            id: "late",
+            tool: "edit_card",
+            args: edit("Too late.", "Mara Quill"),
+            callerEnded: () => (over ? "Its code ended." : undefined)
+          },
+          { id: "next", tool: "edit_card", args: edit("In time.", "Mara Quill"), callerEnded: () => undefined }
+        ])
+        const { api, chat, events } = yield* workshop(once.handler)
+        const { ref } = yield* (yield* Writer).CreateEntity({
+          userId: (yield* api.Whoami()).id,
+          kind: "card",
+          label: "Mara Quill",
+          subtitle: "",
+          doc: { ...newCardDoc("Mara Quill"), description: "As it was." },
+          schemaVersion: 1,
+          origin: "user",
+          sourcePath: null
+        })
+        yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "library.cards", mode: "ask" })
+        yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "library.write", mode: write })
+        const versionId = yield* task(api, chat, "run it")
+        const asked = (capability: string) =>
+          Effect.gen(function* () {
+            yield* eventually(() => promptOn(events, versionId, "outer")?.capability === capability)
+            return promptOn(events, versionId, "outer")!
+          })
+        const answer = (prompt: ApprovalPrompt, reply: "allow" | "deny") =>
+          api.AnswerToolApproval({
+            rolloutId: prompt.rolloutId,
+            toolCallId: prompt.toolCallId,
+            digest: prompt.digest,
+            answer: reply
+          })
+        const look = yield* asked("library.cards")
+        assert.isTrue(look.toolCallId.startsWith("late"))
+        over = true
+        yield* answer(look, reply)
+        if (reply === "allow" && write === "ask") {
+          // Leave to look holds for the reply, and the change it was for is never asked about.
+          const change = yield* asked("library.write")
+          assert.strictEqual(change.toolCallId, "next")
+          yield* answer(change, "allow")
+        }
+        yield* eventually(() => finished(events, versionId) !== undefined)
+        const allowed = reply === "allow"
+        assert.deepStrictEqual(
+          results.map((r) => [r.id, r.outcome, r.reason, r.fatal]),
+          allowed
+            ? [
+                ["late", "refused", "caller_ended", false],
+                ["next", "completed", undefined, false]
+              ]
+            : [["late", write === "ask" ? "refused" : "failed", "declined", true]]
+        )
+        if (allowed) assert.strictEqual(results[0]!.output.text, "Its code ended.")
+        assert.strictEqual(journal[1], `${results[0]!.outcome} late`)
+        const effects = yield* api.ListRolloutEffects({ chatId: chat.id })
+        assert.deepStrictEqual(
+          effects.map((e) => e.toolCallId),
+          allowed ? ["next"] : []
+        )
+        const { doc } = yield* api.OpenEditor({ refId: ref.id })
+        assert.strictEqual(doc["description"], allowed ? "In time." : "As it was.")
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    })
+
+  it.live.skipIf(!commands)("code over while the user is asked for a subagent's copy starts no subagent", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      let over = false
+      const { results } = yield* offerBatch("workshop", [
+        {
+          id: "late",
+          tool: "agent",
+          args: { type: "code", task: "[[late]] Anything.", copy: true },
+          callerEnded: () => (over ? "Its code ended." : undefined)
+        },
+        { id: "next", tool: "list_library", args: { kind: "card" } }
+      ])
+      const flow = filesScripted([{ name: "batch", args: {} }], {})
+      const { api, chat, events } = yield* filesWorkshop(flow.handler)
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "files", mode: "ask" })
+      const versionId = yield* startTask(api, chat, "copy it")
+      const prompt = () => promptOn(events, versionId, "parent-0")
+      yield* eventually(() => prompt()?.toolCallId === "late:copy", 20_000)
+      const { rolloutId, toolCallId, digest } = prompt()!
+      over = true
+      yield* api.AnswerToolApproval({ rolloutId, toolCallId, digest, answer: "allow" })
+      yield* eventually(() => finished(events, versionId) !== undefined, 60_000)
+      assert.deepStrictEqual(
+        results.map((r) => [r.id, r.outcome, r.reason, r.fatal]),
+        [
+          ["late", "refused", "caller_ended", false],
+          ["next", "completed", undefined, false]
+        ]
+      )
+      const found = yield* (yield* Reader).FindSubagent({
+        userId: (yield* api.Whoami()).id,
+        rolloutId,
+        toolCallId: "late"
+      })
+      assert.isNull(found)
+      assert.isEmpty(yield* api.ListRolloutEffects({ chatId: chat.id }))
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
