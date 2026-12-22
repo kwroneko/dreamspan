@@ -2,6 +2,8 @@
 // per item a turn changed, the revision pair its change view compares, the count, "changed
 // since", and which message ends a turn.
 import type { PathEntry } from "@dreamspan/shared/chat.ts"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 import { changedFields } from "../src/features/editor/fields.ts"
 import {
@@ -19,6 +21,7 @@ import {
   turnEndingAt,
   unitOfPath
 } from "../src/features/workshop/changeRows.ts"
+import { UndoAllOutcome } from "../src/features/workshop/ChangesPanel.tsx"
 import type { RolloutEffect } from "../src/features/workshop/effects.ts"
 
 let seq = 0
@@ -238,5 +241,33 @@ describe("reverted state (spec/WORKSHOP-CARDS.md §8.1)", () => {
     const skills = JSON.stringify(["extensions", "dreamspan", "skills"])
     expect(unitOfPath(["extensions", "dreamspan"], [skills])).toBe(skills)
     expect(unitOfPath(["extensions", "dreamspan", "skills"], [skills])).toBe(skills)
+  })
+})
+
+describe("what Revert all of a reply says", () => {
+  const said = (report: Parameters<typeof UndoAllOutcome>[0]["report"]) =>
+    renderToStaticMarkup(createElement(UndoAllOutcome, { report })).replace(/<[^>]+>/g, "|")
+  const change = (title: string, undo: RolloutEffect["undo"] = null) =>
+    effect({ kind: "chat.change", targetKind: "chat", targetId: "story", title, undo })
+
+  it("gives each change that stays its own reason, once for those that share it", () => {
+    const again = "This was changed again since, so the newer choice stays."
+    const text = said({
+      undone: [change("Edited the note Weather")],
+      refused: [
+        { effect: change("Changed the preset in a story", { scopeTitle: "Changed the preset" }), reason: again },
+        { effect: change("Edited the note Harbour"), reason: "The note was edited since." },
+        { effect: change("Changed the model"), reason: again }
+      ]
+    })
+    expect(text).toContain("Took back 1 change.")
+    expect(text).toContain(`Not taken back: Changed the preset; Changed the model. ${again}`)
+    expect(text).toContain("Not taken back: Edited the note Harbour. The note was edited since.")
+    expect(text.match(/Not taken back/g)).toHaveLength(2)
+  })
+
+  it("says so when nothing stays, or nothing was left", () => {
+    expect(said({ undone: [change("A"), change("B")], refused: [] })).toBe("|Took back 2 changes.|")
+    expect(said({ undone: [], refused: [] })).toBe("|Nothing left to take back.|")
   })
 })

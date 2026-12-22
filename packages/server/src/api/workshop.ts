@@ -119,9 +119,10 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
   }
   const undo = (
     actor: import("@dreamspan/shared/domain.ts").User,
-    input: { rolloutId: string; toolCallId: string; seq: number }
+    input: { rolloutId: string; toolCallId: string; seq: number },
+    kept: ReadonlyArray<{ rolloutId: string; toolCallId: string; seq: number }> = []
   ) =>
-    writer.UndoRolloutEffect({ ...input, userId: actor.id }).pipe(
+    writer.UndoRolloutEffect({ ...input, userId: actor.id, ...(kept.length > 0 ? { kept } : {}) }).pipe(
       Effect.catchTag("EffectUndoRefused", (error) => {
         // A file the agent wrote is on disk: the files host puts it back and records the undo.
         if (error.message === FILE_UNDO_ON_HOST)
@@ -617,10 +618,14 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
             yield* notifyUndo(user.id, result.undone)
             return result
           }
+          const samePlugin = (a: RolloutEffect, b: RolloutEffect) =>
+            a.kind.startsWith("plugin.") && a.targetId === b.targetId && a.undo?.scope === b.undo?.scope
           const undone: Array<(typeof rows)[number]> = []
           const items = new Set<string>()
-          const leftAfter = (at: number) => groups.slice(at + 1).flatMap(({ effect, edits }) => [effect, ...edits])
-          for (const [at, { effect: row, edits }] of groups.entries()) {
+          // A change that can't be taken back stays, and the older ones go on: one it built on is
+          // refused by its own check.
+          const refused: Array<{ effect: RolloutEffect; reason: string }> = []
+          for (const { effect: row, edits } of groups) {
             const item = itemOf(row)
             if (item !== null) {
               if (items.has(item) || reverted(row)) continue
@@ -631,35 +636,41 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
                 /^(?:Edited|Created) the (?:card|lorebook|preset) (.*)$/s.exec(row.title)?.[1] ??
                 cardEdit(row)?.name ??
                 "This item"
+              const failed =
+                outcome._tag === "Failure" ? Option.getOrUndefined(Cause.findErrorOption(outcome.cause)) : undefined
               const reason =
                 outcome._tag === "Failure"
-                  ? `${name} couldn't be reverted. Open its change view to see why.`
+                  ? failed instanceof EffectUndoRefused
+                    ? failed.message
+                    : failed instanceof NotFound
+                      ? "What it changed is gone."
+                      : `${name} couldn't be reverted. Open its change view to see why.`
                   : outcome.value.conflicts.length > 0
                     ? `${name} changed since in ${outcome.value.conflicts.length === 1 ? "a field" : `${outcome.value.conflicts.length} fields`} this reply changed. Open its change view to choose what to keep.`
                     : null
-              if (reason !== null)
-                return {
-                  undone,
-                  refused: { effect: row, reason },
-                  left: leftAfter(at).filter((e) => !group.includes(e))
-                }
-              undone.push(...group)
+              if (reason === null) undone.push(...group)
+              else refused.push({ effect: row, reason })
               continue
             }
-            const result = yield* undo(user, row).pipe(Effect.exit)
+            // Undoing a plugin's older change turns the plugin off, whatever stands on it.
+            if (row.kind.startsWith("plugin.") && refused.some((one) => samePlugin(one.effect, row))) {
+              refused.push({ effect: row, reason: "A newer change to this plugin stays, so this one does too." })
+              continue
+            }
+            const kept = refused.map((one) => keyOf(one.effect))
+            const result = yield* undo(user, row, kept).pipe(Effect.exit)
             if (result._tag === "Failure") {
               const error = Option.getOrUndefined(Cause.findErrorOption(result.cause))
-              return {
-                undone,
-                refused: {
-                  effect: row,
-                  reason:
-                    error instanceof EffectUndoRefused
-                      ? error.message
-                      : "This change couldn't be undone. Undo newer changes first."
-                },
-                left: leftAfter(at)
-              }
+              refused.push({
+                effect: row,
+                reason:
+                  error instanceof EffectUndoRefused
+                    ? error.message
+                    : error instanceof NotFound
+                      ? "What it changed is gone."
+                      : "This change couldn't be undone."
+              })
+              continue
             }
             undone.push(result.value)
             for (const edit of edits) {
@@ -667,7 +678,7 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
               if (covered.undoneAt !== null) undone.push(covered)
             }
           }
-          return { undone, refused: null, left: [] }
+          return { undone, refused }
         })
       ).pipe(internal("UndoRolloutEffects")),
     ListAttachedWorkshops: ({ chatId, forkId }) =>

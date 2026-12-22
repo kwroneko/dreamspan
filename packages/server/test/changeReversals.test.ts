@@ -493,18 +493,19 @@ describe("revert all of this reply", () => {
         yield* f.run("edit_card", { card: refId, changes: [{ field: "description", text: "Expanded." }] }, "c3")
         yield* userEdit(api, refId, "personality", "Changed by hand.")
         const report = yield* api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
-        assert.strictEqual(report.refused?.effect.toolCallId, "c1")
         assert.deepStrictEqual(
-          report.left.map((e) => e.toolCallId),
+          report.refused.map((one) => one.effect.toolCallId),
+          ["c1"]
+        )
+        assert.deepStrictEqual(
+          report.undone.map((e) => e.toolCallId),
           threeWay ? ["c2", "c0"] : ["c2"]
         )
-        assert.isEmpty(report.undone)
         const library = yield* api.ListLibrary({ kind: "card" })
-        assert.include(
-          library.map((r) => r.label),
-          "Keeper B"
-        )
-        if (threeWay) assert.strictEqual((yield* f.doc()).description, "An older edit.")
+        const labels = library.map((r) => r.label)
+        assert.include(labels, "Keeper A")
+        assert.notInclude(labels, "Keeper B")
+        if (threeWay) assert.notStrictEqual((yield* f.doc()).description, "An older edit.")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     })
   }
@@ -518,7 +519,7 @@ describe("revert all of this reply", () => {
       yield* f.run("create_card", { name: "Ove Brekke", description: "Synthetic." }, "c2")
       yield* userEdit(api, f.card, "personality", "Kind.")
       const report = yield* api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
-      assert.isNull(report.refused)
+      assert.isEmpty(report.refused)
       assert.sameMembers(
         report.undone.map((e) => e.toolCallId),
         ["c1", "c2"]
@@ -541,7 +542,7 @@ describe("revert all of this reply", () => {
       yield* f.run("edit_card", { card: refId, changes: [{ field: "description", text: "Expanded text." }] }, "c2")
       const head = (yield* api.OpenEditor({ refId })).ref.headRevisionId
       const report = yield* api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
-      assert.isNull(report.refused)
+      assert.isEmpty(report.refused)
       assert.sameMembers(
         report.undone.map((e) => e.toolCallId),
         ["c1", "c2"]
@@ -554,7 +555,7 @@ describe("revert all of this reply", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
-  it.live("stops at a conflict and says so", () => {
+  it.live("leaves a conflict and says so", () => {
     const config = testConfig()
     return Effect.gen(function* () {
       const api = yield* client()
@@ -567,8 +568,8 @@ describe("revert all of this reply", () => {
         "Mara keeps the lighthouse.\nShe counts crabs at noon.\nShe writes to no one."
       )
       const report = yield* api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
-      assert.strictEqual(report.refused?.effect.toolCallId, "c1")
-      assert.include(report.refused!.reason, "Mara Quill changed since")
+      assert.strictEqual(report.refused[0]?.effect.toolCallId, "c1")
+      assert.include(report.refused[0]!.reason, "Mara Quill changed since")
       assert.include(String((yield* f.doc()).description), "crabs at noon")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
@@ -595,7 +596,7 @@ describe("a made item changed since", () => {
       const [key] = yield* f.editKeys(["c1"])
       assert.strictEqual(yield* outcome(api.UndoRolloutEffect(key!)), "EffectUndoRefused")
       const report = yield* api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
-      assert.include(report.refused?.reason, "A chat uses this item")
+      assert.include(report.refused[0]?.reason, "A chat uses this item")
       assert.isEmpty(report.undone)
       assert.isNotNull((yield* api.UndoRolloutEffect({ ...key!, binAnyway: true })).undoneAt)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))

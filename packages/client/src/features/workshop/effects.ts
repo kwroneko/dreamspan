@@ -3,7 +3,7 @@
 // undone, and the undo itself. Apart from React, so it's tested on its own.
 import { fullyReverted } from "./changeRows.ts"
 import type { StoryAt } from "@dreamspan/shared/chat.ts"
-import type { RolloutEffect } from "@dreamspan/shared/workshopApi.ts"
+import type { RolloutEffect, UndoAllReport } from "@dreamspan/shared/workshopApi.ts"
 import { chatPlaceKey } from "../chat/chatPlace.ts"
 import { SIDE_CHAT_PARAM, SIDE_CHAT_SCOPE } from "./sideChat.ts"
 import { Atom } from "effect/reactivity"
@@ -210,6 +210,18 @@ export const groupByReply = (rows: ReadonlyArray<RolloutEffect>): ReadonlyArray<
     effects,
     startedAt: Math.min(...effects.map((e) => e.createdAt))
   }))
+}
+
+/** What "Revert all of this reply" left as it is: the changes, by the reason each stays, in the order met. */
+export const keptByReason = (report: UndoAllReport): ReadonlyArray<{ reason: string; titles: string[] }> => {
+  const reasons = new Map<string, string[]>()
+  for (const { effect, reason } of report.refused) {
+    const title = String(effect.undo?.scopeTitle ?? effect.title)
+    const titles = reasons.get(reason)
+    if (titles) titles.push(title)
+    else reasons.set(reason, [title])
+  }
+  return [...reasons].map(([reason, titles]) => ({ reason, titles }))
 }
 
 /** "Revert all of this reply" is offered while any of its changes can still be undone. */

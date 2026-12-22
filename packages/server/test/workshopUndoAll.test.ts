@@ -1,6 +1,6 @@
 // "Undo all of this reply" (spec/WORKSHOP.md §3.6): every change one workshop run made, newest
-// first, in one writer transaction; the first that can't be undone stops the rest, and the report
-// says what was undone, what was refused and why, and what was left.
+// first, in one writer transaction; one that can't be undone stays and the rest go on, and the
+// report says what was undone, and what was refused and why.
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import type { SlotId, VersionId } from "@dreamspan/shared/chat.ts"
@@ -95,15 +95,14 @@ describe("undo all of a reply", () => {
         report.undone.map((e) => e.toolCallId),
         ["c3", "c2", "c1"]
       )
-      assert.isNull(report.refused)
-      assert.isEmpty(report.left)
+      assert.isEmpty(report.refused)
       assert.isTrue(report.undone.every((e) => e.undoneAt !== null))
       assert.notInclude(yield* cardNames(api), "Card A")
       assert.notInclude(yield* cardNames(api), "Card B")
       const listed = yield* api.ListRolloutEffects({ chatId: f.chat.id })
       assert.isTrue(listed.every((e) => e.undoneAt !== null))
       const again = yield* api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
-      assert.deepStrictEqual(again, { undone: [], refused: null, left: [] })
+      assert.deepStrictEqual(again, { undone: [], refused: [] })
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
@@ -135,7 +134,7 @@ describe("undo all of a reply", () => {
       )
       assert.isAbove(rows[0]!.createdAt, future)
       const report = yield* api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
-      assert.isNull(report.refused)
+      assert.isEmpty(report.refused)
       assert.deepStrictEqual(
         report.undone.map((e) => e.toolCallId),
         ["a-second", "z-first"]
@@ -223,7 +222,7 @@ describe("undo all of a reply", () => {
         assert.isUndefined(out.isError, out.text)
       }
       const report = yield* api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
-      assert.isNull(report.refused)
+      assert.isEmpty(report.refused)
       assert.deepStrictEqual(
         report.undone.map((e) => e.toolCallId),
         ["two", "one"]
@@ -246,15 +245,15 @@ describe("undo all of a reply", () => {
         const out = yield* f.run("change_chat", { chat: story.id, change: { _tag: "AgentTools", tools } }, "change")
         assert.isUndefined(out.isError, out.text)
       }
-      assert.isNotNull((yield* api.UndoRolloutEffects({ chatId: first.chat.id, rolloutId: first.rolloutId })).refused)
+      assert.isNotEmpty((yield* api.UndoRolloutEffects({ chatId: first.chat.id, rolloutId: first.rolloutId })).refused)
       assert.deepStrictEqual((yield* api.GetCast({ chatId: story.id, slotId: null })).agentTools, ["search_chat"])
-      assert.isNull((yield* api.UndoRolloutEffects({ chatId: later.chat.id, rolloutId: later.rolloutId })).refused)
-      assert.isNull((yield* api.UndoRolloutEffects({ chatId: first.chat.id, rolloutId: first.rolloutId })).refused)
+      assert.isEmpty((yield* api.UndoRolloutEffects({ chatId: later.chat.id, rolloutId: later.rolloutId })).refused)
+      assert.isEmpty((yield* api.UndoRolloutEffects({ chatId: first.chat.id, rolloutId: first.rolloutId })).refused)
       assert.isUndefined((yield* api.GetCast({ chatId: story.id, slotId: null })).agentTools)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
-  it.live("stops at the first refusal, keeps what was undone and leaves the older ones untouched", () => {
+  it.live("goes on past a refusal, leaves that change untouched and says why", () => {
     const config = testConfig()
     return Effect.gen(function* () {
       const api = yield* client()
@@ -266,26 +265,22 @@ describe("undo all of a reply", () => {
       const report = yield* api.UndoRolloutEffects({ chatId: f.chat.id, rolloutId: f.rolloutId })
       assert.deepStrictEqual(
         report.undone.map((e) => e.toolCallId),
-        ["k3"]
+        ["k3", "k1"]
       )
-      assert.strictEqual(report.refused?.effect.toolCallId, "k2")
-      assert.include(report.refused?.reason ?? "", "Changed since")
       assert.deepStrictEqual(
-        report.left.map((e) => e.toolCallId),
-        ["k1"]
+        report.refused.map((one) => one.effect.toolCallId),
+        ["k2"]
       )
-      // The refused change rolled back in its savepoint; the older one wasn't tried.
+      assert.include(report.refused[0]!.reason, "Changed since")
+      // The refused change rolled back in its savepoint.
       const names = yield* cardNames(api)
-      assert.include(names, "Card P")
+      assert.notInclude(names, "Card P")
       assert.include(names, "Card Q")
       assert.notInclude(names, "Card R")
       assert.strictEqual((yield* api.OpenEditor({ refId: q })).doc.description, "The user's own text.")
       const listed = yield* api.ListRolloutEffects({ chatId: f.chat.id })
       const state = Object.fromEntries(listed.map((e) => [e.toolCallId, e.undoneAt !== null]))
-      assert.deepStrictEqual(state, { k1: false, k2: false, k3: true })
-      // Single Undo still works on what was left.
-      const k1 = listed.find((e) => e.toolCallId === "k1")!
-      assert.isNotNull((yield* api.UndoRolloutEffect(k1)).undoneAt)
+      assert.deepStrictEqual(state, { k1: true, k2: false, k3: true })
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 

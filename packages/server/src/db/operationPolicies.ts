@@ -1,6 +1,6 @@
 import { historyFork } from "./historyShared.ts"
 import { onForkPath } from "./forks.ts"
-import { generatingIn } from "./forkState.ts"
+import { generatingIn, slotDeletedIn } from "./forkState.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 // Worker-only undo policies for operation exposures. No non-database work in a transaction.
 import { Effect } from "effect"
@@ -9,10 +9,10 @@ import { makeRegistry } from "@dreamspan/shared/registry.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { User } from "@dreamspan/shared/domain.ts"
 import type { ChatId, SlotId, ForkId } from "@dreamspan/shared/chat.ts"
-import { type ChatState, foldState } from "@dreamspan/shared/state.ts"
+import { type ChatState, type FoldableEvent, foldState } from "@dreamspan/shared/state.ts"
 import { settingsRegistry, readSetting, USER_ONLY_SETTINGS, writeSetting } from "./settings.ts"
 import { displayEndOf } from "./displayPath.ts"
-import { stateEventsThrough, stateWritesThrough } from "./stateRead.ts"
+import { originalCards, stateEventsThrough, stateWritesThrough } from "./stateRead.ts"
 import { NotFound, RefOperationRefused, type WriteOps } from "./ops.ts"
 import type { Rpc } from "effect/rpc"
 import type { OpsOf } from "./opsOf.ts"
@@ -62,8 +62,18 @@ interface Policy<I, B> {
     after: B,
     undone: ReadonlyArray<UndoneChange>
   ) => Effect.Effect<void, unknown>
+  /** Whether a later change began where this one ended; absent: when their snapshots are the same. */
+  readonly follows?: (prior: B, after: B) => boolean
+  /** Its value alone can't tell a newer write: a later change of the same thing that stands counts as one. */
+  readonly inOrder?: boolean
   /** Why Undo is refused, for the user, where the policy can tell. */
-  readonly refusal?: (current: B, after: B) => string | undefined
+  readonly refusal?: (
+    sql: SqlClient.SqlClient,
+    userId: UserId,
+    input: I,
+    current: B,
+    after: B
+  ) => Effect.Effect<string, unknown>
   readonly undo: (
     sql: SqlClient.SqlClient,
     ops: OperationHandlers,
@@ -292,6 +302,40 @@ const settingOf = (
       return { id: `other:${key}`, of: () => undefined }
   }
 }
+/** Whether a branch no longer has a message: deleted there, or no longer on its path. */
+const messageGone = (
+  sql: SqlClient.SqlClient,
+  chatId: ChatId,
+  fork: { readonly id: string; readonly tip_slot_id: string | null },
+  slotId: string
+) =>
+  Effect.gen(function* () {
+    const [slot] = yield* sql<{ gone: number }>`SELECT ${slotDeletedIn(sql, fork.id, "s")} AS gone
+      FROM slots s WHERE s.id = ${slotId}`
+    return slot?.gone !== 0 || !(yield* onForkPath(sql, chatId, fork, slotId))
+  })
+/** Every state write on a branch as it stands, with the chat's count of them at each. */
+const branchWrites = (sql: SqlClient.SqlClient, userId: UserId, chatId: ChatId, forkId: string) =>
+  Effect.gen(function* () {
+    const fork = yield* historyFork(sql, userId, chatId, forkId)
+    const end = (yield* displayEndOf(sql, chatId, fork)) as SlotId | null
+    const rows = (yield* stateWritesThrough(sql, chatId, end, fork.id)).map((row) => ({
+      scope: row.scope,
+      seq: row.fork_seq ?? 0,
+      data: { key: row.key, value: JSON.parse(row.value_json) as unknown }
+    }))
+    return { fork, end, rows }
+  })
+type BranchWrites = Effect.Success<ReturnType<typeof branchWrites>>["rows"]
+/** A card named when the chat's count was `seq`: the card it came in as, which its events are stored under. */
+const storedCard = (rows: BranchWrites, seq: number, id: string) =>
+  originalCards(rows.filter((row) => row.seq <= seq) as unknown as ReadonlyArray<FoldableEvent>).get(id) ?? id
+/** The card that holds that place in the cast now, whatever it was swapped for since. */
+const cardNow = (rows: BranchWrites, seq: number, id: string) => {
+  const stored = storedCard(rows, seq, id)
+  const places = originalCards(rows as unknown as ReadonlyArray<FoldableEvent>)
+  return [...places].find(([, original]) => original === stored)?.[0] ?? id
+}
 /** The branch a change was made on, for one that named none: the chat's current one then. */
 const forkOf = (input: StateInput, at: StateSnapshot) => input.forkId ?? (at.chat.current_fork_id as ForkId | null)
 /**
@@ -307,39 +351,44 @@ const stateStands = (
   undone: ReadonlyArray<UndoneChange>
 ) =>
   Effect.gen(function* () {
-    const fork = yield* historyFork(sql, userId, input.chatId, String(forkOf(input, after)))
-    const end = (yield* displayEndOf(sql, input.chatId, fork)) as SlotId | null
-    const rows = (yield* stateWritesThrough(sql, input.chatId, end, fork.id)).map((row) => ({
-      scope: row.scope,
-      seq: row.fork_seq ?? 0,
-      data: { key: row.key, value: JSON.parse(row.value_json) as unknown }
-    }))
+    const { fork, end, rows } = yield* branchWrites(sql, userId, input.chatId, String(forkOf(input, after)))
+    // With its message went the setting: nobody chose it again.
+    if (input.slotId !== null && (yield* messageGone(sql, input.chatId, fork, input.slotId)))
+      return yield* refuseOperation("The message it was made at is gone. Change it back in the chat instead.")
     const now = foldState(rows as never)
+    /** A change as the branch's events have it: by the card its own card came in as. */
+    const stored = (change: typeof StoredStateEventData.Type, seq: number) =>
+      change.key === "lorebook.embedded"
+        ? { key: change.key, value: { ...change.value, entity: storedCard(rows, seq, change.value.entity) } }
+        : change
     const taken = undone.flatMap(({ recipe, result }) => {
       const theirs = recipe.input as StateInput
       const from = recipe.prior as StateSnapshot
       const left = result.restoredSnapshot as StateSnapshot | undefined
       if (!left || theirs.chatId !== input.chatId || forkOf(theirs, from) !== fork.id) return []
-      const ids = new Set(stateChanges(theirs).map((change) => settingOf(change, theirs.scope).id))
+      const ids = new Set(
+        stateChanges(theirs).map((change) => settingOf(stored(change, from.chat.state_seq), theirs.scope).id)
+      )
       return [{ ids, from: from.chat.state_seq, through: left.chat.state_seq }]
     })
     for (const change of stateChanges(input)) {
       const setting = settingOf(change, input.scope)
+      const { id } = settingOf(stored(change, after.chat.state_seq), input.scope)
+      const here =
+        change.key === "lorebook.embedded"
+          ? now.embeddedLorebooks[cardNow(rows, after.chat.state_seq, change.value.entity)]
+          : setting.of(now)
       const newer = rows.some(
         ({ scope, seq, data }) =>
           seq > after.chat.state_seq &&
-          settingOf(data, scope).id === setting.id &&
-          !taken.some((one) => one.ids.has(setting.id) && seq > one.from && seq <= one.through)
+          settingOf(data, scope).id === id &&
+          !taken.some((one) => one.ids.has(id) && seq > one.from && seq <= one.through)
       )
-      if (newer || JSON.stringify(setting.of(now)) !== JSON.stringify(setting.of(after.state)))
+      if (newer || JSON.stringify(here) !== JSON.stringify(setting.of(after.state)))
         return yield* refuseOperation("This was changed again since, so the newer choice stays.")
     }
     if (input.slotId !== end && input.slotId !== fork.tip_slot_id)
-      return yield* refuseOperation(
-        input.slotId === null || (yield* onForkPath(sql, input.chatId, fork, input.slotId))
-          ? "The story has gone on since. Change it back in the chat instead."
-          : "The message it was made at is gone. Change it back in the chat instead."
-      )
+      return yield* refuseOperation("The story has gone on since. Change it back in the chat instead.")
   })
 const allowedStateKeys = new Set([
   "participant.join",
@@ -435,8 +484,11 @@ const statePolicy = (id: string): OperationPolicy =>
             const chosen = old.slotPresetBindings?.[scopeKey]
             push(chosen ? "slot.preset.binding" : "slot.preset.unbind", { scopeKey, ...chosen })
           }
-          if (c.key === "lorebook.embedded")
-            push(c.key, { entity: c.value.entity, on: old.embeddedLorebooks[c.value.entity] ?? true })
+          if (c.key === "lorebook.embedded") {
+            const { rows } = yield* branchWrites(sql, userId, input.chatId, String(forkOf(input, before)))
+            const entity = cardNow(rows, before.chat.state_seq, c.value.entity)
+            push(c.key, { entity, on: old.embeddedLorebooks[c.value.entity] ?? true })
+          }
           if (c.key === "lorebook.attach" || c.key === "lorebook.detach") {
             const previous = old.listedLorebooks.find((r) => r.ref === c.value.ref)
             push(previous ? (previous.on ? "lorebook.attach" : "lorebook.detach") : "lorebook.remove", c.value)
@@ -467,6 +519,7 @@ const unlinkPolicy = (): OperationPolicy => {
   const {
     title: _title,
     stands: _stands,
+    refusal: _refusal,
     ...base
   } = refPolicy("UnlinkNote") as unknown as Policy<{ refId: RefId }, RefSnapshot>
   const at = (input: Input<"UnlinkNote">) => ({ refId: input.noteRefId })
@@ -523,10 +576,17 @@ const noteBinSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: { enti
     }
   })
 /** Why a note's delete can't be undone, once the user took it out of the bin themselves. */
-const restoredNote = (current: Effect.Success<ReturnType<typeof noteBinSnapshot>>) =>
-  current.deleted
-    ? "The note was deleted again since. Restore it from the bin."
-    : "The note was already restored from the bin."
+const restoredNote = (
+  _sql: SqlClient.SqlClient,
+  _userId: UserId,
+  _input: unknown,
+  current: Effect.Success<ReturnType<typeof noteBinSnapshot>>
+) =>
+  Effect.succeed(
+    current.deleted
+      ? "The note was deleted again since. Restore it from the bin."
+      : "The note was already restored from the bin."
+  )
 const chatNoteBinSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: Input<"DeleteChatNote">) =>
   Effect.gen(function* () {
     const [row] = yield* sql<{ entity_id: string }>`SELECT entity_id FROM entity_refs WHERE id = ${input.refId}`
@@ -653,13 +713,28 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
     targetKind: "chat",
     target: (input) => input.chatId,
     before: chatNoteSnapshot,
-    // By its text: undoing a later edit writes this one's text again, as another revision.
+    // By its revision: the same text typed again is a newer choice. The one an Undo of a later
+    // edit wrote stands for this edit's (`follows`).
     matches: (current, expected) =>
-      current.hash === expected.hash && JSON.stringify(current.drafts) === JSON.stringify(expected.drafts),
-    refusal: (current, expected) =>
-      current.hash === expected.hash
-        ? "You have unsaved text in this note. Discard it before undoing this change."
-        : "The note was edited since. Its history has the earlier text.",
+      current.revision === expected.revision && JSON.stringify(current.drafts) === JSON.stringify(expected.drafts),
+    follows: (prior, after) => prior.revision === after.revision,
+    refusal: (sql, userId, input, current, expected) =>
+      Effect.gen(function* () {
+        if (current.revision === expected.revision)
+          return "You have unsaved text in this note. Discard it before undoing this change."
+        const [bound] = yield* sql<{
+          fork_id: string
+          slot_id: string | null
+        }>`SELECT fork_id, slot_id FROM state_events
+          WHERE chat_id = ${input.chatId} AND key = 'note.binding'
+            AND json_extract(value_json, '$.revision') = ${expected.revision}`
+        if (bound?.slot_id) {
+          const fork = yield* historyFork(sql, userId, input.chatId, input.forkId ?? bound.fork_id)
+          if (yield* messageGone(sql, input.chatId, fork, bound.slot_id))
+            return "The message it was made at is gone, and the edit with it."
+        }
+        return "The note was edited since. Its history has the earlier text."
+      }),
     undo: (sql, ops, userId, input, before) =>
       Effect.gen(function* () {
         const now = yield* chatNoteSnapshot(sql, userId, input)
@@ -725,7 +800,8 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
       }),
     // By its name alone: the rest of the row changes with every message and setting.
     matches: (current, expected) => current.title === expected.title && current.title_source === expected.title_source,
-    refusal: () => "The chat was renamed again since.",
+    inOrder: true,
+    refusal: () => Effect.succeed("The chat was renamed again since."),
     undo: (sql, _ops, _userId, _input, before) =>
       Effect.gen(function* () {
         yield* sql`UPDATE chats SET title = ${before.title}, title_source = ${before.title_source}, row_version = row_version + 1 WHERE id = ${before.id}`
@@ -793,6 +869,19 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
             "That chat has queued messages or a saved round. Finish or clear it there before asking for a reply; Undo cannot restore its queue."
           )
         return chat
+      }),
+    // Strict on purpose: whatever was chosen since is stored at the reply, and would go with it.
+    refusal: (sql, userId, input, current, after) =>
+      Effect.gen(function* () {
+        if (current.current_fork_id !== after.current_fork_id)
+          return "The story was switched to another branch since this reply."
+        const fork = yield* historyFork(sql, userId, input.chatId, String(after.current_fork_id))
+        const leaf = after.active_leaf_slot_id
+        if (leaf !== null && (yield* messageGone(sql, input.chatId, fork, leaf)))
+          return "This reply was already deleted."
+        return current.active_leaf_slot_id !== leaf
+          ? "The story has gone on since this reply."
+          : "The chat was changed after this reply, and undoing it could lose that change."
       }),
     undo: (sql, ops, userId, input, before, after) =>
       Effect.gen(function* () {

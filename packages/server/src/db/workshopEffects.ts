@@ -133,6 +133,28 @@ export const toRolloutEffect = (row: EffectRow): RolloutEffect => ({
   createdAt: row.created_at
 })
 
+/**
+ * Whether a change that couldn't be taken back still uses an item an older change of the reply made:
+ * it named the item, or what it changed or made does now. The item stays with it.
+ */
+const usedByKept = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  made: RolloutEffect,
+  kept: ReadonlyArray<RolloutEffect>
+) {
+  const ids = [made.targetId, String(made.undo?.refId ?? made.targetId)]
+  for (const one of kept) {
+    if (one.targetId === made.targetId) continue
+    const input = JSON.stringify(one.undo?.input ?? null)
+    if (ids.some((id) => input.includes(id))) return one
+    if (one.targetKind !== "entity") continue
+    const [uses] = yield* sql`SELECT 1 FROM entity_refs r JOIN entity_revisions h ON h.id = r.head_revision_id
+      WHERE r.entity_id = ${one.targetId} AND (instr(h.doc_json, ${ids[0]!}) OR instr(h.doc_json, ${ids[1]!})) LIMIT 1`
+    if (uses) return one
+  }
+  return null
+})
+
 /** From effects already ordered newest first, schedule each creation at its newest standing effect. */
 export const groupCreationUndos = <A extends { kind: string }>(
   rows: ReadonlyArray<A>,
@@ -580,22 +602,31 @@ const operationUndo: Undoer = {
       const edges = undone.filter(
         (edge) => edge.recipe.operation === recipe.operation && Object.hasOwn(edge.result, "restoredSnapshot")
       )
+      const follows = policy.follows ?? isDeepStrictEqual
+      const current = yield* policy.before(ctx.sql, ctx.userId, recipe.input as never)
       let expected = recipe.next
       // One that checks its own settings can be undone out of order, so what an Undo left may hold
       // a newer write: it reads the restores itself (`stands`).
-      while (!policy.stands) {
-        const at = edges.findIndex((edge) => isDeepStrictEqual(edge.recipe.prior, expected))
+      while (!policy.stands && !operationSnapshotMatches(policy, current, expected)) {
+        const at = edges.findIndex((edge) => follows(edge.recipe.prior as never, expected as never))
         if (at < 0) break
         expected = edges.splice(at, 1)[0]!.result.restoredSnapshot
       }
-      const current = yield* policy.before(ctx.sql, ctx.userId, recipe.input as never)
-      if (!operationSnapshotMatches(policy, current, expected)) {
+      const [later] = policy.inOrder
+        ? yield* ctx.sql`SELECT 1 FROM rollout_effects
+            WHERE target_kind = ${effect.targetKind} AND target_id = ${effect.targetId} AND undone_at IS NULL
+              AND created_at > ${effect.createdAt} AND json_extract(undo_json, '$.operation') = ${policy.id} LIMIT 1`
+        : []
+      if (later || !operationSnapshotMatches(policy, current, expected)) {
         // A chat's or a setting's change has no history to open.
         const settings = policy.kind === "chat.change" || policy.kind === "setting.set"
         if (!policy.stands)
           return yield* refuse(
-            policy.refusal?.(current as never, expected as never) ??
-              (settings ? "This was changed again since, so it can't be undone." : undefined)
+            policy.refusal
+              ? yield* policy.refusal(ctx.sql, ctx.userId, recipe.input as never, current as never, expected as never)
+              : settings
+                ? "This was changed again since, so it can't be undone."
+                : undefined
           )
         yield* policy.stands(
           ctx.sql,
@@ -606,14 +637,23 @@ const operationUndo: Undoer = {
         )
         expected = current
       }
-      const result = yield* policy.undo(
-        ctx.sql,
-        ctx.ops as OperationHandlers,
-        ctx.userId,
-        recipe.input as never,
-        recipe.prior as never,
-        expected as never
-      )
+      const result = yield* policy
+        .undo(
+          ctx.sql,
+          ctx.ops as OperationHandlers,
+          ctx.userId,
+          recipe.input as never,
+          recipe.prior as never,
+          expected as never
+        )
+        .pipe(
+          // What it changed was just read, so what's missing is what it had before.
+          Effect.mapError((error) =>
+            (error as { readonly _tag?: string })._tag === "NotFound" && policy.kind !== "library.delete"
+              ? refuse("What was there before is gone, so this can't be undone.")
+              : error
+          )
+        )
       return {
         ...(result as Record<string, unknown>),
         restoredSnapshot: yield* policy.before(ctx.sql, ctx.userId, recipe.input as never)
@@ -694,8 +734,17 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
           return yield* new NotFound({ entity: "workshop rollout", id: key.rolloutId })
         return row
       })
-    /** One effect's undo, inside the caller's transaction; one already undone stays as it is. */
-    const undoRow = (userId: UserId, row: EffectRow, binAnyway = false, recordUndo = true) =>
+    /**
+     * One effect's undo, inside the caller's transaction; one already undone stays as it is. `kept`:
+     * the newer changes of its reply that Revert all couldn't take back.
+     */
+    const undoRow = (
+      userId: UserId,
+      row: EffectRow,
+      binAnyway = false,
+      recordUndo = true,
+      kept: ReadonlyArray<RolloutEffect> = []
+    ) =>
       Effect.gen(function* () {
         if (row.kind.startsWith("plugin.")) return yield* refuse("Plugin file undo must run through the host.")
         // Files are on disk, outside SQLite: the files host puts them back (agent/tools/files.ts).
@@ -704,6 +753,8 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
         const undoer = rolloutUndoers.get(row.kind)
         if (!undoer || row.undo_json === null)
           return yield* new EffectUndoRefused({ message: "This change cannot be undone here." })
+        const user = row.kind === "library.create" ? yield* usedByKept(sql, toRolloutEffect(row), kept) : null
+        if (user) return yield* refuse(`Another change that stays uses it: ${user.title}.`)
         const creationEdits =
           row.kind === "library.create"
             ? (yield* sql<EffectRow>`
@@ -1738,11 +1789,19 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
               entity: "rollout effect",
               id: `${input.rolloutId}:${input.toolCallId}:${input.seq}`
             })
-          return (yield* undoRow(input.userId, row, input.binAnyway === true))[0]!
+          const kept: Array<RolloutEffect> = []
+          for (const key of input.kept ?? []) {
+            yield* owned({ ...key, userId: input.userId })
+            const [one] =
+              yield* sql<EffectRow>`SELECT * FROM rollout_effects WHERE rollout_id = ${key.rolloutId} AND tool_call_id = ${key.toolCallId} AND seq = ${key.seq}`
+            if (one) kept.push(toRolloutEffect(one))
+          }
+          return (yield* undoRow(input.userId, row, input.binAnyway === true, true, kept))[0]!
         }).pipe(transaction(sql, "UndoRolloutEffect")),
-      // "Undo all of this reply": one transaction, newest change first. Each undo runs in its own
-      // savepoint, so a refused one leaves nothing half done; the first refusal stops the rest,
-      // since an older change may be what a newer one built on.
+      // "Revert all of this reply": one transaction, newest change first. Each undo runs in its own
+      // savepoint, so a refused one leaves nothing half done, and the rest go on: an older change
+      // a kept newer one built on is refused by its own check of what it changed, and an item one
+      // still uses by `usedByKept`.
       UndoRolloutEffects: (input) =>
         Effect.gen(function* () {
           yield* owned({ userId: input.userId, rolloutId: input.rolloutId, toolCallId: "" })
@@ -1763,8 +1822,10 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
               const done = completed.get(key(row.rollout_id, row.tool_call_id, row.seq))
               return done ? [done] : []
             })
-          for (const [at, { effect: row }] of groups.entries()) {
-            const outcome = yield* sql.withTransaction(undoRow(input.userId, row)).pipe(
+          const refused: Array<{ effect: RolloutEffect; reason: string }> = []
+          for (const { effect: row } of groups) {
+            const kept = refused.map((one) => one.effect)
+            const outcome = yield* sql.withTransaction(undoRow(input.userId, row, false, true, kept)).pipe(
               Effect.map((effect) => ({ effect }) as const),
               Effect.catchTag(["EffectUndoRefused", "NotFound"], (error) =>
                 Effect.succeed({
@@ -1777,13 +1838,9 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
                 completed.set(key(effect.rolloutId, effect.toolCallId, effect.seq), effect)
               continue
             }
-            return {
-              undone: undone(),
-              refused: { effect: toRolloutEffect(row), reason: outcome.reason },
-              left: groups.slice(at + 1).flatMap(({ effect, edits }) => [effect, ...edits].map(toRolloutEffect))
-            }
+            refused.push({ effect: toRolloutEffect(row), reason: outcome.reason })
           }
-          return { undone: undone(), refused: null, left: [] }
+          return { undone: undone(), refused }
         }).pipe(transaction(sql, "UndoRolloutEffects"))
     } satisfies Pick<
       Handlers,

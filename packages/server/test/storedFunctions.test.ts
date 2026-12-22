@@ -977,7 +977,7 @@ layer(storageOnly, { excludeTestServices: true, timeout: "120 seconds" })("store
         ["function.change", "function.change"]
       )
       const undone = yield* t.writer.UndoRolloutEffects({ userId: t.userId, chatId: chat.id, rolloutId })
-      assert.deepStrictEqual([undone.undone.length, undone.refused], [2, null])
+      assert.deepStrictEqual([undone.undone.length, undone.refused], [2, []])
       assert.deepStrictEqual(yield* standing, [true, "return 1"])
 
       // One changed since is left as it is.

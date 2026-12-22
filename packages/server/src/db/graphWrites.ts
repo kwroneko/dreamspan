@@ -1,6 +1,6 @@
 import { commitPendingChat, commitPendingChatOf } from "./pendingChats.ts"
 import { kindAllows } from "./chatKindPolicy.ts"
-import { stateEventsThrough } from "./stateRead.ts"
+import { originalCards, stateEventsThrough } from "./stateRead.ts"
 import { recordHistoryReduction } from "./historyChanges.ts"
 import { attachLibrary, copyLibrary, pinLibrary, type VersionWithLibraryPins } from "./libraryAttachments.ts"
 // What the writer's chat operations share (writes.ts, chatSetupWrites.ts): ownership
@@ -11,7 +11,6 @@ import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import {
   branchOwned,
-  foldState,
   isBoardKey,
   isFunctionKey,
   type FoldableEvent,
@@ -371,16 +370,7 @@ export const makeGraphWrites = (
             data: { key: e.key, value: JSON.parse(e.value_json) }
           })) as Array<FoldableEvent>
         )
-        const originals = new Map(
-          foldState(events.filter((e) => !branchOwned.has(e.data.key))).participants.map((id) => [id, id])
-        )
-        for (const { data: e } of events) {
-          if (e.key !== "card.swap" || e.value.entity === e.value.replaces) continue
-          const original = originals.get(e.value.replaces)
-          if (original === undefined) continue
-          originals.delete(e.value.replaces)
-          originals.set(e.value.entity, original)
-        }
+        const originals = originalCards(events)
         const original = (id: EntityId) => (originals.get(id) ?? id) as EntityId
         const rekey = <A extends { readonly value: { readonly entity: EntityId } }>(event: A): A => ({
           ...event,

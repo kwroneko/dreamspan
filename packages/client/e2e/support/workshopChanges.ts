@@ -89,7 +89,7 @@ export function workshopChangesTests() {
           await send("Two more, please.", 2)
           await expect.poll(async () => (await effects()).length).toBe(4)
 
-          // An edit by hand to the newer reply's first card: undoing that reply stops there.
+          // An edit by hand to the newer reply's first card: undoing that reply leaves it.
           const listed = await effects()
           const newerRollout = listed[0]!.rolloutId
           const handEdited = listed.filter((e) => e.rolloutId === newerRollout).at(-1)!
@@ -126,7 +126,7 @@ export function workshopChangesTests() {
           const undoAll = (n: number) =>
             groups.nth(n).getByRole("button", { name: "Revert all of this reply", exact: true })
           await expect(undoAll(0)).toHaveAccessibleDescription(
-            "Takes back everything this reply changed, newest first: edits are reverted, keeping later edits, and new items go to the bin. It stops at a change that can’t be taken back."
+            "Takes back everything this reply changed, newest first: edits are reverted, keeping later edits, and new items go to the bin. A change that can’t be taken back stays."
           )
           await shot("grouped")
           await expectLayout(page, info, `workshop-changes-grouped-${width}-${theme}`, {
@@ -139,12 +139,18 @@ export function workshopChangesTests() {
           await expect(groups.nth(1).locator("[data-effect]").filter({ hasText: "Undone" })).toHaveCount(2)
           await expect(undoAll(1)).toHaveCount(0)
 
-          // The newer reply: its newest change is undone, the hand-edited one is refused and why.
+          // The newer reply: its newest change is undone, the hand-edited one stays and says why, below the rows.
+          const places = async () => [
+            (await undoAll(0).boundingBox())!.y,
+            (await groups.nth(0).locator("[data-effect]").nth(1).boundingBox())!.y
+          ]
+          const placed = await places()
           await undoAll(0).click()
           const report = groups.nth(0).locator("[data-undo-all-report]")
           await expect(report).toContainText("Took back 1 change.")
           await expect(report).toContainText(`Not taken back: ${handEdited.title}.`)
           await expect(report).toContainText("Changed since")
+          expect(await places()).toEqual(placed)
           await shot("refused")
           await expectLayout(page, info, `workshop-changes-refused-${width}-${theme}`, {
             scope: width === 390 ? '[role="dialog"]' : 'aside[aria-label="Chat panel"]'

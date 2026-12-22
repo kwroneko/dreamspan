@@ -1,7 +1,13 @@
 import { applyTaskEvent, taskSnapshot, type TaskEvent, type TaskEntry } from "@dreamspan/shared/workshopTasks.ts"
 import type { SqlClient } from "effect/sql"
 import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
-import { type ChatState, type FoldableEvent, foldState, type StateEventData } from "@dreamspan/shared/state.ts"
+import {
+  branchOwned,
+  type ChatState,
+  type FoldableEvent,
+  foldState,
+  type StateEventData
+} from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import { pathEvents } from "./pathSegments.ts"
 import { displayEvents, displayThrough, type PathPiece } from "./displayPath.ts"
@@ -191,6 +197,24 @@ export const stateWritesThrough = (sql: SqlClient.SqlClient, chatId: ChatId, slo
       shown
     )
   )
+
+/**
+ * The cards in the cast by the card each came in as: a swap (`card.swap`) folds after the events at
+ * messages, so those are stored under the card's id from before it.
+ */
+export const originalCards = (events: ReadonlyArray<FoldableEvent>): ReadonlyMap<string, string> => {
+  const originals = new Map<string, string>(
+    foldState(events.filter((e) => !branchOwned.has(e.data.key))).participants.map((id) => [id, id])
+  )
+  for (const { data: e } of events) {
+    if (e.key !== "card.swap" || e.value.entity === e.value.replaces) continue
+    const original = originals.get(e.value.replaces)
+    if (original === undefined) continue
+    originals.delete(e.value.replaces)
+    originals.set(e.value.entity, original)
+  }
+  return originals
+}
 
 /**
  * Events with identity and provenance on the fork's display path, as `stateEventsThrough`.
