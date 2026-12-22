@@ -30,6 +30,7 @@ import {
   type FixtureForm,
   fixtureKey,
   type FixtureProblems,
+  isToolName,
   moved,
   NEW_RESULT,
   newTool,
@@ -271,7 +272,7 @@ function Fixtures({
           outdated={ran.of !== (request && JSON.stringify(request))}
           supplied={supplied}
           addResult={
-            missing !== null && !supplied && edit && !(given ? full : toolsFull)
+            missing !== null && !supplied && isToolName(missing.tool) && edit && !(given ? full : toolsFull)
               ? () => addMissing(missing.tool)
               : undefined
           }

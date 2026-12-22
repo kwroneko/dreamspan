@@ -145,6 +145,15 @@ export const makeFunctionReadHandlers = Effect.gen(function* () {
         return { function: toLibraryFunction(row, head), source: sourceView(shown, shown.id === head.id) }
       }).pipe(query("GetLibraryFunction")),
 
+    ReadLibraryFunctionTable: ({ userId }) =>
+      Effect.gen(function* () {
+        const rows = yield* sql<Pick<LibraryRow, "name" | "head_revision_id">>`SELECT name, head_revision_id
+          FROM js_functions WHERE owner_user_id = ${userId} AND chat_id IS NULL AND deleted_at IS NULL
+            AND archived_at IS NULL ORDER BY name`
+        const heads = yield* revisions(rows.map((row) => row.head_revision_id))
+        return rows.map((row) => toFrozen(heads.get(row.head_revision_id)!, row.name, "attached"))
+      }).pipe(query("ReadLibraryFunctionTable")),
+
     CountFunctionAttachments: ({ userId, functionId }) =>
       Effect.gen(function* () {
         yield* libraryRow(userId, functionId)

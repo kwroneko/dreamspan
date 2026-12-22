@@ -1,5 +1,4 @@
-// Puts the Test section in the function editor (testing.ts). register.ts calls this once `AppApi`
-// has the test RPC.
+// Puts the Test section in the function editor (testing.ts), over the test call register.ts gives it.
 import { lazy, Suspense } from "react"
 import { Loading } from "../../ui/Spinner.tsx"
 import type { RunFunctionTest } from "./fixtures.ts"

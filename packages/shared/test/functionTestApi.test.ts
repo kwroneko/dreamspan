@@ -77,10 +77,14 @@ describe("a request", () => {
     expect(fits({ input: { at: () => 1 } })).toBe(false)
     expect(fits({ input: { at: Infinity } })).toBe(false)
     let deep: unknown = 1
-    for (let i = 0; i < 64; i++) deep = [deep]
+    // One less than the 64 a script can be given: each is inside another object there.
+    for (let i = 0; i < 63; i++) deep = [deep]
     expect(testDataTooDeep(deep)).toBe(false)
     expect(testDataTooDeep([deep])).toBe(true)
+    const result = (data: unknown) => [{ ...tool("a"), results: [{ _tag: "Returns", text: "", data }] }]
+    expect(fits({ input: { deep }, tools: result(deep) })).toBe(true)
     expect(fits({ input: { deep: [deep] } })).toBe(false)
+    expect(fits({ tools: result([deep]) })).toBe(false)
   })
 })
 
@@ -100,6 +104,11 @@ describe("an answer", () => {
 
   it("holds a missing result and the calls around it", () => {
     expect(Schema.is(FunctionTestResult)(answer())).toBe(true)
+  })
+  it("tells a schema that can't be used from data that doesn't match one", () => {
+    const failed = (kind: string) => answer({ outcome: { _tag: "Failed", kind, message: "", at: null } })
+    for (const kind of ["schema", "input", "result"]) expect(Schema.is(FunctionTestResult)(failed(kind))).toBe(true)
+    expect(Schema.is(FunctionTestResult)(failed("other"))).toBe(false)
   })
   it("is bounded: calls, and the text of each", () => {
     const one = answer().calls[1]!

@@ -121,7 +121,9 @@ for (const [width, scheme] of [
     await button.click()
     const dialog = page.getByRole("dialog", { name: "Function library", exact: true })
     await typedAndReloaded(page, dialog)
-    // No test can run on this server yet, so none is offered.
-    await expect(dialog.getByText("Run test")).toHaveCount(0)
+    // Closed at first, so nothing runs by opening a function.
+    await expect(dialog.getByRole("button", { name: "Run test" })).toHaveCount(0)
+    await dialog.locator("summary").getByText("Test", { exact: true }).click()
+    await expect(dialog.getByRole("button", { name: "Run test" })).toBeVisible()
   })
 }

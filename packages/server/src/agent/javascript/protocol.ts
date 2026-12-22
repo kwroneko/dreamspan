@@ -33,6 +33,8 @@ export interface Start {
   readonly code: string
   readonly bootstrap: string
   readonly names: ReadonlyArray<string>
+  /** `JavaScriptOptions.anyTool`. */
+  readonly anyTool?: number | undefined
   readonly limits: JavaScriptLimits
   /** What `scratch` may hold. Absent: the script has none. */
   readonly scratchBytes?: number
@@ -40,6 +42,41 @@ export interface Start {
   readonly functions?: ReadonlyArray<string> | undefined
   /** Only parses this function, instead of running anything. The result is its problem, or null. */
   readonly check?: FunctionSource | undefined
+  /**
+   * Has each function's `begin` and `end` carry what it was given and gave (`TracedText`) or why it
+   * failed (`TracedFailure`), as JSON: at most this many characters of each. Absent: they don't.
+   */
+  readonly trace?: number | undefined
+}
+
+/** The start of a longer JSON text. `bytes`: the whole text's size in UTF-8. */
+export interface TracedText {
+  readonly text: string
+  readonly bytes: number
+}
+
+/** Why the use of a function failed, apart from the message its caller gets. */
+export interface TracedFailure {
+  /**
+   * `syntax`, `schema`: the definition can't be used, and nothing ran. `arguments`: nor with these.
+   * `result`: it returned something else than declared, or no JSON; `size`, too much of it. `memory`:
+   * there was none left. `thrown`: anything its code threw. `unfinished`: it left calls running.
+   * `refused`: it wasn't begun.
+   */
+  readonly why: "syntax" | "schema" | "arguments" | "result" | "size" | "memory" | "thrown" | "unfinished" | "refused"
+  /** Without the function's name and place. An error of a function it called is that one's message. */
+  readonly cause: string
+  /** Whether what it threw came from a function it called. */
+  readonly passed: boolean
+  /** In its body, from 1. */
+  readonly line?: number | undefined
+  readonly column?: number | undefined
+}
+
+/** The first `length` characters, or one less than cut one in two. */
+export const startOf = (text: string, length: number): TracedText => {
+  const cut = text.length > length && /[\uD800-\uDBFF]/.test(text[length - 1] ?? "") ? length - 1 : length
+  return { text: text.slice(0, cut), bytes: Buffer.byteLength(text) }
 }
 
 /** A saved function as the helper compiles it: the payload of `source`. */

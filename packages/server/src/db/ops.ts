@@ -1216,6 +1216,12 @@ const FunctionReadOps = RpcGroup.make(
     success: Schema.Struct({ function: LibraryFunction, source: FunctionSourceView }),
     error: Schema.Union([NotFound, StorageError])
   }),
+  /** Every active function of the user's library at its newest revision, as calling it by name needs it: no sources. */
+  Rpc.make("ReadLibraryFunctionTable", {
+    payload: { userId: UserId },
+    success: Schema.Array(FrozenFunction),
+    error: StorageError
+  }),
   /** Where a library function is attached now (functions.ts `FunctionAttachmentCount`). */
   Rpc.make("CountFunctionAttachments", {
     payload: { userId: UserId, functionId: FunctionId },
