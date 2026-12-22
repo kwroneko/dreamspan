@@ -6758,6 +6758,23 @@ const storage: Record<
       }),
       "NotFound"
     ),
+  SaveBoardDraft: (_reader, actor, owner, writer) =>
+    refused(
+      writer.SaveBoardDraft({
+        userId: actor.user.id,
+        rolloutId: owner.chat.rolloutId,
+        ref: "draft-foreign",
+        draft: "{}"
+      }),
+      "NotFound"
+    ),
+  GetBoardDraft: (reader, actor, owner, writer) =>
+    Effect.gen(function* () {
+      const at = { rolloutId: owner.chat.rolloutId, ref: "draft-own" }
+      assert.isTrue(yield* writer.SaveBoardDraft({ userId: owner.user.id, ...at, draft: "{}" }))
+      assert.strictEqual(yield* reader.GetBoardDraft({ userId: owner.user.id, ...at }), "{}")
+      assert.isNull(yield* reader.GetBoardDraft({ userId: actor.user.id, ...at }))
+    }),
   ListSelectedSubagents: (reader, actor, owner) =>
     refused(reader.ListSelectedSubagents({ userId: actor.user.id, rolloutId: owner.chat.rolloutId }), "NotFound"),
   DetachedReports: (reader, actor, owner) =>

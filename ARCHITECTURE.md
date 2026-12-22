@@ -6139,3 +6139,33 @@ Tests: `packages/server/test/boards.test.ts` and the account probes in `isolatio
 - Play and library illustrations use publicBoard. Explore uses only that projection for picking, token navigation, route measurement and draft references. A dedicated browser worker runs each measurement and is terminated on replacement. The keyboard cursor, pointer, pinch and wheel share a single map transform. Adding a reference types into the current composer workspace without submitting.
 - The editor deliberately shows hidden pieces. Player view hides the inspector and draws only visible objects. The blank, chapel and crossing templates are ordinary editable documents. Background and piece uploads use the chat image endpoint. The editor maintains up to 30 local undo steps and uses a private compound form for unsaved work. Only Save writes the scene. The starting revision travels with the draft. After another change the editor offers to save a new, inactive copy. The last library or save action can also be undone while its exact resulting revision is current, through a normal compensating ChangeBoard.
 - Tests use synthetic scenes in packages/client/test/boardScenes.test.ts and real tabs at desktop and phone dimensions in packages/client/e2e/boards.spec.ts.
+
+### Agent map tools
+
+How agents read, change, preview and measure the maps. [docs/BOARD-TOOLS.md](docs/BOARD-TOOLS.md) has the modes and worked calls.
+
+**Tools** (`agent/tools/boards.ts`, registered in `execution.ts`): `read_board`, `preview_board` and `query_board` have the effect `read`, `edit_board` has `chat_state`. Their definitions are short; the item format is what `read_board` answers with `help: true` (`agent/boardHelp.ts`, whose example the tests make). `agent/boardEdits.ts` applies a batch (`set`, `put`, `patch`, `drop`) to one map, whole or not at all, and checks the result with `boardProblem`. An item may be named once in a batch.
+
+**Who has them.** Story tools are an allowlist, so only stages that name them do: the Game Master stage of `ttrpg-gm` and `ttrpg-illustrated`, and the reply of `ttrpg-research-gm`. A character that replies from its own knowledge (`viewers` set, no `stageId`) reads the active map through `publicBoard` and is refused changes, previews of changes and drafts.
+
+**Revisions.** `edit_board` compares the revision itself, and storage does again in its transaction. The text the model gets has the new revision. The stored receipt has only the public line and a pointer to `read_board`, since a Resume or another stage may read it.
+
+**Pictures of a map.** `preview_board` draws with `RenderBoard` and `query_board` measures with `QueryBoard`, both in the interactive format worker (`importer/Formats.ts`), which thumbnails share. `importer/boardImage.ts` rasterizes `boardSvg` with sharp:
+
+- The longest side is 256 to 1600 pixels, 1024 by default. The result is a PNG, or a JPEG when the PNG is over 3 MB.
+- At most 24 of the map's pictures are drawn, scaled to their drawn size and together at most 6 MB. They are embedded as PNG or JPEG, because sharp's SVG renderer draws nothing for WebP. The tool's text names those left out.
+- The main thread resolves each media id for the user and gives the worker paths. A change may add 32 pictures, each a stored PNG, JPEG, GIF or WebP of at most 10 MB that the user may read.
+- The bundled font is registered first, so labels are drawn on a host without fonts.
+- Without vision nothing is drawn and the positions are given as text. A failed drawing does the same and says so.
+
+**Drafts** (`db/boardDrafts.ts`, `SaveBoardDraft`, `GetBoardDraft`). A preview with changes keeps the map beside its run's receipts, under a key that starts with a tab and that no call has. It isn't an effect, a call's result or part of a transcript, and no client request reads it. The reference is a hash of the map and of the saved map it was made from, so an altered or invented one finds nothing. A run finds its own drafts, those of the runs it resumes and those of their subagents, always for the owning user. Nothing is copied on Resume. A run keeps 16. Adopting a draft is refused once the saved map differs from the one it was made from.
+
+**What later stages are told.** `changeLine` describes a change from the player's view before and after: labels or kinds and cells, never ids, details or hidden items. Handoffs (`workflowEngine.ts`, `splitTurn.ts`) take only that line of an `edit_board` result, and nothing when the shown map didn't change. Map tools' arguments aren't used as labels, and their steps have no title of their own but that line.
+
+**Scripts.** `toolDocs.ts` documents the tools in a group "maps". The three reads are in `HARMLESS_READS`, so a script that was cut off may repeat them. `edit_board` in a script has its own receipt, like any `chat_state` tool.
+
+**Story helper.** A stage that has the map tools and `ask_helper` can leave a map to the helper. It gets the three reading tools, previews in its own run and reports the draft reference, which the parent adopts with `edit_board`. No built-in workflow offers it.
+
+**Limitations.** A draft can't be used in a later reply. Previews and measurements wait behind thumbnails in the same worker. A picture can't show that something painted in the background should be hidden.
+
+Tests: `packages/server/test/boardEdits.test.ts` (batches, change lines, drafts, drawing), `boardTools.test.ts` (Game Master and Writer turns, no vision, scripts, Resume, the helper, roles) and the draft probes in `isolation.test.ts`.

@@ -18,6 +18,18 @@ import { LOCAL_ENCODINGS } from "./tokenizer.ts"
 
 export class ThumbnailFailed extends Schema.TaggedError<ThumbnailFailed>()("ThumbnailFailed", {}) {}
 
+export class BoardImageFailed extends Schema.TaggedError<BoardImageFailed>()("BoardImageFailed", {}) {}
+
+/** A story map drawn for a model (boardImage.ts), and the pictures of it that couldn't be. */
+const BoardImageResult = Schema.Struct({
+  bytes: Transferable.Uint8Array,
+  mime: Schema.String,
+  width: Schema.Int,
+  height: Schema.Int,
+  missing: Schema.Array(Schema.String)
+})
+export type BoardImageResult = typeof BoardImageResult.Type
+
 const ThumbnailResult = Schema.Struct({ path: Schema.String, original: Schema.Boolean })
 export type ThumbnailResult = typeof ThumbnailResult.Type
 
@@ -281,6 +293,23 @@ export class FormatOps extends RpcGroup.make(
     },
     success: ThumbnailResult,
     error: ThumbnailFailed
+  }),
+  /** Measures a story map (boardEngine.ts `queryBoard`): the worst map takes over a second. */
+  Rpc.make("QueryBoard", {
+    payload: { board: Schema.String, query: Schema.String },
+    /** A `BoardResult` as JSON, or what is wrong with the query. */
+    success: Schema.Union([Schema.Struct({ result: Schema.String }), Schema.Struct({ problem: Schema.String })])
+  }),
+  Rpc.make("RenderBoard", {
+    payload: {
+      dataDir: Schema.String,
+      board: Schema.String,
+      size: Schema.Int,
+      grid: Schema.Boolean,
+      pictures: Schema.Array(Schema.Struct({ mediaId: Schema.String, path: Schema.String }))
+    },
+    success: BoardImageResult,
+    error: BoardImageFailed
   }),
   Rpc.make("PrepareThumbnails", {
     payload: { dataDir: Schema.String, path: Schema.String, crop: Schema.NullOr(AvatarCrop) },

@@ -27,7 +27,11 @@ import {
   type StPersona,
   type StSettings
 } from "./ops.ts"
-import type { CardFileChange, CardFileEdited, CardFileInfo, ThumbnailFailed, ThumbnailResult } from "./ops.ts"
+import type { BoardImageFailed, BoardImageResult, CardFileChange, CardFileEdited, CardFileInfo } from "./ops.ts"
+import type { ThumbnailFailed, ThumbnailResult } from "./ops.ts"
+import type { BoardImageInput } from "./boardImage.ts"
+import type { Board } from "@dreamspan/shared/board.ts"
+import type { BoardQuery, BoardResult } from "@dreamspan/shared/boardEngine.ts"
 import type { LocalEncoding } from "./tokenizer.ts"
 import type { AvatarCrop } from "@dreamspan/shared/media.ts"
 import type { MEDIA_WIDTHS } from "@dreamspan/shared/media.ts"
@@ -72,6 +76,15 @@ export class Formats extends Context.Service<
       /** A portrait's cutout (§14.5c): null for the default; absent, the whole image. */
       readonly crop?: AvatarCrop | null
     }) => Effect.Effect<ThumbnailResult, ThumbnailFailed | FormatWorkerFailed>
+    /** Draws a story map as an image for a model, on the interactive lane with thumbnails. */
+    readonly renderBoard: (
+      input: BoardImageInput
+    ) => Effect.Effect<BoardImageResult, BoardImageFailed | FormatWorkerFailed>
+    /** Measures a story map, on the same lane; `problem`: what is wrong with the query. */
+    readonly queryBoard: (
+      board: Board,
+      query: BoardQuery
+    ) => Effect.Effect<BoardResult | { readonly problem: string }, FormatWorkerFailed>
     /**
      * Makes an image's thumbnails at every width ahead of its first view, on the format
      * workers (an import's lane), so the browser's requests find them on disk.
@@ -165,7 +178,7 @@ const workerFailures = <A, E>(effect: Effect.Effect<A, E | RpcClientError.RpcCli
 
 /**
  * The interactive lane: the same worker code in a pool of its own (FormatsOptions.thumbnailSize),
- * for what the browser waits for: thumbnails, and token counts (one worker, so an encoding's
+ * for what the browser or a reply waits for: thumbnails, map previews, map queries and token counts (one worker, so an encoding's
  * ranks are in memory once).
  */
 class ThumbnailLane extends Context.Service<
@@ -173,6 +186,8 @@ class ThumbnailLane extends Context.Service<
   {
     readonly thumbnail: Formats["Service"]["thumbnail"]
     readonly countTokens: Formats["Service"]["countTokens"]
+    readonly renderBoard: Formats["Service"]["renderBoard"]
+    readonly queryBoard: Formats["Service"]["queryBoard"]
   }
 >()("rp/importer/ThumbnailLane") {}
 
@@ -220,7 +235,12 @@ export const layer = (options: FormatsOptions) =>
         Effect.map(ReaderPool.client(FormatOps), (client) =>
           ThumbnailLane.of({
             thumbnail: (input) => workerFailures(client.Thumbnail(input)),
-            countTokens: (encoding, texts) => workerFailures(client.CountTokens({ encoding, texts }))
+            countTokens: (encoding, texts) => workerFailures(client.CountTokens({ encoding, texts })),
+            renderBoard: (input) => workerFailures(client.RenderBoard(input)),
+            queryBoard: (board, query) =>
+              workerFailures(client.QueryBoard({ board: JSON.stringify(board), query: JSON.stringify(query) })).pipe(
+                Effect.map((answer) => ("result" in answer ? (JSON.parse(answer.result) as BoardResult) : answer))
+              )
           })
         )
       ).pipe(pool(options.thumbnailSize ?? 1, "thumbnail worker"))
@@ -238,6 +258,8 @@ export const layer = (options: FormatsOptions) =>
             previewStSettings: (text, surface) => workerFailures(client.PreviewStSettings({ text, surface })),
             thumbnail: lane.thumbnail,
             countTokens: lane.countTokens,
+            renderBoard: lane.renderBoard,
+            queryBoard: lane.queryBoard,
             prepareThumbnails: (input) => workerFailures(client.PrepareThumbnails(input)),
             parse: (bytes, fileName) => workerFailures(client.Parse({ bytes: ownBuffer(bytes), fileName })),
             export: (input) =>

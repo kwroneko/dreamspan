@@ -3540,6 +3540,15 @@ const WriteOpsLibraryOwn = RpcGroup.make(
    * start, the persona is played by the user, every greeting of the first card becomes a
    * version of the first message (`greeting` selected), then the first turn.
    */
+  /**
+   * Keeps a map an agent previewed with its run (boardDrafts.ts), under the hash of its contents.
+   * False: the run keeps as many as it may.
+   */
+  Rpc.make("SaveBoardDraft", {
+    payload: { userId: UserId, rolloutId: Schema.String, ref: Schema.String, draft: Schema.String },
+    success: Schema.Boolean,
+    error: Schema.Union([NotFound, StorageError])
+  }),
   Rpc.make("RecordRolloutEffects", {
     payload: {
       userId: UserId,
@@ -8561,6 +8570,12 @@ const ReadOpsOwn = RpcGroup.make(
       proof: Schema.Unknown
     }),
     error: Schema.Union([NotFound, StorageError])
+  }),
+  /** A map draft of this run, of one it carries on, or of their subagents; null: there is none. */
+  Rpc.make("GetBoardDraft", {
+    payload: { userId: UserId, rolloutId: Schema.String, ref: Schema.String },
+    success: Schema.NullOr(Schema.String),
+    error: StorageError
   }),
   Rpc.make("RolloutToolReceipt", {
     payload: { userId: UserId, rolloutId: Schema.String, toolCallId: Schema.String },

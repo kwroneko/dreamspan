@@ -121,6 +121,7 @@ import { DecisionEngine } from "../decision/engine.ts"
 import { RefusalJudge } from "../decision/RefusalJudge.ts"
 import { McpConnections } from "../mcp/McpConnections.ts"
 import { WorkshopFiles } from "../files/WorkshopFiles.ts"
+import { Formats } from "../importer/Formats.ts"
 import { MediaHolds } from "../importer/MediaHolds.ts"
 import {
   enabledServers,
@@ -201,6 +202,7 @@ export const layer = Layer.effect(
     const workshopFiles = Option.getOrUndefined(yield* Effect.serviceOption(WorkshopFiles))
     const sidecarRunner = Option.getOrUndefined(yield* Effect.serviceOption(SidecarRunner))
     const mediaHolds = Option.getOrUndefined(yield* Effect.serviceOption(MediaHolds))
+    const formats = Option.getOrUndefined(yield* Effect.serviceOption(Formats))
 
     const { interrupted, unsettledScripts } = yield* writer.InterruptRollouts()
     if (interrupted > 0) yield* Effect.logWarning(`${interrupted} rollouts were interrupted by the last shutdown`)
@@ -394,6 +396,7 @@ export const layer = Layer.effect(
           writer,
           providers,
           ...(mediaHolds ? { holds: mediaHolds } : {}),
+          ...(formats ? { formats } : {}),
           ...(request.autoGuard !== undefined ? { auto: request.autoGuard } : {}),
           defaultImageModel: resumeIsWorkflow ? null : (resumeDefaults?.imageModel ?? null),
           ...(resumeIsWorkflow ? { availableImageModels: frozen.availableImageModels } : {}),
@@ -720,6 +723,7 @@ export const layer = Layer.effect(
               writer,
               providers,
               ...(mediaHolds ? { holds: mediaHolds } : {}),
+              ...(formats ? { formats } : {}),
               ...(request.autoGuard !== undefined ? { auto: request.autoGuard } : {}),
               defaultImageModel:
                 defaultImgOverride !== undefined

@@ -63,6 +63,7 @@ import { AppConfig } from "../config.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import { executionRegistry } from "../execution.ts"
 import { WorkshopFiles } from "../files/WorkshopFiles.ts"
+import { Formats } from "../importer/Formats.ts"
 import { MediaHolds } from "../importer/MediaHolds.ts"
 import { replySpeaker, type StageAgent } from "../lcm/stageAgents.ts"
 import { Summarizer } from "../lcm/Summarizer.ts"
@@ -201,6 +202,7 @@ export class SidecarRunner extends Context.Service<
       const mcpOpt = yield* Effect.serviceOption(McpConnections)
       const workshopFilesOpt = yield* Effect.serviceOption(WorkshopFiles)
       const holdsOpt = yield* Effect.serviceOption(MediaHolds)
+      const formatsOpt = yield* Effect.serviceOption(Formats)
       const summarizer = yield* Summarizer
       const scope = yield* Effect.scope
 
@@ -559,6 +561,7 @@ export class SidecarRunner extends Context.Service<
               writer,
               providers,
               ...(Option.isSome(holdsOpt) ? { holds: holdsOpt.value } : {}),
+              ...(Option.isSome(formatsOpt) ? { formats: formatsOpt.value } : {}),
               ...(input.request.autoGuard !== undefined ? { auto: input.request.autoGuard } : {}),
               defaultImageModel: null,
               availableImageModels: effectiveImageModels
