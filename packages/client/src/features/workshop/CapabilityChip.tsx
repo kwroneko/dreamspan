@@ -6,9 +6,8 @@
 // saved one from the start), the same chip lists what a new one offers and holds the choices
 // made there, which its first send makes with it (`PendingCapabilityChip`).
 import { type ReactNode, useState } from "react"
-import { useAtomValue } from "@effect/atom-react"
 import { AsyncResult } from "effect/reactivity"
-import type { ChatId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, ForkId } from "@dreamspan/shared/chat.ts"
 import type { CapabilityMode } from "@dreamspan/shared/workshopApi.ts"
 import { ErrorAlert, useAction } from "../../actions.tsx"
 import type { ComposerControlContext } from "../chat/composerControls.tsx"
@@ -18,10 +17,8 @@ import { Popover } from "../../ui/Popover.tsx"
 import { Segmented } from "../../ui/Segmented.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { ChipText, chipClass, LoadingChip } from "../chat/nextReplyStrip.tsx"
-import { useRefreshOnContext } from "../pickers/defaults.ts"
 import {
   CAPABILITIES_KEY,
-  capabilitiesAtom,
   chipLabel,
   chipText,
   choicesOf,
@@ -30,6 +27,7 @@ import {
   modeText,
   standingText,
   standingWhere,
+  useCapabilities,
   type WorkshopCapability
 } from "./capabilities.ts"
 
@@ -134,14 +132,23 @@ function CapabilityRow({
   )
 }
 
-/** A saved workshop's row: each choice is its grant at once. */
-function SavedCapabilityRow({ chatId, capability }: { chatId: ChatId; capability: WorkshopCapability }) {
+/** A saved workshop's row: each choice is its grant at once. `forkId`: the fork whose row it is. */
+function SavedCapabilityRow({
+  chatId,
+  forkId,
+  capability
+}: {
+  chatId: ChatId
+  forkId: ForkId | null
+  capability: WorkshopCapability
+}) {
   const action = useAction()
   const choose = (mode: CapabilityMode | null, consented?: boolean) =>
     void action.run(
       (client) =>
         client("SetWorkshopGrant", {
           chatId,
+          ...(forkId ? { forkId } : {}),
           capability: capability.id,
           mode,
           ...(capability.target ? { target: capability.target } : {}),
@@ -192,9 +199,8 @@ function CapabilityPopover({
 }
 
 export function CapabilityChip({ session }: ComposerControlContext) {
-  const result = useAtomValue(capabilitiesAtom(session.chatId))
-  // Its rows follow the workshop's own settings too: JavaScript adds the function library's.
-  useRefreshOnContext(session, capabilitiesAtom(session.chatId))
+  // Its rows follow the settings of the branch shown too: JavaScript adds the function library's.
+  const { result, forkId } = useCapabilities(session)
   if (!AsyncResult.isSuccess(result)) return <LoadingChip label="What the assistant may do" />
   return (
     <CapabilityPopover
@@ -203,6 +209,7 @@ export function CapabilityChip({ session }: ComposerControlContext) {
         <SavedCapabilityRow
           key={`${capability.id}:${capability.target ?? ""}`}
           chatId={session.chatId}
+          forkId={forkId}
           capability={capability}
         />
       )}

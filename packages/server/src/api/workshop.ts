@@ -410,14 +410,21 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
         )
       return [...builtins, ...servers]
     })
-  /** The capabilities of the tools this chat's kind offers, as they stand in it. */
-  const capabilitiesOf = (userId: UserId, chatId: ChatId) =>
+  /**
+   * The capabilities of the tools this chat's kind offers, as they stand in it at the end of
+   * `shownForkId` (null: the current fork). Another chat's fork, or a deleted one, is NotFound.
+   */
+  const capabilitiesOf = (userId: UserId, chatId: ChatId, shownForkId: ForkId | null) =>
     Effect.gen(function* () {
       const chat = yield* reader.GetChat({ userId, chatId })
+      const forkId = shownForkId ?? chat.currentForkId
+      const slotId =
+        forkId === chat.currentForkId
+          ? chat.activeLeafSlotId
+          : (yield* reader.GetPath({ userId, chatId, forkId, leafSlotId: null, limit: 1 })).tipSlotId
       if (!execution.chatKinds.get(chat.kind)?.allowsOutside) return []
-      const state = foldState(
-        yield* reader.StateEventsAt({ userId, chatId, slotId: chat.activeLeafSlotId, forkId: chat.currentForkId })
-      )
+      // Its settings as the fork's next reply takes them, and as This chat shows them (`GetCast`).
+      const state = foldState(yield* reader.StateEventsAt({ userId, chatId, slotId, forkId, displayEnd: true }))
       const grants = new Map<string, CapabilityMode>(
         (yield* reader.WorkshopGrants({ userId, chatId, now: Date.now() })).map((g) => [g.capability, g.mode])
       )
@@ -490,10 +497,10 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
       Effect.flatMap(CurrentUser, (user) =>
         writer.RemoveLibraryGrant({ userId: user.id, capability, ...(entityId ? { entityId } : {}) })
       ).pipe(internal("RemoveLibraryGrant")),
-    ListWorkshopCapabilities: ({ chatId }) =>
+    ListWorkshopCapabilities: ({ chatId, forkId }) =>
       Effect.gen(function* () {
         const userId = (yield* CurrentUser).id
-        return yield* capabilitiesOf(userId, chatId)
+        return yield* capabilitiesOf(userId, chatId, forkId ?? null)
       }).pipe(internal("ListWorkshopCapabilities")),
     ListNewWorkshopCapabilities: ({ attachTo }) =>
       Effect.gen(function* () {
@@ -501,10 +508,10 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
         return yield* newCapabilitiesOf(userId, attachTo)
       }).pipe(internal("ListNewWorkshopCapabilities")),
     // Only the user's own request reaches this: no tool is given these operations.
-    SetWorkshopGrant: ({ chatId, capability, mode, target, consented }) =>
+    SetWorkshopGrant: ({ chatId, forkId, capability, mode, target, consented }) =>
       Effect.gen(function* () {
         const userId = (yield* CurrentUser).id
-        const offered = (yield* capabilitiesOf(userId, chatId)).find(
+        const offered = (yield* capabilitiesOf(userId, chatId, forkId ?? null)).find(
           (c) => c.id === capability && (c.target ?? "") === (target ?? "")
         )
         if (!offered) return yield* new GrantRefused({ message: "This workshop doesn't offer that." })
@@ -526,7 +533,7 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
         if (mode === "off") cancelCapability(chatId, capability, target)
         // Commands running with what this took away stop now.
         yield* files.recheckCommands([userId])
-        return yield* capabilitiesOf(userId, chatId)
+        return yield* capabilitiesOf(userId, chatId, forkId ?? null)
       }).pipe(internal("SetWorkshopGrant")),
     SubmitWorkshopInput: (payload) =>
       Effect.gen(function* () {

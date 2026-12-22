@@ -1,18 +1,50 @@
 // Presentation of the server-owned capability list (spec/WORKSHOP.md §3.4): how each stands in
 // this workshop, the choices it offers, and the chip's words.
-import { Atom } from "effect/reactivity"
-import type { ChatId } from "@dreamspan/shared/chat.ts"
+import { useAtomValue } from "@effect/atom-react"
+import { AsyncResult, Atom } from "effect/reactivity"
+import { useSyncExternalStore } from "react"
+import type { ChatId, ForkId } from "@dreamspan/shared/chat.ts"
 import type { CapabilityMode, WorkshopCapability } from "@dreamspan/shared/workshopApi.ts"
 import { AppClient } from "../../rpc.ts"
+import type { ChatSession } from "../chat/session.ts"
+import { noSnapshot, noSubscribe, useRefreshOnContext } from "../pickers/defaults.ts"
 
 export type { WorkshopCapability } from "@dreamspan/shared/workshopApi.ts"
 
 /** What the server's answers and grants invalidate. */
 export const CAPABILITIES_KEY = "workshop-capabilities"
 
-export const capabilitiesAtom = Atom.family((chatId: ChatId) =>
-  AppClient.query("ListWorkshopCapabilities", { chatId }, { reactivityKeys: [CAPABILITIES_KEY, chatId, "settings"] })
+/** One per workshop and fork (key: `chatId forkId`): forks of one workshop can offer different rows. */
+const capabilitiesOn = Atom.family((key: string) => {
+  const [chatId, forkId] = key.split(" ") as [ChatId, ForkId | ""]
+  return AppClient.query(
+    "ListWorkshopCapabilities",
+    { chatId, ...(forkId ? { forkId } : {}) },
+    // A grant is the workshop's, so it reads every fork's rows again.
+    { reactivityKeys: [CAPABILITIES_KEY, chatId, "settings"] }
+  )
+})
+
+/** What `chatId`'s fork `forkId` offers; null is the current fork. */
+export const capabilitiesAtom = (chatId: ChatId, forkId: ForkId | null) => capabilitiesOn(`${chatId} ${forkId ?? ""}`)
+
+const waitingAtom: Atom.Atom<AsyncResult.AsyncResult<ReadonlyArray<WorkshopCapability>, unknown>> = Atom.make(
+  AsyncResult.initial<ReadonlyArray<WorkshopCapability>>(true)
 )
+
+/**
+ * The capabilities on the fork `session` shows, which another tab or a side panel may show
+ * differently, read again when its next context changes. They wait until that fork is known: the
+ * current fork's could be other ones. Without a session they stay waiting and nothing is read.
+ */
+export function useCapabilities(session: ChatSession | null) {
+  const view = useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.snapshot ?? noSnapshot)
+  const forkId = view?.forkId ?? null
+  const known = session !== null && view !== null && (forkId !== null || !view.loading)
+  const atom = known ? capabilitiesAtom(session.chatId, forkId) : waitingAtom
+  useRefreshOnContext(known ? session : null, atom)
+  return { result: useAtomValue(atom), forkId }
+}
 
 /** The account's Allow always grants of library classes (spec/WORKSHOP-CARDS.md §2.5). */
 export const LIBRARY_GRANTS_KEY = "library-grants"

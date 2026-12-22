@@ -11,7 +11,6 @@
 import { useDurableText, useOpenPlace } from "../editor/durable.tsx"
 import { useRouter } from "@tanstack/react-router"
 import { FILES_TOP, isTop, joinPath, nameOf, nameProblem } from "@dreamspan/shared/files.ts"
-import { useAtomValue } from "@effect/atom-react"
 import { AsyncResult } from "effect/reactivity"
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
 import { useAction } from "../../actions.tsx"
@@ -19,7 +18,7 @@ import { Button } from "../../ui/Button.tsx"
 import { Dialog, DialogActions } from "../../ui/Dialog.tsx"
 import { Badge } from "../../ui/Surface.tsx"
 import { FolderBrowser } from "../library/FolderBrowser.tsx"
-import { capabilitiesAtom } from "../workshop/capabilities.ts"
+import { useCapabilities } from "../workshop/capabilities.ts"
 import { Input } from "../../ui/Field.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Popover } from "../../ui/Popover.tsx"
@@ -112,7 +111,7 @@ export function FolderChip({ session, view }: ComposerControlContext) {
   const [reviewing, setReviewing] = useState(false)
   const [browsing, setBrowsing] = useState(false)
   const [hostPick, setHostPick] = useState<string | null>(null)
-  const capabilities = useAtomValue(capabilitiesAtom(session.chatId))
+  const { result: capabilities } = useCapabilities(session)
   const unsandboxed =
     AsyncResult.isSuccess(capabilities) &&
     capabilities.value.some((c) => c.id === "commands.unsandboxed" && c.mode === "allow")
