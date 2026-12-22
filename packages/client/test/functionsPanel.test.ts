@@ -116,6 +116,9 @@ vi.mock("../src/ui/RevisionDiffView.tsx", async () => {
       react.createElement("pre", { "aria-label": "Diff" }, `${before}\n---\n${after}`)
   }
 })
+vi.mock("../src/features/pickers/javaScript.ts", () => ({
+  useJavaScriptSettings: () => ({ enabled: true, account: null })
+}))
 vi.mock("../src/features/pickers/workflowSelection.ts", () => ({ useWorkflowSelection: () => selection.current }))
 
 const { FunctionsPanel } = await import("../src/features/functions/FunctionsPanel.tsx")

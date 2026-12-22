@@ -4,7 +4,7 @@
 import type { Cast, CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import type { WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
 import { inheritedJavaScript, JAVASCRIPT_MODE_LABELS, type JavaScriptMode } from "@dreamspan/shared/javaScriptMode.ts"
-import { useState, useSyncExternalStore } from "react"
+import { type ReactNode, useState, useSyncExternalStore } from "react"
 import { useAction } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
@@ -19,6 +19,7 @@ import {
   TOOL_CALLS_ABOUT,
   useJavaScriptSettings
 } from "../pickers/javaScript.ts"
+import { WorkshopFunctions } from "../functions/index.tsx"
 import { ChatSettingRow } from "./ChatSettingRow.tsx"
 import { useWorkflowSelection } from "../pickers/workflowSelection.ts"
 import type { ChatSettingProps } from "./presentation.tsx"
@@ -111,6 +112,7 @@ function ChatJavaScript({ session, openDetail, account }: ChatSettingProps & { a
       pending={pending}
       error={error}
       change={(next) => void change(next)}
+      functions={workshop && <WorkshopFunctions session={session} />}
     />
   )
 }
@@ -147,7 +149,8 @@ export function JavaScriptControls({
   stages,
   pending,
   error,
-  change
+  change,
+  functions
 }: {
   cast: ChatChoice
   account: JavaScriptMode | null
@@ -157,6 +160,8 @@ export function JavaScriptControls({
   pending: boolean
   error: string | null
   change: (next: CastChange) => void
+  /** A workshop's Functions button, beside its Tool calls. */
+  functions?: ReactNode
 }) {
   const inherited = inheritedJavaScript(cast, account)
   const follows = cast.javaScriptFollowsAccount === true
@@ -164,8 +169,8 @@ export function JavaScriptControls({
   return (
     <section aria-label="JavaScript" className="flex max-w-controls flex-col gap-3 border-t border-border py-3">
       {workshop && (
-        <div className="flex min-w-0 items-end gap-2">
-          <Field label="Tool calls" about={TOOL_CALLS_ABOUT} className="flex-1">
+        <div className="flex min-w-0 flex-wrap items-end gap-2">
+          <Field label="Tool calls" about={TOOL_CALLS_ABOUT} className="min-w-48 flex-1">
             <Select<JavaScriptMode | "inherit">
               value={cast.javaScript ?? "inherit"}
               disabled={pending}
@@ -182,6 +187,7 @@ export function JavaScriptControls({
           >
             Reset
           </Button>
+          {functions}
         </div>
       )}
       <Switch
