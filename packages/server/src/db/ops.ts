@@ -5790,8 +5790,8 @@ const ScriptJournalWriteOps = RpcGroup.make(
 /** A script's details for Steps (spec/JAVASCRIPT.md §§4, 7–9; db/scriptDetailOps.ts). */
 const ScriptDetailWriteOps = RpcGroup.make(
   /**
-   * Before a stored function's code runs: which exact revision, and the frame that called it.
-   * `frame` is null once the script has as many as are kept; the function still runs.
+   * Before a stored function's code runs: which exact revision, and the frame that called it. A
+   * refusal means the code must not run: too deep, too many (`limit`), or its caller has ended.
    */
   Rpc.make("StartScriptFunction", {
     payload: {
@@ -5800,10 +5800,13 @@ const ScriptDetailWriteOps = RpcGroup.make(
       parent: Schema.NullOr(Schema.Int),
       ...ScriptFunctionRef.fields
     },
-    success: Schema.Struct({ frame: Schema.NullOr(Schema.Int) }),
+    success: Schema.Struct({ frame: Schema.Int }),
     error: Schema.Union([NotFound, ScriptRefused, StorageError])
   }),
-  /** The function returned or threw. The first end stands. */
+  /**
+   * The function returned or threw. The first end stands, and closes what it called and didn't wait
+   * for. Secrets are already out of `error`.
+   */
   Rpc.make("SettleScriptFunction", {
     payload: {
       userId: UserId,
@@ -9036,13 +9039,17 @@ const ThinkingPreservationReadOps = RpcGroup.make(
 
 /** The script journal as Steps, Inspector and handoffs read it (db/scriptJournalOps.ts). */
 const ScriptJournalReadOps = RpcGroup.make(
-  /** A run's scripts in the order they were made; bodies only with `detail`. */
+  /**
+   * A run's scripts in the order they were made. `detail` adds code, arguments and outputs; `steps`
+   * adds `details`, for Steps alone. Neither brings the other.
+   */
   Rpc.make("RolloutScripts", {
     payload: {
       userId: UserId,
       rolloutId: Schema.String,
       scriptIds: Schema.optionalKey(Schema.Array(Schema.String)),
-      detail: Schema.optionalKey(Schema.Boolean)
+      detail: Schema.optionalKey(Schema.Boolean),
+      steps: Schema.optionalKey(Schema.Boolean)
     },
     success: Schema.Array(ScriptRun),
     error: Schema.Union([NotFound, StorageError])

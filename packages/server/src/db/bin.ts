@@ -144,6 +144,9 @@ const chatRecordBytes = [
   `SELECT ${bytes("json")} FROM script_payloads WHERE chat_id = ?`,
   `SELECT ${bytes("d.logs_json")} + ${bytes("d.scratch_json")} FROM script_details d
    JOIN script_runs s ON s.id = d.script_id JOIN rollouts r ON r.id = s.rollout_id WHERE r.chat_id = ?`,
+  `SELECT ${bytes("u.name")} + ${bytes("u.function_id")} + ${bytes("u.revision_id")} + ${bytes("u.error_json")}
+   FROM script_function_uses u JOIN script_runs s ON s.id = u.script_id JOIN rollouts r ON r.id = s.rollout_id
+   WHERE r.chat_id = ?`,
   `SELECT ${bytes("b.messages_json")} FROM rollout_branches b JOIN rollouts r ON r.id = b.rollout_id WHERE r.chat_id = ?`,
   `SELECT ${bytes("v.content")} FROM summary_revisions v JOIN summaries s ON s.id = v.summary_id WHERE s.chat_id = ?`,
   `SELECT ${bytes("best_effort_draft")} + ${bytes("error")} FROM summarization_jobs WHERE chat_id = ?`,

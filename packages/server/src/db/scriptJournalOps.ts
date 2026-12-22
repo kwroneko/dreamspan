@@ -16,7 +16,7 @@ import { SqlClient } from "effect/sql"
 import { mediaHeldBy, rolloutMediaHeldBy } from "./media.ts"
 import { recoveredOperationText } from "./operationReceipts.ts"
 import { NotFound, type ReadOps, type WriteOps } from "./ops.ts"
-import { linkCall, readDetails, saveDetails } from "./scriptDetails.ts"
+import { callerEnded, linkCall, readDetails, saveDetails } from "./scriptDetails.ts"
 import {
   callDigest,
   callEvidence,
@@ -166,6 +166,8 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
         const call = yield* ownedCall(sql, script, callId)
         if (script.status !== "running" || !live(script.rollout_status) || call.status !== "issued")
           return yield* refuse("not_running", "This call can't start now.")
+        if (yield* callerEnded(sql, scriptId, call.ordinal))
+          return yield* refuse("not_running", "The function that asked for this call has ended.")
         const [approval] = yield* sql<{ status: string }>`SELECT status FROM tool_approvals
           WHERE rollout_id = ${script.rollout_id} AND tool_call_id = ${callId}`
         if (approval && approval.status !== "used")
@@ -219,7 +221,7 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
         if (open) return yield* refuse("unsettled", "Settle the script's open calls first, or interrupt it.")
         if (Buffer.byteLength(result.text) > SCRIPT_LIMITS.resultBytes)
           return yield* refuse("limit", `The result is larger than ${SCRIPT_LIMITS.resultBytes / 1024} KiB.`)
-        yield* saveDetails(sql, scriptId, details, status === "completed")
+        yield* saveDetails(sql, scriptId, details)
         yield* closeScript(
           sql,
           script,
@@ -242,7 +244,7 @@ export const makeScriptJournalWriteHandlers = Effect.gen(function* () {
           const recorded = yield* recordedResult(sql, script.chat_id, script.rollout_id, script.receipt_id)
           return { ...(recorded ?? { text: "", isError: true }), replayed: true }
         }
-        yield* saveDetails(sql, scriptId, details, false)
+        yield* saveDetails(sql, scriptId, details)
         return { ...(yield* interruptScript(sql, script, stopped)), replayed: false }
       }).pipe(transaction(sql, "InterruptScript")),
 
@@ -292,7 +294,7 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
   const within = (values: Iterable<string>) => sql`(SELECT value FROM json_each(${JSON.stringify([...values])}))`
 
   return {
-    RolloutScripts: ({ userId, rolloutId, scriptIds, detail }) =>
+    RolloutScripts: ({ userId, rolloutId, scriptIds, detail, steps }) =>
       Effect.gen(function* () {
         const run = yield* ownedRun(sql, userId, rolloutId)
         const scripts = yield* sql<RunRow>`SELECT s.*, r.chat_id, r.status AS rollout_status
@@ -360,7 +362,7 @@ export const makeScriptJournalReadHandlers = Effect.gen(function* () {
         )
         const media = (json: string) => ids(json).map((id) => ({ id, available: available.has(id) }))
         const error = (json: string | null) => (json === null ? null : (JSON.parse(json) as ScriptError))
-        const details = detail
+        const details = steps
           ? yield* readDetails(
               sql,
               scripts.map((script) => script.id),

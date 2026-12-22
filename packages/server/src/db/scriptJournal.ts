@@ -15,7 +15,7 @@ import { createHash } from "node:crypto"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { toolData } from "../agent/toolData.ts"
-import { cloneDetails, closeFunctionUses } from "./scriptDetails.ts"
+import { cloneDetails, closeFunctionUses, dropWaitingScratch } from "./scriptDetails.ts"
 import { nextReceiptTime, recoveredOperationText } from "./operationReceipts.ts"
 
 type Sql = SqlClient.SqlClient
@@ -254,6 +254,7 @@ export const closeScript = Effect.fnUntraced(function* (
   now: number
 ) {
   yield* closeFunctionUses(sql, script.id, now)
+  if (end.status !== "completed") yield* dropWaitingScratch(sql, script.id)
   yield* sql`UPDATE script_runs SET status = ${end.status}, ended_at = ${now},
       result_hash = ${yield* putPayload(sql, script.chat_id, end.result.text)}, is_error = ${end.result.isError ? 1 : 0},
       error_json = ${end.error ? JSON.stringify(end.error) : null}, media_json = ${JSON.stringify(end.media ?? [])},

@@ -10,7 +10,7 @@
 //     yield* journal.dispatch(began.scriptId, call.callId)
 //     ...run the tool with context.toolCallId = call.callId...
 //     yield* journal.settle(began.scriptId, call.callId, { status, output })
-//   const end = yield* journal.finish(began.scriptId, { status, result, details: { logs, scratch } })
+//   const end = yield* journal.finish(began.scriptId, { status, result, details: { logs, logsTruncated, scratch } })
 //   // Only now are scratch changes kept, and only if this result is the recorded one.
 //   yield* journal.scratchSettled(began.scriptId, end.replayed ? store.discard(scratch) : store.publish(scratch))
 //   return end
@@ -19,8 +19,9 @@
 // `receiptId` is what that comes to. MCP calls, approvals and subagents keep the raw id.
 //
 // Around a stored function: `functionStart` before its code runs, `functionEnd` after, and its frame
-// as `frame` of every call its code makes and `parent` of every function it calls. A null frame
-// means the script has as many as are kept: go on, and leave `frame` out.
+// as `frame` of every call its code makes and `parent` of every function it calls. When `functionStart`
+// is refused the function doesn't run: throw the refusal to the code that called it. Its error is
+// written by its code, so take secrets out of it as out of logs.
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type {
   ScratchReport,
@@ -130,7 +131,8 @@ export const scriptJournal = (run: {
      * End a script whose helper is gone while the run goes on: settles its open calls and answers
      * the result to give the model. When the run itself stops, leave the script open instead:
      * Resume closes it, or starts it once more if it had not used any tool. `details` saves what is
-     * known of such a script; scratch changes that waited are recorded as dropped.
+     * known of such a script while it stays open. However it ends without succeeding, scratch
+     * changes that waited are recorded as dropped.
      */
     interrupt: (scriptId: string, stopped = false, details?: ScriptEndDetails) =>
       writer.InterruptScript({ userId, scriptId, stopped, ...(details === undefined ? {} : { details }) }),
@@ -138,7 +140,8 @@ export const scriptJournal = (run: {
 
     /**
      * What the store's `publish` or `discard` answered, after `finish`. Safe to call with any
-     * report: only changes that waited get an outcome, and the first stands.
+     * report: only changes that waited get an outcome, and the first stands. Copies of the script
+     * that a Resume or an edit already made get it too.
      */
     scratchSettled: (scriptId: string, report: ScratchReport) =>
       writer.SettleScriptScratch({ userId, scriptId, report }),
@@ -154,7 +157,10 @@ export const scriptJournal = (run: {
         functionId: called.functionId,
         revisionId: called.revisionId
       }),
-    /** Functions still open when their script ends are closed with it. */
+    /**
+     * `error` with secrets taken out. Functions still open when their script ends, or when a function
+     * that called them does, are closed with it, and their calls that weren't sent can't be.
+     */
     functionEnd: (
       scriptId: string,
       frame: number,
@@ -168,9 +174,17 @@ export const scriptJournal = (run: {
      */
     reconcile: () => writer.ReconcileRolloutScripts({ userId, rolloutId }),
 
-    /** The run's scripts with their calls; `detail` adds code, arguments, outputs and `details`. */
-    scripts: (options: { readonly scriptIds?: ReadonlyArray<string>; readonly detail?: boolean } = {}) =>
-      reader.RolloutScripts({ userId, rolloutId, ...options }),
+    /**
+     * The run's scripts with their calls. `detail` adds code, arguments and outputs. `steps` adds
+     * `details` (logs, scratch keys, functions) and is for Steps alone, behind its spoiler rule.
+     */
+    scripts: (
+      options: {
+        readonly scriptIds?: ReadonlyArray<string>
+        readonly detail?: boolean
+        readonly steps?: boolean
+      } = {}
+    ) => reader.RolloutScripts({ userId, rolloutId, ...options }),
 
     /** For a direct call: the script call that may already have done the same, or null. */
     uncertain: (tool: string, args: unknown) => reader.UncertainScriptCall({ userId, rolloutId, tool, args })
@@ -189,8 +203,8 @@ interface RecordedCall {
 /**
  * A stage's calls with each script's own calls right after it, in the order they were issued, so
  * its rolls and state changes reach the handoff once each and `include_call_ids` can name them.
- * `scripts` are the run's, read with `detail`; only `scope`'s are used. Calls that changed
- * nothing because they never ran are left out.
+ * `scripts` are the run's, read with `detail` and without `steps`; only `scope`'s are used. Calls
+ * that changed nothing because they never ran are left out.
  */
 export const withScriptCalls = (
   calls: ReadonlyArray<RecordedCall>,

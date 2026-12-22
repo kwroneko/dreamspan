@@ -128,7 +128,7 @@ export const ScriptRun = Schema.Struct({
   startedAt: Schema.NullOr(Schema.Number),
   endedAt: Schema.NullOr(Schema.Number),
   calls: Schema.Array(ScriptCall),
-  /** With `detail`: console output, scratch activity and stored-function calls. */
+  /** With `steps`: console output, scratch activity and stored-function calls. */
   details: Schema.optionalKey(ScriptDetails)
 })
 export type ScriptRun = typeof ScriptRun.Type
@@ -136,7 +136,7 @@ export type ScriptRun = typeof ScriptRun.Type
 /**
  * The journal refused a step:
  * - `reserved_id`: the provider's call id is in the child ids' namespace;
- * - `not_running`: the run, the script or the calling function has ended;
+ * - `not_running`: the run, the script or the calling function has ended, or one that called it has;
  * - `busy`: this outer call's script is already running;
  * - `changed`: the outer call id was recorded with other code;
  * - `limit`: a size or count is over its limit;

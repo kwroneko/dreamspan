@@ -9,8 +9,7 @@ export const scriptDetailsMigration: ReadonlyArray<string> = [
     logs_json TEXT NOT NULL DEFAULT '[]' CHECK (json_type(logs_json) = 'array'),
     logs_truncated INTEGER NOT NULL DEFAULT 0 CHECK (logs_truncated IN (0, 1)),
     -- As of the script's end. Changes published later are script_scratch_outcomes.
-    scratch_json TEXT CHECK (scratch_json IS NULL OR json_type(scratch_json) = 'object'),
-    functions_truncated INTEGER NOT NULL DEFAULT 0 CHECK (functions_truncated IN (0, 1))
+    scratch_json TEXT CHECK (scratch_json IS NULL OR json_type(scratch_json) = 'object')
   ) STRICT`,
   `CREATE TABLE script_scratch_outcomes (
     script_id TEXT PRIMARY KEY REFERENCES script_runs(id) ON DELETE CASCADE,
