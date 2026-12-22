@@ -29,6 +29,7 @@ import { type JavaScriptConfig, type JavaScriptLimits, resolveLimits } from "./l
 import { isRoll, type NoticedCall, rollNumbers, scriptNotice } from "./notice.ts"
 import { runJavaScriptDefinition } from "./offer.ts"
 import {
+  imageSourceStands,
   keepScriptImages,
   recoverScriptResult,
   type ScriptImageAccess,
@@ -320,7 +321,9 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
           recorded,
           vision: context.vision === true,
           // A tool that isn't there any more shows nothing new to a model either.
-          allowed: (image) => (host.resolve(image.tool) === undefined ? Effect.succeed(false) : imageAllowed(image))
+          allowed: (image) => (host.resolve(image.tool) === undefined ? Effect.succeed(false) : imageAllowed(image)),
+          resolve: host.resolve,
+          context
         })
 
       /** Its process went with an earlier run of this very call, which nothing closed. */
@@ -688,8 +691,18 @@ const invoke = (host: JavaScriptHost, context: ToolContext, nested: NestedCalls,
         for (const handle of ran.images) {
           const kept = images.get(handle)
           if (!kept) continue
-          const { data: _data, ...info } = kept.image
-          if (yield* imageAllowed({ ...info, tool: kept.tool })) allowed.set(handle, kept.image)
+          const { data: _data, source, ...info } = kept.image
+          if (!(yield* imageAllowed({ ...info, tool: kept.tool }))) continue
+          // The script may have waited since it read the file, and its access may be gone.
+          const stands = yield* imageSourceStands(host.resolve(kept.tool), context, source).pipe(
+            Effect.catchCause((cause) =>
+              Effect.as(
+                Effect.logWarning(`run_js: the file of a chosen image couldn't be checked (${failureKind(cause)})`),
+                false
+              )
+            )
+          )
+          if (stands) allowed.set(handle, kept.image)
         }
         const selected = selectResultImages({
           handles: ran.images,

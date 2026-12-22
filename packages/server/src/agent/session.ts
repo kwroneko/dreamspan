@@ -3205,7 +3205,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   outerCallId: call.id,
                   recorded: receipt,
                   vision: seesImages(),
-                  allowed: imageAllowed
+                  allowed: imageAllowed,
+                  resolve: (name) => runTools.find((t) => t.id === name),
+                  context: baseContext(call.id)
                 })
               : undefined
           const receiptText = again ? toolData(again.text, again.frame) : (receipt?.text ?? "")

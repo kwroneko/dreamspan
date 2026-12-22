@@ -124,6 +124,8 @@ export interface Options {
   /** Tools of the offer that a loading call has to load. */
   readonly deferred?: ReadonlyArray<string>
   readonly sight?: ToolContext["sight"]
+  /** Where the call stands in its chat, for tools that read there. */
+  readonly context?: Partial<ToolContext>
 }
 
 /** One `run_js` call, as the session makes it: checked, run and settled. The text is what a model gets. */
@@ -172,6 +174,7 @@ export const runJs = (t: Setup, code: string, tools: ReadonlyArray<AnyTool>, opt
           cache,
           offer: { kind: "workshop", tools: offered, loaded: new Set(), cardSkills: [] },
           ...(options.sight ? { sight: options.sight } : {}),
+          ...options.context,
           reader,
           // A stage's own storage adds its scope, as the session gives it to tools.
           writer: {

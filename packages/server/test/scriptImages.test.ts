@@ -267,7 +267,9 @@ describe("the images a script chose", () => {
           outerCallId: "outer",
           recorded: receipt,
           vision,
-          allowed: () => Effect.succeed(true)
+          allowed: () => Effect.succeed(true),
+          resolve: () => camera(),
+          context: t as never
         })
       const again = yield* from("reply")
       assert.strictEqual(toolData(again.text, again.frame), live.result.text)

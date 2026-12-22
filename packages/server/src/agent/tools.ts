@@ -9,6 +9,7 @@ import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.t
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect, type Scope } from "effect"
 import type { Reader, Writer } from "../db/Database.ts"
+import type { ImageSource } from "../db/imageSource.ts"
 import type { LibrarySight } from "./librarySight.ts"
 
 /**
@@ -253,7 +254,15 @@ export interface ToolImageInfo {
   readonly mediaId?: string
   readonly width?: number
   readonly height?: number
+  /** The file it was read from. Host-only: never given to a script or a model (`imageSourceCheck`). */
+  readonly source?: ImageSource
 }
+
+/** Where a run stands, for `imageSourceCheck`: reads only, and nothing it may have cached. */
+export type ImageSourceContext = Pick<
+  ToolContext,
+  "reader" | "userId" | "chatId" | "forkId" | "slotId" | "leafSlotId" | "workspace"
+>
 
 /** Arguments that read on from a page, given over those of the call that returned it. */
 export type NextArguments = Readonly<Record<string, string | number>>
@@ -321,12 +330,20 @@ export type WorkshopStoryRead = "positioned" | "conversation" | "library" | "acc
 export const parallelRead = Symbol("parallelRead")
 /** Host-only, as `parallelRead`: the tool is given `ToolContext.nested`. No nested call can reach it. */
 export const nestedCaller = Symbol("nestedCaller")
+/** Host-only, as `parallelRead`: the tool gives images from files, each with its `source`. */
+export const imageSourceCheck = Symbol("imageSourceCheck")
 
 export interface RolloutTool<A = never> {
   /** Independent, repeatable, no metered work or dependency on sibling results.
    * Snapshot and permit run serially. The body must not ask for approval. */
   readonly [parallelRead]?: boolean
   readonly [nestedCaller]?: boolean
+  /**
+   * Whether this run may still open the file an image of this tool came from, and it is the same one:
+   * asked of storage and the disk as they are now. Fails where that can't be told. An image of a tool
+   * that has this, without a source, is never shown by a script.
+   */
+  readonly [imageSourceCheck]?: (context: ImageSourceContext, source: ImageSource) => Effect.Effect<boolean, unknown>
   /** Shipped implementation, used only by the authenticated editable-copy catalog. */
   readonly source?: string
   /** Declares how a workshop tool reads story facts; deliberately not sent to the model. */

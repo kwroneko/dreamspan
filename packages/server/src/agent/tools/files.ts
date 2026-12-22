@@ -24,6 +24,7 @@ import type { RolloutEffect, RolloutEffectRecord } from "@dreamspan/shared/works
 import { foldState, type ChatState } from "@dreamspan/shared/state.ts"
 import { EffectUndoRefused } from "@dreamspan/shared/workshopApi.ts"
 import type { Reader, Writer } from "../../db/Database.ts"
+import type { ImageSource } from "../../db/imageSource.ts"
 import { isMediaPath } from "../../db/media.ts"
 import { storeMedia } from "../../importer/mediaFiles.ts"
 import { describeImage } from "../../importer/images.ts"
@@ -45,6 +46,7 @@ import {
 import {
   accountEnv,
   accountMounts,
+  APP_SOURCE_MOUNT,
   diffScans,
   FILES_MOUNT,
   HOME_MOUNT,
@@ -72,6 +74,7 @@ import type { HostFolders } from "../../files/hostFolders.ts"
 import { QuotaExceeded, type FilesQuota } from "../../files/quota.ts"
 import { OUTPUT_KEEP_MS } from "../../files/commandOutput.ts"
 import { folderShareRefusal } from "../../files/pluginCopies.ts"
+import { folderIdentity, holdsPicture, isFolder, isGone, PICTURE_MAX_BYTES } from "../../files/imageSource.ts"
 import { isSharedFolder, shareMountNames } from "../../files/sharedFolders.ts"
 import { sandboxPath } from "../../sandbox/linuxBwrap.ts"
 import { CommandRefused } from "../../sandbox/refused.ts"
@@ -84,7 +87,15 @@ import {
   type CapabilityRegistries
 } from "../capabilities.ts"
 import { forkStart } from "../messages.ts"
-import { parallelRead, ToolInputRefused, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
+import {
+  imageSourceCheck,
+  type ImageSourceContext,
+  parallelRead,
+  ToolInputRefused,
+  type RolloutTool,
+  type ToolContext,
+  type ToolOutput
+} from "../tools.ts"
 import type { Formats } from "../../importer/Formats.ts"
 import { CARD_FILE_BYTES, makeCardFileTools } from "./cardFiles.ts"
 import { EXPORT_LAST_FILE_NUMBER, makeLibraryExportTool } from "./libraryExport.ts"
@@ -335,16 +346,18 @@ export const makeFileTools = (deps: FileToolDeps) => {
   /** The app's source copy, when there is one (made on first use); never fails a tool. */
   const appSourceOf = () =>
     deps.appSource ? Effect.promise(() => deps.appSource!().catch(() => null)) : Effect.succeed(null)
+  type Granted = Effect.Success<ReturnType<typeof deps.reader.FileSharesGrantedTo>>
   /**
    * Folders other accounts shared with this one, each with where it appears
    * (/files/Shared/<owner>/<folder>, " (2)" for a second of the same name) and its components in
-   * its owner's Files. Shares whose owner name or path can't be a path are left out.
+   * its owner's Files. Shares whose owner name or path can't be a path are left out. `granted`:
+   * the rows, where a caller must know that they could be read.
    */
-  const sharesOf = (userId: string) =>
+  const sharesOf = (userId: string, granted?: Granted) =>
     Effect.gen(function* () {
-      const shares = yield* deps.reader
-        .FileSharesGrantedTo({ userId: userId as never })
-        .pipe(Effect.orElseSucceed(() => []))
+      const shares =
+        granted ??
+        (yield* deps.reader.FileSharesGrantedTo({ userId: userId as never }).pipe(Effect.orElseSucceed(() => [])))
       // Named as the Files routes name them (files/sharedFolders.ts).
       const named = yield* Effect.promise(() =>
         shareMountNames(accountEnv(deps, userId).filesRoot, shares).catch(() => [])
@@ -375,10 +388,10 @@ export const makeFileTools = (deps: FileToolDeps) => {
    * recorded inode is left out. Commands bind `dir`; the file tools check and close it. The
    * caller closes every `dir`.
    */
-  const openShares = (userId: string) =>
+  const openShares = (userId: string, granted?: Granted) =>
     Effect.gen(function* () {
       const opened: Array<Effect.Success<ReturnType<typeof sharesOf>>[number] & { readonly dir: FileHandle }> = []
-      for (const found of yield* sharesOf(userId)) {
+      for (const found of yield* sharesOf(userId, granted)) {
         if (found.share.inode === null) continue
         const dir = yield* Effect.promise(() => openFolder(found.ownerRoot, found.segments).catch(() => null))
         if (!dir) continue
@@ -391,14 +404,22 @@ export const makeFileTools = (deps: FileToolDeps) => {
       }
       return opened
     })
-  /** The branch's stored working folder (`workshop.folder`), read once per run. */
+  /** The branch's stored working folder (`workshop.folder`) as it is now. */
+  const readStoredFolder = (ctx: ImageSourceContext) =>
+    Effect.map(
+      deps.reader.StateEventsAt({
+        userId: ctx.userId,
+        chatId: ctx.chatId,
+        slotId: ctx.leafSlotId,
+        forkId: ctx.forkId
+      }),
+      (events) => foldState(events).workshopFolder ?? null
+    )
+  /** The same, read once per run. */
   const storedFolder = (ctx: ToolContext) =>
     Effect.gen(function* () {
       if (ctx.cache.has(STORED_KEY)) return ctx.cache.get(STORED_KEY) as WorkshopFolderState | null
-      const events = yield* deps.reader
-        .StateEventsAt({ userId: ctx.userId, chatId: ctx.chatId, slotId: ctx.leafSlotId, forkId: ctx.forkId })
-        .pipe(Effect.orElseSucceed(() => []))
-      const folder = foldState(events).workshopFolder ?? null
+      const folder = yield* readStoredFolder(ctx).pipe(Effect.orElseSucceed(() => null))
       ctx.cache.set(STORED_KEY, folder)
       return folder
     })
@@ -408,11 +429,15 @@ export const makeFileTools = (deps: FileToolDeps) => {
    * inode). Null otherwise: the tools then work in Files only.
    */
   const hostPlace = (ctx: ToolContext) =>
+    Effect.suspend(() =>
+      !deps.hostFolders || actors.get(ctx)?.role !== "admin"
+        ? Effect.succeed(null)
+        : Effect.flatMap(storedFolder(ctx), checkedHost)
+    )
+  /** An admin's stored host folder, if it may be used now. */
+  const checkedHost = (stored: WorkshopFolderState | null) =>
     Effect.gen(function* () {
-      const actor = actors.get(ctx)
-      if (!deps.hostFolders || actor?.role !== "admin") return null
-      const stored = yield* storedFolder(ctx)
-      if (!stored?.host) return null
+      if (!stored?.host || !deps.hostFolders) return null
       const checked = yield* Effect.promise(() => deps.hostFolders!.check(stored.path).catch(() => null))
       if (!checked || (stored.inode !== null && checked.inode !== stored.inode)) return null
       return { path: checked.path, segments: checked.path.split("/").filter(Boolean) }
@@ -431,11 +456,17 @@ export const makeFileTools = (deps: FileToolDeps) => {
         ...(host
           ? [{ mount: host.path, hostRoot: "/", base: host.segments, writable: true, host: true } as ToolRoot]
           : []),
-        ...shares.map(({ target, ownerRoot, segments }): ToolRoot => ({
+        ...shares.map(({ share, target, ownerRoot, segments }): ToolRoot => ({
           mount: target,
           hostRoot: ownerRoot,
           base: segments,
-          writable: false
+          writable: false,
+          // `openShares` kept only folders with both recorded.
+          share: {
+            shareId: share.id,
+            ownerId: share.ownerId,
+            folder: { inode: share.inode!, device: share.device!, birthMs: share.birthMs }
+          }
         }))
       ]
     })
@@ -628,11 +659,109 @@ export const makeFileTools = (deps: FileToolDeps) => {
         const copy = yield* deps.reader
           .GetMediaFile({ userId: ctx.userId, mediaId, attachmentOnly: true })
           .pipe(Effect.mapError(() => new FilePathRefused("That attachment copy isn't available.")))
-        return { full, hostRoot: join(deps.dataDir, "media"), segments: copy.path.split("/").slice(1), mime: copy.mime }
+        return {
+          full,
+          hostRoot: join(deps.dataDir, "media"),
+          segments: copy.path.split("/").slice(1),
+          mime: copy.mime,
+          from: { mediaId }
+        }
       }
       const cwd = yield* currentDir(ctx, env)
       const file = resolveIn(ctx, input, cwd, yield* rootsOf(env, ctx))
-      return { full: file.full, hostRoot: file.root.hostRoot, segments: file.segments, mime: null }
+      return {
+        full: file.full,
+        hostRoot: file.root.hostRoot,
+        segments: file.segments,
+        mime: null,
+        from: { root: file.root }
+      }
+    })
+
+  /**
+   * What `readPlace` opened for a picture, as `pictureStands` finds it again. Undefined for a place
+   * neither names, whose picture a script then can't show.
+   */
+  const pictureSource = (ctx: ToolContext, place: Effect.Success<ReturnType<typeof readPlace>>, bytes: Uint8Array) =>
+    Effect.gen(function* () {
+      const accountId = ctx.userId
+      if ("mediaId" in place.from) return { kind: "attachment", accountId, mediaId: place.from.mediaId } as const
+      const { root } = place.from
+      if (root.mount === FILES_MOUNT) return { kind: "files", accountId, path: place.full } as const
+      const base = root.base ?? []
+      const picture = { file: place.segments.slice(base.length), sha256: sha256(bytes) }
+      if (root.share) return { kind: "share", accountId, ...root.share, ...picture } as const
+      if (root.host) {
+        const info = yield* attempt(() => statPath(root.hostRoot, base))
+        return info
+          ? ({ kind: "host", accountId, path: root.mount, folder: folderIdentity(info), ...picture } as const)
+          : undefined
+      }
+      return root.mount === APP_SOURCE_MOUNT ? ({ kind: "app", ...picture } as const) : undefined
+    })
+
+  /**
+   * Whether this run could still read a picture `read_file` gave (`imageSourceCheck`): the account
+   * is enabled and the same, and the place it came from is one the tools reach now. The account's own
+   * Files are its own whatever became of the file since, so a script may write a preview over the
+   * one before. In a folder someone else decides about (a share, the server's, the app's source) the
+   * file itself must be there too, with the bytes that were read.
+   */
+  const pictureStands = (ctx: ImageSourceContext, source: ImageSource): Effect.Effect<boolean, unknown> =>
+    Effect.gen(function* () {
+      const account = yield* deps.reader.GetPasswordHash({ userId: ctx.userId })
+      if (!account || (source.kind !== "app" && source.accountId !== ctx.userId)) return false
+      switch (source.kind) {
+        case "files": {
+          const root = ctx.workspace?.root
+          return root === undefined || source.path.startsWith(`${root}/`)
+        }
+        case "attachment":
+          return yield* deps.reader
+            .GetMediaFile({ userId: ctx.userId, mediaId: source.mediaId, attachmentOnly: true })
+            .pipe(
+              Effect.as(true),
+              Effect.catchTag("NotFound", () => Effect.succeed(false))
+            )
+        case "app": {
+          const copy = yield* appSourceOf()
+          return copy !== null && (yield* attempt(() => holdsPicture(copy, source.file, source.sha256)))
+        }
+        case "share": {
+          const granted = yield* deps.reader.FileSharesGrantedTo({ userId: ctx.userId })
+          // Opened and checked as for a read: suspended, moved or replaced folders aren't here.
+          const opened = yield* openShares(
+            ctx.userId,
+            granted.filter(
+              (share) =>
+                share.id === source.shareId &&
+                share.ownerId === source.ownerId &&
+                share.inode === source.folder.inode &&
+                share.device === source.folder.device &&
+                share.birthMs === source.folder.birthMs
+            )
+          )
+          yield* Effect.promise(() => Promise.all(opened.map(({ dir }) => dir.close().catch(() => undefined))))
+          const [share] = opened
+          if (!share) return false
+          return yield* attempt(() => holdsPicture(share.ownerRoot, [...share.segments, ...source.file], source.sha256))
+        }
+        case "host": {
+          if (account.user.role !== "admin") return false
+          const host = yield* checkedHost(yield* readStoredFolder(ctx))
+          if (host?.path !== source.path) return false
+          const info = yield* attempt(() =>
+            statPath("/", host.segments).catch((error: unknown) => {
+              if (isGone(error)) return null
+              throw error
+            })
+          )
+          if (!isFolder(source.folder, info)) return false
+          return yield* attempt(() => holdsPicture("/", [...host.segments, ...source.file], source.sha256))
+        }
+        default:
+          return false
+      }
     })
 
   // --- read_file
@@ -643,6 +772,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
     capability: "files",
     effect: "read",
     [parallelRead]: true,
+    [imageSourceCheck]: pictureStands,
     replyTool: false,
     storyRead: "account",
     titleField: "path",
@@ -661,7 +791,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
     summarize: (args) => String(args.path ?? ""),
     execute: wrap("files", (ctx, args, env) =>
       Effect.gen(function* () {
-        const { full, hostRoot, segments, mime } = yield* readPlace(ctx, env, String(args.path))
+        const place = yield* readPlace(ctx, env, String(args.path))
+        const { full, hostRoot, segments, mime } = place
         const extension = posix.extname(full).toLowerCase()
         const isPdf = extension === ".pdf" || mime === "application/pdf"
         const { bytes, info, truncated } = yield* attempt(() =>
@@ -682,13 +813,16 @@ export const makeFileTools = (deps: FileToolDeps) => {
           }
         }
         const image = mime === null ? IMAGE_TYPES[extension] : Object.values(IMAGE_TYPES).includes(mime) ? mime : null
-        if (image && !truncated && bytes.byteLength <= 5 * 2 ** 20)
-          return ctx.vision
-            ? {
-                text: `${full}: ${image}, ${info.size.toLocaleString("en-US")} bytes.`,
-                images: [{ data: bytes.toString("base64"), mimeType: image }]
-              }
-            : { text: `${full}: ${image}, ${info.size.toLocaleString("en-US")} bytes. This model can't see images.` }
+        if (image && !truncated && bytes.byteLength <= PICTURE_MAX_BYTES) {
+          const text = `${full}: ${image}, ${info.size.toLocaleString("en-US")} bytes.`
+          if (!ctx.vision) return { text: `${text} This model can't see images.` }
+          const source = yield* pictureSource(ctx, place, bytes)
+          return {
+            text,
+            images: [{ data: bytes.toString("base64"), mimeType: image }],
+            ...(source ? { imageInfo: [{ source }] } : {})
+          }
+        }
         if (isBinary(bytes))
           return {
             text: `${full}: a binary file (${mime ?? (extension || "no extension")}), ${info.size.toLocaleString("en-US")} bytes.${mime === null ? " Use bash to work with it." : ""}`
