@@ -386,7 +386,7 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
         return { left, back, replayed: false }
       }).pipe(transaction(sql, "DeclareRolloutPresence")),
 
-    RecordRolloutMedia: ({ userId, rolloutId, sha256, mime, byteSize, width, height, generation }) =>
+    RecordRolloutMedia: ({ userId, rolloutId, sha256, mime, byteSize, width, height, generation, replayOnly }) =>
       Effect.gen(function* () {
         const [owned] = yield* sql<{ id: string }>`
           SELECT r.id FROM rollouts r JOIN chats c ON c.id = r.chat_id
@@ -413,8 +413,10 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
           rollout_id: rolloutId,
           media_id: mediaId,
           owner_user_id: userId,
-          created_at: now
-        })} ON CONFLICT DO NOTHING`
+          created_at: now,
+          replay_only: replayOnly ? 1 : 0
+        })} ON CONFLICT (rollout_id, media_id) DO UPDATE SET replay_only = 0, created_at = excluded.created_at
+          WHERE rollout_media.replay_only = 1 AND excluded.replay_only = 0`
         if (generation) {
           yield* sql`INSERT INTO media_generations ${sql.insert({
             owner_user_id: userId,

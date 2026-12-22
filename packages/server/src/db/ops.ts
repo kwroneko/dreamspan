@@ -6,6 +6,7 @@ import {
   ScriptFunctionRef
 } from "@dreamspan/shared/scriptDetails.ts"
 import {
+  SCRIPT_LIMITS,
   ScriptCounters,
   ScriptError,
   ScriptFinish,
@@ -5221,7 +5222,11 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     success: Schema.Struct({ result: Schema.String, replayed: Schema.Boolean }),
     error: Schema.Union([NotFound, StorageError])
   }),
-  /** Persists a tool-produced image into `media_assets` and holds it under `rollout_media` (spec/IMAGE-MODELS-AND-SIDECAR.md §3.1). */
+  /**
+   * Persists a tool-produced image into `media_assets` and holds it under `rollout_media` (spec/IMAGE-MODELS-AND-SIDECAR.md §3.1).
+   * With `replayOnly` the hold serves only a script's recorded result (`GetMediaFile`'s `script`). An
+   * ordinary hold is never made one, and saving the image as an ordinary one lifts it.
+   */
   Rpc.make("RecordRolloutMedia", {
     payload: {
       userId: UserId,
@@ -5231,7 +5236,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       byteSize: Schema.Int,
       width: Schema.NullOr(Schema.Int),
       height: Schema.NullOr(Schema.Int),
-      generation: Schema.optionalKey(ImageGenerationMeta)
+      generation: Schema.optionalKey(ImageGenerationMeta),
+      replayOnly: Schema.optionalKey(Schema.Literal(true))
     },
     success: Schema.Struct({ mediaId: Schema.String }),
     error: Schema.Union([NotFound, StorageError])
@@ -5980,6 +5986,15 @@ const ScriptJournalWriteOps = RpcGroup.make(
       error: Schema.optionalKey(ScriptError),
       /** The images the script chose to show. */
       media: Schema.optionalKey(Schema.Array(Schema.String)),
+      /**
+       * The same images for giving the result again, each by the script's own call that gave it.
+       * One whose `mediaId` doesn't name exactly these bytes, or isn't the user's, is kept as lost.
+       */
+      images: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({ callId: Schema.String, mediaId: Schema.NullOr(Schema.String), sha256: Schema.String })
+        ).check(Schema.isMaxLength(SCRIPT_LIMITS.images))
+      ),
       counters: Schema.optionalKey(ScriptCounters),
       details: Schema.optionalKey(ScriptEndDetails)
     },
@@ -7506,7 +7521,11 @@ const ReadOpsOwn = RpcGroup.make(
       attachmentOnly: Schema.optionalKey(Schema.Boolean),
       backgroundOnly: Schema.optionalKey(Schema.Boolean),
       includeStaged: Schema.optionalKey(Schema.Boolean),
-      includeRollout: Schema.optionalKey(Schema.Boolean)
+      includeRollout: Schema.optionalKey(Schema.Boolean),
+      /** Also an image the completed script behind this outer call chose, while its run holds it. */
+      script: Schema.optionalKey(
+        Schema.Struct({ rolloutId: Schema.String, scope: Schema.NullOr(Schema.String), outerCallId: Schema.String })
+      )
     },
     success: StoredFile,
     error: Schema.Union([NotFound, StorageError])
@@ -9292,6 +9311,30 @@ const ScriptJournalReadOps = RpcGroup.make(
       steps: Schema.optionalKey(Schema.Boolean)
     },
     success: Schema.Array(ScriptRun),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /**
+   * The images the completed script behind this outer call chose for its result, in order, with the
+   * tool that gave each. `mediaId` is null once the file is gone. Whether the user may still see one
+   * is asked when it is read (agent/javascript/recordedResult.ts).
+   */
+  Rpc.make("ScriptImages", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      scope: Schema.NullOr(Schema.String),
+      outerCallId: Schema.String
+    },
+    success: Schema.Array(
+      Schema.Struct({
+        callId: Schema.String,
+        tool: Schema.String,
+        mediaId: Schema.NullOr(Schema.String),
+        mimeType: Schema.NullOr(Schema.String),
+        width: Schema.NullOr(Schema.Int),
+        height: Schema.NullOr(Schema.Int)
+      })
+    ),
     error: Schema.Union([NotFound, StorageError])
   }),
   /**

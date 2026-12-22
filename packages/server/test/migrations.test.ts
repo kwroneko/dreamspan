@@ -219,7 +219,8 @@ describe("0002_files", () => {
           "in_run_summary_stage",
           "script_journal",
           "stored_functions",
-          "script_details"
+          "script_details",
+          "script_images"
         ]
       )
       // The existing row is kept, an image by default.
@@ -645,7 +646,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0059_in_run_summary_stage",
       "0061_script_journal",
       "0062_stored_functions",
-      "0063_script_details"
+      "0063_script_details",
+      "0064_script_images"
     ])
   }).pipe(Effect.provide(layer()))
 )
@@ -872,6 +874,27 @@ describe("0011_guidance_target", () => {
       assert.deepStrictEqual(yield* sql`SELECT id, content, guidance_slot_id FROM drafts`, [
         { id: "d", content: "Typed.", guidance_slot_id: null }
       ])
+    }).pipe(Effect.provide(layer()))
+  )
+})
+
+describe("0064_script_images", () => {
+  it.effect("keeps the holds there were as ordinary ones, column for column", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* migrate(upTo(63))
+      yield* sql`INSERT INTO users (id, handle, display_name, role, created_at) VALUES ('u', 'u', 'Owner', 'user', 0)`
+      yield* sql`INSERT INTO chats (id, owner_user_id, kind, status, created_at) VALUES ('c', 'u', 'chat', 'active', 0)`
+      yield* sql`INSERT INTO rollouts (id, chat_id, kind, status, role, request_class, created_at, updated_at)
+        VALUES ('r', 'c', 'generation', 'completed', 'assistant', 'interactive', 0, 0)`
+      yield* sql`INSERT INTO media_assets (id, sha256, mime, byte_size, path, created_at)
+        VALUES ('m', ${"a".repeat(64)}, 'image/png', 1, 'media/aa/a', 0)`
+      yield* sql`INSERT INTO rollout_media (rollout_id, media_id, owner_user_id, created_at) VALUES ('r', 'm', 'u', 7)`
+      yield* Effect.scoped(Layer.build(Migrations))
+      assert.deepStrictEqual(yield* sql`SELECT * FROM rollout_media`, [
+        { rollout_id: "r", media_id: "m", owner_user_id: "u", created_at: 7, replay_only: 0 }
+      ])
+      assert.isEmpty(yield* sql`SELECT * FROM script_images`)
     }).pipe(Effect.provide(layer()))
   )
 })

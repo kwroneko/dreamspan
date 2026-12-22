@@ -492,8 +492,8 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
                 keep: () => true,
                 receipts: resumed !== undefined
               })
-              yield* sql`INSERT OR IGNORE INTO rollout_media (rollout_id, media_id, owner_user_id, created_at)
-                SELECT ${clonedScId}, media_id, owner_user_id, created_at
+              yield* sql`INSERT OR IGNORE INTO rollout_media (rollout_id, media_id, owner_user_id, created_at, replay_only)
+                SELECT ${clonedScId}, media_id, owner_user_id, created_at, replay_only
                 FROM rollout_media WHERE rollout_id = ${sc.id}`
             }
           }
