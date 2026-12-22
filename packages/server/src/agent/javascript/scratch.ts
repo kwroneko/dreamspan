@@ -59,7 +59,7 @@ export interface ScratchReport {
   readonly truncated?: true
   /** The script was ended from outside, so this is what it had done by its last tool call or wait, and maybe not all. */
   readonly partial?: true
-  /** Set after a reset, until a report with it is acknowledged. */
+  /** Set after a reset, also one while the script ran, until a report with it is acknowledged. */
   readonly reset?: ScratchReset
 }
 
@@ -143,6 +143,11 @@ export class ScratchStore {
     return this.#reset
   }
 
+  /** Whether a `clear` would drop anything: kept keys, or changes waiting to be published. */
+  get holding(): boolean {
+    return this.#entries.size > 0 || this.#pending.size > 0
+  }
+
   /** Changes with each `clear`: a script asked for before one must not start after it. */
   get generation(): number {
     return this.#clears
@@ -159,7 +164,8 @@ export class ScratchStore {
     this.#untold = true
     this.#entries = new Map()
     this.#clears++
-    for (const report of this.#pending.keys()) this.#discard(report, "cleared")
+    for (const report of this.#pending.keys())
+      this.#settle(report, { ...discarded(report, "cleared"), reset: this.#reset })
     this.#shrink()
     return this.#reset
   }
@@ -235,7 +241,6 @@ export class ScratchStore {
     )
     const clears = this.#clears
     const commits = this.#commits
-    const reset = this.#untold ? this.#reset : undefined
     const written = new Map<string, Buffer | undefined>()
     let activity: ScratchActivity = { read: [], missing: [], changed: [], truncated: false }
     let complete = false
@@ -306,7 +311,8 @@ export class ScratchStore {
           changes: changes.slice(0, SCRATCH_LISTED),
           ...(truncated && { truncated }),
           ...(!complete && { partial: true }),
-          ...(reset && { reset })
+          // As of now: one that came while the script ran is why its changes went.
+          ...(this.#untold && { reset: this.#reset! })
         }
         if (report.outcome === "none") return report
         if (!succeeded) return discarded(report, "failed")
@@ -385,7 +391,10 @@ export const scratchNote = (report: ScratchReport): string | undefined => {
   const missing = report.missing.filter((key) => !now.has(key))
   const changes = report.changes.length > 0 ? "This script's changes" : "Any changes this script made"
   const lines = [
-    report.reset && scratchResetNote(report.reset),
+    report.reset &&
+      (scratchResetNote(report.reset) ??
+        // Nothing kept was lost, but this script's changes were.
+        (report.discarded === "cleared" ? `scratch was cleared because ${RESETS[report.reset.reason]}.` : undefined)),
     missing.length > 0 ? `Not in scratch when this script asked: ${named(missing)}.` : undefined,
     report.discarded && `${changes} to scratch weren't kept, ${DISCARDED[report.discarded]}.`
   ].filter((line) => line !== undefined)

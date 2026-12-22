@@ -394,8 +394,12 @@ export class WorkshopApi extends RpcGroup.make(
     success: LibraryGrants,
     error: Schema.Union([ServerError])
   }),
+  /**
+   * What the assistant may do in a workshop, as its settings on `forkId` offer it (absent or null:
+   * the current fork). The grants themselves are the workshop's, the same on every fork.
+   */
   Rpc.make("ListWorkshopCapabilities", {
-    payload: { chatId: Chat.fields.id },
+    payload: { chatId: Chat.fields.id, forkId: Schema.optionalKey(Schema.NullOr(ForkId)) },
     success: Schema.Array(WorkshopCapability),
     error: Schema.Union([NotFound, ServerError])
   }),
@@ -542,10 +546,15 @@ export class WorkshopApi extends RpcGroup.make(
     success: UndoAllReport,
     error: Schema.Union([NotFound, ServerError])
   }),
-  /** Sets what the assistant may do with a capability in this workshop; null goes back to the default. */
+  /**
+   * Sets what the assistant may do with a capability in this workshop, on all its forks; null goes
+   * back to the default. The capability must be one the fork shown offers (`ListWorkshopCapabilities`).
+   */
   Rpc.make("SetWorkshopGrant", {
     payload: {
       chatId: Chat.fields.id,
+      /** The fork shown, whose rows are answered (absent or null: the current fork). */
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       capability: Schema.String,
       mode: Schema.NullOr(CapabilityMode),
       /** The row's `target` (an MCP server), when it has one. */

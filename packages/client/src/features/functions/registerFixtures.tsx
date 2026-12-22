@@ -1,6 +1,5 @@
-// Puts the Test section in the function editor (testing.ts). Nothing calls this yet: the server
-// has no handler for the test RPC. Once `AppApi` has it, the app registers it with
-//   registerFunctionFixtures((client, request) => client("RunFunctionTest", request))
+// Puts the Test section in the function editor (testing.ts). register.ts calls this once `AppApi`
+// has the test RPC.
 import { lazy, Suspense } from "react"
 import { Loading } from "../../ui/Spinner.tsx"
 import type { RunFunctionTest } from "./fixtures.ts"

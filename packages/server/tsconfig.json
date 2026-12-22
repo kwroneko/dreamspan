@@ -5,6 +5,7 @@
     "src",
     "test",
     "scripts/measure-cache-stagger.ts",
+    "scripts/measure-javascript.ts",
     "../../scripts/image-smoke.ts",
     "../../scripts/record-release-schema.ts",
     "../../scripts/check-released-migrations.ts"

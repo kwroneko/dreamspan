@@ -37,7 +37,23 @@ const archiveDays = (page: Page) =>
 const subagentNote = (page: Page) =>
   page.locator('[data-subagent-model-row="same"]').getByLabel("What it's for", { exact: true })
 
+const functionDialog = (page: Page) => page.getByRole("dialog", { name: "Function library", exact: true })
+const functionCode = (page: Page) => functionDialog(page).getByRole("textbox", { name: "Code", exact: true })
+
 export const settingsPlaces = [
+  // Needs JAVASCRIPT_TOOLS=on, which the spec's server has.
+  place({
+    name: "New library function: code",
+    source: "features/functions/DefinitionEditor.tsx:77",
+    setup: async () => null,
+    open: async (page, _, ctx) => {
+      await go(page, ctx, "/settings/assistant-tools")
+      await page.getByRole("button", { name: "Function library", exact: true }).click()
+      await functionDialog(page).getByRole("button", { name: "New", exact: true }).click()
+      return functionCode(page)
+    },
+    shown: functionCode
+  }),
   place({
     name: "Settings, chats: summarization chunk size (Advanced)",
     source: "features/chat/LcmFields.tsx:115",

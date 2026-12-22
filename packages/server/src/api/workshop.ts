@@ -37,6 +37,8 @@ import type { McpConnection } from "@dreamspan/shared/mcp.ts"
 import { cancelCapability, deliverAnswer } from "../agent/approvals.ts"
 import { CARD_SKILLS } from "../agent/tools/loading.ts"
 import { matchPatterns } from "../agent/toolLoading.ts"
+import { functionTools } from "../agent/tools/functions.ts"
+import { javaScriptAvailable, planWorkshopJavaScript, usesJavaScript } from "../agent/javaScript.ts"
 import { ChatHub } from "../chat/ChatHub.ts"
 import { CacheWarmth } from "../chat/CacheWarmth.ts"
 import { Generations } from "../chat/Generations.ts"
@@ -45,6 +47,10 @@ import { GenerationUnavailable } from "@dreamspan/shared/chatApi.ts"
 
 /** The kind a workshop is made as (db/workshopWrites.ts). */
 const WORKSHOP_KIND = "workshop"
+
+/** What `library.write` covers besides, where the workshop's scripts have the function library's tools. */
+const LIBRARY_FUNCTIONS_WRITE =
+  "It also saves, archives and restores JavaScript functions in your library. The workshop's own functions stay in the workshop and never ask."
 
 export const makeWorkshopHandlers = Effect.gen(function* () {
   const writer = yield* Writer
@@ -314,8 +320,20 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
           return [...(tool?.capability ? [tool.capability] : []), ...(tool?.gatedBy ?? [])]
         })
       )
-      // A class's Allow always, for this workshop's assistant card or every workshop (§2.5).
       const userId = (yield* CurrentUser).id
+      // What its scripts can call besides (spec/JAVASCRIPT.md §9), while its turns use JavaScript.
+      const scripts = planWorkshopJavaScript({
+        ...(yield* javaScriptAvailable(config)),
+        chat: state,
+        defaults: yield* reader.GetGenerationDefaults({ userId })
+      })
+      const functions =
+        scripts._tag === "Run" && usesJavaScript(scripts.javaScript)
+          ? functionTools({ read: true, write: true, workshop: true })
+          : []
+      for (const { capability, gatedBy } of functions)
+        for (const id of [...(capability ? [capability] : []), ...(gatedBy ?? [])]) offered.add(id)
+      // A class's Allow always, for this workshop's assistant card or every workshop (§2.5).
       const libraryGrants = yield* reader.LibraryGrants({ userId })
       const card = state.participants.find((id) => !state.playedByMe.includes(id))
       const cardGrants = libraryGrants.cards.find((c) => c.entityId === card)
@@ -384,20 +402,29 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
                 ? { ...capability, explanation: `${capability.explanation} Not available here: ${noCommands}` }
                 : capability.id === "commands" && commandsNote
                   ? { ...capability, explanation: `${capability.explanation} ${commandsNote}` }
-                  : capability,
+                  : capability.id === "library.write" && functions.length > 0
+                    ? { ...capability, explanation: `${capability.explanation} ${LIBRARY_FUNCTIONS_WRITE}` }
+                    : capability,
             standing
           )
         )
       return [...builtins, ...servers]
     })
-  /** The capabilities of the tools this chat's kind offers, as they stand in it. */
-  const capabilitiesOf = (userId: UserId, chatId: ChatId) =>
+  /**
+   * The capabilities of the tools this chat's kind offers, as they stand in it at the end of
+   * `shownForkId` (null: the current fork). Another chat's fork, or a deleted one, is NotFound.
+   */
+  const capabilitiesOf = (userId: UserId, chatId: ChatId, shownForkId: ForkId | null) =>
     Effect.gen(function* () {
       const chat = yield* reader.GetChat({ userId, chatId })
+      const forkId = shownForkId ?? chat.currentForkId
+      const slotId =
+        forkId === chat.currentForkId
+          ? chat.activeLeafSlotId
+          : (yield* reader.GetPath({ userId, chatId, forkId, leafSlotId: null, limit: 1 })).tipSlotId
       if (!execution.chatKinds.get(chat.kind)?.allowsOutside) return []
-      const state = foldState(
-        yield* reader.StateEventsAt({ userId, chatId, slotId: chat.activeLeafSlotId, forkId: chat.currentForkId })
-      )
+      // Its settings as the fork's next reply takes them, and as This chat shows them (`GetCast`).
+      const state = foldState(yield* reader.StateEventsAt({ userId, chatId, slotId, forkId, displayEnd: true }))
       const grants = new Map<string, CapabilityMode>(
         (yield* reader.WorkshopGrants({ userId, chatId, now: Date.now() })).map((g) => [g.capability, g.mode])
       )
@@ -433,7 +460,12 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
       const story = attachTo === undefined ? null : yield* reader.GetChat({ userId, chatId: attachTo })
       if (attachTo !== undefined && (story?.status !== "active" || chatKinds.get(story.kind)?.allowsSideChat !== true))
         return yield* new NotFound({ entity: "chat", id: attachTo })
-      const state: ChatState = attachTo === undefined ? foldState([]) : { ...foldState([]), workshopAttached: attachTo }
+      const state: ChatState = {
+        ...foldState([]),
+        ...(attachTo === undefined ? {} : { workshopAttached: attachTo }),
+        // The mark it's made with (db/javaScriptDefault.ts).
+        ...(config.javaScriptTools ? { javaScriptFollowsAccount: true } : {})
+      }
       const grants = new Map<string, CapabilityMode>(
         attachTo === undefined ? [] : [["chats.read", SIDE_STORY_READ_MODE]]
       )
@@ -465,10 +497,10 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
       Effect.flatMap(CurrentUser, (user) =>
         writer.RemoveLibraryGrant({ userId: user.id, capability, ...(entityId ? { entityId } : {}) })
       ).pipe(internal("RemoveLibraryGrant")),
-    ListWorkshopCapabilities: ({ chatId }) =>
+    ListWorkshopCapabilities: ({ chatId, forkId }) =>
       Effect.gen(function* () {
         const userId = (yield* CurrentUser).id
-        return yield* capabilitiesOf(userId, chatId)
+        return yield* capabilitiesOf(userId, chatId, forkId ?? null)
       }).pipe(internal("ListWorkshopCapabilities")),
     ListNewWorkshopCapabilities: ({ attachTo }) =>
       Effect.gen(function* () {
@@ -476,10 +508,10 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
         return yield* newCapabilitiesOf(userId, attachTo)
       }).pipe(internal("ListNewWorkshopCapabilities")),
     // Only the user's own request reaches this: no tool is given these operations.
-    SetWorkshopGrant: ({ chatId, capability, mode, target, consented }) =>
+    SetWorkshopGrant: ({ chatId, forkId, capability, mode, target, consented }) =>
       Effect.gen(function* () {
         const userId = (yield* CurrentUser).id
-        const offered = (yield* capabilitiesOf(userId, chatId)).find(
+        const offered = (yield* capabilitiesOf(userId, chatId, forkId ?? null)).find(
           (c) => c.id === capability && (c.target ?? "") === (target ?? "")
         )
         if (!offered) return yield* new GrantRefused({ message: "This workshop doesn't offer that." })
@@ -501,7 +533,7 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
         if (mode === "off") cancelCapability(chatId, capability, target)
         // Commands running with what this took away stop now.
         yield* files.recheckCommands([userId])
-        return yield* capabilitiesOf(userId, chatId)
+        return yield* capabilitiesOf(userId, chatId, forkId ?? null)
       }).pipe(internal("SetWorkshopGrant")),
     SubmitWorkshopInput: (payload) =>
       Effect.gen(function* () {

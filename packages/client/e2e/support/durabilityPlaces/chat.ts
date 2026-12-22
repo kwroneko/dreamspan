@@ -1,6 +1,6 @@
 // Text typed in a chat: the composer, message editors, guidance, the queue, insertions,
 // summaries, notes and the chat's own dialogs and settings.
-import type { Page } from "@playwright/test"
+import type { Locator, Page } from "@playwright/test"
 import type { ChatId, EntityId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import { Effect } from "effect"
 import { openRename, place, renameField, type PlaceContext } from "../durability.ts"
@@ -123,7 +123,45 @@ const threadName = (page: Page) =>
 const macroName = (page: Page) =>
   page.getByRole("form", { name: "Your name in prompts", exact: true }).getByRole("textbox")
 
+/** A new function's code, in the panel a stage's or a workshop's Functions button opened. */
+const functionCode = (page: Page) =>
+  page.getByRole("dialog", { name: /^Functions/ }).getByRole("textbox", { name: "Code", exact: true })
+const newFunction = async (page: Page, button: Locator) => {
+  await button.click()
+  await page
+    .getByRole("dialog", { name: /^Functions/ })
+    .getByRole("button", { name: "New", exact: true })
+    .click()
+  return functionCode(page)
+}
+
 export const chatPlaces = [
+  // Both need JAVASCRIPT_TOOLS=on, which the spec's server has.
+  place({
+    name: "Workflow stage: a new function's code",
+    source: "features/functions/StageFunctions.tsx:47",
+    setup: oneMessage,
+    open: async (page, { chatId }, ctx) => {
+      await goChat(page, ctx, chatId)
+      const panel = await openPanel(page, "Workflow")
+      const stage = panel.locator("article").first()
+      await stage.locator("button[aria-expanded]").first().click()
+      return newFunction(page, stage.getByRole("button", { name: "Functions", exact: true }))
+    },
+    shown: functionCode
+  }),
+  place({
+    name: "Workshop: a new function's code",
+    source: "features/chat/JavaScriptSetting.tsx:110",
+    setup: ({ rpc, tag }) => rpc((api) => api.CreateWorkshop({ title: `Durable workshop ${tag}` })),
+    open: async (page, { id }, ctx) => {
+      await goChat(page, ctx, id)
+      const panel = await openPanel(page, "This chat")
+      await panel.getByRole("button", { name: /^Model access/ }).click()
+      return newFunction(page, panel.getByRole("button", { name: "Functions", exact: true }))
+    },
+    shown: functionCode
+  }),
   place({
     name: "Composer",
     source: "features/chat/Composer.tsx:749",
