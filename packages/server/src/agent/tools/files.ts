@@ -108,13 +108,14 @@ const COPIES = ".subagents"
 /**
  * Asks the user whether a copy may be made (spec/SUBAGENTS.md §3.3): where Change your files or
  * Run commands is Ask first. It names what's copied, where to, and whether on a new git branch.
+ * Fails where nobody waits for the copy any more (`ToolContext.callerEnded`).
  */
 export type ApproveCopy = (copy: {
   readonly path: string
   readonly from: string
   readonly branch?: string
   readonly again?: boolean
-}) => Effect.Effect<boolean>
+}) => Effect.Effect<boolean, ToolInputRefused>
 
 export interface WrittenCardFileReversal {
   readonly before: string
