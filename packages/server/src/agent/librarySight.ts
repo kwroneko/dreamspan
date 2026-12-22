@@ -25,6 +25,8 @@ export interface LibrarySight {
   readonly inView: (entityId: string) => Effect.Effect<boolean>
   /** Whether the class is allowed for this reply already. Asks nothing and refuses nothing. */
   readonly allows?: (capability: LibraryClass) => Effect.Effect<boolean>
+  /** Whether the class is Off here, so that nothing would be asked. */
+  readonly isOff?: (capability: LibraryClass) => Effect.Effect<boolean>
   /**
    * The class's standing for this call, asking the user first where it says so; `line` says what
    * the call does ("search your characters and personas for “lighthouse”"). Use `current` to
@@ -137,9 +139,10 @@ const ownItemsOf = (setup: SetupInUse): ReadonlyArray<string> => [
 /**
  * What the story's setup, as a change would leave it, puts in view that isn't yet: each class of it
  * is asked for as if the assistant opened it, so a change never opens what the user keeps from it.
+ * `whose`, for the question: “the setup of “Ledger””.
  * Fails with what to tell the model; also when it can't be worked out.
  */
-export const openedBySetup = (context: ToolContext, setup: SetupInUse, whose: "this chat's setup" | "your defaults") =>
+export const openedBySetup = (context: ToolContext, setup: SetupInUse, whose: string) =>
   Effect.gen(function* () {
     const { sight, reader, userId } = context
     if (!sight || !context.storyAt) return []
@@ -215,6 +218,8 @@ export const makeLibrarySight =
       }
       return at
     })
+    const modeOf = (capability: LibraryClass) =>
+      Effect.map(access, (found) => libraryClassMode(deps.registries, found, capability))
     const access = Effect.flatMap(position, (at) =>
       context.reader.LibraryAccess({
         userId: deps.userId as UserId,
@@ -231,8 +236,13 @@ export const makeLibrarySight =
           Effect.orElseSucceed(() => false)
         ),
       allows: (capability) =>
-        access.pipe(
-          Effect.map((found) => libraryClassMode(deps.registries, found, capability) === "allow"),
+        modeOf(capability).pipe(
+          Effect.map((now) => now === "allow"),
+          Effect.orElseSucceed(() => false)
+        ),
+      isOff: (capability) =>
+        modeOf(capability).pipe(
+          Effect.map((now) => now === "off"),
           Effect.orElseSucceed(() => false)
         ),
       gate: (capability, line, mode, callerEnded) =>

@@ -4,6 +4,7 @@
 // scripted loopback provider only.
 import { assert, describe, it } from "@effect/vitest"
 import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
+import type { Chat } from "@dreamspan/shared/chat.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
 import { Effect } from "effect"
 import { Reader, Writer } from "../src/db/Database.ts"
@@ -212,8 +213,186 @@ describe("a setup change opens nothing by itself", () => {
       ])
       assert.deepStrictEqual(failed(free), [false], free.results[0]!.text)
       yield* f.change({ _tag: "Preset", ref: f.story.preset.ref.id })
-      const kept = yield* f.reply(yield* f.beside(OFF), steps)
+      const kept = yield* f.reply(yield* f.beside(BOOKS_OFF), steps)
       assert.deepStrictEqual(failed(kept), [false, true], kept.results[0]!.text)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("a default is one the assistant may open, also where the story keeps its own", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const hidden = yield* f.preset("Hidden preset", "HIDDEN WORDS")
+      yield* f.change({ _tag: "Preset", ref: f.story.preset.ref.id })
+      const choose: Step = ["change_generation_defaults", { change: { preset: hidden.id } }]
+      const current = Effect.map(f.api.GetGenerationDefaults(), (defaults) => defaults.preset)
+      yield* refusedAll(f, OFF, [["read_preset", { preset: hidden.id }], choose])
+      const alone = yield* f.api.CreateWorkshop({ grants: OFF })
+      assert.deepStrictEqual(failed(yield* f.reply(alone, [choose])), [true])
+      assert.deepStrictEqual(failed(yield* f.reply(yield* f.beside(), [choose])), [true])
+      assert.strictEqual(yield* current, f.story.preset.ref.id)
+      // By name too, as any library item is.
+      const asked = yield* f.reply(
+        yield* f.beside(),
+        [["change_generation_defaults", { change: { preset: "Hidden preset" } }]],
+        "allow"
+      )
+      assert.deepStrictEqual(failed(asked), [false], asked.results[0]!.text)
+      assert.lengthOf(asked.asked, 1)
+      assert.include(asked.asked[0]!.scoped!.line, "Hidden preset")
+      assert.strictEqual(yield* current, hidden.id)
+      // The app's own preset is nobody's secret.
+      const none = yield* f.reply(yield* f.beside(OFF), [["change_generation_defaults", { change: { preset: null } }]])
+      assert.deepStrictEqual(failed(none), [false], none.results[0]!.text)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  const LORE_OFF: Grants = [{ capability: "library.lorebooks", mode: "off" }]
+  /** Allowed, but only after the user did this while the question was open. */
+  const answeredAfter = (
+    f: Fixture,
+    workshop: Chat,
+    steps: ReadonlyArray<Step>,
+    meanwhile: Effect.Effect<unknown, unknown>
+  ) => {
+    let done = false
+    return f.reply(workshop, steps, () =>
+      Effect.as(
+        Effect.suspend(() => {
+          if (done) return Effect.void
+          done = true
+          return meanwhile
+        }),
+        "allow" as const
+      )
+    )
+  }
+  /** Another connection with a model, whose own preset is `preset`. */
+  const connectionWith = (f: Fixture, label: string, preset: RefId) =>
+    Effect.gen(function* () {
+      const { kind, baseUrl } = f.story.connection
+      const settings = {
+        name: label,
+        baseUrl,
+        compat: {},
+        cacheTtlS: null,
+        maxConcurrent: null,
+        presetOverrideRefId: preset
+      }
+      const connection = yield* f.api.CreateConnection({ kind, settings })
+      const model = yield* f.api.AddUserModel({ connectionId: connection.id, key: `${label}-model`, overrides: {} })
+      return { connection, settings, choice: { connection: connection.id, model: model.id } }
+    })
+
+  it.live("what took effect while the question was open is asked for too, or refused", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Story preset", "STORY WORDS")
+      const other = yield* f.preset("Other default", "OTHER WORDS")
+      const plain = yield* f.preset("Plain default", "PLAIN WORDS")
+      const secret = yield* bookOn(f, "Secret", other.id)
+      yield* f.change({ _tag: "Preset", ref: own.id })
+      const makeDefault = (preset: RefId) => f.api.ChangeGenerationDefaults({ change: { preset } })
+      const unlock = [changeOf(f, { _tag: "DefaultPreset" }), readBook(secret.id)]
+      const refused = yield* answeredAfter(f, yield* f.beside(LORE_OFF), unlock, makeDefault(other.id))
+      assert.lengthOf(refused.asked, 1)
+      assert.include(refused.asked[0]!.scoped!.line, "the preset “Preset”")
+      assert.deepStrictEqual(failed(refused), [true, true], JSON.stringify(refused.results))
+      assert.isTrue((yield* cast(f)).presetLocked)
+
+      // The book's class asks as well, in the same call, and the presets' isn't asked twice.
+      yield* makeDefault(f.story.preset.ref.id)
+      const asked = yield* answeredAfter(f, yield* f.beside(), unlock, makeDefault(other.id))
+      assert.deepStrictEqual(failed(asked), [false, false], asked.results[0]!.text)
+      assert.deepStrictEqual(
+        asked.asked.map((one) => one.capability),
+        ["library.presets", "library.lorebooks"]
+      )
+      assert.include(asked.asked[1]!.scoped!.line, "Secret")
+
+      // Nothing more opens: the preset now in effect is what is used, and told.
+      yield* f.change({ _tag: "Preset", ref: own.id })
+      yield* makeDefault(f.story.preset.ref.id)
+      const moved = yield* answeredAfter(f, yield* f.beside(LORE_OFF), unlock, makeDefault(plain.id))
+      assert.deepStrictEqual(failed(moved), [false, true], moved.results[0]!.text)
+      assert.strictEqual(factsIn(moved.results[0]!.text).preset.name, "Plain default")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("a stage's preset, or a connection's own, switched while the question was open", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const [first, second] = [yield* f.preset("First", "FIRST WORDS"), yield* f.preset("Second", "SECOND WORDS")]
+      const secret = yield* bookOn(f, "Secret", second.id)
+      const forStage = (ref: RefId) => f.api.SetSlotPresetBinding({ scopeKey: AGENT_SLOT, binding: { ref } })
+      yield* forStage(first.id)
+      const before = yield* cast(f)
+      const workflow = yield* answeredAfter(
+        f,
+        yield* f.beside(LORE_OFF),
+        [changeOf(f, { _tag: "Workflow", ref: "builtin:ttrpg-gm" }), readBook(secret.id)],
+        forStage(second.id)
+      )
+      assert.lengthOf(workflow.asked, 1)
+      assert.deepStrictEqual(failed(workflow), [true, true], JSON.stringify(workflow.results))
+      assert.deepStrictEqual(yield* cast(f), before)
+
+      const { connection, settings, choice } = yield* connectionWith(f, "Second provider", first.id)
+      const defaults = yield* answeredAfter(
+        f,
+        yield* f.beside(LORE_OFF),
+        [["change_generation_defaults", { change: { model: choice } }], readBook(secret.id)],
+        f.api.UpdateConnection({
+          connectionId: connection.id,
+          settings: { ...settings, presetOverrideRefId: second.id },
+          expectedRowVersion: connection.rowVersion
+        })
+      )
+      assert.lengthOf(defaults.asked, 1)
+      assert.deepStrictEqual(failed(defaults), [true, true], JSON.stringify(defaults.results))
+      assert.strictEqual((yield* f.api.GetGenerationDefaults()).model?.connection, f.story.connection.id)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("a default the assistant's own subagent switches while the question is open", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Story preset", "STORY WORDS")
+      const its = yield* f.preset("Connection preset", "CONNECTION WORDS")
+      const secret = yield* bookOn(f, "Secret", its.id)
+      const { choice } = yield* connectionWith(f, "Second provider", its.id)
+      yield* f.change({ _tag: "Preset", ref: own.id })
+      // Its own model as well, so a new default model is no change to the story itself.
+      const { connection, model } = f.story
+      yield* f.change({ _tag: "Model", connection: connection.id, model: model.id })
+      let open = () => {}
+      const asking = new Promise<void>((resolve) => (open = resolve))
+      // The story keeps its own preset, so this opens nothing there and asks nothing.
+      f.subagent([["change_generation_defaults", { change: { model: choice } }]], asking)
+      const switched = Effect.gen(function* () {
+        open()
+        for (let i = 0; i < 400; i++) {
+          if ((yield* f.api.GetGenerationDefaults()).preset === its.id) return
+          yield* Effect.sleep("25 millis")
+        }
+        return yield* Effect.fail(new Error("The subagent changed nothing."))
+      })
+      const run = yield* answeredAfter(
+        f,
+        yield* f.beside([
+          ...LORE_OFF,
+          { capability: "subagents", mode: "allow" },
+          { capability: "settings", mode: "allow" }
+        ]),
+        [
+          ["agent", { type: "general", task: "Switch the default model.", background: true }],
+          changeOf(f, { _tag: "DefaultPreset" }),
+          readBook(secret.id)
+        ],
+        switched
+      )
+      assert.deepStrictEqual(failed(run), [false, true, true], JSON.stringify(run.results))
+      assert.lengthOf(run.asked, 1)
+      assert.isTrue((yield* cast(f)).presetLocked)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
@@ -268,6 +447,25 @@ describe("a setup change opens nothing by itself", () => {
       const refused = yield* run({ _tag: "DefaultPreset" })
       assert.isTrue(refused.isError)
       assert.include(refused.text, "couldn't work out what this change would open")
+      assert.isTrue((yield* cast(f)).presetLocked)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  )
+
+  it.live("refuses plainly when what it opens won't hold still", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const own = yield* f.preset("Story preset", "STORY WORDS")
+      yield* f.change({ _tag: "Preset", ref: own.id })
+      const reader = yield* Reader
+      let reads = 0
+      const { run } = yield* running(f, [{ capability: "library.presets", mode: "allow" }], {
+        GetLibraryRef: ((input: Parameters<typeof reader.GetLibraryRef>[0]) =>
+          Effect.map(reader.GetLibraryRef(input), (ref) => ({ ...ref, rowVersion: ++reads }))) as never
+      })
+      const refused = yield* run({ _tag: "DefaultPreset" })
+      assert.isTrue(refused.isError)
+      assert.include(refused.text, "keeps changing")
+      assert.isBelow(reads, 40)
       assert.isTrue((yield* cast(f)).presetLocked)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   )
@@ -387,6 +585,97 @@ describe("a card binds what it promises", () => {
   )
 })
 
+describe("a card isn't refused for what it doesn't mention", () => {
+  const ASK: Grants = [
+    { capability: "chats.setup", mode: "ask" },
+    { capability: "library.presets", mode: "allow" },
+    { capability: "library.lorebooks", mode: "allow" }
+  ]
+  it.live("the preset in use edited or switched under a model, agent mode or a stage", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const context = yield* Effect.context<Writer>()
+      const { id: inUse } = f.story.preset.ref
+      const other = yield* f.preset("Other preset", "OTHER WORDS")
+      const { connection } = f.story
+      const add = (key: string) => f.api.AddUserModel({ connectionId: connection.id, key, overrides: {} })
+      const [second, third] = [yield* add("second"), yield* add("third")]
+      const workshop = yield* f.beside(ASK)
+      let edits = 0
+      const edited = Effect.suspend(() => bookOn(f, `Book ${++edits}`, inUse)).pipe(Effect.provide(context))
+      const defaults = (change: Parameters<typeof f.api.ChangeGenerationDefaults>[0]["change"]) =>
+        f.api.ChangeGenerationDefaults({ change })
+      const cases: ReadonlyArray<readonly [string, Record<string, unknown>, Effect.Effect<unknown, unknown>]> = [
+        ["model, preset edited", { _tag: "Model", connection: connection.id, model: second.id }, edited],
+        [
+          "model, default preset switched",
+          { _tag: "Model", connection: connection.id, model: third.id },
+          defaults({ preset: other.id })
+        ],
+        ["model unlocked, default preset switched", { _tag: "DefaultModel" }, defaults({ preset: inUse })],
+        ["agent mode, preset edited", { _tag: "AgentEnabled", on: true }, edited],
+        ["agent mode, default preset switched", { _tag: "AgentEnabled", on: false }, defaults({ preset: other.id })],
+        [
+          "workflow, chat's preset switched",
+          { _tag: "Workflow", ref: "builtin:ttrpg-gm" },
+          defaults({ preset: inUse })
+        ],
+        ["stage, chat's preset edited", { _tag: "SlotPreset", stage: "Game Master", ref: other.id }, edited],
+        [
+          "stage unlocked, chat's preset switched",
+          { _tag: "SlotPreset", stage: "Game Master", ref: null },
+          defaults({ preset: other.id })
+        ]
+      ]
+      for (const [name, change, meanwhile] of cases) {
+        const run = yield* f.reply(workshop, [changeOf(f, change)], () => Effect.as(meanwhile, "allow" as const))
+        assert.lengthOf(run.asked, 1, name)
+        assert.deepStrictEqual(failed(run), [false], `${name}: ${run.results[0]!.text}`)
+      }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("but is for what it changes: a stage's or a connection's own preset", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const [first, second] = [yield* f.preset("First", "FIRST WORDS"), yield* f.preset("Second", "SECOND WORDS")]
+      const { kind, baseUrl } = f.story.connection
+      const settings = {
+        name: "Second provider",
+        baseUrl,
+        compat: {},
+        cacheTtlS: null,
+        maxConcurrent: null,
+        presetOverrideRefId: first.id
+      }
+      const connection = yield* f.api.CreateConnection({ kind, settings })
+      const model = yield* f.api.AddUserModel({ connectionId: connection.id, key: "other", overrides: {} })
+      const forStage = (ref: RefId) => f.api.SetSlotPresetBinding({ scopeKey: AGENT_SLOT, binding: { ref } })
+      yield* forStage(first.id)
+      const refused = (change: Record<string, unknown>, meanwhile: Effect.Effect<unknown, unknown>) =>
+        Effect.gen(function* () {
+          const before = yield* cast(f)
+          const run = yield* f.reply(yield* f.beside(ASK), [changeOf(f, change)], () =>
+            Effect.as(meanwhile, "allow" as const)
+          )
+          assert.lengthOf(run.asked, 1)
+          assert.deepStrictEqual(failed(run), [true], run.results[0]!.text)
+          assert.deepStrictEqual((yield* cast(f)).workflowBinding, before.workflowBinding)
+          assert.deepStrictEqual((yield* cast(f)).model, before.model)
+        })
+      yield* refused({ _tag: "Workflow", ref: "builtin:ttrpg-gm" }, forStage(second.id))
+      yield* refused(
+        { _tag: "Model", connection: connection.id, model: model.id },
+        f.api.UpdateConnection({
+          connectionId: connection.id,
+          settings: { ...settings, presetOverrideRefId: second.id },
+          expectedRowVersion: connection.rowVersion
+        })
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+})
+
 describe("what a refusal tells", () => {
   it.live("a workflow named like a built-in one shows only where the assistant may look", () =>
     Effect.gen(function* () {
@@ -397,13 +686,24 @@ describe("what a refusal tells", () => {
       const open = yield* f.reply(yield* f.beside([{ capability: "library.presets", mode: "allow" }]), [choose])
       assert.deepStrictEqual(failed(open), [true])
       assert.include(open.results[0]!.text, "More than one")
-      for (const mode of ["off", "ask"] as const) {
-        const run = yield* f.reply(yield* f.beside([{ capability: "library.presets", mode }]), [choose])
-        assert.deepStrictEqual(failed(run), [false], run.results[0]!.text)
-        assert.lengthOf(run.asked, 0)
-        assert.strictEqual((yield* cast(f)).workflowBinding?.ref, "builtin:ttrpg-gm")
-        yield* f.change({ _tag: "Workflow", ref: "builtin:plain" })
+      const off = yield* f.reply(yield* f.beside([{ capability: "library.presets", mode: "off" }]), [choose])
+      assert.deepStrictEqual(failed(off), [false], off.results[0]!.text)
+      assert.lengthOf(off.asked, 0)
+      assert.notInclude(off.results[0]!.text, "More than one")
+      assert.strictEqual((yield* cast(f)).workflowBinding?.ref, "builtin:ttrpg-gm")
+      yield* f.change({ _tag: "Workflow", ref: "builtin:plain" })
+      for (const answer of ["allow", "deny"] as const) {
+        const run = yield* f.reply(yield* f.beside(), [choose], answer)
+        assert.deepStrictEqual(failed(run), [true], run.results[0]!.text)
+        assert.lengthOf(run.asked, 1)
+        assert.include(run.asked[0]!.scoped!.line, `the workflow “${label}”`)
+        assert.include(run.results[0]!.text, answer === "allow" ? "More than one workflow" : "declined")
+        assert.strictEqual((yield* cast(f)).workflowBinding?.ref, "builtin:plain")
       }
+      // Its id says which one, and no name of the user's is asked about.
+      const byId = yield* f.reply(yield* f.beside(), [changeOf(f, { _tag: "Workflow", ref: "builtin:ttrpg-gm" })])
+      assert.deepStrictEqual(failed(byId), [false], byId.results[0]!.text)
+      assert.lengthOf(byId.asked, 0)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 })

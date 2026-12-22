@@ -69,16 +69,17 @@ const chosenWorkflow = (ctx: ToolContext, find: Find, wanted: string) =>
     const builtIn = BUILTIN_WORKFLOWS.find((entry) => entry.label.toLocaleLowerCase() === label)
     if (!builtIn) return (yield* find("workflow", wanted)).id
     const own = yield* ctx.reader.ListLibrary({ userId: ctx.userId, kind: "workflow", tag: null, archived: false })
+    const same = own.filter((ref) => ref.label.toLocaleLowerCase() === label)
+    if (same.length === 0) return builtIn.ref
     const { sight } = ctx
-    const known = !sight || (yield* sight.allows?.(classOfKind("workflow")) ?? Effect.succeed(false))
-    // One the assistant may not open is not told of: the name is then the built-in's.
-    const same = yield* Effect.filter(
-      own.filter((ref) => ref.label.toLocaleLowerCase() === label),
-      (ref) => (known ? Effect.succeed(true) : sight!.inView(ref.entityId))
-    )
-    if (same.length > 0)
-      return yield* fail("More than one workflow has that name. Choose it by its id from list_chat_options.")
-    return builtIn.ref
+    const kind = classOfKind("workflow")
+    if (sight && (yield* Effect.filter(same, (ref) => sight.inView(ref.entityId))).length === 0) {
+      // Off, one of that name isn't told of: the name is then the built-in's.
+      if (yield* sight.isOff?.(kind) ?? Effect.succeed(false)) return builtIn.ref
+      const allowed = yield* sight.gate(kind, `It wants to open the workflow “${same[0]!.label}”.`)
+      if (!allowed.ok) return yield* fail(allowed.text)
+    }
+    return yield* fail("More than one workflow has that name. Choose it by its id from list_chat_options.")
   })
 
 const chosenStage = ({ setup, workflow }: SetupAt, wanted: string) =>
@@ -211,13 +212,11 @@ const afterKey = (ctx: ToolContext) => `setup:after:${ctx.toolCallId}`
 const changeTitle = (ctx: ToolContext, change: CastChange, after: SetupInUse) =>
   Effect.gen(function* () {
     const { workflow, model } = after
-    const preset = (used: { readonly ref: string } | null | undefined) =>
-      Effect.map(used ? presetLabel(ctx, used.ref) : Effect.succeed(null), (label) => (label ? ` (now ${label})` : ""))
     switch (change._tag) {
       case "Preset":
         return `Changed the chat's preset to ${yield* presetLabel(ctx, change.ref)}`
       case "DefaultPreset":
-        return `Unlocked the chat's preset${yield* preset(after.preset)}`
+        return `Unlocked the chat's preset${after.preset ? ` (now ${yield* presetLabel(ctx, after.preset.ref)})` : ""}`
       case "Model":
         return `Changed the chat's model to ${(yield* modelName(ctx.reader, ctx.userId, change)) ?? "a deleted model"}`
       case "DefaultModel": {
@@ -230,94 +229,148 @@ const changeTitle = (ctx: ToolContext, change: CastChange, after: SetupInUse) =>
         if (change.ref === SLOT_SAME) return "Changed a stage's preset to the chat's own"
         if (change.ref !== null) return `Changed a stage's preset to ${yield* presetLabel(ctx, change.ref)}`
         const stage = workflow?.stages.find((one) => one.scopeKey === change.scopeKey)
-        return `Unlocked a stage's preset${stage ? yield* preset(stage.preset ?? after.preset) : ""}`
+        const now = stage?.preset ? yield* presetLabel(ctx, stage.preset.ref) : "the chat's own"
+        return `Unlocked a stage's preset (now ${now})`
       }
       default:
         return undefined
     }
   })
 
+/** How often what a change opens is worked out, at most: each question may have waited long. */
+const ROUNDS = 5
+/**
+ * What the change opens, allowed: its classes are asked for, and it is worked out again after, as a
+ * default, a stage's preset or a link may have changed while a question was open. Until it is what
+ * was asked about, it isn't what the user allowed.
+ */
+const settled = <A extends { readonly after: SetupInUse; readonly proved: object }, E>(
+  ctx: ToolContext,
+  whose: string,
+  workOut: Effect.Effect<A, E>
+) =>
+  Effect.gen(function* () {
+    let asked: string | undefined
+    for (let round = 0; round < ROUNDS; round++) {
+      const found = yield* workOut.pipe(Effect.mapError(() => new Error(CANT_WORK_OUT)))
+      const opened = yield* openedBySetup(ctx, found.after, whose)
+      const now = JSON.stringify([found.proved, opened.map((ref) => [ref.id, ref.rowVersion])])
+      // Nothing opened, nothing asked: no time has passed.
+      if (opened.length === 0 || now === asked) return { ...found, opened }
+      asked = now
+    }
+    return yield* fail("What this change would open keeps changing, so it wasn't made. Try again.")
+  })
+
 /**
  * Works out the setup a change would leave, before it is made: what that newly opens needs its
- * class's permission, and the setup joins the proof, so that a default, stage or preset changed while
- * a card was open refuses the change the card no longer describes.
+ * class's permission, and what the change alters joins the proof, so that a default, stage or preset
+ * changed while a card was open refuses the change the card no longer describes.
  */
 export const bindSetupChange = (ctx: ToolContext, at: SetupPosition, change: CastChange) =>
   Effect.gen(function* () {
     ctx.cache.delete(afterKey(ctx))
     if (!CHANGES_SETUP.has(change._tag)) return yield* recordOpened(ctx, [], {})
-    const now = yield* setupAt(ctx, at).pipe(Effect.mapError(() => new Error(CANT_WORK_OUT)))
-    const { after, setup, title } = yield* Effect.gen(function* () {
+    const workOut = Effect.gen(function* () {
+      const now = yield* setupAt(ctx, at)
       const after = yield* setupInUse(ctx.reader, ctx.userId, changedState(now.state, change), {
         workflow: now.workflow
       })
-      return { after, setup: yield* promised(ctx, after), title: yield* changeTitle(ctx, change, after) }
-    }).pipe(Effect.mapError(() => new Error(CANT_WORK_OUT)))
-    const opened = yield* openedBySetup(ctx, after, "this chat's setup")
+      const title = yield* changeTitle(ctx, change, after)
+      const setup = yield* altered(ctx, now.setup, after, change)
+      return { after, proved: { setup, ...(title === undefined ? {} : { title }) } }
+    })
+    const { chat } = (ctx.cache.get(`operation:proof:${ctx.toolCallId}`) ?? {}) as { chat?: { title?: string } }
+    const whose = chat?.title === undefined ? "this chat's setup" : `the setup of “${chat.title}”`
+    const { after, proved, opened } = yield* settled(ctx, whose, workOut)
     ctx.cache.set(afterKey(ctx), after)
-    yield* recordOpened(
-      ctx,
-      opened,
-      { setup, ...(title === undefined ? {} : { title }) },
-      "ref" in change ? change.ref : undefined
-    )
+    yield* recordOpened(ctx, opened, proved, "ref" in change ? change.ref : undefined)
   })
-/** The setup as a proof holds it: every preset and the workflow at its version, and who uses which. */
-const promised = (ctx: ToolContext, { model, preset, workflow }: SetupInUse) =>
+
+/** A preset or workflow as a proof holds it, at its version. */
+const versionOf = (ctx: ToolContext, one: { readonly ref: string; readonly revision?: string | undefined } | null) =>
+  one === null || isBuiltinRef(one.ref)
+    ? Effect.succeed(one && { ref: one.ref })
+    : ctx.reader.GetLibraryRef({ userId: ctx.userId, refId: one.ref as RefId }).pipe(
+        Effect.map(({ headRevisionId, rowVersion }) => ({
+          ref: one.ref,
+          revision: one.revision ?? headRevisionId,
+          rowVersion
+        }))
+      )
+/** What a change alters of the setup, and the stages it is for: nothing else can overtake its card. */
+const altered = (ctx: ToolContext, before: SetupInUse, after: SetupInUse, change: CastChange) =>
   Effect.gen(function* () {
-    const at = (one: { readonly ref: string; readonly revision?: string | undefined } | null) =>
-      one === null || isBuiltinRef(one.ref)
-        ? Effect.succeed(one && { ref: one.ref })
-        : ctx.reader.GetLibraryRef({ userId: ctx.userId, refId: one.ref as RefId }).pipe(
-            Effect.map(({ headRevisionId, rowVersion }) => ({
-              ref: one.ref,
-              revision: one.revision ?? headRevisionId,
-              rowVersion
-            }))
-          )
+    const differs = (was: unknown, is: unknown) => JSON.stringify(was) !== JSON.stringify(is)
+    const { model, preset, workflow } = after
+    const chosen = (one: SetupInUse["workflow"]) => one && [one.ref, one.chosen, one.agentMode]
+    const used = (one: SetupInUse["model"]) => one && [one.connection, one.model, one.from]
+    const another = differs(chosen(before.workflow), chosen(workflow))
+    const stages = (workflow?.stages ?? []).filter(
+      (stage) =>
+        another ||
+        (change._tag === "SlotPreset" && stage.scopeKey === change.scopeKey) ||
+        !before.workflow?.stages.some((was) => was.scopeKey === stage.scopeKey && !differs(was.preset, stage.preset))
+    )
     return {
-      model: model && { connection: model.connection, model: model.model },
-      preset: yield* at(preset),
-      workflow: yield* at(workflow),
-      stages: yield* Effect.forEach(workflow?.stages ?? [], (stage) =>
-        Effect.map(at(stage.preset), (used) => ({ name: stage.name, scopeKey: stage.scopeKey, preset: used }))
+      ...(differs(used(before.model), used(model))
+        ? { model: model && { connection: model.connection, model: model.model } }
+        : {}),
+      ...(differs(before.preset, preset) ? { preset: yield* versionOf(ctx, preset) } : {}),
+      ...(another ? { workflow: yield* versionOf(ctx, workflow) } : {}),
+      stages: yield* Effect.forEach(stages, (stage) =>
+        Effect.map(versionOf(ctx, stage.preset), (own) => ({ name: stage.name, scopeKey: stage.scopeKey, preset: own }))
       )
     }
   })
 
+/** The preset a new default model brings, as the app saves it: that of another connection's own. */
+export const presetBrought = ({ reader, userId }: ToolContext, change: DefaultsInstead) =>
+  Effect.gen(function* () {
+    if (!change.model || change.preset !== undefined) return null
+    const saved = yield* reader.GetGenerationDefaults({ userId })
+    if (change.model.connection === saved.model?.connection) return null
+    const connection = yield* reader
+      .GetConnection({ userId, connectionId: change.model.connection })
+      .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+    return connection?.presetOverrideRefId ?? null
+  })
 /** The same rule for the account's defaults, while the story beside the workshop follows them. */
 export const bindDefaultsChange = (ctx: ToolContext, change: DefaultsInstead) =>
   Effect.gen(function* () {
     const { sight, storyAt, reader, userId } = ctx
-    if (!sight || !storyAt || (change.model === undefined && change.preset === undefined)) return
-    const after = yield* Effect.gen(function* () {
-      const saved = yield* reader.GetGenerationDefaults({ userId })
-      // As the app saves it: a model of another connection brings that connection's own preset.
-      const itsPreset =
-        change.model && change.preset === undefined && change.model.connection !== saved.model?.connection
-          ? (yield* reader
-              .GetConnection({ userId, connectionId: change.model.connection })
-              .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null))))?.presetOverrideRefId
-          : undefined
-      return yield* setupInUse(reader, userId, yield* storyState(ctx, storyAt), {
+    if (change.model === undefined && change.preset === undefined) return
+    const bring = Effect.gen(function* () {
+      const brought = yield* presetBrought(ctx, change)
+      return { brought, proved: brought === null ? {} : { brought: yield* versionOf(ctx, { ref: brought }) } }
+    })
+    if (!sight || !storyAt) {
+      const { proved } = yield* bring.pipe(Effect.mapError(() => new Error(CANT_WORK_OUT)))
+      return yield* recordOpened(ctx, [], proved)
+    }
+    const workOut = Effect.gen(function* () {
+      const { brought, proved } = yield* bring
+      const after = yield* setupInUse(reader, userId, yield* storyState(ctx, storyAt), {
         workflow: true,
         defaults: {
           ...(change.model === undefined ? {} : { model: change.model }),
-          ...(change.preset === undefined ? (itsPreset ? { preset: itsPreset } : {}) : { preset: change.preset })
+          ...(change.preset === undefined ? (brought ? { preset: brought } : {}) : { preset: change.preset })
         }
       })
-    }).pipe(Effect.mapError(() => new Error(CANT_WORK_OUT)))
-    yield* recordOpened(ctx, yield* openedBySetup(ctx, after, "your defaults"), {})
+      return { after, proved, brought }
+    })
+    const { opened, proved, brought } = yield* settled(ctx, "your defaults", workOut)
+    yield* recordOpened(ctx, opened, proved, change.preset ?? brought)
   })
 
-const presetLabel = (ctx: ToolContext, ref: string | null | undefined) =>
+export const presetLabel = (ctx: ToolContext, ref: string | null | undefined) =>
   ref === null || ref === undefined || isBuiltinRef(ref)
     ? Effect.succeed(getBuiltinPreset(ref ?? DEFAULT_PRESET_REF)?.label ?? "Default")
     : ctx.reader.GetLibraryRef({ userId: ctx.userId, refId: ref as RefId }).pipe(
         Effect.map((found) => found.label),
         Effect.catchTag("NotFound", () => Effect.succeed("a deleted preset"))
       )
-const modelLabel = (ctx: ToolContext, model: ModelSlotChoice | null | undefined) =>
+export const modelLabel = (ctx: ToolContext, model: ModelSlotChoice | null | undefined) =>
   Effect.gen(function* () {
     if (!model) return "none"
     const connection = yield* ctx.reader

@@ -25,6 +25,7 @@ import { gateListing, resolveLibrary } from "../tools/library.ts"
 import { classOfKind, LIBRARY_CLASSES, documentClassIds } from "../capabilities.ts"
 import { quotedTitle } from "../steps.ts"
 import { pickerName, setupFacts } from "../setupInUse.ts"
+import { describeCastChange, describeDefaultsChange } from "./setupCards.ts"
 import {
   adaptSetupChange,
   bindDefaultsChange,
@@ -375,18 +376,18 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
     parameters: Schema.Struct({ chat: name, change: Schema.Union(changeSchemas) }),
     description:
       "Changes a chat's cast or settings from the position shown on, on this branch only. Preset and Model lock one to the chat; DefaultPreset and DefaultModel unlock it, so it follows the default again. The result is the setup now in use, as get_cast tells it. Uses your saved items only. Ambiguous names must be replaced with an id. Changes have Undo.",
-    // A note's switch says which note and where, and the setup's changes name what they choose;
-    // other changes keep the generic rows.
-    describe: (payload, ctx) => {
-      const change = payload.change as { _tag: string; active?: boolean }
-      const note = notedTitle(ctx)
-      return change._tag === "Note"
-        ? Effect.succeed({
-            title: `Switch ${change.active ? "on" : "off"} the note “${note}” in “${provedChat(ctx)}”`,
+    // Every change names what it chooses and where; none shows its raw arguments.
+    describe: (payload, ctx) =>
+      Effect.gen(function* () {
+        const change = payload.change as CastChange
+        const chat = provedChat(ctx)
+        if (change._tag === "Note")
+          return {
+            title: `Switch ${change.active ? "on" : "off"} the note “${notedTitle(ctx)}” in “${chat}”`,
             rows: []
-          })
-        : describeSetupChange(payload, ctx, provedChat(ctx))
-    },
+          }
+        return (yield* describeSetupChange(payload, ctx, chat)) ?? (yield* describeCastChange(ctx, change, chat))
+      }),
     stepTitle: chatStep,
     // The change is saved by now: what can't be read again is left as the operation gave it.
     enrich: (cast, ctx) => {
@@ -556,7 +557,15 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
       parameters: Schema.Struct({
         change: Schema.Struct(Struct.omit(GenerationDefaultsChange.fields, ["javaScript"]))
       }),
-      adapt: (args, ctx) => bindDefaultsChange(ctx, args.change as GenerationDefaultsChange).pipe(Effect.as(args)),
+      adapt: (args, ctx) =>
+        Effect.gen(function* () {
+          const given = args.change as GenerationDefaultsChange
+          // Chosen like any library item: one outside view needs its class first.
+          const change = given.preset ? { ...given, preset: (yield* library(ctx, "preset", given.preset)).id } : given
+          yield* bindDefaultsChange(ctx, change)
+          return { change }
+        }),
+      describe: (payload, ctx) => describeDefaultsChange(ctx, payload.change as GenerationDefaultsChange),
       render: (result) => {
         const { javaScript: _user, ...defaults } = result as GenerationDefaults
         return JSON.stringify(defaults)
