@@ -5630,7 +5630,7 @@ The Test section of the function editor, the contract it calls (`shared/function
 
 The section's code loads when a function is first opened.
 
-Tests: `packages/shared/test/functionTestApi.test.ts`; `packages/server/test/functionTest.test.ts` (runs in the real runtime) and `functionTestRpc.test.ts` (over a connection: reach, ownership, isolation, interruption); `packages/client/test/functionFixtures.test.ts`, and `functionFixturesDrafts.test.ts` for the move, over the real draft store.
+Tests: `packages/shared/test/functionTestApi.test.ts`; `packages/server/test/functionTest.test.ts` (runs in the real runtime) and `functionTestRpc.test.ts` (over a connection: reach, ownership, isolation, interruption); `packages/client/test/functionFixtures.test.ts`, and `functionFixturesDrafts.test.ts` for the move, over the real draft store. The Chromium test in `packages/client/e2e/functionFixtures.spec.ts` adds a missing fixture and runs the draft again, checking that the story and its saved functions stay unchanged.
 
 ### The `run_js` tool (`spec/JAVASCRIPT.md` §§4–7, JS1–2 host part, 2026-12-22)
 
