@@ -69,6 +69,13 @@ describe("JavaScript mode resolution", () => {
       requested: "mixed",
       source: "stage"
     })
+    // An account's Off and a run without tools withhold nothing.
+    expect(stage(undefined, follows, "off", { available: false })).not.toHaveProperty("withheld")
+    expect(stage(undefined, follows, "only", { available: false, hasTools: false })).toEqual({
+      _tag: "Resolved",
+      mode: "off",
+      source: "no_tools"
+    })
   })
 
   it("resolves a workshop's own mode, which a story's stages ignore", () => {
@@ -86,6 +93,18 @@ describe("JavaScript mode resolution", () => {
     expect(resolveWorkshopJavaScript({ available: false, chat: { javaScript: "only" }, account: null })).toMatchObject({
       _tag: "Unavailable",
       source: "workshop"
+    })
+    // Why, where that's known, and what to do about it.
+    expect(
+      resolveWorkshopJavaScript({
+        available: false,
+        unavailable: "Synthetic reason",
+        chat: { javaScript: "only" },
+        account: null
+      })
+    ).toMatchObject({
+      message:
+        "Synthetic reason. Set Tool calls to Off or Inherit for this workshop, or ask an administrator to make JavaScript available."
     })
   })
 

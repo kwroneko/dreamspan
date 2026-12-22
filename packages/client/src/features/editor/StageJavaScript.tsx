@@ -33,12 +33,19 @@ type Props = {
 }
 
 export function StageJavaScript(props: Props) {
-  const { enabled, account } = useJavaScriptSettings()
-  return enabled && account !== undefined ? <BoundStageJavaScript {...props} account={account} /> : null
+  const { enabled, account, unavailable } = useJavaScriptSettings()
+  return enabled && account !== undefined ? (
+    <BoundStageJavaScript {...props} account={account} unavailable={unavailable} />
+  ) : null
 }
 
 /** Reads what the stage's slots hold: the story's choices, else the account's as a new chat would. */
-function BoundStageJavaScript({ doc, workflowKey, session, ...props }: Props & { account: JavaScriptMode | null }) {
+function BoundStageJavaScript({
+  doc,
+  workflowKey,
+  session,
+  ...props
+}: Props & Pick<Parameters<typeof stageJavaScript>[0], "account" | "unavailable">) {
   const view = useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.snapshot ?? noSnapshot)
   const bindings = useAtomValue(slotBindingsAtom)
   useRefreshOnContext(session ?? null, slotBindingsAtom)
@@ -68,11 +75,12 @@ export function StageJavaScriptField({
   disabled,
   change,
   account,
-  chat
+  chat,
+  unavailable
 }: Pick<Props, "stage" | "disabled" | "change"> &
-  Pick<Parameters<typeof stageJavaScript>[0], "account" | "chat" | "tools">) {
+  Pick<Parameters<typeof stageJavaScript>[0], "account" | "chat" | "tools" | "unavailable">) {
   const { javaScript: mode, importedJavaScript: suggested } = stage
-  const shown = stageJavaScript({ mode, reply: stage.kind === "reply", tools, chat, account })
+  const shown = stageJavaScript({ mode, reply: stage.kind === "reply", tools, chat, account, unavailable })
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Field

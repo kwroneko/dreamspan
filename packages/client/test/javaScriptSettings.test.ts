@@ -6,6 +6,7 @@ import type { WorkflowToolSlot } from "@dreamspan/shared/docs/workflow.ts"
 import {
   JavaScriptControls,
   JavaScriptDefaultField,
+  JavaScriptUnavailable,
   stageOverrides,
   toolCallsSummary
 } from "../src/features/chat/JavaScriptSetting.tsx"
@@ -23,7 +24,8 @@ vi.hoisted(() => {
 const render = (element: React.ReactElement) => renderToStaticMarkup(createElement(TooltipProvider, null, element))
 const reply = newWorkflowDoc().stages.find((s) => s.kind === "reply")!
 const some = { hasTools: true, reason: "" }
-const shown = { mode: undefined, reply: true, tools: some, chat: null, account: null } as const
+const shown = { mode: undefined, reply: true, tools: some, chat: null, account: null, unavailable: undefined } as const
+const why = "JavaScript isn't available on this server: synthetic"
 
 describe("JavaScript tool-call settings", () => {
   it("names what Inherit means now, and where it comes from", () => {
@@ -63,6 +65,7 @@ describe("JavaScript tool-call settings", () => {
           disabled,
           account: null,
           chat: null,
+          unavailable: undefined,
           change: () => {}
         })
       )
@@ -145,7 +148,8 @@ describe("JavaScript tool-call settings", () => {
   const controls = (
     workshop: boolean,
     cast: Parameters<typeof JavaScriptControls>[0]["cast"],
-    stages: Parameters<typeof JavaScriptControls>[0]["stages"] = []
+    stages: Parameters<typeof JavaScriptControls>[0]["stages"] = [],
+    unavailable?: string
   ) =>
     render(
       createElement(JavaScriptControls, {
@@ -153,6 +157,7 @@ describe("JavaScript tool-call settings", () => {
         cast,
         stages,
         account: "only",
+        unavailable,
         pending: false,
         error: null,
         change: () => {}
@@ -171,9 +176,15 @@ describe("JavaScript tool-call settings", () => {
     const own = controls(true, { javaScript: "off", javaScriptFollowsAccount: true })
     expect(own).toContain("Inherit uses JavaScript only (your account default).")
     expect(own).toContain("This workshop doesn’t inherit: Tool calls is set to Off.")
-    expect(toolCallsSummary({ javaScript: "off", javaScriptFollowsAccount: true }, "only", true, [])).toBe(
-      "Tool calls: Off"
-    )
+    expect(
+      toolCallsSummary({
+        cast: { javaScript: "off", javaScriptFollowsAccount: true },
+        account: "only",
+        unavailable: undefined,
+        workshop: true,
+        stages: []
+      })
+    ).toEqual({ summary: "Tool calls: Off", warning: undefined })
   })
 
   it("says what a story's stages inherit apart from the stages set on their own", () => {
@@ -193,7 +204,57 @@ describe("JavaScript tool-call settings", () => {
       "Stages with tools inherit JavaScript only (your account default)."
     )
     expect(controls(false, {})).not.toContain("Set on the stage")
-    expect(toolCallsSummary({}, null, false, stages)).toBe("Tool calls: Off · 1 stage has its own")
+    const row = { cast: {}, account: null, workshop: false, stages }
+    expect(toolCallsSummary({ ...row, unavailable: undefined })).toEqual({
+      summary: "Tool calls: Off · 1 stage has its own",
+      warning: undefined
+    })
+    expect(toolCallsSummary({ ...row, unavailable: why }).warning).toBe("1 stage can’t run: JavaScript isn’t available")
+  })
+
+  it("says why an inherited mode isn't used where scripts can't run", () => {
+    const here = { ...shown, unavailable: why }
+    const fallback = `Uses Off instead of Direct + JavaScript, the standard default. ${why}.`
+    expect(stageJavaScript(here)).toMatchObject({ inherited: "off", note: fallback, warn: false })
+    // Nothing was withheld from an account that chose Off, an older chat or a stage without tools.
+    expect(stageJavaScript({ ...here, account: "off" }).note).toBe("Uses your account default.")
+    expect(stageJavaScript({ ...here, chat: {} }).note).not.toContain(why)
+    expect(stageJavaScript({ ...here, tools: { hasTools: false, reason: "No tools" } }).note).not.toContain(why)
+
+    const story = controls(false, { javaScriptFollowsAccount: true }, [], "Synthetic reason")
+    expect(story).toContain(
+      "Stages with tools inherit Off instead of JavaScript only, your account default. Synthetic reason."
+    )
+    expect(controls(false, {}, [], "Synthetic reason")).not.toContain("Synthetic reason")
+    const notice = render(createElement(JavaScriptUnavailable, { reason: "Synthetic reason" }))
+    expect(notice).toContain("Synthetic reason.")
+    expect(notice).toContain("call their tools directly")
+  })
+
+  it("says what to do about a mode of its own that can't run", () => {
+    const own = stageJavaScript({ ...shown, unavailable: why, mode: "only" })
+    expect(own.warn).toBe(true)
+    expect(own.note).toBe(
+      `${why}. Set Tool calls to Off or Inherit for this stage, or ask an administrator to make JavaScript available.`
+    )
+    expect(stageJavaScript({ ...shown, unavailable: why, mode: "off" }).warn).toBe(false)
+
+    const workshop = controls(true, { javaScript: "only" }, [], "Synthetic reason")
+    expect(workshop).toContain("This workshop can’t reply")
+    expect(workshop).toContain("Synthetic reason. Set Tool calls to Off or Inherit for this workshop")
+    expect(controls(true, { javaScript: "off" }, [], "Synthetic reason")).not.toContain("can’t reply")
+    const stages = [
+      { name: "Prep", mode: "mixed" },
+      { name: "Reply", mode: "off" }
+    ] as const
+    expect(controls(false, {}, stages, "Synthetic reason")).toContain("Prep can’t run")
+    expect(controls(false, {}, stages)).not.toContain("can’t run")
+    expect(
+      toolCallsSummary({ cast: { javaScript: "only" }, account: null, unavailable: why, workshop: true, stages: [] })
+    ).toEqual({
+      summary: "Tool calls: JavaScript only",
+      warning: "This workshop can’t reply: JavaScript isn’t available"
+    })
   })
 
   it("keeps an unset account default apart from choosing the same mode", () => {
