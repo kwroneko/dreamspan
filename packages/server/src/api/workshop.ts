@@ -608,9 +608,18 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
           // Revert all of this reply (spec/WORKSHOP-CARDS.md §8.1): an item's edits are reverted
           // as its row's Revert does, three-way; everything else is undone as before.
           // An item the reply made goes to the bin with its edits, by the built undo.
-          const groups = groupCreationUndos(rows, (e) => e.targetId)
+          const groups = groupCreationUndos(
+            rows,
+            (e) => e.targetId,
+            (e) => e.undo?.operation !== undefined
+          )
+          // A new name, an archive or persona mark is no edit of its text: its own Undo takes it back.
           const itemOf = (e: RolloutEffect) =>
-            e.kind === "library.revise" ? `entity:${e.targetId}` : cardEdit(e) ? `file:${e.targetId}` : null
+            e.kind === "library.revise" && e.undo?.operation === undefined
+              ? `entity:${e.targetId}`
+              : cardEdit(e)
+                ? `file:${e.targetId}`
+                : null
           const reverted = (e: RolloutEffect) =>
             e.reversion !== undefined && e.reversion.fields.length >= e.reversion.of.length
           if (!groups.some(({ effect }) => effect.kind.startsWith("plugin.") || itemOf(effect) !== null)) {
@@ -647,7 +656,9 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
                       : `${name} couldn't be reverted. Open its change view to see why.`
                   : outcome.value.conflicts.length > 0
                     ? `${name} changed since in ${outcome.value.conflicts.length === 1 ? "a field" : `${outcome.value.conflicts.length} fields`} this reply changed. Open its change view to choose what to keep.`
-                    : null
+                    : outcome.value.reversalId === null
+                      ? `${name} has nothing left of this change to take back.`
+                      : null
               if (reason === null) undone.push(...group)
               else refused.push({ effect: row, reason })
               continue

@@ -42,11 +42,11 @@ const actionHint = (item: ItemChange) =>
 
 const muted = "shrink-0 rounded-sm px-2 text-xs text-muted outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
-/** "Ove Brekke was changed since and is in 1 chat." */
-const askText = (name: string, changed: boolean, chats: number) => {
-  const inChats = chats === 1 ? "is in 1 chat" : `is in ${chats} chats`
-  if (changed && chats > 0) return `${name} was changed since and ${inChats}.`
-  return changed ? `${name} was changed since.` : `${name} ${inChats}.`
+/** "Ove Brekke was changed since and is still in use: your default persona, “Ledger”." */
+const askText = (name: string, changed: boolean, uses: ReadonlyArray<string>) => {
+  const inUse = `is still in use: ${uses.join(", ")}`
+  if (changed && uses.length > 0) return `${name} was changed since and ${inUse}.`
+  return changed ? `${name} was changed since.` : `${name} ${inUse}.`
 }
 
 function RestoreChange({ item }: { item: ItemChange }) {
@@ -189,7 +189,7 @@ export function ItemChangeAction({
         const confirmation = result.error.binConfirmation
         if (!binAnyway && confirmation) {
           action.clearError()
-          setAsk(askText(item.label, confirmation.changed, confirmation.chats))
+          setAsk(askText(item.label, confirmation.changed, confirmation.uses ?? []))
         }
         return
       }

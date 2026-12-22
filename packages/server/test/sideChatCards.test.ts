@@ -2,6 +2,7 @@
 // change. Through the real tools and the database worker, with synthetic data and a scripted
 // loopback provider only.
 import { assert, describe, it } from "@effect/vitest"
+import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
 import { Effect } from "effect"
 import { exposedCastChanges } from "../src/agent/exposures/builtins.ts"
 import { serverLayer, testConfig } from "./support/config.ts"
@@ -36,17 +37,191 @@ const cards = (f: Fixture, steps: ReadonlyArray<Step>, answer: "allow" | "deny" 
   })
 
 describe("a side chat's cards", () => {
-  it.live("a question about a story names the story", () =>
+  it.live("a question says the whole change, since its answer may be all that is asked", () =>
     Effect.gen(function* () {
       const f = yield* besideStory
       const { title } = yield* f.api.GetChat({ chatId: f.story.chat.id })
-      const own = yield* f.preset("Story preset", "STORY WORDS")
-      yield* f.change({ _tag: "Preset", ref: own.id })
-      const run = yield* f.reply(yield* f.beside(), [changeOf(f, { _tag: "DefaultPreset" })])
-      assert.strictEqual(
-        run.asked[0]!.scoped!.line,
-        `It wants to change the setup of “${title}”, which lets it open the preset “Preset”.`
+      const chat = `“${title}”`
+      const own = yield* f.preset("Noir prose", "NOIR WORDS")
+      const its = yield* f.preset("Connection preset", "CONNECTION WORDS")
+      const ren = yield* f.api.CreateCard({ label: "Ren", name: "Ren" })
+      const older = yield* f.api.ForkCard({
+        refId: f.story.mira.ref.id,
+        name: "Older Mira",
+        nickname: "",
+        characterVersion: ""
+      })
+      const book = yield* f.api.CreateLorebook({ label: "Harbour" })
+      const rules = yield* f.api.CreateWorkflow({ label: "House rules", doc: getBuiltinWorkflow("ttrpg-gm")!.doc })
+      const { kind, baseUrl } = f.story.connection
+      const second = yield* f.api.CreateConnection({
+        kind,
+        settings: {
+          name: "Second",
+          baseUrl,
+          compat: {},
+          cacheTtlS: null,
+          maxConcurrent: null,
+          presetOverrideRefId: its.id
+        }
+      })
+      const model = yield* f.api.AddUserModel({ connectionId: second.id, key: "other", overrides: { name: "Other" } })
+      const choice = { connection: second.id, model: model.id }
+      const mira = f.story.mira.ref.label
+      const defaults = (change: Record<string, unknown>): Step => ["change_generation_defaults", { change }]
+      const asks: ReadonlyArray<readonly [Step, string]> = [
+        [
+          changeOf(f, { _tag: "Preset", ref: "Noir prose" }),
+          `lock the preset “Noir prose” in ${chat}, which lets it open the preset “Noir prose”`
+        ],
+        [
+          changeOf(f, { _tag: "Model", connection: "Second", model: "Other" }),
+          `lock the model “Second · Other” in ${chat}, which lets it open the preset “Connection preset”`
+        ],
+        [
+          changeOf(f, { _tag: "Workflow", ref: rules.id }),
+          `use the workflow “House rules” in ${chat}, which lets it open the workflow “House rules”`
+        ],
+        [changeOf(f, { _tag: "Join", entityId: "Ren" }), `add “Ren” to ${chat}, which lets it open the card “Ren”`],
+        [
+          changeOf(f, { _tag: "Persona", entityId: ren.id }),
+          `play as “Ren” in ${chat}, which lets it open the card “Ren”`
+        ],
+        [
+          changeOf(f, { _tag: "Swap", entityId: older.id, replaces: mira }),
+          `replace “${mira}” with “Older Mira” in ${chat}, which lets it open the card “Older Mira”`
+        ],
+        [
+          changeOf(f, { _tag: "Lorebook", ref: book.id, active: true }),
+          `switch on the lorebook “Harbour” in ${chat}, which lets it open the lorebook “Harbour”`
+        ],
+        [
+          defaults({ preset: "Noir prose" }),
+          "change the default preset to “Noir prose”, which lets it open the preset “Noir prose”"
+        ],
+        [
+          defaults({ model: choice }),
+          "change the default model to “Second · Other” and the default preset to “Connection preset”, which lets it open the preset “Connection preset”"
+        ],
+        [
+          defaults({ persona: ren.entityId, judgeEndings: true, prepPostSync: true }),
+          "change the persona for new chats to “Ren”, the default “Post-reply note sync” to “On” and 1 more default, which lets it open the card “Ren”"
+        ],
+        [
+          defaults({ workflow: "House rules" }),
+          "change the default workflow to “House rules”, which lets it open the workflow “House rules”"
+        ],
+        [
+          defaults({ lcm: { preset: "Noir prose" } }),
+          "change the default “Preset for summaries” to “Noir prose”, which lets it open the preset “Noir prose”"
+        ]
+      ]
+      const said = (steps: ReadonlyArray<Step>) =>
+        Effect.gen(function* () {
+          const lines: Array<string> = []
+          // A class declined once isn't asked for again in the same reply.
+          for (const step of steps) {
+            const run = yield* f.reply(yield* f.beside(), [step])
+            lines.push(run.asked[0]?.scoped?.line ?? run.results[0]!.text)
+          }
+          return lines
+        })
+      assert.deepStrictEqual(
+        yield* said(asks.map(([step]) => step)),
+        asks.map(([, line]) => `It wants to ${line}.`)
       )
+      yield* f.change({ _tag: "Preset", ref: own.id })
+      yield* f.change({ _tag: "Workflow", ref: "builtin:ttrpg-gm" })
+      assert.deepStrictEqual(
+        yield* said([
+          changeOf(f, { _tag: "DefaultPreset" }),
+          changeOf(f, { _tag: "SlotPreset", stage: "Game Master", ref: its.id })
+        ]),
+        [
+          `It wants to unlock the preset in ${chat} (it will use Preset), which lets it open the preset “Preset”.`,
+          `It wants to use the preset “Connection preset” for stages in ${chat}, which lets it open the preset “Connection preset”.`
+        ]
+      )
+      // No such item: the call can't make a change, and nothing says so before the user allows a look.
+      assert.deepStrictEqual(yield* said([changeOf(f, { _tag: "Preset", ref: "Nowhere" })]), [
+        "It wants to open the preset “Nowhere”."
+      ])
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("refuses what can't be done, or changes nothing, before asking", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const ren = yield* f.api.CreateCard({ label: "Ren", name: "Ren" })
+      const sable = yield* f.api.CreateCard({ label: "Sable", name: "Sable" })
+      yield* f.change({ _tag: "Join", entityId: ren.entityId })
+      const version = (refId: typeof ren.id, name: string) =>
+        f.api.ForkCard({ refId, name, nickname: "", characterVersion: "" })
+      yield* version(ren.id, "Older Ren")
+      const mira = f.story.mira.ref.id
+      yield* f.change({ _tag: "Join", entityId: (yield* version(mira, "Older Mira")).entityId })
+      const at = Effect.gen(function* () {
+        const now = yield* f.api.GetChat({ chatId: f.story.chat.id })
+        return yield* f.api.GetCast({ chatId: now.id, slotId: now.activeLeafSlotId, forkId: now.currentForkId })
+      })
+      const before = yield* at
+      const refusals: ReadonlyArray<readonly [Record<string, unknown>, ReadonlyArray<string>]> = [
+        [{ _tag: "Swap", entityId: sable.id, replaces: "Ren" }, ["another version of the same card", "Join"]],
+        // Alike for a card there isn't, so it tells nothing about the library.
+        [{ _tag: "Swap", entityId: "Nobody", replaces: "Ren" }, ["another version of the same card", "Join"]],
+        [{ _tag: "Swap", entityId: "Older Ren", replaces: "Sable" }, ["isn't in this chat"]],
+        [{ _tag: "Swap", entityId: "Older Mira", replaces: mira }, ["already in this chat"]],
+        [{ _tag: "Swap", entityId: mira, replaces: "Older Mira" }, ["already in this chat"]],
+        [{ _tag: "Swap", entityId: mira, replaces: mira }, ["already in this chat"]],
+        [{ _tag: "Leave", entityId: sable.id }, ["isn't in this chat"]],
+        [{ _tag: "Leave", entityId: "Nobody" }, ["isn't in this chat"]],
+        [{ _tag: "ReplyOrder", order: "talkative" }, ["natural", "list", "pooled", "manual"]],
+        [{ _tag: "AgentTools", tools: ["roll_dice", "nonsense_tool"] }, ["nonsense_tool", "search_chat"]]
+      ]
+      for (const grants of [ASK, []])
+        for (const [change, told] of refusals) {
+          const workshop = yield* f.beside(grants)
+          const run = yield* f.reply(workshop, [changeOf(f, change)], "allow")
+          assert.lengthOf(run.asked, 0, JSON.stringify([change, run.asked]))
+          assert.isTrue(run.results[0]!.isError, JSON.stringify(change))
+          for (const words of told) assert.include(run.results[0]!.text.replaceAll("&apos;", "'"), words)
+          assert.lengthOf(yield* f.api.ListRolloutEffects({ chatId: workshop.id }), 0)
+        }
+      assert.deepStrictEqual(yield* at, before)
+      // Every order the app has is taken.
+      const workshop = yield* f.beside()
+      const orders = yield* f.reply(
+        workshop,
+        ["list", "pooled", "manual", "natural"].map((order) => changeOf(f, { _tag: "ReplyOrder", order }))
+      )
+      assert.deepStrictEqual(
+        orders.results.filter((result) => result.isError),
+        []
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("a rename, a pin and a preset for several stages in plain words", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const chat = `“${(yield* f.api.GetChat({ chatId: f.story.chat.id })).title}”`
+      yield* f.change({ _tag: "Workflow", ref: "builtin:ttrpg-gm" })
+      const id = f.story.chat.id
+      const shown = yield* cards(f, [
+        ["rename_chat", { chat: id, name: "The long tide" }],
+        ["set_chat_pin", { chat: id, pinned: true }],
+        ["set_chat_pin", { chat: id, pinned: false }],
+        changeOf(f, { _tag: "SlotPreset", stage: "Game Master", ref: "Preset" }),
+        changeOf(f, { _tag: "SlotPreset", stage: "Game Master", ref: "same" })
+      ])
+      assert.deepStrictEqual(shown.slice(0, 3), [
+        { title: `Rename ${chat} to “The long tide”`, rows: [] },
+        { title: `Pin ${chat}`, rows: [] },
+        { title: `Unpin ${chat}`, rows: [] }
+      ])
+      assert.strictEqual(shown[3]!.title, `Use the preset “Preset” for stages in ${chat}`)
+      assert.strictEqual(shown[3]!.rows[0]!.label, "Stages")
+      assert.strictEqual(shown[4]!.title, `Use the chat's preset for stages in ${chat}`)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
@@ -57,6 +232,7 @@ describe("a side chat's cards", () => {
       const card = (name: string) => f.api.CreateCard({ label: name, name })
       const wren = yield* card("Wren")
       yield* card("Mira")
+      yield* f.api.ForkCard({ refId: wren.id, name: "Older Wren", nickname: "", characterVersion: "" })
       const book = yield* f.api.CreateLorebook({ label: "Harbour" })
       yield* f.change({ _tag: "Join", entityId: wren.entityId })
       yield* f.change({ _tag: "Preset", ref: f.story.preset.ref.id })
@@ -71,7 +247,7 @@ describe("a side chat's cards", () => {
         },
         CardLorebook: {
           change: { entityId: "Wren", on: false },
-          card: { title: `Switch off the own lorebook of “Wren” in ${chat}`, rows: [] }
+          card: { title: `Switch off Wren's own lorebook in ${chat}`, rows: [] }
         },
         AgentEnabled: { change: { on: true }, card: { title: `Turn on tools for replies in ${chat}`, rows: [] } },
         AgentTools: {
@@ -86,8 +262,8 @@ describe("a side chat's cards", () => {
         Join: { change: { entityId: "Mira" }, card: { title: `Add “Mira” to ${chat}`, rows: [] } },
         Leave: { change: { entityId: "Wren" }, card: { title: `Take “Wren” out of ${chat}`, rows: [] } },
         Swap: {
-          change: { entityId: "Mira", replaces: "Wren" },
-          card: { title: `Replace “Wren” with “Mira” in ${chat}`, rows: [] }
+          change: { entityId: "Older Wren", replaces: "Wren" },
+          card: { title: `Replace “Wren” with “Older Wren” in ${chat}`, rows: [] }
         },
         Note: { change: { note: note.id, active: true }, card: {} },
         Model: { change: { connection: "Mock", model: f.story.model.key }, card: {} },

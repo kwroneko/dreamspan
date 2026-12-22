@@ -78,7 +78,7 @@ import { finalJavaScript, javaScriptAssembly } from "../assembler/javaScriptProm
 import { shownModel } from "../chat/shownModel.ts"
 import { Generator } from "../chat/Generator.ts"
 import { Reader, Writer } from "../db/Database.ts"
-import { ExecutionRegistry, toolForKind } from "../execution.ts"
+import { ExecutionRegistry, replyTools, toolForKind } from "../execution.ts"
 import { WorkshopFiles } from "../files/WorkshopFiles.ts"
 import { internal } from "./internal.ts"
 import { mayUse, stopSubagent, typesFor } from "../agent/subagents.ts"
@@ -1179,12 +1179,9 @@ export const makeAgentHandlers = Effect.gen(function* () {
           stored === null ? rest : at < 0 ? [...current, stored] : current.map((e, i) => (i === at ? stored : e))
         yield* writer.ChangeSubagentSettings({ userId, types })
       }).pipe(internal("ChangeSubagentType")),
-    // External tools are never offered in an RP reply.
     ListReplyTools: () =>
       Effect.sync(() => {
-        const tools = registry.rolloutTools
-          .list()
-          .filter((tool) => !outsideEffect(tool.effect) && tool.replyTool !== false)
+        const tools = replyTools(registry)
         const registered = new Set(tools.map((tool) => tool.id))
         const plan = registry.orchestrationModes.get("default")?.plan({
           state: foldState([{ scope: null, data: { key: "agent.enabled", value: { on: true } } }]),

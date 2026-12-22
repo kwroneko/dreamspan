@@ -367,38 +367,77 @@ describe("a setup change opens nothing by itself", () => {
       return { connection, settings, choice: { connection: connection.id, model: model.id } }
     })
 
-  it.live("what took effect while the question was open is asked for too, or refused", () =>
+  const MOVED = "The setup or a default changed while the question was open, so nothing was changed. Try again."
+  it.live("a default switched while a question was open is never what the answer allows", () =>
     Effect.gen(function* () {
       const f = yield* besideStory
       const own = yield* f.preset("Story preset", "STORY WORDS")
-      const other = yield* f.preset("Other default", "OTHER WORDS")
+      const other = yield* f.preset("Tidewater voice", "OTHER WORDS")
       const plain = yield* f.preset("Plain default", "PLAIN WORDS")
-      const secret = yield* bookOn(f, "Secret", other.id)
+      yield* bookOn(f, "Harbor lore", f.story.preset.ref.id)
+      const tide = yield* bookOn(f, "Tide tables", other.id)
       yield* f.change({ _tag: "Preset", ref: own.id })
+      const locked = yield* cast(f)
       const makeDefault = (preset: RefId) => f.api.ChangeGenerationDefaults({ change: { preset } })
-      const unlock = [changeOf(f, { _tag: "DefaultPreset" }), readBook(secret.id)]
-      const refused = yield* answeredAfter(f, yield* f.beside(LORE_OFF), unlock, makeDefault(other.id))
-      assert.lengthOf(refused.asked, 1)
-      assert.include(refused.asked[0]!.scoped!.line, "the preset “Preset”")
-      assert.deepStrictEqual(failed(refused), [true, true], JSON.stringify(refused.results))
-      assert.isTrue((yield* cast(f)).presetLocked)
+      const unlock = changeOf(f, { _tag: "DefaultPreset" })
+      // Whichever question was open, and also when the new default opens nothing more.
+      for (const [at, next, grants] of [
+        [0, other, []],
+        [1, other, []],
+        [0, plain, []],
+        [0, other, LORE_OFF],
+        [0, other, [{ capability: "library.lorebooks", mode: "allow" }]]
+      ] as const) {
+        yield* makeDefault(f.story.preset.ref.id)
+        let asked = 0
+        const run = yield* f.reply(yield* f.beside(grants), [unlock], () =>
+          Effect.as(asked++ === at ? makeDefault(next.id) : Effect.void, "allow" as const)
+        )
+        // No question comes after the one it changed under.
+        assert.lengthOf(run.asked, at + 1)
+        const lines = run.asked.map((one) => one.scoped!.line).join(" ")
+        for (const never of ["Tidewater", "Tide tables", "Plain"]) assert.notInclude(lines, never)
+        assert.deepStrictEqual(failed(run), [true])
+        assert.include(run.results[0]!.text, MOVED)
+        assert.deepStrictEqual(yield* cast(f), locked)
+      }
+      // Another try names what is there by now.
+      yield* makeDefault(other.id)
+      const again = yield* f.reply(yield* f.beside(), [unlock, readBook(tide.id)], "allow")
+      assert.deepStrictEqual(failed(again), [false, false], again.results[0]!.text)
+      assert.include(again.asked[1]!.scoped!.line, "Tide tables")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
 
-      // The book's class asks as well, in the same call, and the presets' isn't asked twice.
-      yield* makeDefault(f.story.preset.ref.id)
-      const asked = yield* answeredAfter(f, yield* f.beside(), unlock, makeDefault(other.id))
-      assert.deepStrictEqual(failed(asked), [false, false], asked.results[0]!.text)
-      assert.deepStrictEqual(
-        asked.asked.map((one) => one.capability),
-        ["library.presets", "library.lorebooks"]
+  it.live("the question about what a change chooses names all it opens, and binds it", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const { workflow, preset } = yield* unseen(f)
+      const other = yield* f.preset("Other preset", "OTHER WORDS")
+      const forStage = (ref: RefId) => f.api.SetSlotPresetBinding({ scopeKey: AGENT_SLOT, binding: { ref } })
+      const before = yield* cast(f)
+      const choose = changeOf(f, { _tag: "Workflow", ref: workflow.id })
+      yield* forStage(preset.id)
+      const moved = yield* answeredAfter(f, yield* f.beside(), [choose], forStage(other.id))
+      assert.lengthOf(moved.asked, 1)
+      for (const named of ["the workflow “Secret workflow”", "the preset “Secret preset”"])
+        assert.include(moved.asked[0]!.scoped!.line, named)
+      assert.include(moved.results[0]!.text, MOVED)
+      assert.deepStrictEqual(yield* cast(f), before)
+      // A book linked to the chosen preset while the question was open.
+      const context = yield* Effect.context<Writer>()
+      const linked = yield* answeredAfter(
+        f,
+        yield* f.beside(),
+        [changeOf(f, { _tag: "Preset", ref: other.id })],
+        bookOn(f, "Late book", other.id).pipe(Effect.provide(context))
       )
-      assert.include(asked.asked[1]!.scoped!.line, "Secret")
-
-      // Nothing more opens: the preset now in effect is what is used, and told.
-      yield* f.change({ _tag: "Preset", ref: own.id })
-      yield* makeDefault(f.story.preset.ref.id)
-      const moved = yield* answeredAfter(f, yield* f.beside(LORE_OFF), unlock, makeDefault(plain.id))
-      assert.deepStrictEqual(failed(moved), [false, true], moved.results[0]!.text)
-      assert.strictEqual(factsIn(moved.results[0]!.text).preset.name, "Plain default")
+      assert.lengthOf(linked.asked, 1)
+      assert.include(linked.results[0]!.text, MOVED)
+      assert.deepStrictEqual(yield* cast(f), before)
+      const done = yield* f.reply(yield* f.beside(), [choose], "allow")
+      assert.deepStrictEqual(failed(done), [false], done.results[0]!.text)
+      assert.include(done.asked[0]!.scoped!.line, "Other preset")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
@@ -418,6 +457,7 @@ describe("a setup change opens nothing by itself", () => {
       )
       assert.lengthOf(workflow.asked, 1)
       assert.deepStrictEqual(failed(workflow), [true, true], JSON.stringify(workflow.results))
+      assert.include(workflow.results[0]!.text, MOVED)
       assert.deepStrictEqual(yield* cast(f), before)
 
       const { connection, settings, choice } = yield* connectionWith(f, "Second provider", first.id)
@@ -433,6 +473,7 @@ describe("a setup change opens nothing by itself", () => {
       )
       assert.lengthOf(defaults.asked, 1)
       assert.deepStrictEqual(failed(defaults), [true, true], JSON.stringify(defaults.results))
+      assert.include(defaults.results[0]!.text, MOVED)
       assert.strictEqual((yield* f.api.GetGenerationDefaults()).model?.connection, f.story.connection.id)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
@@ -475,6 +516,7 @@ describe("a setup change opens nothing by itself", () => {
         switched
       )
       assert.deepStrictEqual(failed(run), [false, true, true], JSON.stringify(run.results))
+      assert.include(run.results[1]!.text, MOVED)
       assert.lengthOf(run.asked, 1)
       assert.isTrue((yield* cast(f)).presetLocked)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
@@ -551,7 +593,7 @@ describe("a setup change opens nothing by itself", () => {
       })
       const refused = yield* run({ _tag: "DefaultPreset" })
       assert.isTrue(refused.isError)
-      assert.include(refused.text, "keeps changing")
+      assert.include(refused.text, "changed while waiting")
       assert.isBelow(reads, 40)
       assert.isTrue((yield* cast(f)).presetLocked)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))

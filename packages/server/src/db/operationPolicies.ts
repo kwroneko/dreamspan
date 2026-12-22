@@ -1,6 +1,6 @@
 import { historyFork } from "./historyShared.ts"
 import { onForkPath } from "./forks.ts"
-import { generatingIn, slotDeletedIn } from "./forkState.ts"
+import { generatingIn, slotDeletedIn, writeOverride } from "./forkState.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 // Worker-only undo policies for operation exposures. No non-database work in a transaction.
 import { Effect } from "effect"
@@ -23,7 +23,17 @@ import { noteHere } from "./noteAt.ts"
 import type { StoredStateEventData } from "@dreamspan/shared/state.ts"
 import { EffectUndoRefused } from "@dreamspan/shared/workshopApi.ts"
 import { makeLibraryQueries } from "./library.ts"
-import { DEFAULT_THINKING, DEFAULT_WORKFLOW } from "./generationSettings.ts"
+import {
+  DEFAULT_LCM,
+  DEFAULT_MODEL,
+  DEFAULT_PERSONA,
+  DEFAULT_PRESET,
+  DEFAULT_THINKING,
+  DEFAULT_WORKFLOW,
+  orderProblem
+} from "./generationSettings.ts"
+import { checkStateReferences } from "./stateRefs.ts"
+import { defaultUses } from "./itemUses.ts"
 
 export const refuseOperation = (message: string) => new EffectUndoRefused({ message })
 /** A library operation's own refusal, as the one an operation or its Undo gives. */
@@ -55,14 +65,18 @@ interface Policy<I, B> {
   /**
    * Whether Undo may still put the earlier state back though the target isn't as the change left it:
    * a chat's whole setup changes with anything done there. Fails with the reason. Absent: it may not.
+   * `others`: the assistant's other changes of the same target, under this check too.
    */
   readonly stands?: (
     sql: SqlClient.SqlClient,
     userId: UserId,
     input: I,
+    before: B,
     after: B,
-    undone: ReadonlyArray<UndoneChange>
+    others: ReadonlyArray<OtherChange>
   ) => Effect.Effect<void, unknown>
+  /** What Undo calls a change like this one, where a later one has to be undone first. */
+  readonly noun?: string
   /** Whether a later change began where this one ended; absent: when their snapshots are the same. */
   readonly follows?: (prior: B, after: B) => boolean
   /** Its value alone can't tell a newer write: a later change of the same thing that stands counts as one. */
@@ -81,14 +95,22 @@ interface Policy<I, B> {
     userId: UserId,
     input: I,
     before: B,
-    after: B
+    /** The state now, as it was checked. */
+    after: B,
+    /** The state as the change left it. */
+    made: B
   ) => Effect.Effect<unknown, unknown>
 }
-/** A change to the same target that was undone: its recipe, and what its Undo left. */
-export interface UndoneChange {
+/** Another change of the assistant's to the same target: its recipe, and what its Undo left; null while it stands. */
+export interface OtherChange {
   readonly recipe: Readonly<Record<string, unknown>>
-  readonly result: Readonly<Record<string, unknown>>
+  readonly result: Readonly<Record<string, unknown>> | null
+  /** Made after the change that is being undone. */
+  readonly later?: boolean
 }
+const NEWER_STAYS = "This was changed again since, so the newer choice stays."
+/** Said where only the assistant's own later change is in the way. */
+export const undoFirst = (noun: string) => `Undo the later ${noun} first.`
 // Each policy stays typed. Only the heterogeneous registry erases its input and snapshot types.
 export type OperationPolicy = Policy<never, never>
 const policy = <I, B>(entry: Policy<I, B>): OperationPolicy => entry as unknown as OperationPolicy
@@ -120,19 +142,114 @@ type SettingRows = Effect.Success<ReturnType<typeof settingRows>>
 /** By the settings a change kept: one recorded before a setting was kept has no row for it. */
 const settingsMatch = (current: SettingRows, expected: SettingRows) =>
   expected.every((row) => JSON.stringify(current.find((r) => r.key === row.key)) === JSON.stringify(row))
+type SettingRow = SettingRows[number]
+type Fields = Readonly<Record<string, unknown>>
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+/** Settings that hold several defaults, each chosen by itself: the summaries' fields, and each kind's kept thinking. */
+const SEVERAL: ReadonlySet<string> = new Set([DEFAULT_LCM, DEFAULT_THINKING])
+const fieldsOf = (row: SettingRow | undefined) => (row?.value ?? {}) as Fields
+const rowOf = (rows: SettingRows, key: string) => rows.find((row) => row.key === key)
+/** One default a change wrote: a setting, or a field of one that holds several. */
+interface Written {
+  readonly key: string
+  readonly field: string | null
+}
+const written = (before: SettingRows, after: SettingRows): ReadonlyArray<Written> =>
+  before.flatMap((prior): ReadonlyArray<Written> => {
+    const { key } = prior
+    const next = rowOf(after, key)
+    if (next === undefined || next.revision === prior.revision) return []
+    if (!SEVERAL.has(key)) return [{ key, field: null }]
+    const [was, is] = [fieldsOf(prior), fieldsOf(next)]
+    return [...new Set([...Object.keys(was), ...Object.keys(is)])]
+      .filter((field) => !same(was[field], is[field]))
+      .map((field) => ({ key, field }))
+  })
+/** A setting as saved, with its revision; a field of one by its value, the only thing that is kept of it. */
+const valueIn = (rows: SettingRows, { key, field }: Written) =>
+  field === null ? rowOf(rows, key) : (fieldsOf(rowOf(rows, key))[field] ?? null)
+const defaultNouns: Readonly<Record<string, string>> = {
+  [DEFAULT_PERSONA]: "default persona change",
+  [DEFAULT_MODEL]: "default model change",
+  [DEFAULT_PRESET]: "default preset change",
+  [DEFAULT_WORKFLOW]: "default workflow change",
+  [DEFAULT_LCM]: "summary settings change",
+  [DEFAULT_THINKING]: "kept thinking change"
+}
+/**
+ * A change of settings can be undone while each one it wrote is as it left it, whatever else was
+ * chosen since. It follows the assistant's own later changes of the same one from there: undone, they
+ * are out of the way; one that still stands has to be undone first; anything else is the user's.
+ */
+const settingsStand = (
+  sql: SqlClient.SqlClient,
+  userId: UserId,
+  _input: unknown,
+  before: SettingRows,
+  after: SettingRows,
+  others: ReadonlyArray<OtherChange>
+) =>
+  Effect.gen(function* () {
+    const now = yield* settingRows(
+      sql,
+      userId,
+      after.map((row) => row.key)
+    )
+    for (const one of written(before, after)) {
+      const { key } = one
+      const from = rowOf(after, key)!.revision
+      const later = others.flatMap(({ recipe, result }) => {
+        const [prior, next] = [recipe.prior as SettingRows, recipe.next as SettingRows]
+        const left = result === null ? next : (result.restoredSnapshot as SettingRows | undefined)
+        if (!left || !written(prior, next).some((other) => same(other, one))) return []
+        if (rowOf(prior, key)!.revision < from) return []
+        return [{ prior: valueIn(prior, one), left: valueIn(left, one), stands: result === null }]
+      })
+      let expected = valueIn(after, one)
+      let held = false
+      for (;;) {
+        const at = later.findIndex((change) => same(change.prior, expected))
+        if (at < 0) break
+        const [change] = later.splice(at, 1)
+        expected = change!.left
+        held ||= change!.stands
+      }
+      if (!same(expected, valueIn(now, one)) || later.some((change) => change.stands))
+        return yield* refuseOperation(NEWER_STAYS)
+      if (held) return yield* refuseOperation(undoFirst(defaultNouns[key] ?? "settings change"))
+    }
+  })
 const restoreSettings = (sql: SqlClient.SqlClient, userId: UserId, before: SettingRows, after: SettingRows) =>
   Effect.gen(function* () {
+    const changed = written(before, after)
     for (const row of before) {
-      const next = after.find((r) => r.key === row.key)
-      const current = yield* readSetting(sql, "user", userId, row.key)
-      if (current.revision !== next!.revision)
-        return yield* refuseOperation("This setting changed since. Open settings before undoing it.")
-      if (row.revision === 0)
-        yield* sql`DELETE FROM settings WHERE scope = 'user' AND scope_id = ${userId} AND key = ${row.key}`
-      else yield* writeSetting(sql, "user", userId, row.key, row.value, current.revision)
+      const { key } = row
+      const next = rowOf(after, key)
+      if (next === undefined || next.revision === row.revision) continue
+      const current = { key, ...(yield* readSetting(sql, "user", userId, key)) }
+      let value = row.value
+      // Others of its fields were chosen since: only its own go back.
+      if (SEVERAL.has(key) && !same(current, next)) {
+        const fields: Record<string, unknown> = { ...fieldsOf(current) }
+        for (const { field } of changed.filter((one) => one.key === key)) {
+          const was = fieldsOf(row)[field!]
+          if (was === undefined) delete fields[field!]
+          else fields[field!] = was
+        }
+        if (key === DEFAULT_LCM && orderProblem(fields) !== null)
+          return yield* refuseOperation(
+            "The earlier value doesn't fit the summary settings chosen since. Change it in Settings."
+          )
+        value = Object.keys(fields).length > 0 ? fields : row.value === null ? null : {}
+      }
+      if (row.revision === 0 && value === null)
+        yield* sql`DELETE FROM settings WHERE scope = 'user' AND scope_id = ${userId} AND key = ${key}`
+      else yield* writeSetting(sql, "user", userId, key, value, current.revision)
     }
     return {}
   })
+/** The setting a change of the defaults writes that a row recorded before it was kept knows nothing of. */
+const KEPT_LATER = { workflow: DEFAULT_WORKFLOW, thinkingDefaults: DEFAULT_THINKING } as const
 /**
  * `added`: settings it kept only later. They aren't in its target, by which Undo finds the other
  * changes of the same settings, those recorded before included.
@@ -144,7 +261,7 @@ const settingsPolicy = (
   label = "Changed settings",
   added: readonly string[] = []
 ): OperationPolicy =>
-  policy<{ key?: string; change?: { workflow?: string | null } }, SettingRows>({
+  policy<{ key?: string; change?: { workflow?: unknown; thinkingDefaults?: unknown } }, SettingRows>({
     id,
     capability,
     label,
@@ -153,11 +270,13 @@ const settingsPolicy = (
     target: (input) => input.key ?? keys.join(", "),
     before: (sql, userId, input) => settingRows(sql, userId, keys.length ? [...keys, ...added] : [input.key!]),
     matches: settingsMatch,
-    follows: settingsMatch,
-    undo: (sql, _ops, userId, input, before, after) =>
-      input.change?.workflow !== undefined && !before.some((row) => row.key === DEFAULT_WORKFLOW)
+    stands: settingsStand,
+    undo: (sql, _ops, userId, input, before, _after, made) =>
+      (Object.keys(KEPT_LATER) as Array<keyof typeof KEPT_LATER>).some(
+        (name) => input.change?.[name] !== undefined && rowOf(before, KEPT_LATER[name]) === undefined
+      )
         ? Effect.fail(refuseOperation("The earlier default wasn't kept. Choose it in Settings."))
-        : restoreSettings(sql, userId, before, after)
+        : restoreSettings(sql, userId, before, made)
   })
 const refSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: { refId: RefId }) =>
   Effect.gen(function* () {
@@ -174,6 +293,98 @@ const refSnapshotMatches = (current: RefSnapshot, expected: RefSnapshot) => {
   const target = (snapshot: RefSnapshot) => ({ ...snapshot, ref: { ...snapshot.ref, last_used_at: null } })
   return JSON.stringify(target(current)) === JSON.stringify(target(expected))
 }
+const ENTRY_CHANGED = "The library entry changed since. Open its history."
+/** A known change of an entry: what it began from and left, each a saved revision and version. */
+interface EntryStep {
+  readonly from: readonly [head: unknown, version: unknown]
+  readonly to: readonly [head: unknown, version: unknown]
+}
+const entryAt = (snapshot: { readonly ref: { head_revision_id: string; row_version: number } }) =>
+  [snapshot.ref.head_revision_id, snapshot.ref.row_version] as const
+/** The assistant's changes of an entry, their Undos, and the reverts: every version not the user's own. */
+export const entrySteps = (sql: SqlClient.SqlClient, entityId: string) =>
+  Effect.gen(function* () {
+    const rows = yield* sql<{ undo_json: string; undo_result_json: string | null }>`SELECT undo_json, undo_result_json
+      FROM rollout_effects WHERE target_kind = 'entity' AND target_id = ${entityId} AND kind = 'library.revise'
+        AND undo_json IS NOT NULL`
+    return rows.flatMap((row): ReadonlyArray<EntryStep> => {
+      const undo = JSON.parse(row.undo_json) as Readonly<Record<string, unknown>>
+      const result = JSON.parse(row.undo_result_json ?? "null") as Readonly<Record<string, unknown>> | null
+      const step: EntryStep =
+        undo.operation === undefined
+          ? { from: [undo.before, undo.beforeRowVersion], to: [undo.head, undo.rowVersion] }
+          : { from: entryAt(undo.prior as RefSnapshot), to: entryAt(undo.next as RefSnapshot) }
+      if (typeof result?.restoredHead !== "string") return [step]
+      const from = (result.restoredFrom as EntryStep["from"] | undefined) ?? step.to
+      return [step, { from, to: [result.restoredHead, result.restoredRowVersion] }]
+    })
+  })
+/** Whether only those steps, and reverts, lead from one version of an entry to the one it has now. */
+const onlyKnownSince = (sql: SqlClient.SqlClient, from: RefSnapshot, now: RefSnapshot) =>
+  Effect.gen(function* () {
+    const reverts = yield* sql<{ head_before: string; head_after: string }>`SELECT head_before, head_after
+      FROM change_reversals WHERE target_kind = 'entity' AND target_id = ${now.ref.entity_id}
+        AND head_before IS NOT NULL AND head_after IS NOT NULL`
+    const steps = yield* entrySteps(sql, now.ref.entity_id)
+    let [head, version] = entryAt(from) as readonly [unknown, unknown]
+    while (Number(version) < now.ref.row_version) {
+      const step = steps.find(({ from: [h, v], to }) => h === head && v === version && Number(to[1]) > Number(version))
+      const revert = step ? undefined : reverts.find((one) => one.head_before === head)
+      if (!step && !revert) return false
+      ;[head, version] = step ? step.to : [revert!.head_after, Number(version) + 1]
+    }
+    return head === now.ref.head_revision_id && version === now.ref.row_version
+  })
+const entryDoc = (sql: SqlClient.SqlClient, revisionId: string) =>
+  Effect.map(
+    sql<{ doc_json: string }>`SELECT doc_json FROM entity_revisions WHERE id = ${revisionId}`,
+    ([row]) => row?.doc_json ?? null
+  )
+/**
+ * A library entry's name, archive mark or restored text can go back though the entry was changed
+ * since, if all of that was the assistant's and is out of the way, or was of something else. One of
+ * the same kind that still stands goes first.
+ */
+const entryStands =
+  (id: string) =>
+  (
+    sql: SqlClient.SqlClient,
+    userId: UserId,
+    input: { refId: RefId },
+    before: RefSnapshot,
+    after: RefSnapshot,
+    others: ReadonlyArray<OtherChange>
+  ) =>
+    Effect.gen(function* () {
+      const now = yield* refSnapshot(sql, userId, input)
+      const mine = ({ ref, archived }: RefSnapshot) =>
+        id === "SetRefArchived" ? [archived] : [ref.label, ref.subtitle]
+      const later = others.findLast(
+        ({ recipe, result, later: after }) => result === null && after === true && recipe.operation === id
+      )
+      if (later)
+        return yield* refuseOperation(
+          same(mine(now), mine(later.recipe.next as RefSnapshot)) ? undoFirst("change to it") : ENTRY_CHANGED
+        )
+      if (!same(mine(now), mine(after))) return yield* refuseOperation(ENTRY_CHANGED)
+      // The mark is the time it was made, and no part of the entry's version: it tells by itself.
+      if (id === "SetRefArchived") return
+      if (!(yield* onlyKnownSince(sql, after, now))) return yield* refuseOperation(ENTRY_CHANGED)
+      // Its text goes back with it: a later edit that stands would go too.
+      if (before.ref.head_revision_id === after.ref.head_revision_id) return
+      const [is, made] = [
+        yield* entryDoc(sql, now.ref.head_revision_id),
+        yield* entryDoc(sql, after.ref.head_revision_id)
+      ]
+      if (is === null || made === null || docHash(JSON.parse(is)) !== docHash(JSON.parse(made)))
+        return yield* refuseOperation(undoFirst("change to it"))
+    })
+/** Refuses to take back what makes a card one that can be a default, while it is one. */
+const stillDefault = (sql: SqlClient.SqlClient, userId: UserId, entityId: string) =>
+  Effect.gen(function* () {
+    const [use] = yield* defaultUses(sql, userId, [entityId])
+    if (use) return yield* refuseOperation(`It's ${use} now. Choose another in Settings first.`)
+  })
 /** Undo may restore only an immutable revision of this owned entry, even if a
  * stored recipe is malformed. The caller already checks the current saved head. */
 export const previousLibraryDocument = (sql: SqlClient.SqlClient, userId: UserId, refId: string, revisionId: string) =>
@@ -204,12 +415,16 @@ const refPolicy = (id: string): OperationPolicy =>
     target: (_input, after) => after.ref.entity_id,
     before: refSnapshot,
     matches: refSnapshotMatches,
-    undo: (sql, ops, userId, input, before, after) =>
+    // An archive mark switched there and back leaves the entry as it was.
+    inOrder: true,
+    stands: entryStands(id),
+    undo: (sql, ops, userId, input, before, after, made) =>
       Effect.gen(function* () {
         const now = yield* refSnapshot(sql, userId, input)
-        if (!refSnapshotMatches(now, after))
-          return yield* refuseOperation("The library entry changed since. Open its history.")
-        if (before.ref.head_revision_id !== after.ref.head_revision_id)
+        if (!refSnapshotMatches(now, after)) return yield* refuseOperation(ENTRY_CHANGED)
+        if (before.archived !== made.archived && before.archived !== null)
+          yield* stillDefault(sql, userId, before.ref.entity_id)
+        if (before.ref.head_revision_id !== made.ref.head_revision_id)
           if (before.ref.kind === "preset" || before.ref.kind === "lorebook")
             yield* ops.EditRef!({
               userId,
@@ -227,11 +442,18 @@ const refPolicy = (id: string): OperationPolicy =>
               expectedRowVersion: now.ref.row_version,
               preserveDrafts: true
             })
-        yield* sql`UPDATE entity_refs SET label = ${before.ref.label}, subtitle = ${before.ref.subtitle},
+        const { label, subtitle } =
+          id === "SetRefArchived" ? yield* makeLibraryQueries(sql).ownedRef(userId, input.refId) : before.ref
+        yield* sql`UPDATE entity_refs SET label = ${label}, subtitle = ${subtitle},
       row_version = row_version + 1, updated_at = ${Date.now()} WHERE id = ${input.refId}`
-        yield* sql`UPDATE entities SET archived_at = ${before.archived} WHERE id = ${before.ref.entity_id}`
+        if (before.archived !== made.archived)
+          yield* sql`UPDATE entities SET archived_at = ${before.archived} WHERE id = ${before.ref.entity_id}`
         const restored = yield* makeLibraryQueries(sql).ownedRef(userId, input.refId)
-        return { restoredHead: restored.head_revision_id, restoredRowVersion: restored.row_version }
+        return {
+          restoredHead: restored.head_revision_id,
+          restoredRowVersion: restored.row_version,
+          restoredFrom: entryAt(now)
+        }
       })
   })
 type StateInput = {
@@ -270,46 +492,51 @@ const castKeys = new Set([
 const settingOf = (
   { key, value }: { readonly key: string; readonly value: unknown },
   scope: string | null = null
-): { readonly id: string; readonly of: (state: ChatState) => unknown } => {
+): { readonly id: string; readonly noun: string; readonly of: (state: ChatState) => unknown } => {
   const at = scope ?? ""
   const { ref, entity, note, scopeKey } = (value ?? {}) as Readonly<Record<string, string>>
   if (castKeys.has(key))
     return {
       id: "cast",
+      noun: "cast",
       of: (s) => [s.participants, s.playedByMe, [...s.absent].sort(), [...s.away].sort()]
     }
   switch (key) {
     case "model.binding":
     case "model.unbind":
-      return { id: `model:${at}`, of: (s) => s.modelBindings[at] }
+      return { id: `model:${at}`, noun: "model", of: (s) => s.modelBindings[at] }
     case "preset.binding":
     case "preset.unbind":
-      return { id: `preset:${at}`, of: (s) => s.presetBindings[at] }
+      return { id: `preset:${at}`, noun: "preset", of: (s) => s.presetBindings[at] }
     case "workflow.binding":
     case "workflow.unbind":
-      return { id: "workflow", of: (s) => s.workflowBinding }
+      return { id: "workflow", noun: "workflow", of: (s) => s.workflowBinding }
     case "slot.preset.binding":
     case "slot.preset.unbind":
-      return { id: `slot.preset:${scopeKey}`, of: (s) => s.slotPresetBindings?.[scopeKey!] }
+      return { id: `slot.preset:${scopeKey}`, noun: "stage preset", of: (s) => s.slotPresetBindings?.[scopeKey!] }
     case "lorebook.attach":
     case "lorebook.detach":
     case "lorebook.remove":
-      return { id: `lorebook:${ref}`, of: (s) => s.listedLorebooks.find((book) => book.ref === ref)?.on }
+      return {
+        id: `lorebook:${ref}`,
+        noun: "lorebook",
+        of: (s) => s.listedLorebooks.find((book) => book.ref === ref)?.on
+      }
     case "lorebook.embedded":
-      return { id: `lorebook.embedded:${entity}`, of: (s) => s.embeddedLorebooks[entity!] }
+      return { id: `lorebook.embedded:${entity}`, noun: "lorebook", of: (s) => s.embeddedLorebooks[entity!] }
     case "note.activate":
     case "note.deactivate":
-      return { id: `note:${note}`, of: (s) => s.activeNotes.includes(note!) }
+      return { id: `note:${note}`, noun: "note", of: (s) => s.activeNotes.includes(note!) }
     case "agent.enabled":
-      return { id: key, of: (s) => s.agentEnabled }
+      return { id: key, noun: "tools", of: (s) => s.agentEnabled }
     case "agent.tools":
-      return { id: key, of: (s) => s.agentTools }
+      return { id: key, noun: "tools", of: (s) => s.agentTools }
     case "cards.rotation":
-      return { id: key, of: (s) => s.cardsRotation }
+      return { id: key, noun: "card swap", of: (s) => s.cardsRotation }
     case "reply.order":
-      return { id: key, of: (s) => s.replyOrder }
+      return { id: key, noun: "reply order", of: (s) => s.replyOrder }
     default:
-      return { id: `other:${key}`, of: () => undefined }
+      return { id: `other:${key}`, noun: "settings", of: () => undefined }
   }
 }
 /** Whether a branch no longer has a message: deleted there, or no longer on its path. */
@@ -330,6 +557,8 @@ const branchWrites = (sql: SqlClient.SqlClient, userId: UserId, chatId: ChatId, 
     const fork = yield* historyFork(sql, userId, chatId, forkId)
     const end = (yield* displayEndOf(sql, chatId, fork)) as SlotId | null
     const rows = (yield* stateWritesThrough(sql, chatId, end, fork.id)).map((row) => ({
+      id: row.id,
+      slotId: row.slot_id,
       scope: row.scope,
       seq: row.fork_seq ?? 0,
       data: { key: row.key, value: JSON.parse(row.value_json) as unknown }
@@ -337,28 +566,43 @@ const branchWrites = (sql: SqlClient.SqlClient, userId: UserId, chatId: ChatId, 
     return { fork, end, rows }
   })
 type BranchWrites = Effect.Success<ReturnType<typeof branchWrites>>["rows"]
-/** A card named when the chat's count was `seq`: the card it came in as, which its events are stored under. */
-const storedCard = (rows: BranchWrites, seq: number, id: string) =>
-  originalCards(rows.filter((row) => row.seq <= seq) as unknown as ReadonlyArray<FoldableEvent>).get(id) ?? id
-/** The card that holds that place in the cast now, whatever it was swapped for since. */
-const cardNow = (rows: BranchWrites, seq: number, id: string) => {
-  const stored = storedCard(rows, seq, id)
+/** The card that holds a place in the cast now, by the card its events are stored under. */
+const cardNow = (rows: BranchWrites, stored: string) => {
   const places = originalCards(rows as unknown as ReadonlyArray<FoldableEvent>)
-  return [...places].find(([, original]) => original === stored)?.[0] ?? id
+  return [...places].find(([, original]) => original === stored)?.[0] ?? stored
 }
 /** The branch a change was made on, for one that named none: the chat's current one then. */
 const forkOf = (input: StateInput, at: StateSnapshot) => input.forkId ?? (at.chat.current_fork_id as ForkId | null)
+/** What a swap did, by the cast it was made in: nothing, or take out a card that was there already. */
+const swapFault = (state: ChatState, { entity, replaces }: { readonly entity: string; readonly replaces: string }) =>
+  !state.participants.includes(replaces) || entity === replaces
+    ? "nothing"
+    : state.participants.includes(entity)
+      ? "merged"
+      : null
+type StoredWrite = { readonly id: string; readonly key: string; readonly value: unknown; readonly seq: number }
+/** The events a change wrote on its branch, as stored: a card's by the card its place was made for. */
+const writtenEvents = (sql: SqlClient.SqlClient, input: StateInput, before: StateSnapshot, after: StateSnapshot) =>
+  Effect.map(
+    sql<{ id: string; key: string; value_json: string; seq: number }>`SELECT id, key, value_json, fork_seq AS seq
+      FROM state_events WHERE chat_id = ${input.chatId} AND fork_id = ${forkOf(input, before)}
+        AND fork_seq > ${before.chat.state_seq} AND fork_seq <= ${after.chat.state_seq} ORDER BY fork_seq`,
+    (rows): ReadonlyArray<StoredWrite> =>
+      rows.map(({ value_json, ...row }) => ({ ...row, value: JSON.parse(value_json) }))
+  )
 /**
  * A change to a chat's setup can be undone while the settings it wrote are still as it left them and
  * the story hasn't gone on. A newer write of one counts even if its value is the same, unless it was
- * another change's here and has been undone since.
+ * another change's here and has been undone since. If only such changes that still stand are newer,
+ * it says to undo those first.
  */
 const stateStands = (
   sql: SqlClient.SqlClient,
   userId: UserId,
   input: StateInput,
+  before: StateSnapshot,
   after: StateSnapshot,
-  undone: ReadonlyArray<UndoneChange>
+  others: ReadonlyArray<OtherChange>
 ) =>
   Effect.gen(function* () {
     const { fork, end, rows } = yield* branchWrites(sql, userId, input.chatId, String(forkOf(input, after)))
@@ -366,40 +610,69 @@ const stateStands = (
     if (input.slotId !== null && (yield* messageGone(sql, input.chatId, fork, input.slotId)))
       return yield* refuseOperation("The message it was made at is gone. Change it back in the chat instead.")
     const now = foldState(rows as never)
-    /** A change as the branch's events have it: by the card its own card came in as. */
-    const stored = (change: typeof StoredStateEventData.Type, seq: number) =>
-      change.key === "lorebook.embedded"
-        ? { key: change.key, value: { ...change.value, entity: storedCard(rows, seq, change.value.entity) } }
-        : change
-    const taken = undone.flatMap(({ recipe, result }) => {
+    const taken: Array<{ ids: ReadonlySet<string>; from: number; through: number; stands: boolean }> = []
+    for (const { recipe, result } of others) {
       const theirs = recipe.input as StateInput
       const from = recipe.prior as StateSnapshot
-      const left = result.restoredSnapshot as StateSnapshot | undefined
-      if (!left || theirs.chatId !== input.chatId || forkOf(theirs, from) !== fork.id) return []
-      const ids = new Set(
-        stateChanges(theirs).map((change) => settingOf(stored(change, from.chat.state_seq), theirs.scope).id)
+      const next = recipe.next as StateSnapshot
+      const left = (result === null ? next : result.restoredSnapshot) as StateSnapshot | undefined
+      if (!left || theirs.chatId !== input.chatId || forkOf(theirs, from) !== fork.id) continue
+      const faults = stateChanges(theirs).flatMap((change) =>
+        change.key === "card.swap" ? [swapFault(from.state, change.value)] : []
       )
-      return [{ ids, from: from.chat.state_seq, through: left.chat.state_seq }]
-    })
+      // One that took a card out for good can't be undone, so nobody is told to.
+      if (result === null && faults.includes("merged")) continue
+      taken.push({
+        ids: new Set((yield* writtenEvents(sql, theirs, from, next)).map((row) => settingOf(row, theirs.scope).id)),
+        from: from.chat.state_seq,
+        through: left.chat.state_seq,
+        stands: result === null && !faults.includes("nothing")
+      })
+    }
+    const own = yield* writtenEvents(sql, input, before, after)
     for (const change of stateChanges(input)) {
       const setting = settingOf(change, input.scope)
-      const { id } = settingOf(stored(change, after.chat.state_seq), input.scope)
+      const stored = own.find((row) => row.key === change.key) ?? change
+      const { id } = settingOf(stored, input.scope)
       const here =
         change.key === "lorebook.embedded"
-          ? now.embeddedLorebooks[cardNow(rows, after.chat.state_seq, change.value.entity)]
+          ? now.embeddedLorebooks[cardNow(rows, (stored.value as { entity: string }).entity)]
           : setting.of(now)
-      const newer = rows.some(
-        ({ scope, seq, data }) =>
-          seq > after.chat.state_seq &&
-          settingOf(data, scope).id === id &&
-          !taken.some((one) => one.ids.has(id) && seq > one.from && seq <= one.through)
+      const by = (stands: boolean, seq: number) =>
+        taken.some((one) => one.stands === stands && one.ids.has(id) && seq > one.from && seq <= one.through)
+      const newer = rows.filter(
+        ({ scope, seq, data }) => seq > after.chat.state_seq && settingOf(data, scope).id === id && !by(false, seq)
       )
-      if (newer || JSON.stringify(here) !== JSON.stringify(setting.of(after.state)))
-        return yield* refuseOperation("This was changed again since, so the newer choice stays.")
+      if (newer.length > 0 && newer.every(({ seq }) => by(true, seq)))
+        return yield* refuseOperation(undoFirst(`${setting.noun} change`))
+      if (newer.length > 0 || !same(here, setting.of(after.state))) return yield* refuseOperation(NEWER_STAYS)
     }
     if (input.slotId !== end && input.slotId !== fork.tip_slot_id)
       return yield* refuseOperation("The story has gone on since. Change it back in the chat instead.")
   })
+/** The choices Undo brings back, as events, to check that what each names is still there. */
+const broughtBack = (changes: ReadonlyArray<typeof StoredStateEventData.Type>, old: ChatState, now: ChatState) => {
+  const data: Array<{ readonly key: string; readonly value: unknown }> = []
+  const push = (key: string, value: unknown) => {
+    if (value) data.push({ key, value })
+  }
+  for (const { key, value } of changes) {
+    if (key.startsWith("model.")) push("model.binding", old.modelBindings[""])
+    if (key.startsWith("preset.")) push("preset.binding", old.presetBindings[""])
+    if (key.startsWith("workflow.")) push("workflow.binding", old.workflowBinding)
+    if (key.startsWith("slot.preset.")) {
+      const { scopeKey } = value as { scopeKey: string }
+      const chosen = old.slotPresetBindings?.[scopeKey]
+      push("slot.preset.binding", chosen && { scopeKey, ...chosen })
+    }
+    if (castKeys.has(key)) {
+      const here = new Set([...now.participants, ...now.playedByMe])
+      for (const entity of new Set([...old.participants, ...old.playedByMe]))
+        if (!here.has(entity)) push("participant.join", { entity })
+    }
+  }
+  return data as unknown as ReadonlyArray<typeof StoredStateEventData.Type>
+}
 const allowedStateKeys = new Set([
   "participant.join",
   "participant.leave",
@@ -456,71 +729,45 @@ const statePolicy = (id: string): OperationPolicy =>
         return yield* stateSnapshot(sql, userId, input)
       }),
     stands: stateStands,
-    undo: (sql, ops, userId, input, before, after) =>
+    // The branch goes on as if the change had never been made: the events it wrote no longer apply
+    // there. Nothing is written in their place, so what was unset is unset again, and a card
+    // swapped back has its own settings, whatever the other version had.
+    undo: (sql, _ops, userId, input, before, _after, made) =>
       Effect.gen(function* () {
-        const old = before.state
-        const now = after.state
-        const data: Array<typeof StoredStateEventData.Type> = []
-        const push = (key: string, value: unknown) => data.push({ key, value } as typeof StoredStateEventData.Type)
-        // Reverse swaps before restoring membership, preserving historical graph and event rows.
         const changes = stateChanges(input)
-        for (const c of [...changes].reverse())
-          if (c.key === "card.swap") push("card.swap", { entity: c.value.replaces, replaces: c.value.entity })
-        // Only undoing a change of the cast puts it back: any other leaves it as it is by now.
-        const cast = changes.some((c) => castKeys.has(c.key))
-        if (
-          cast &&
-          (JSON.stringify(old.participants) !== JSON.stringify(now.participants) ||
-            changes.some((c) => c.key === "card.swap"))
-        ) {
-          for (const id of new Set([...now.participants, ...old.participants]))
-            push("participant.leave", { entity: id })
-          for (const id of old.participants) push("participant.join", { entity: id })
-          for (const id of old.away) if (old.participants.includes(id)) push("away.set", { entity: id, away: true })
-        }
-        if (cast) {
-          push("played_by_me.set", { entities: old.playedByMe })
-          for (const id of old.participants) push("presence.set", { entity: id, present: !old.absent.includes(id) })
-        }
-        for (const c of changes) {
-          if (c.key === "model.binding" || c.key === "model.unbind")
-            push(old.modelBindings[""] ? "model.binding" : "model.unbind", old.modelBindings[""] ?? {})
-          if (c.key === "preset.binding" || c.key === "preset.unbind")
-            push(old.presetBindings[""] ? "preset.binding" : "preset.unbind", old.presetBindings[""] ?? {})
-          if (c.key === "workflow.binding" || c.key === "workflow.unbind")
-            push(old.workflowBinding ? "workflow.binding" : "workflow.unbind", old.workflowBinding ?? {})
-          if (c.key === "slot.preset.binding" || c.key === "slot.preset.unbind") {
-            const { scopeKey } = c.value
-            const chosen = old.slotPresetBindings?.[scopeKey]
-            push(chosen ? "slot.preset.binding" : "slot.preset.unbind", { scopeKey, ...chosen })
+        for (const change of changes)
+          if (change.key === "card.swap") {
+            const fault = swapFault(before.state, change.value)
+            if (fault)
+              return yield* refuseOperation(
+                fault === "nothing"
+                  ? "This swap changed nothing, so there is nothing to undo."
+                  : "Both versions were in the chat before this swap. Change the cast in the chat instead."
+              )
           }
-          if (c.key === "lorebook.embedded") {
-            const { rows } = yield* branchWrites(sql, userId, input.chatId, String(forkOf(input, before)))
-            const entity = cardNow(rows, before.chat.state_seq, c.value.entity)
-            push(c.key, { entity, on: old.embeddedLorebooks[c.value.entity] ?? true })
-          }
-          if (c.key === "lorebook.attach" || c.key === "lorebook.detach") {
-            const previous = old.listedLorebooks.find((r) => r.ref === c.value.ref)
-            push(previous ? (previous.on ? "lorebook.attach" : "lorebook.detach") : "lorebook.remove", c.value)
-          }
-          if (c.key === "agent.enabled") push(c.key, { on: old.agentEnabled })
-          // null: the chat followed the app default, and does again.
-          if (c.key === "agent.tools") push(c.key, { tools: old.agentTools })
-          if (c.key === "cards.rotation") push(c.key, { on: old.cardsRotation ?? false })
-          if (c.key === "reply.order") push(c.key, old.replyOrder ?? "natural")
-          // The tool only ever flips a note's switch (its adapter refuses a no-op), so the
-          // opposite event puts back what the chat sent before, on this branch only.
-          if (c.key === "note.activate") push("note.deactivate", c.value)
-          if (c.key === "note.deactivate") push("note.activate", c.value)
+        const { fork, rows } = yield* branchWrites(sql, userId, input.chatId, String(forkOf(input, before)))
+        const own = yield* writtenEvents(sql, input, before, made)
+        const doubt = "This can't be put back exactly. Change it back in the chat instead."
+        if (changes.some((change) => !own.some((row) => row.key === change.key))) return yield* refuseOperation(doubt)
+        const now = foldState(rows as never)
+        for (const data of broughtBack(changes, before.state, now))
+          yield* checkStateReferences(sql, userId, input.chatId, data, null)
+        const ids = new Set(own.map((row) => settingOf(row, input.scope).id))
+        // Newer events of these settings are only what earlier Undos wrote (`stands`).
+        for (const row of rows)
+          if (row.seq > before.chat.state_seq && ids.has(settingOf(row.data, row.scope).id))
+            yield* writeOverride(
+              sql,
+              { id: fork.id, chatId: input.chatId },
+              { kind: "suppress_event", targetId: row.id, slotId: row.slotId, valueId: null, flag: 1 }
+            )
+        const { rows: left } = yield* branchWrites(sql, userId, input.chatId, fork.id)
+        const restored = foldState(left as never)
+        for (const row of own) {
+          const { of } = settingOf(row, input.scope)
+          if (row.key !== "lorebook.embedded" && !same(of(restored), of(before.state)))
+            return yield* refuseOperation(doubt)
         }
-        yield* ops.AddStateEvents!({
-          userId,
-          chatId: input.chatId,
-          forkId: forkOf(input, before),
-          slotId: input.slotId,
-          displayEnd: input.displayEnd !== false,
-          data
-        })
         return {}
       })
   })
@@ -549,7 +796,7 @@ const unlinkPolicy = (): OperationPolicy => {
         if (owner?.chat) return yield* refuseOperation(elsewhere)
         return snapshot
       }),
-    undo: (sql, ops, userId, input, before, after) => base.undo(sql, ops, userId, at(input), before, after)
+    undo: (sql, ops, userId, input, before, after, made) => base.undo(sql, ops, userId, at(input), before, after, made)
   })
 }
 /** `chat`: the chat whose own note it must be; absent, a chat's own note is refused. */
@@ -633,8 +880,8 @@ const personaSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: { enti
     return { ...snapshot, persona: tagged.length > 0 }
   })
 type PersonaSnapshot = Effect.Success<ReturnType<typeof personaSnapshot>>
-const personaMatches = (current: PersonaSnapshot, expected: PersonaSnapshot) =>
-  current.persona === expected.persona && refSnapshotMatches(current, expected)
+/** By the mark alone: it is no part of the card's text. */
+const personaMatches = (current: PersonaSnapshot, expected: PersonaSnapshot) => current.persona === expected.persona
 const ownTurnSnapshot = (sql: SqlClient.SqlClient, userId: UserId, input: { cardRefId: RefId }) =>
   Effect.gen(function* () {
     const card = yield* refSnapshot(sql, userId, { refId: input.cardRefId })
@@ -794,8 +1041,12 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
     target: (input) => input.entityId,
     before: personaSnapshot,
     matches: personaMatches,
+    inOrder: true,
+    noun: "change of it",
+    refusal: () => Effect.succeed(NEWER_STAYS),
     undo: (sql, ops, userId, input, before) =>
       Effect.gen(function* () {
+        if (!before.persona) yield* stillDefault(sql, userId, input.entityId)
         yield* ops.SetPersona!({ userId, entityId: input.entityId, persona: before.persona })
         // The flag is a tag: the card's document and head stay as they are.
         const now = yield* personaSnapshot(sql, userId, input)
@@ -817,6 +1068,7 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
     // By its name alone: the rest of the row changes with every message and setting.
     matches: (current, expected) => current.title === expected.title && current.title_source === expected.title_source,
     inOrder: true,
+    noun: "rename",
     refusal: () => Effect.succeed("The chat was renamed again since."),
     undo: (sql, _ops, _userId, _input, before) =>
       Effect.gen(function* () {
@@ -911,6 +1163,10 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
   policy<Input<"SetChatPin">, boolean>({
     id: "SetChatPin",
     label: "Changed a chat pin",
+    noun: "pin change",
+    // A pin is there or not: only the order tells the user's own from one of these.
+    inOrder: true,
+    refusal: () => Effect.succeed(NEWER_STAYS),
     capability: "chats.setup",
     kind: "chat.change",
     targetKind: "chat",

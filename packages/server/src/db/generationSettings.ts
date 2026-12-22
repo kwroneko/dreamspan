@@ -17,6 +17,7 @@ import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
 export const DEFAULT_PERSONA = "chat.persona"
 export const DEFAULT_MODEL = "generation.model"
 export const DEFAULT_WORKFLOW = "workflow.default"
+export const WORKFLOW_SLOT_BINDINGS = "workflow.slot_bindings"
 export const DEFAULT_SPLIT_MODE = "generation.split_mode"
 export const DEFAULT_PREP_MODEL = "generation.prep_model"
 export const DEFAULT_PREP_POST_SYNC = "generation.prep_post_sync"
@@ -201,3 +202,14 @@ export const readGlobalRegex = (sql: SqlClient.SqlClient, userId: UserId) =>
     scripts: (value ?? []) as GlobalRegex["scripts"],
     revision
   }))
+
+/** Why settings with a target at or above its maximum can't be stored, or null. */
+export const orderProblem = (s: Record<string, unknown>) => {
+  const over = (target: string, max: string) =>
+    typeof s[target] === "number" && typeof s[max] === "number" && (s[target] as number) >= (s[max] as number)
+  return over("recentTarget", "recentMax")
+    ? `The recent messages' target (${(s.recentTarget as number).toLocaleString("en-US")}) must be below their maximum (${(s.recentMax as number).toLocaleString("en-US")}).`
+    : over("layerTarget", "layerMax")
+      ? `The summary block's target (${(s.layerTarget as number).toLocaleString("en-US")}) must be below its maximum (${(s.layerMax as number).toLocaleString("en-US")}).`
+      : null
+}

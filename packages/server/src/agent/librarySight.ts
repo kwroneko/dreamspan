@@ -14,7 +14,7 @@ import { foldState } from "@dreamspan/shared/state.ts"
 import { Deferred, Effect, Exit } from "effect"
 import type { LibrarySightPosition } from "../db/ops.ts"
 import { askUser, type PermitDeps } from "./approvals.ts"
-import { classOfKind, libraryClassMode, type LibraryClass } from "./capabilities.ts"
+import { libraryClassMode, type LibraryClass } from "./capabilities.ts"
 import { libraryPresetsOf, type SetupInUse, setupInUse } from "./setupInUse.ts"
 import type { ToolContext } from "./tools.ts"
 
@@ -138,32 +138,22 @@ const ownItemsOf = (setup: SetupInUse): ReadonlyArray<string> => [
 
 /**
  * What the story's setup, as a change would leave it, puts in view that isn't yet: each class of it
- * is asked for as if the assistant opened it, so a change never opens what the user keeps from it.
- * `whose`, for the question: “the setup of “Ledger””.
- * Fails with what to tell the model; also when it can't be worked out.
+ * is asked for as if the assistant opened it, so a change never opens what the user keeps from it
+ * (exposures/chatSetupChanges.ts).
  */
-export const openedBySetup = (context: ToolContext, setup: SetupInUse, whose: string) =>
+export const openedBySetup = (context: ToolContext, setup: SetupInUse) =>
   Effect.gen(function* () {
     const { sight, reader, userId } = context
-    if (!sight || !context.storyAt) return []
-    const opened = yield* Effect.gen(function* () {
-      const found: Array<LibraryRef> = []
-      for (const refId of new Set([...ownItemsOf(setup), ...(yield* booksOfSetup(context, setup))])) {
-        const ref = yield* reader
-          .GetLibraryRef({ userId, refId: refId as RefId })
-          .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
-        // A linked book the user deleted opens nothing.
-        if (ref !== null && !(yield* sight.inView(ref.entityId))) found.push(ref)
-      }
-      return found
-    }).pipe(Effect.mapError(() => new Error(CANT_WORK_OUT)))
-    for (const capability of new Set(opened.map((ref) => classOfKind(ref.kind)))) {
-      const names = namedItems(opened.filter((ref) => classOfKind(ref.kind) === capability))
-      const allowed = yield* sight.gate(capability, `It wants to change ${whose}, which lets it open ${names}.`)
-      if (!allowed.ok)
-        return yield* Effect.fail(new Error(`This change would open library items outside your view. ${allowed.text}`))
+    const found: Array<LibraryRef> = []
+    if (!sight || !context.storyAt) return found
+    for (const refId of new Set([...ownItemsOf(setup), ...(yield* booksOfSetup(context, setup))])) {
+      const ref = yield* reader
+        .GetLibraryRef({ userId, refId: refId as RefId })
+        .pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+      // A linked book the user deleted opens nothing.
+      if (ref !== null && !(yield* sight.inView(ref.entityId))) found.push(ref)
     }
-    return opened
+    return found
   })
 /** Said wherever a change is refused because its reach is unknown. */
 export const CANT_WORK_OUT = "The app couldn't work out what this change would open, so it wasn't made. Try again."

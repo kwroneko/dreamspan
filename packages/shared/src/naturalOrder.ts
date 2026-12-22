@@ -105,6 +105,13 @@ export const naturalOrder = <Id>(
 
 /** ST's reply strategies by their `activation_strategy` number, as policy ids (`replyPolicy.ts`). */
 export const ST_REPLY_ORDERS: Readonly<Record<number, string>> = { 0: "natural", 1: "list", 2: "manual", 3: "pooled" }
+/** The reply orders a chat can choose (`reply.order`), by id, as the app's picker names them. */
+export const REPLY_ORDERS = {
+  natural: "Natural order",
+  list: "List order",
+  pooled: "Pooled order",
+  manual: "Manual"
+} as const
 
 /**
  * ST's list order (`activateListOrder`, every member in the group's order), one reply at a time:

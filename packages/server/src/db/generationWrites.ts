@@ -40,14 +40,14 @@ import {
   ownedModel,
   ownedPreset,
   ownedPersona,
-  readDefaults
+  readDefaults,
+  orderProblem
 } from "./generationSettings.ts"
 import { makeDisplayPrefsWriteHandlers } from "./displayPrefs.ts"
 import { makeSourcePrefsWriteHandlers } from "./sourcePrefs.ts"
 import { makeTokenCountingWriteHandlers } from "./tokenCounting.ts"
 import type { WriteOps } from "./ops.ts"
 import { LcmSettingsInvalid } from "@dreamspan/shared/lcm.ts"
-import { orderProblem } from "./lcmEnableWrites.ts"
 import { reconcileEveryRun } from "./scriptJournal.ts"
 import { transaction } from "./tx.ts"
 import { commitStageRun } from "./thinkingPreservation.ts"

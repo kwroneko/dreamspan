@@ -17,24 +17,30 @@ import { changesRegisteredInstructions, checkTypeList, subagentToolCatalog } fro
 import { type Cast, CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import { type GenerationDefaults, GenerationDefaultsChange } from "@dreamspan/shared/generation.ts"
 import type { EntityKind, LibraryRef } from "@dreamspan/shared/library.ts"
+import { REPLY_ORDERS } from "@dreamspan/shared/naturalOrder.ts"
 import type { ToolContext, WorkshopStoryRead } from "../tools.ts"
 import type { OperationExposure } from "../operations.ts"
 import { linkRefusal } from "../librarySight.ts"
 import type { ChatOptions } from "../chatOptions.ts"
-import { gateListing, resolveLibrary } from "../tools/library.ts"
+import { gateListing, peekLibrary, resolveLibrary } from "../tools/library.ts"
 import { classOfKind, LIBRARY_CLASSES, documentClassIds } from "../capabilities.ts"
 import { quotedTitle } from "../steps.ts"
 import { pickerName, setupFacts } from "../setupInUse.ts"
-import { describeCastChange, describeDefaultsChange } from "./setupCards.ts"
+import { keepLabel, keepNotedTitle, notedTitle, replyToolsNow } from "./setupCards.ts"
 import {
   adaptSetupChange,
   bindDefaultsChange,
   bindSetupChange,
+  changeQuestion,
   chosenWorkflow,
-  describeSetupChange,
+  type Find,
+  saidChange,
   setupAt,
   setupChangeSchemas,
-  type SetupPosition
+  type SetupPosition,
+  startChange,
+  workOutChange,
+  workOutDefaults
 } from "./chatSetupChanges.ts"
 import { chatNotesAt } from "../../chat/chatNotesAt.ts"
 import type { ChatNote } from "@dreamspan/shared/chatSetupApi.ts"
@@ -63,9 +69,14 @@ const checkedSubagentTypes = (value: unknown) =>
     if ("rejected" in checked) return yield* fail(checked.rejected)
     return checked.types
   })
-const library = (ctx: ToolContext, kind: EntityKind, value: unknown) =>
+const library = (
+  ctx: ToolContext,
+  kind: EntityKind,
+  value: unknown,
+  asks?: (matches: ReadonlyArray<LibraryRef>) => Effect.Effect<string | null, unknown>
+) =>
   Effect.gen(function* () {
-    const found = yield* resolveLibrary(ctx, kind, String(value))
+    const found = yield* resolveLibrary(ctx, kind, String(value), asks)
     if ("error" in found) return yield* fail(found.error)
     const key = `operation:proof:${ctx.toolCallId}`
     const proof = (ctx.cache.get(key) ?? {}) as { chat?: unknown; refs?: unknown[] }
@@ -77,6 +88,46 @@ const library = (ctx: ToolContext, kind: EntityKind, value: unknown) =>
       ]
     })
     return found.ref
+  })
+/**
+ * A change with the items it names resolved. One outside view is asked for with the whole change in
+ * the question (`workOut`), which `resolve` gives beforehand by a look nothing is told of.
+ */
+const resolvedChange = <A>(
+  ctx: ToolContext,
+  resolve: (ctx: ToolContext, find: Find) => Effect.Effect<A, unknown>,
+  workOut: (change: A) => Parameters<typeof changeQuestion>[3]
+) =>
+  Effect.gen(function* () {
+    yield* startChange(ctx)
+    const question = (kind: EntityKind) =>
+      Effect.gen(function* () {
+        const named: Array<LibraryRef> = []
+        const { sight: _asks, ...silent } = ctx
+        const change = yield* resolve(silent, (of, value) =>
+          Effect.gen(function* () {
+            const ref = yield* peekLibrary(ctx, of, String(value))
+            if (ref === null) return yield* fail("No one item has that name.")
+            named.push(ref)
+            keepLabel(ctx, ref)
+            return ref
+          })
+        )
+        return yield* changeQuestion(ctx, kind, named, workOut(change))
+      }).pipe(
+        // The call can't make its change then, and says why once the user let it look.
+        Effect.orElseSucceed(() => null)
+      )
+    return yield* resolve(ctx, (kind, value, check) =>
+      Effect.gen(function* () {
+        const ref = yield* library(ctx, kind, value, (matches) =>
+          Effect.andThen(check ? check(matches) : Effect.void, question(kind))
+        )
+        if (check) yield* check([ref])
+        keepLabel(ctx, ref)
+        return ref
+      })
+    )
   })
 export const resolveChat = (ctx: ToolContext, value: unknown) =>
   Effect.gen(function* () {
@@ -190,6 +241,11 @@ const chatStep = (ctx: ToolContext) => {
   const title = provedTitle(ctx)
   return title === undefined ? undefined : quotedTitle(title)
 }
+/** The card of a change to a chat or the defaults, in the words it was last worked out with. */
+const cardOf = (ctx: ToolContext) => {
+  const { title, rows } = saidChange(ctx)
+  return { title, rows }
+}
 const provedBranch = (ctx: ToolContext) => {
   const proof = ctx.cache.get(`operation:proof:${ctx.toolCallId}`) as { branchLabel?: string } | undefined
   return proof?.branchLabel === undefined ? "The chat's current branch" : `Branch “${proof.branchLabel}”`
@@ -226,7 +282,7 @@ const noteOfChat = (ctx: ToolContext, position: SetupPosition, value: unknown) =
       ? byId
       : notes.filter((n) => noteTitle(n).toLocaleLowerCase() === wanted.toLocaleLowerCase())
     if (found.length !== 1) return yield* fail("Choose one note by its id from list_chat_notes.")
-    ctx.cache.set(`note:title:${ctx.toolCallId}`, noteTitle(found[0]!))
+    keepNotedTitle(ctx, noteTitle(found[0]!))
     return found[0]!
   })
 const noteTitle = (note: Pick<ChatNote, "doc" | "ref">) => String(note.doc.title ?? note.ref.label)
@@ -241,7 +297,6 @@ const ownNoteOfChat = (ctx: ToolContext, args: Record<string, unknown>) =>
       return yield* fail("This note is part of a moved group. Change it in the chat's Notes.")
     return { position, note }
   })
-const notedTitle = (ctx: ToolContext) => String(ctx.cache.get(`note:title:${ctx.toolCallId}`) ?? "")
 const noteStep = (ctx: ToolContext) => (notedTitle(ctx) ? quotedTitle(notedTitle(ctx)) : undefined)
 const exposure = (
   id: string,
@@ -300,11 +355,38 @@ const castWithSetup = (cast: Cast, ctx: ToolContext, at: SetupPosition) =>
     // First, so a long cast cut short never loses it.
     return { ...(yield* setupFacts(ctx, setup)), ...rest }
   })
-/** The app's own change for what the assistant names, with its library items resolved and allowed. */
-const adaptCastChange = (args: Record<string, unknown>, ctx: ToolContext, position: SetupPosition) =>
+/** What a change of the cast can't do, refused before anything is asked. */
+const castCheck = (ctx: ToolContext, position: SetupPosition, change: Record<string, unknown>, key: string) => {
+  const given = `“${String(change[key])}”`
+  if (change._tag === "Leave" || key === "replaces")
+    return (cards: ReadonlyArray<LibraryRef>) =>
+      Effect.gen(function* () {
+        const { participants, playedByMe } = (yield* setupAt(ctx, position)).state
+        // Only a character's place can be swapped, never the persona's.
+        const here = key === "replaces" ? participants : [...participants, ...playedByMe]
+        if (!cards.some(({ entityId }) => here.includes(entityId)))
+          return yield* fail(`${given} isn't in this chat, so there is nothing to do. get_cast tells who is.`)
+      })
+  if (change._tag !== "Swap") return undefined
+  return (cards: ReadonlyArray<LibraryRef>) =>
+    Effect.gen(function* () {
+      const old = change.replaces as EntityId
+      const { members } = yield* ctx.reader.CardFamily({ userId: ctx.userId, entityId: old })
+      const versions = cards.filter(({ entityId }) => members.some((member) => member.entityId === entityId))
+      const { participants } = (yield* setupAt(ctx, position)).state
+      if (versions.length > 0 && versions.every(({ entityId }) => participants.includes(entityId)))
+        return yield* fail(`${given} is already in this chat. Use Leave to take the other version out.`)
+      if (versions.length === 0)
+        return yield* fail(
+          `Only another version of the same card can be swapped in, and ${given} isn't one. Use Join and Leave to change who is in the chat.`
+        )
+    })
+}
+/** The app's own change for what the assistant names, with its library items resolved by `find`. */
+const adaptCastChange = (args: Record<string, unknown>, ctx: ToolContext, position: SetupPosition, find: Find) =>
   Effect.gen(function* () {
     const change = { ...(args.change as Record<string, unknown>) }
-    const setup = yield* adaptSetupChange(ctx, position, change, (kind, value) => library(ctx, kind, value))
+    const setup = yield* adaptSetupChange(ctx, position, change, find)
     if (setup !== null)
       return {
         ...position,
@@ -325,9 +407,19 @@ const adaptCastChange = (args: Record<string, unknown>, ctx: ToolContext, positi
         )
       }
     }
-    for (const key of ["entityId", "replaces"])
-      if (change[key]) change[key] = (yield* library(ctx, "card", change[key])).entityId
-    if (change.ref) change.ref = (yield* library(ctx, change._tag === "Preset" ? "preset" : "lorebook", change.ref)).id
+    for (const key of ["replaces", "entityId"])
+      if (change[key]) change[key] = (yield* find("card", change[key], castCheck(ctx, position, change, key))).entityId
+    if (change.ref) change.ref = (yield* find(change._tag === "Preset" ? "preset" : "lorebook", change.ref)).id
+    if (change._tag === "ReplyOrder" && !Object.hasOwn(REPLY_ORDERS, String(change.order)))
+      return yield* fail(`There is no such reply order. Choose one of: ${Object.keys(REPLY_ORDERS).join(", ")}.`)
+    if (change._tag === "AgentTools" && change.tools !== null) {
+      const offered = (yield* replyToolsNow()).map((tool) => tool.id)
+      const unknown = (change.tools as ReadonlyArray<string>).filter((id) => !offered.includes(id))
+      if (unknown.length > 0)
+        return yield* fail(
+          `A chat's replies have no such tool: ${unknown.join(", ")}. Choose from: ${offered.join(", ")}.`
+        )
+    }
     if (change._tag === "Model") {
       const connections = (yield* ctx.reader.ListConnections({ userId: ctx.userId })).filter((c) => !c.disabled)
       const matches = connections.filter(
@@ -371,24 +463,15 @@ export const exposedCastChanges = changeSchemas.map((s) => s.fields._tag.ast.lit
 export const builtinOperationExposures: readonly OperationExposure[] = [
   exposure("rename_chat", "RenameChat", "chats.setup", "setup", "Rename a chat", {
     parameters: Schema.Struct({ chat: name, name: label }),
-    adapt: (args, ctx) => chatPayload(ctx, args).pipe(Effect.map(({ chatId }) => ({ chatId, name: args.name })))
+    adapt: (args, ctx) => chatPayload(ctx, args).pipe(Effect.map(({ chatId }) => ({ chatId, name: args.name }))),
+    describe: ({ name }, ctx) => Effect.succeed({ title: `Rename “${provedChat(ctx)}” to “${String(name)}”`, rows: [] })
   }),
   exposure("change_chat", "ChangeCast", "chats.setup", "setup", "Change a chat's cast or settings", {
     parameters: Schema.Struct({ chat: name, change: Schema.Union(changeSchemas) }),
     description:
       "Changes a chat's cast or settings from the position shown on, on this branch only. Preset and Model lock one to the chat; DefaultPreset and DefaultModel unlock it, so it follows the default again. The result is the setup now in use, as get_cast tells it. Uses your saved items only. Ambiguous names must be replaced with an id. Changes have Undo.",
     // Every change names what it chooses and where; none shows its raw arguments.
-    describe: (payload, ctx) =>
-      Effect.gen(function* () {
-        const change = payload.change as CastChange
-        const chat = provedChat(ctx)
-        if (change._tag === "Note")
-          return {
-            title: `Switch ${change.active ? "on" : "off"} the note “${notedTitle(ctx)}” in “${chat}”`,
-            rows: []
-          }
-        return (yield* describeSetupChange(payload, ctx, chat)) ?? (yield* describeCastChange(ctx, change, chat))
-      }),
+    describe: (_payload, ctx) => Effect.succeed(cardOf(ctx)),
     stepTitle: chatStep,
     // The change is saved by now: what can't be read again is left as the operation gave it.
     enrich: (cast, ctx) => {
@@ -399,7 +482,11 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
       Effect.gen(function* () {
         const position = yield* chatPayload(ctx, args)
         ctx.cache.set(`cast:at:${ctx.toolCallId}`, position)
-        const prepared = yield* adaptCastChange(args, ctx, position)
+        const prepared = yield* resolvedChange(
+          ctx,
+          (of, find) => adaptCastChange(args, of, position, find),
+          ({ change }) => workOutChange(ctx, position, change)
+        )
         yield* bindSetupChange(ctx, position, prepared.change)
         return prepared
       })
@@ -544,7 +631,9 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
   exposure("set_chat_pin", "SetChatPin", "chats.setup", "setup", "Pin or unpin a chat", {
     parameters: Schema.Struct({ chat: name, pinned: Schema.Boolean }),
     adapt: (args, ctx) =>
-      chatPayload(ctx, args).pipe(Effect.map(({ chatId, slotId }) => ({ chatId, leaf: slotId, pinned: args.pinned })))
+      chatPayload(ctx, args).pipe(Effect.map(({ chatId, slotId }) => ({ chatId, leaf: slotId, pinned: args.pinned }))),
+    describe: ({ pinned }, ctx) =>
+      Effect.succeed({ title: `${pinned ? "Pin" : "Unpin"} “${provedChat(ctx)}”`, rows: [] })
   }),
   exposure(
     "change_generation_defaults",
@@ -562,19 +651,25 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
         Effect.gen(function* () {
           const given = args.change as GenerationDefaultsChange
           const { persona, preset, workflow, lcm } = given
-          const find = (kind: EntityKind, value: unknown) => library(ctx, kind, value)
           // Chosen like any library item: one outside view needs its class first.
-          const change = {
-            ...given,
-            ...(persona ? { persona: (yield* find("card", persona)).entityId } : {}),
-            ...(preset ? { preset: (yield* find("preset", preset)).id } : {}),
-            ...(workflow ? { workflow: yield* chosenWorkflow(ctx, find, workflow) } : {}),
-            ...(lcm?.preset ? { lcm: { ...lcm, preset: (yield* find("preset", lcm.preset)).id } } : {})
-          }
+          const change = yield* resolvedChange(
+            ctx,
+            (of, find) =>
+              Effect.gen(function* () {
+                return {
+                  ...given,
+                  ...(persona ? { persona: (yield* find("card", persona)).entityId } : {}),
+                  ...(preset ? { preset: (yield* find("preset", preset)).id } : {}),
+                  ...(workflow ? { workflow: yield* chosenWorkflow(of, find, workflow) } : {}),
+                  ...(lcm?.preset ? { lcm: { ...lcm, preset: (yield* find("preset", lcm.preset)).id } } : {})
+                }
+              }),
+            (changed) => workOutDefaults(ctx, changed)
+          )
           yield* bindDefaultsChange(ctx, change)
           return { change }
         }),
-      describe: (payload, ctx) => describeDefaultsChange(ctx, payload.change as GenerationDefaultsChange),
+      describe: (_payload, ctx) => Effect.succeed(cardOf(ctx)),
       render: (result) => {
         const { javaScript: _user, ...defaults } = result as GenerationDefaults
         return JSON.stringify(defaults)

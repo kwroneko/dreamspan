@@ -65,23 +65,45 @@ export const cardSightRefusal = Effect.fnUntraced(function* (context: ToolContex
   return allowed.ok ? null : allowed.text
 })
 
+/** Every item of the kind, and those a name, library id or entity id means. */
+const matching = (context: ToolContext, kind: EntityKind, name: string) =>
+  Effect.gen(function* () {
+    const refs = [...(yield* entries(context, kind)), ...(yield* entries(context, kind, true))]
+    const id = refs.find((ref) => ref.id === name || ref.entityId === name)
+    const matches = id ? [id] : refs.filter((ref) => ref.label.toLocaleLowerCase() === name.toLocaleLowerCase())
+    const { sight } = context
+    const seen = sight ? yield* Effect.filter(matches, (ref) => sight.inView(ref.entityId)) : []
+    return { refs, matches, seen }
+  })
+/** The one item a name means, or null, without asking: for the app's own words to the user, never for the model. */
+export const peekLibrary = (context: ToolContext, kind: EntityKind, name: string) =>
+  Effect.map(matching(context, kind, name), ({ matches, seen }) =>
+    seen.length === 1 ? seen[0]! : matches.length === 1 ? matches[0]! : null
+  )
 /**
  * A library item by name, library id or entity id, through what the reply may see
  * (spec/WORKSHOP-CARDS.md §2): an item in view resolves without asking; anything else, a miss or
  * an ambiguous name included, asks the kind's class first, so no name outside view is told
  * before the user allows it. Every library tool, setup tool and version tool resolves here.
+ * `asks`: the question's own words, from the items the name may mean, where a call does more than
+ * open one (null: the usual words). What it fails with is told to the model instead of asking.
  */
-export const resolveLibrary = (context: ToolContext, kind: EntityKind, name: string) =>
+export const resolveLibrary = <E = never>(
+  context: ToolContext,
+  kind: EntityKind,
+  name: string,
+  asks?: (matches: ReadonlyArray<LibraryRef>) => Effect.Effect<string | null, E>
+) =>
   Effect.gen(function* () {
-    const refs = [...(yield* entries(context, kind)), ...(yield* entries(context, kind, true))]
-    const id = refs.find((ref) => ref.id === name || ref.entityId === name)
-    const matches = id ? [id] : refs.filter((ref) => ref.label.toLocaleLowerCase() === name.toLocaleLowerCase())
+    const { refs, matches, seen } = yield* matching(context, kind, name)
     if (context.sight) {
-      const sight = context.sight
-      const seen = yield* Effect.filter(matches, (ref) => sight.inView(ref.entityId))
       if (seen.length === 1) return { ref: seen[0]! }
       const shown = matches.length === 1 ? matches[0]!.label : name
-      const allowed = yield* sight.gate(classOfKind(kind), `It wants to open the ${kindNoun[kind]} “${shown}”.`)
+      const line = asks ? yield* asks(matches) : null
+      const allowed = yield* context.sight.gate(
+        classOfKind(kind),
+        line ?? `It wants to open the ${kindNoun[kind]} “${shown}”.`
+      )
       if (!allowed.ok) return { error: allowed.text }
     }
     return matches.length === 1

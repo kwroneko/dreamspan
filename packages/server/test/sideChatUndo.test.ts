@@ -204,7 +204,7 @@ describe("Undo of a reply that changed the setup and a note", () => {
       assert.isUndefined((yield* cast(f)).workflowBinding)
       assert.strictEqual((yield* cast(f)).preset, next.id)
       const why = (yield* Effect.flip(f.api.UndoRolloutEffect(preset!))) as { message: string }
-      assert.strictEqual(why.message, "This was changed again since, so the newer choice stays.")
+      assert.strictEqual(why.message, "Undo the later preset change first.")
       yield* undoNewest(f, workshop)
       yield* undoNewest(f, workshop)
       assert.deepStrictEqual(yield* standing(f, note.id), before)
@@ -230,7 +230,7 @@ describe("Undo of a reply that changed the setup and a note", () => {
           ]
         ],
         ["Changed the chat's workflow", { _tag: "Workflow", ref: GM }, [{ _tag: "Workflow", ref: "builtin:ttrpg-gm" }]],
-        ["Changed a chat's cast or settings", { _tag: "Leave", entityId }, [{ _tag: "Join", entityId }]]
+        ["Took ", { _tag: "Leave", entityId }, [{ _tag: "Join", entityId }]]
       ]
       for (const [title, change, byHand] of changes) {
         yield* run(f, workshop, [setup(f, change), edit(f, (yield* noteOf(f, note.id))!.ref, title)])
@@ -447,11 +447,11 @@ describe("what a change's row and step say", () => {
         "Changed the chat's model to Other Model",
         `Unlocked the chat's model (now ${model.key})`,
         `Changed the chat's workflow to ${GM}`,
-        "Changed a stage's preset to Noir prose",
-        "Changed a stage's preset to the chat's own",
+        "Changed the stages' preset to Noir prose",
+        "Changed the stages' preset to the chat's own",
         said[7]!
       ])
-      assert.match(said[7]!, /^Unlocked a stage's preset \(now .+\)$/)
+      assert.match(said[7]!, /^Unlocked the stages' preset \(now .+\)$/)
       assert.isTrue((yield* pending(f, workshop)).every((e) => e.title.startsWith(String(e.undo!.scopeTitle))))
       yield* f.api.RenameRef({ refId: own.id, label: "Renamed", subtitle: "", expectedRowVersion: own.rowVersion })
       assert.deepStrictEqual(yield* titles, said)
@@ -460,6 +460,95 @@ describe("what a change's row and step say", () => {
       yield* f.api.ChangeGenerationDefaults({ change: { preset: null } })
       yield* run(f, workshop, [setup(f, { _tag: "DefaultPreset" })])
       assert.strictEqual((yield* titles).at(-1), `Unlocked the chat's preset (now ${DEFAULT})`)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("rows name what each change did, and an older one says what to undo first", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const { api } = f
+      const mira = f.story.mira.ref
+      const own = yield* f.preset("Noir prose", "NOIR WORDS")
+      const card = (name: string) => api.CreateCard({ label: name, name })
+      const [ren, sable] = [yield* card("Ren"), yield* card("Sable")]
+      const older = yield* api.ForkCard({ refId: ren.id, name: "Older Ren", nickname: "", characterVersion: "" })
+      const lore = yield* api.CreateLorebook({ label: "Outside lore" })
+      const note = yield* makeNote(f)
+      const workshop = yield* f.beside([
+        ...PRESETS,
+        { capability: "library.cards", mode: "allow" },
+        { capability: "library.lorebooks", mode: "allow" }
+      ])
+      const rows: ReadonlyArray<readonly [Record<string, unknown>, string, string]> = [
+        [{ _tag: "Join", entityId: ren.id }, "Added Ren", "cast"],
+        [{ _tag: "Join", entityId: sable.id }, "Added Sable", "cast"],
+        [{ _tag: "Swap", entityId: older.id, replaces: ren.id }, "Replaced Ren with Older Ren", "cast"],
+        [{ _tag: "Leave", entityId: sable.id }, "Took out Sable", "cast"],
+        [{ _tag: "Persona", entityId: sable.id }, "Changed your persona to Sable", "cast"],
+        [{ _tag: "Lorebook", ref: lore.id, active: true }, "Switched on the lorebook Outside lore", "lorebook"],
+        [{ _tag: "Lorebook", ref: lore.id, active: false }, "Switched off the lorebook Outside lore", "lorebook"],
+        [
+          { _tag: "CardLorebook", entityId: mira.id, on: false },
+          `Switched off ${mira.label}'s own lorebook`,
+          "lorebook"
+        ],
+        [{ _tag: "CardLorebook", entityId: mira.id, on: true }, `Switched on ${mira.label}'s own lorebook`, "lorebook"],
+        [{ _tag: "Note", note: note.id, active: false }, "Switched off the note Weather", "note"],
+        [{ _tag: "Note", note: note.id, active: true }, "Switched on the note Weather", "note"],
+        [{ _tag: "ReplyOrder", order: "list" }, "Changed who replies to List order", "reply order"],
+        [{ _tag: "ReplyOrder", order: "manual" }, "Changed who replies to Manual", "reply order"],
+        [{ _tag: "CardsRotation", on: true }, "Turned on card swap", "card swap"],
+        [{ _tag: "CardsRotation", on: false }, "Turned off card swap", "card swap"],
+        [{ _tag: "AgentEnabled", on: true }, "Turned on tools for replies", "tools"],
+        [{ _tag: "AgentEnabled", on: false }, "Turned off tools for replies", "tools"],
+        [{ _tag: "AgentTools", tools: ["roll_dice", "search_chat"] }, "Chose 2 tools for replies", "tools"],
+        [{ _tag: "AgentTools", tools: null }, "Went back to the app's default tools for replies", "tools"],
+        [{ _tag: "Preset", ref: own.id }, "Changed the chat's preset to Noir prose", "preset"],
+        [{ _tag: "DefaultPreset" }, "Unlocked the chat's preset (now Preset)", "preset"]
+      ]
+      yield* run(
+        f,
+        workshop,
+        rows.map(([change]) => setup(f, change))
+      )
+      const made = [...(yield* pending(f, workshop))].reverse()
+      assert.deepStrictEqual(
+        made.map((row) => row.title.split(" · ")[0]),
+        rows.map(([, title]) => title)
+      )
+      const what = ([change, , setting]: (typeof rows)[number]) =>
+        setting === "cast" || setting === "preset"
+          ? setting
+          : [change._tag, change.ref, change.entityId, change.note].join(" ")
+      for (const [at, row] of rows.entries()) {
+        const [, title, setting] = row
+        if (!rows.slice(at + 1).some((later) => what(later) === what(row))) continue
+        const message = ((yield* Effect.flip(api.UndoRolloutEffect(made[at]!))) as { message: string }).message
+        assert.strictEqual(message, `Undo the later ${setting} change first.`, title)
+      }
+      const report = yield* undoAll(f, workshop)
+      assert.deepStrictEqual(report.refused, [])
+      // The user's own in between is theirs, not the assistant's.
+      yield* run(f, workshop, [setup(f, { _tag: "Join", entityId: ren.id })])
+      yield* f.change({ _tag: "Join", entityId: sable.entityId })
+      yield* run(f, workshop, [setup(f, { _tag: "Leave", entityId: sable.id })])
+      assert.strictEqual(yield* refusal(f, workshop, "Added Ren"), TAKEN)
+      const refused = yield* undoAll(f, workshop)
+      assert.deepStrictEqual(refused.refused, [])
+      assert.strictEqual(yield* refusal(f, workshop, "Added Ren"), TAKEN)
+      // A name and a pin go the same way.
+      const chat = f.story.chat.id
+      yield* run(f, workshop, [
+        ["rename_chat", { chat, name: "One" }],
+        ["rename_chat", { chat, name: "Two" }],
+        ["set_chat_pin", { chat, pinned: true }],
+        ["set_chat_pin", { chat, pinned: false }]
+      ])
+      const [, pin, , rename] = yield* pending(f, workshop)
+      const why = (effect: typeof pin) =>
+        Effect.map(Effect.flip(api.UndoRolloutEffect(effect!)), (error) => (error as { message: string }).message)
+      assert.strictEqual(yield* why(pin), "Undo the later pin change first.")
+      assert.strictEqual(yield* why(rename), "Undo the later rename first.")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
@@ -670,7 +759,7 @@ describe("an equal newer choice", () => {
       yield* run(f, workshop, [setup(f, { _tag: "CardLorebook", entityId, on: false })])
       yield* f.change({ _tag: "CardLorebook", entityId, on: true })
       yield* f.change({ _tag: "CardLorebook", entityId, on: false })
-      assert.strictEqual(yield* refusal(f, workshop, "Changed a chat's cast"), TAKEN)
+      assert.strictEqual(yield* refusal(f, workshop, "Switched off"), TAKEN)
       assert.deepStrictEqual(yield* off, [entityId])
 
       // Swapping the card itself is no newer choice: Undo follows it to the card there now.
@@ -836,12 +925,208 @@ describe("Undo of the rest", () => {
       assert.deepStrictEqual(yield* defaults, own)
       // The user's newer choice stays.
       yield* run(f, workshop, calls)
-      yield* f.api.ChangeGenerationDefaults({ change: { thinkingDefaults: { workshop: { mode: "all" } } } })
+      yield* f.api.ChangeGenerationDefaults({ change: { thinkingDefaults: { rp: { mode: "off" } } } })
       const newer = yield* defaults
       yield* Effect.flip(undoNewest(f, workshop))
       assert.deepStrictEqual(yield* defaults, newer)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  /** Everything one Undo could disturb: every default as it is saved, and the whole chat. */
+  const everything = (f: Fixture, note: string) =>
+    Effect.gen(function* () {
+      return { defaults: yield* f.api.GetGenerationDefaults(), chat: yield* standing(f, note) }
+    })
+  type Defaults = Record<string, unknown>
+  const defaultsTo = (change: Defaults): Step => ["change_generation_defaults", { change }]
+
+  it.live("takes back one default and leaves every other, and the chat, as it is by now", () =>
+    Effect.gen(function* () {
+      const f = yield* besideStory
+      const { api } = f
+      const noir = yield* f.preset("Noir prose", "NOIR WORDS")
+      const pulp = yield* f.preset("Pulp prose", "PULP WORDS")
+      const other = yield* api.AddUserModel({ connectionId: f.story.connection.id, key: "other", overrides: {} })
+      const choice = { connection: f.story.connection.id, model: other.id }
+      const mira = f.story.mira.ref.entityId
+      const note = yield* makeNote(f)
+      const set = (change: Defaults) => api.ChangeGenerationDefaults({ change } as never)
+      /** What the assistant sets, the row, and what the user sets after it. */
+      const each: ReadonlyArray<readonly [Defaults, string, Defaults]> = [
+        [{ preset: noir.id }, "Changed the default preset to Noir prose", { workflow: "builtin:ttrpg-gm" }],
+        [{ workflow: "builtin:ttrpg-gm" }, `Changed the default workflow to ${GM}`, { preset: pulp.id }],
+        [{ model: choice }, "Changed the default model to ", { judgeEndings: true }],
+        [{ judge: choice }, "Changed the default “Refusal judge” to ", { model: choice }],
+        [
+          { thinkingDefaults: { rp: { mode: "all" } } },
+          "Changed the default “Kept thinking in stories” to All",
+          { preset: pulp.id }
+        ],
+        [
+          { thinkingDefaults: { rp: { mode: "all" } } },
+          "Changed the default “Kept thinking in stories” to All",
+          { thinkingDefaults: { rp: { mode: "all" }, workshop: { mode: "off" } } }
+        ],
+        [
+          { lcm: { leafTarget: 600 } },
+          "Changed the default “Summary length” to 600 tokens",
+          { lcm: { withNotes: true }, summarizer: choice }
+        ],
+        [{ summarizer: choice }, "Changed the default “Summary model” to ", { tail: "Be brief.", workflow: null }]
+      ]
+      const workshop = yield* f.beside(PRESETS)
+      const fields = (value: object) => ({ ...value }) as Defaults
+      for (const start of [
+        {},
+        { preset: pulp.id, thinkingDefaults: { workshop: { mode: "last_n", lastN: 2 } }, lcm: { enabled: true } }
+      ])
+        for (const [change, title, byHand] of each) {
+          yield* set({
+            preset: null,
+            workflow: null,
+            model: { connection: f.story.connection.id, model: f.story.model.id },
+            judge: null,
+            judgeEndings: false,
+            summarizer: null,
+            tail: null,
+            thinkingDefaults: null,
+            lcm: { leafTarget: null, withNotes: null, enabled: false },
+            ...start
+          })
+          const before = yield* everything(f, note.id)
+          // Kept thinking is chosen as a whole: what is there for workshops is sent along.
+          const kept = change.thinkingDefaults && "thinkingDefaults" in start ? start.thinkingDefaults : {}
+          const sent = change.thinkingDefaults ? { thinkingDefaults: { ...kept, ...change.thinkingDefaults } } : change
+          yield* run(f, workshop, [defaultsTo(sent)])
+          const row = yield* newest(f, workshop)
+          assert.isTrue(row.title.startsWith(title), `${row.title} / ${title}`)
+          yield* set(byHand)
+          yield* f.change({ _tag: "Presence", entityId: mira, present: (yield* cast(f)).absent.includes(mira) })
+          const now = yield* everything(f, note.id)
+          const undone = yield* Effect.exit(undoNewest(f, workshop))
+          assert.strictEqual(
+            undone._tag,
+            "Success",
+            `${title} after ${JSON.stringify(start)}: ${JSON.stringify(undone)}`
+          )
+          const after = yield* everything(f, note.id)
+          assert.deepStrictEqual(after.chat, now.chat, title)
+          // What it changed is as before it, and nothing else moved.
+          const expected = fields(now.defaults)
+          const parts = { ...change, ...(change.lcm as Defaults | undefined) }
+          for (const key of Object.keys(change))
+            if (key in before.defaults && key !== "lcm") expected[key] = before.defaults[key as "preset"]
+            else if (key !== "lcm") delete expected[key]
+          if (change.lcm || change.summarizer) {
+            const lcm = fields(now.defaults.lcm ?? {})
+            for (const key of Object.keys(parts))
+              if (key !== "lcm") {
+                delete lcm[key]
+                const old = fields(before.defaults.lcm ?? {})[key]
+                if (old !== undefined) lcm[key] = old
+              }
+            expected.lcm = lcm
+          }
+          if (change.thinkingDefaults) {
+            const { rp: _gone, ...rest } = (now.defaults.thinkingDefaults ?? {}) as Defaults
+            const own = (before.defaults.thinkingDefaults ?? {}) as Defaults
+            const left = { ...own, ...rest, ...("rp" in own ? { rp: own.rp } : {}) }
+            if (Object.keys(left).length > 0) expected.thinkingDefaults = left
+            else delete expected.thinkingDefaults
+          }
+          assert.deepStrictEqual(fields(after.defaults), expected, title)
+        }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("a newer choice of the same default stays, and the assistant's own later one goes first", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const f = yield* besideStory
+      const { api } = f
+      const [a, b, c] = [
+        yield* f.preset("Noir prose", "NOIR WORDS"),
+        yield* f.preset("Pulp prose", "PULP WORDS"),
+        yield* f.preset("Tide prose", "TIDE WORDS")
+      ]
+      const defaults = api.GetGenerationDefaults()
+      const workshop = yield* f.beside(PRESETS)
+      const undo = (title: string) =>
+        Effect.gen(function* () {
+          const row = (yield* pending(f, workshop)).find((effect) => effect.title === title)
+          assert.isDefined(row, title)
+          return yield* api.UndoRolloutEffect(row!)
+        })
+      const to = (name: string) => `Changed the default preset to ${name}`
+      const first = yield* defaults
+      const cases: ReadonlyArray<readonly [Defaults, Defaults, Defaults, string]> = [
+        [{ preset: a.id }, { preset: b.id }, { preset: c.id }, "Undo the later default preset change first."],
+        [
+          { lcm: { leafTarget: 600 } },
+          { lcm: { leafTarget: 700 } },
+          { lcm: { leafTarget: 800 } },
+          "Undo the later summary settings change first."
+        ],
+        [
+          { thinkingDefaults: { rp: { mode: "all" } } },
+          { thinkingDefaults: { rp: { mode: "off" } } },
+          { thinkingDefaults: { rp: { mode: "last_n", lastN: 4 } } },
+          "Undo the later kept thinking change first."
+        ]
+      ]
+      for (const [one, two, byHand, own] of cases) {
+        const start = yield* defaults
+        yield* run(f, workshop, [defaultsTo(one), defaultsTo({ workflow: "builtin:ttrpg-gm" }), defaultsTo(two)])
+        const [, workflow, older] = yield* pending(f, workshop)
+        const now = yield* defaults
+        assert.strictEqual(((yield* Effect.flip(api.UndoRolloutEffect(older!))) as { message: string }).message, own)
+        assert.deepStrictEqual(yield* defaults, now)
+        // Another of its own doesn't hold any back.
+        yield* api.UndoRolloutEffect(workflow!)
+        const { workflow: _gone, ...rest } = { ...now }
+        assert.deepStrictEqual({ ...(yield* defaults) }, {
+          ...rest,
+          ...(start.workflow === undefined ? {} : { workflow: start.workflow })
+        } as never)
+        yield* undoNewest(f, workshop)
+        yield* undoNewest(f, workshop)
+        assert.deepStrictEqual(yield* defaults, start)
+        // The user's own comes first, whatever the assistant did before it.
+        yield* run(f, workshop, [defaultsTo(one)])
+        yield* api.ChangeGenerationDefaults({ change: byHand } as never)
+        const chosen = yield* defaults
+        assert.strictEqual(yield* refusal(f, workshop, "Changed the default"), TAKEN)
+        yield* run(f, workshop, [defaultsTo(two)])
+        const [, stuck] = yield* pending(f, workshop)
+        assert.strictEqual(((yield* Effect.flip(api.UndoRolloutEffect(stuck!))) as { message: string }).message, TAKEN)
+        yield* undoNewest(f, workshop)
+        assert.deepStrictEqual(yield* defaults, chosen)
+        yield* api.ChangeGenerationDefaults({
+          change: { preset: first.preset ?? null, thinkingDefaults: null, lcm: { leafTarget: null } } as never
+        })
+        yield* fixtureSql(config.dataDir, [
+          { sql: "UPDATE rollout_effects SET undone_at = created_at, undo_result_json = '{}' WHERE undone_at IS NULL" }
+        ])
+      }
+      // Set again by the user to the very same preset: still their newer choice.
+      yield* run(f, workshop, [defaultsTo({ preset: a.id })])
+      yield* api.ChangeGenerationDefaults({ change: { preset: a.id } })
+      assert.strictEqual(yield* refusal(f, workshop, to("Noir prose")), TAKEN)
+      yield* api.ChangeGenerationDefaults({ change: { workflow: "builtin:plain" } })
+      assert.strictEqual(yield* refusal(f, workshop, to("Noir prose")), TAKEN)
+      // A row from before a default's earlier value was kept says so, also after another one changed.
+      yield* run(f, workshop, [defaultsTo({ workflow: "builtin:ttrpg-gm" })])
+      yield* forget(config.dataDir, "workflow.default")
+      yield* api.ChangeGenerationDefaults({ change: { judgeEndings: true } })
+      const kept = yield* defaults
+      const why = (yield* Effect.flip(undoNewest(f, workshop))) as { message: string }
+      assert.strictEqual(why.message, "The earlier default wasn't kept. Choose it in Settings.")
+      assert.deepStrictEqual(yield* defaults, kept)
+      // Named as it was made: a later rename leaves the row.
+      yield* run(f, workshop, [defaultsTo({ preset: b.id })])
+      yield* undo(to("Pulp prose"))
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
 
   it.live("following the default model again goes back to the model the chat was locked to", () =>
     Effect.gen(function* () {
