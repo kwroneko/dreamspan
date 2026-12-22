@@ -1,7 +1,12 @@
 // Custom transcript messages are shared by the live loop and the pure resume/step helpers.
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Message } from "@earendil-works/pi-ai"
-import { activeNativeRunCompaction, compactedTranscript, type RunSummary } from "./compaction.ts"
+import {
+  activeNativeRunCompaction,
+  compactedTranscript,
+  type ProjectionOptions,
+  type RunSummary
+} from "./compaction.ts"
 
 /** Only a successful app-owned result establishes that an independent job exists. */
 export const detachedLaunch = (m: AgentMessage) => {
@@ -91,7 +96,7 @@ declare module "@earendil-works/pi-agent-core" {
 /** The messages the model sees after the frozen request: its turns, tool results and the app's notes. */
 export const liveSuffix = (
   messages: ReadonlyArray<AgentMessage | Message>,
-  options?: { readonly nativeScopeKey?: string | null; readonly ignoreNativeCompaction?: boolean }
+  options?: ProjectionOptions
 ): Array<Message> => {
   const start = messages.findIndex((m) => m.role === "rpRequest")
   return compactedTranscript(messages as ReadonlyArray<AgentMessage>, options)
@@ -117,22 +122,24 @@ export const liveSuffix = (
 
 /** Pi calls convertToLlm once before streamFn. Keep the unprojected, hydrated
  * transcript for native retries because Pi's Message[] cannot carry rpCompaction.
- * Each session has just one in-flight model turn. */
+ * Each session has just one in-flight model turn. `deferred`: see `ProjectionOptions`. */
 export const runProjection = (
-  validate: (messages: readonly AgentMessage[]) => readonly AgentMessage[] = (messages) => messages
+  validate: (messages: readonly AgentMessage[]) => readonly AgentMessage[] = (messages) => messages,
+  deferred?: ReadonlySet<string>
 ) => {
+  const options = (nativeScopeKey: string) => ({ nativeScopeKey, ...(deferred ? { deferred } : {}) })
   let original: ReadonlyArray<AgentMessage> | undefined
   return {
     convert(messages: ReadonlyArray<AgentMessage>, scopeKey: string) {
       original = messages.some((m) => m.role === "rpCompaction" && m.nativeCompaction) ? messages : undefined
-      return liveSuffix(validate(messages), { nativeScopeKey: scopeKey })
+      return liveSuffix(validate(messages), options(scopeKey))
     },
     resolve(projected: ReadonlyArray<Message>, scopeKey: string) {
       const current = original && validate(original)
       const native = current ? activeNativeRunCompaction(current, scopeKey) : null
       return {
         native,
-        suffix: current ? liveSuffix(current, { nativeScopeKey: scopeKey }) : projected
+        suffix: current ? liveSuffix(current, options(scopeKey)) : projected
       }
     }
   }

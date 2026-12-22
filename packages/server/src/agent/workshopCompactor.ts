@@ -325,6 +325,7 @@ export const workshopCompactor: RunCompactor = {
         summaryModel.connectionId === model.connectionId &&
         settings.withPreset !== "raw"
       const wireTools = wireDefinitions(tools)
+      const deferred = new Set(wireTools.deferred.map((t) => t.name))
       const livePiTools = wireTools.declared.map((t) => ({
         name: t.name,
         description: t.description,
@@ -366,7 +367,10 @@ export const workshopCompactor: RunCompactor = {
             : undefined
         const targetInfo = { api: model.api, key: model.key, kind: model.kind }
         const slice = messages.slice(0, through)
-        const suffix = forTarget(liveSuffix(slice, prevNative ? { nativeScopeKey: scopeKey } : undefined), targetInfo)
+        const suffix = forTarget(
+          liveSuffix(slice, { deferred, ...(prevNative ? { nativeScopeKey: scopeKey } : {}) }),
+          targetInfo
+        )
         const baseWire = rolloutPrefix({ ...baseReq, prefill: null }, model)
         const compactReq = rolloutRequest(
           baseWire,
@@ -430,7 +434,7 @@ export const workshopCompactor: RunCompactor = {
       const summarizeLive = Effect.fnUntraced(function* (slice: ReadonlyArray<AgentMessage>) {
         if (input.beforeSummary && !(yield* input.beforeSummary())) return null
         const targetInfo = { api: summaryModel.api, key: summaryModel.key, kind: summaryModel.kind }
-        const suffix = forTarget(liveSuffix(slice), targetInfo)
+        const suffix = forTarget(liveSuffix(slice, { deferred }), targetInfo)
         const baseWire = rolloutPrefix(
           { ...prefix, prefill: null, samplers: { ...prefix.samplers, max_tokens: summaryMaxTokens } },
           summaryModel

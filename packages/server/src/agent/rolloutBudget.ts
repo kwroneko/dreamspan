@@ -46,8 +46,11 @@ export const rolloutBudget = (
         }
       : turn
   )
-  const suffix = liveSuffix(turns, nativeScopeKey ? { nativeScopeKey } : undefined)
   const { dispatch, declared, deferred } = wireDefinitions(definitions)
+  const suffix = liveSuffix(turns, {
+    ...(nativeScopeKey ? { nativeScopeKey } : {}),
+    deferred: new Set(deferred.map((t) => t.name))
+  })
   const wire = rolloutRequest(
     { ...base, context: { ...base.context, messages } },
     target.api,

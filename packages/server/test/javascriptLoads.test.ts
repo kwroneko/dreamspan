@@ -242,6 +242,16 @@ const summary = (from: number, through: number): AgentMessage => ({
   timestamp: 0
 })
 
+/** A stub's two messages: the call's id and name, and nothing else of the script's. */
+const stubOf = (messages: ReadonlyArray<Message>, id: string) => {
+  const at = messages.findIndex(
+    (m) => m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === id)
+  )
+  const [call, result] = messages.slice(at, at + 2)
+  if (at < 0 || call?.role !== "assistant" || result?.role !== "toolResult") return undefined
+  return { call, result }
+}
+
 it("keeps a script's load beside a summary, through Resume and a result's edit", () => {
   const messages = [
     start,
@@ -250,16 +260,38 @@ it("keeps a script's load beside a summary, through Resume and a result's edit",
     ...turn(chat, 3, "edit_card", { card: "A" }),
     summary(1, 5)
   ] as Array<AgentMessage>
+  const stored = JSON.stringify(messages)
   const projected = liveSuffix(messages)
   assert.deepStrictEqual(pairedLoads(projected, deferred), [
     { toolCallId: callId(chat, 1), names: ["edit_card"], loader: RUN_JS }
   ])
-  assert.notInclude(JSON.stringify(projected), "UNRELATED RESULT")
+  // The host's own words stand for the script; its source, error and thinking are gone.
+  const { call, result } = stubOf(projected, callId(chat, 1))!
+  assert.deepStrictEqual(call.content, [
+    {
+      type: "toolCall",
+      id: callId(chat, 1),
+      name: RUN_JS,
+      arguments: { code: "// This script is in the summary above." }
+    }
+  ])
+  assert.deepInclude(result, {
+    toolCallId: callId(chat, 1),
+    toolName: RUN_JS,
+    details: { scriptLoads: ["edit_card"] },
+    isError: false
+  })
+  for (const gone of ["UNRELATED RESULT", "ReferenceError", "tools.load_skill", "Private thought 1"])
+    assert.notInclude(JSON.stringify(projected), gone)
+  assert.strictEqual(JSON.stringify(messages), stored)
   assert.include(JSON.stringify(wireMessages(plan(chat, "mixed").offer, projected)), "Loaded tool definitions")
-  // An earlier reply's trace shows the pair and none of the host's metadata.
-  const trace = JSON.stringify(workshopHistory(messages, "version"))
-  assert.include(trace, "ReferenceError")
-  assert.notInclude(trace, "scriptLoads")
+  // JavaScript only sends no load points, and an earlier reply's trace has none.
+  const only = liveSuffix(messages, { deferred: new Set() })
+  assert.isUndefined(stubOf(only, callId(chat, 1)))
+  assert.lengthOf(only, projected.length - 2)
+  const trace = workshopHistory(messages, "version")
+  assert.include(JSON.stringify(trace), "Loaded editing in a script")
+  for (const gone of [RUN_JS, "ReferenceError", "scriptLoads"]) assert.notInclude(JSON.stringify(trace), gone)
 
   const json = JSON.stringify(messages)
   const resumed = planResume(json, { prefill: false })
@@ -268,6 +300,46 @@ it("keeps a script's load beside a summary, through Resume and a result's edit",
   assert.isFalse(edited instanceof StepNotResumable)
   if (!(edited instanceof StepNotResumable))
     assert.deepStrictEqual([...loadedSet(edited.transcript, deferred)], ["edit_card"])
+})
+
+it("keeps one stub for each load a request needs, and direct loads whole", () => {
+  const history = [
+    ...script(chat, 1, ["edit_card", "delete_everything"]),
+    ...script(chat, 2, ["edit_card"]),
+    ...turn(chat, 3, LOAD_SKILL, { name: "cards" }, { text: "DIRECT LOAD", loaded: ["read_card"] }),
+    ...script(chat, 4, ["read_card", "edit_card"]),
+    ...turn(chat, 5, RUN_JS, { code: "OLD PLUGIN CALL" }, { loaded: [RUN_JS] })
+  ]
+  const messages = [start, ...history, summary(1, 5), summary(5, 11)] as Array<AgentMessage>
+  const kept = (options?: { readonly deferred: ReadonlySet<string> }) =>
+    liveSuffix(messages, options).flatMap((m) => (m.role === "toolResult" ? [[m.toolCallId, m.details]] : []))
+  const direct = [
+    [callId(chat, 3), { loaded: ["read_card"] }],
+    [callId(chat, 5), { loaded: [RUN_JS] }]
+  ]
+  assert.deepStrictEqual(kept({ deferred }), [[callId(chat, 1), { scriptLoads: ["edit_card"] }], ...direct])
+  assert.deepStrictEqual(kept()[0], [callId(chat, 1), { scriptLoads: ["edit_card", "delete_everything"] }])
+  assert.deepStrictEqual(kept({ deferred: new Set() }), direct)
+  assert.include(JSON.stringify(liveSuffix(messages, { deferred })), "DIRECT LOAD")
+  assert.include(JSON.stringify(liveSuffix(messages, { deferred })), "OLD PLUGIN CALL")
+  // What the run has loaded is read from the transcript itself, the same in every mode.
+  assert.deepStrictEqual([...loadedSet(messages, deferred)], ["edit_card", "read_card"])
+})
+
+it.each(wires)("sends a stub as a load point on $label", async (wire) => {
+  const messages = [start, ...script(wire, 1, ["edit_card"], failed), ...turn(wire, 2, "edit_card", { card: "A" })]
+  const planned = plan(wire, "mixed")
+  const send = (history: ReadonlyArray<unknown>, options = { deferred }) =>
+    request(wire, planned, liveSuffix(history as Array<AgentMessage>, options)).then((body) => JSON.stringify(body))
+  const summarized = [...messages, summary(1, 3)]
+  const body = await send(summarized)
+  assert.include(body, "This script is in the summary above.")
+  assert.notInclude(body, "ReferenceError")
+  assert.notInclude(body, "tools.load_skill")
+  // The definition still travels at its load, in this wire's own form.
+  const mark = wire.api === "anthropic-messages" ? "tool_reference" : "Definition of edit_card."
+  assert.strictEqual(body.split(mark).length, (await send(messages)).split(mark).length)
+  assert.isAbove(body.split(mark).length, (await send(summarized, { deferred: new Set() })).split(mark).length)
 })
 
 describe("token counts", () => {
@@ -309,6 +381,33 @@ describe("token counts", () => {
       ["edit_card"]
     )
     assert.notInclude(count(history).messagesText, "Definition of")
+  })
+
+  it("count a summarized script as each mode's request sends it", () => {
+    const history = [
+      start,
+      ...script(chat, 1, ["edit_card"], { text: "x".repeat(50_000) }),
+      ...turn(chat, 2, "list_library", {}),
+      summary(1, 3)
+    ] as Array<AgentMessage>
+    for (const mode of ["mixed", "only"] as const) {
+      const { offer } = plan(chat, mode)
+      const definitions =
+        mode === "only"
+          ? offer.tools.map((t) => tool(t.name, t))
+          : countedTools([...work, finish, runJs(chat)], deferred, history, transport)
+      const counted = rolloutBudget(target(chat), prefix, history, definitions)
+      const sent = wireMessages(offer, liveSuffix(history, { deferred: new Set(names(offer.deferred)) }))
+      assert.strictEqual(counted.messagesText, budget(chat, sent, counted.declared).messagesText, mode)
+      assert.isBelow(counted.messagesText.length, 2000)
+      assert.strictEqual(counted.messagesText.includes(callId(chat, 1)), mode === "mixed")
+    }
+  })
+
+  it("count no tool as deferred where the wire doesn't defer", () => {
+    const counted = countedTools(work, new Set(), opening, null)
+    assert.deepStrictEqual(names(counted), names(work))
+    assert.isEmpty(wireDefinitions(counted).deferred)
   })
 
   it("count JavaScript only without definitions or a dispatcher, earlier direct calls included", () => {
@@ -435,6 +534,182 @@ describe("summarizing a run", () => {
       assert.notInclude(JSON.stringify(compacted[0]!.context!.messages), CALL_TOOL)
     })
   )
+})
+
+// The real compactor over the real projection, with characters / 4 for a tokenizer.
+describe.each([anthropic, chat])("summarizing scripts that loaded a tool on $label", (wire) => {
+  const model = (context: number) => ({
+    connectionId: "connection",
+    modelId: "model",
+    api: wire.api,
+    kind: wire.provider,
+    provider: wire.provider,
+    key: wire.model,
+    context,
+    maxOutput: 1024,
+    samplers: {},
+    cacheBreakpoints: "auto"
+  })
+  const prefix = {
+    messages: [],
+    breakpoints: [],
+    samplers: {},
+    prefill: null,
+    names: { group: [], user: null, char: null }
+  } as never
+  const big = (n: number, chars: number, loads: ReadonlyArray<string>, isError = false) => {
+    const [call, answer] = turn(
+      wire,
+      n,
+      RUN_JS,
+      { code: `// ${"x".repeat(chars)}` },
+      { text: "SCRIPT RESULT", isError }
+    )
+    return [
+      call!,
+      { ...answer!, details: loads.length ? scriptLoadDetails([loadCall(loads)]) : null }
+    ] as Array<AgentMessage>
+  }
+  const small = (n: number, text = "Result.") => turn(wire, n, "list_library", {}, { text }) as Array<AgentMessage>
+  const offerFor = (mode: "mixed" | "only", history: ReadonlyArray<AgentMessage>): ReadonlyArray<FrozenTool> => {
+    const js = plan(wire, mode).javaScript!.tool
+    return mode === "only"
+      ? [js, finish]
+      : countedTools([...work, js], deferred, history, wire.loading === "dispatcher" ? transport : null)
+  }
+  const measure = (context: number, history: ReadonlyArray<AgentMessage>, tools: ReadonlyArray<FrozenTool>) => {
+    const counted = rolloutBudget(model(context) as never, prefix, history, tools)
+    return Math.ceil(
+      (counted.messagesText.length + counted.systemPrompt.length + JSON.stringify(counted.declared).length) / 4
+    )
+  }
+  const compact = (
+    mode: "mixed" | "only",
+    history: ReadonlyArray<AgentMessage>,
+    limits: { readonly context: number; readonly recentMax: number; readonly recentTarget: number }
+  ) =>
+    Effect.gen(function* () {
+      const sent: Array<StreamRequest> = []
+      const tools = offerFor(mode, history)
+      const reader = {
+        CountRolloutContext: (input: { text?: string; transcript: string }) =>
+          Effect.sync(() =>
+            input.text === undefined
+              ? measure(limits.context, JSON.parse(input.transcript) as Array<AgentMessage>, tools)
+              : Math.ceil(input.text.length / 4)
+          ),
+        WorkshopSummaryContext: () =>
+          Effect.succeed(
+            JSON.stringify({
+              enabled: true,
+              withPreset: "current",
+              providerCompaction: "off",
+              thinkingMode: "all",
+              recentMax: limits.recentMax,
+              recentTarget: limits.recentTarget,
+              target: 128,
+              changes: "[]",
+              tail: null,
+              model: model(limits.context)
+            })
+          )
+      } as unknown as Reader["Service"]
+      const providers = {
+        stream: (input: StreamRequest) => {
+          sent.push(input)
+          return Stream.succeed({ type: "text", delta: "Did the work." })
+        }
+      } as unknown as Providers["Service"]
+      const messages = yield* workshopCompactor.compact({
+        reader,
+        providers,
+        request: { userId: "synthetic", chatId: "workshop" } as never,
+        rolloutId: "run",
+        model: model(limits.context) as never,
+        prefix,
+        messages: history,
+        tools,
+        leafSlotId: null,
+        reserve: 1024
+      })
+      return { sent, messages, tokens: measure(limits.context, messages, offerFor(mode, messages)) }
+    })
+  /** The run's next request, as the session projects it. */
+  const next = (mode: "mixed" | "only", messages: ReadonlyArray<AgentMessage>) => {
+    const { offer } = plan(wire, mode)
+    const projected = liveSuffix(messages, { deferred: new Set(names(offer.deferred)) })
+    const loads = requestLoading(offer, projected, { api: wire.api, offerTools: true })?.loads
+    return { projected, text: JSON.stringify(wireMessages(offer, projected)), loads }
+  }
+
+  for (const mode of ["mixed", "only"] as const) {
+    it.effect(`fits a small window after one script fills it (${mode})`, () =>
+      Effect.gen(function* () {
+        const limits = { context: 12_000, recentMax: 9000, recentTarget: 2000 }
+        for (const isError of [false, true]) {
+          const history = [start, ...big(1, 48_000, ["edit_card"], isError), ...small(2), ...small(3)]
+          const stored = JSON.stringify(history)
+          const plain = yield* compact(mode, [start, ...big(1, 48_000, []), ...small(2), ...small(3)], limits)
+          const { sent, messages, tokens } = yield* compact(mode, history, limits)
+          assert.isNotEmpty(sent)
+          assert.lengthOf(sent, plain.sent.length, "as many requests as for a script that loaded nothing")
+          assert.isBelow(tokens, limits.recentTarget)
+          assert.strictEqual(JSON.stringify(messages.slice(0, history.length)), stored, "the transcript is whole")
+          const { text, loads, projected } = next(mode, messages)
+          assert.notInclude(text, "xxxx")
+          assert.notInclude(text, "SCRIPT RESULT")
+          assert.deepStrictEqual(
+            loads,
+            mode === "mixed" ? [{ toolCallId: callId(wire, 1), names: ["edit_card"], loader: RUN_JS }] : undefined
+          )
+          assert.strictEqual(stubOf(projected, callId(wire, 1)) !== undefined, mode === "mixed")
+          // Resume reads the load from the transcript, and projects the same request.
+          const resumed = planResume(JSON.stringify(messages), { prefill: false }).transcript
+          assert.deepStrictEqual([...loadedSet(resumed, deferred)], ["edit_card"])
+          assert.strictEqual(next(mode, resumed).text, text)
+        }
+      })
+    )
+
+    it.effect(`summarizes a large script once, not at each later turn (${mode})`, () =>
+      Effect.gen(function* () {
+        const limits = { context: 200_000, recentMax: 20_000, recentTarget: 12_000 }
+        const run = Effect.fnUntraced(function* (loads: ReadonlyArray<string>) {
+          let history: ReadonlyArray<AgentMessage> = [start, ...big(1, 100_000, loads)]
+          const requests: Array<number> = []
+          for (let n = 2; n < 14; n++) {
+            history = [...history, ...small(n, "Result. ".repeat(400))]
+            const { sent, messages, tokens } = yield* compact(mode, history, limits)
+            history = messages
+            requests.push(sent.length)
+            assert.isBelow(tokens, limits.recentMax)
+          }
+          return { history, requests }
+        })
+        const { history, requests } = yield* run(["edit_card"])
+        assert.deepStrictEqual(requests, (yield* run([])).requests)
+        assert.strictEqual(
+          requests.reduce((a, b) => a + b, 0),
+          1
+        )
+        // A later turn loads another tool; the first load keeps its place before it.
+        const later = [...history, ...script(wire, 20, ["edit_card", "read_card"], failed)] as Array<AgentMessage>
+        const { loads, text } = next(mode, later)
+        assert.deepStrictEqual(
+          loads?.map((l) => [l.toolCallId, l.names]),
+          mode === "mixed"
+            ? [
+                [callId(wire, 1), ["edit_card"]],
+                [callId(wire, 20), ["read_card"]]
+              ]
+            : undefined
+        )
+        assert.include(text, "ReferenceError")
+        assert.deepStrictEqual([...loadedSet(later, deferred)], ["edit_card", "read_card"])
+        assert.notInclude(JSON.stringify(workshopHistory(history, "version")), RUN_JS)
+      })
+    )
+  }
 })
 
 it("finds a load on Responses by the id's first half, once per call", () => {

@@ -215,7 +215,8 @@ export const deferredLoading = (
  * (worklcm1's compactor): as the session sends them. With the dispatcher, the fixed
  * declarations plus `call_tool` (`transport`), so `CountRolloutContext` renders the wrapped
  * calls and the definitions at their load points; otherwise the loaded deferred tools join the
- * declared ones (merge-batch10).
+ * declared ones (merge-batch10). A tool the wire doesn't defer (a run resumed on another model)
+ * isn't marked deferred.
  */
 export const countedTools = (
   frozen: ReadonlyArray<FrozenTool>,
@@ -225,4 +226,9 @@ export const countedTools = (
 ): ReadonlyArray<FrozenTool> =>
   transport
     ? [...frozen.map((t) => (deferred.has(t.name) ? { ...t, deferred: true as const } : t)), transport]
-    : frozen.filter((t) => !deferred.has(t.name) || loadedSet(messages, deferred).has(t.name))
+    : frozen.flatMap((t) => {
+        if (deferred.has(t.name)) return loadedSet(messages, deferred).has(t.name) ? [t] : []
+        if (!t.deferred) return [t]
+        const { deferred: _deferred, ...sent } = t
+        return [sent]
+      })

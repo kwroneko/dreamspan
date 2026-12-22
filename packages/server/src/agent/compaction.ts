@@ -3,9 +3,10 @@ import { escapeToolData, toolData } from "./toolData.ts"
 import { decodeToolData } from "@dreamspan/shared/toolData.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Message, ToolResultMessage } from "@earendil-works/pi-ai"
+import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
 import type { ProviderCompactionFormat } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { AssembledRequest } from "../assembler/types.ts"
-import { loadedBy } from "./toolLoading.ts"
+import { loadedBy, scriptLoaded } from "./toolLoading.ts"
 
 export interface NativeCompactionInputStamp {
   readonly slotId: string
@@ -352,9 +353,25 @@ export const visibleToolResult = (result: ToolResultMessage): ToolResultMessage 
   return { ...result, content: [{ type: "text", text: page }, ...rest] }
 }
 
-/** Retain real load points beside readable summaries, without replaying unrelated calls
- * or binding the shortened assistant turn to its original thinking record. */
-export const readableRunSummary = (messages: ReadonlyArray<AgentMessage>, summary: RunSummary): Message[] => {
+/** What stands for a summarized script that loaded tools: the summary covers the script itself. */
+const SCRIPT_STUB = {
+  code: "// This script is in the summary above.",
+  result: "This script is in the summary above. The tools it loaded stay loaded."
+} as const
+
+/**
+ * Retain real load points beside readable summaries, without replaying unrelated calls or binding
+ * the shortened assistant turn to its original thinking record. A script's source and result can be
+ * as large as what was summarized, so the host's stub replaces both, and only where it's needed:
+ * for tools in `deferred` (all, when not given) that nothing in `shown` loads already. `shown`
+ * gathers what the kept calls load; share one between a transcript's summaries.
+ */
+export const readableRunSummary = (
+  messages: ReadonlyArray<AgentMessage>,
+  summary: RunSummary,
+  deferred?: ReadonlySet<string>,
+  shown: Set<string> = new Set()
+): Message[] => {
   const output = [runSummaryMessage(summary)]
   let turn: Extract<AgentMessage, { role: "assistant" }> | undefined
   for (const message of messages.slice(summary.from, summary.through)) {
@@ -363,19 +380,49 @@ export const readableRunSummary = (messages: ReadonlyArray<AgentMessage>, summar
     const content = turn.content.filter((part) => part.type === "toolCall" && part.id === message.toolCallId)
     if (content.length !== 1 || content[0]?.type !== "toolCall" || content[0].name !== message.toolName) continue
     const { api, model, provider, usage, timestamp } = turn
-    output.push(
-      { role: "assistant", api, model, provider, usage, timestamp, stopReason: "toolUse", content },
-      visibleToolResult(message)
-    )
+    const kept = { role: "assistant", api, model, provider, usage, timestamp, stopReason: "toolUse" } as const
+    const names = loadedBy(message)
+    if (scriptLoaded(message)) {
+      const needed = names.filter((name) => (deferred?.has(name) ?? true) && !shown.has(name))
+      if (needed.length === 0) continue
+      const id = message.toolCallId
+      output.push(
+        { ...kept, content: [{ type: "toolCall", id, name: RUN_JS, arguments: { code: SCRIPT_STUB.code } }] },
+        {
+          role: "toolResult",
+          toolCallId: id,
+          toolName: RUN_JS,
+          content: [{ type: "text", text: SCRIPT_STUB.result }],
+          details: { scriptLoads: needed },
+          // The script's own failure is the summary's to tell; this only says what it loaded.
+          isError: false,
+          timestamp: message.timestamp
+        }
+      )
+    } else output.push({ ...kept, content }, visibleToolResult(message))
+    for (const name of names) shown.add(name)
   }
   return output
+}
+
+export interface ProjectionOptions {
+  readonly nativeScopeKey?: string | null
+  readonly ignoreNativeCompaction?: boolean
+  /**
+   * The tools this request sends at load points; empty in JavaScript only. A summarized script
+   * keeps a stub only for these. Every reader of one run gives the same set, so that its counts
+   * and summaries match what it sends.
+   */
+  readonly deferred?: ReadonlySet<string>
 }
 
 /** Model projection only. Tools, Undo, replay and step editing read the full transcript. */
 export const compactedTranscript = (
   messages: ReadonlyArray<AgentMessage>,
-  options?: { readonly nativeScopeKey?: string | null; readonly ignoreNativeCompaction?: boolean }
+  options?: ProjectionOptions
 ): Array<AgentMessage> => {
+  const shown = new Set<string>()
+  const readable = (summary: RunSummary) => readableRunSummary(messages, summary, options?.deferred, shown)
   const summaries = activeRunSummaries(messages)
   const starts = new Map(summaries.map((s) => [s.from, s]))
   const output: Array<AgentMessage> = []
@@ -392,13 +439,13 @@ export const compactedTranscript = (
           continue
         } else if (summary.content.trim().length > 0) {
           // Readable cross-provider handoff (e.g. Anthropic compaction text on another model).
-          output.push(...readableRunSummary(messages, summary))
+          output.push(...readable(summary))
           at = summary.through - 1
           continue
         }
         // Opaque foreign compaction (e.g. OpenAI encrypted on another provider): fall through to raw steps.
       } else {
-        output.push(...readableRunSummary(messages, summary))
+        output.push(...readable(summary))
         at = summary.through - 1
         continue
       }

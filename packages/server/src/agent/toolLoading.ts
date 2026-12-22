@@ -317,6 +317,12 @@ export const scriptLoadDetails = (
   return names.size ? { scriptLoads: [...names] } : {}
 }
 
+/** Whether a result is a script's with its host's record of loads, not an old plugin tool's called `run_js`. */
+export const scriptLoaded = (message: AgentMessage | Message): boolean =>
+  message.role === "toolResult" &&
+  message.toolName === RUN_JS &&
+  (message.details as { scriptLoads?: unknown } | null | undefined)?.scriptLoads !== undefined
+
 const strings = (raw: unknown) => (Array.isArray(raw) ? raw.filter((n): n is string => typeof n === "string") : [])
 
 /**
@@ -328,7 +334,7 @@ const strings = (raw: unknown) => (Array.isArray(raw) ? raw.filter((n): n is str
 export const loadedBy = (message: AgentMessage | Message): ReadonlyArray<string> => {
   if (message.role !== "toolResult") return []
   const details = message.details as { loaded?: unknown; scriptLoads?: unknown } | null | undefined
-  if (message.toolName === RUN_JS && details?.scriptLoads !== undefined) return strings(details.scriptLoads)
+  if (scriptLoaded(message)) return strings(details?.scriptLoads)
   const loaded = strings(details?.loaded)
   if (LOADERS.has(message.toolName)) return message.isError ? [] : loaded
   return loaded.filter((n) => n === message.toolName)

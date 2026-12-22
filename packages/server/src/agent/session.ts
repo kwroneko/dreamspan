@@ -1126,8 +1126,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       let countedInstructions: string | null = null
       const projectSources =
         !run.subagent && tools.some((t) => t.id === "read_file") ? run.projectInstructions : undefined
-      const projection = runProjection((messages) =>
-        story && countedRequest !== generation.request ? validatedStageTranscript(messages, undefined) : messages
+      const projection = runProjection(
+        (messages) =>
+          story && countedRequest !== generation.request ? validatedStageTranscript(messages, undefined) : messages,
+        deferred
       )
       const streamFn: StreamFn = (piModel, transcript, options) => {
         const events = createAssistantMessageEventStream()
