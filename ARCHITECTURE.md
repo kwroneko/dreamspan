@@ -6048,3 +6048,54 @@ A script reaches `agent`, `message_agent` and the subagent controls through the 
 ### Shared artwork
 
 [Board documents](packages/shared/src/board.ts) use cell units. The [illustrator](packages/shared/src/boardArt.ts) builds a tree of SVG shapes for the client and serializes that same tree for the server preview. Each caller chooses the viewer's board before drawing. The renderer draws paper, a calibrated raster, terrain, coordinates, walls and doors, props, annotations, then tokens and nameplates. GM-only pieces appear translucent on a GM board. All paths and element names come from the illustrator. It limits custom pigments to six-digit hex and treats labels as plain text. Media ids only select images supplied by the caller. A server preview can embed raster data, with each image defined once even if several tokens share it. The preview has no remote dependencies. `packages/server/test/boardArt.test.ts` checks text escaping, real rasterization, placement and reuse.
+
+### Story maps: documents, geometry and queries (`spec/BOARDS.md`, delivery step 1, 2026-12-22)
+
+The shared part of story maps: what a map may hold, what the player may see of it, and what stands in the way on it. It is pure code in `packages/shared/src`, with no storage, drawing or tools. `board.ts` has the wire types and `boardEngine.ts` is the entry point for everything else.
+
+- **Checks.** `boardProblem`, `boardChangeProblem` and `boardSetProblem` take any value and return its first problem as a sentence that names the item and field, or null. They never throw and correct nothing. A field that the kind of item doesn't use is a problem too, such as `mark` on a wall, as is a field given as `undefined`. `boardChangeProblem` looks at the change alone: whether the board to remove or activate exists is for the caller, which can check the resulting set with `boardSetProblem`. A change needs at least one of `board`, `remove` and `active`, and can't save or activate the board it removes.
+- **Fields by kind.** Each item has `id` and `kind`, and may have `label`, `detail`, `fill`, `stroke`, `weight`, `opacity`, `hidden`, `blocksMove` and `blocksSight`.
+
+  | Kind | Needs | May have |
+  |---|---|---|
+  | `rect` | `x`, `y`, `width`, `height`, inside the board | |
+  | `circle` | `x`, `y`, `radius` | |
+  | `line`, `wall` | `points`, 2 or more | |
+  | `polygon` | `points`, 3 or more | |
+  | `door` | `x`, `y` | `open` |
+  | `prop` | `x`, `y` | `radius`, `mark`, `mediaId` |
+  | `token` | `x`, `y` | `radius`, `mediaId` |
+  | `text` | `x`, `y`, a `label` that isn't blank | not `blocksMove` or `blocksSight` as true |
+
+- **Limits.**
+
+  | What | Limit |
+  |---|---|
+  | Board sides | whole numbers from 1 to 256 |
+  | Positions of centres and points | 0 to the side less 1, fractions included |
+  | Items; doors among them | 1,500; 256 |
+  | Points | 512 in an item, 8,192 on a board |
+  | Pieces that doors cut from walls and lines | 4,096 on a board |
+  | Size as compact JSON in UTF-8 | 256 KiB for a board, 2 MiB for a set |
+  | Boards in a set | 32, with `active` null or one of them |
+  | Ids of boards and items | 1 to 64 ASCII letters, digits, `_`, `-` and `.`, the first a letter or digit; unique among a set's boards and a board's items |
+  | Image ids | the same characters, up to 100, so never a URL |
+  | `name`, `label` | 100 characters on one line; a name isn't blank |
+  | `summary`, `detail` | 500 characters, line breaks and tabs allowed |
+  | `unit`; `scale` | 1 to 20 characters; above 0, up to 1,000,000 |
+  | Colours; `opacity` | `#rrggbb`; 0 to 1 |
+  | `radius`; `weight` | above 0, up to 256; 0 to 8, both in cells |
+  | Background | `x` and `y` from -1,024 to 1,024, sides up to 4,096, `rotation` from -360 to 360 degrees |
+  | `revision` | up to 200 characters, and may be empty |
+
+  Text is counted in UTF-16 units. Control characters and lone surrogates are refused, since a drawing can't carry them.
+- **What the player sees.** `publicBoard` drops hidden items and keeps the rest, the summary and background included. Queries answer for the board they are given, so a caller passes the public one for an answer the player may see. A hidden door in an unbroken wall is then plain wall. `boardMediaIds` lists the images of a board once each, those of hidden items too, for keeping them alive. `cellName` names the cell a position lies in (`A1`, `AA2`).
+- **What blocks.** Walls, closed doors and props with the mark `pillar` block movement and sight. Everything else, tokens included, blocks only what its flags say, and a flag set to false lifts a default. An open door never blocks: its flags describe it closed. Rectangles and polygons block as filled shapes (polygons by the nonzero rule), circles, props and tokens as discs, lines and walls as strokes as thick as their `weight`. The defaults are a radius of 0.45 for a prop and 0.42 for a token, and a weight of 0.15. A drawing should use the same ones. Touching a shape counts as meeting it, so two shapes that share an edge leave no gap.
+- **Doors.** A door is one cell wide. It cuts its opening out of every wall and blocking line that passes within half a cell of it, at any angle, and while closed fills what it cut. So only the door is named as the blocker, and a query that ignores it answers as if it were open. In a gap it reaches to the wall ends within one cell of its centre. With no wall near, it fills its cell, or stands on the cell edge when placed between two cells. Rectangles and polygons aren't cut: leave a gap in them for a door.
+- **Queries.** `queryBoard(board, { from, to, diagonal?, ignore? })` returns distances in story units.
+  - `distance` is the straight line. `clear` says whether nothing blocks sight along it, and `blockers` has the ids of what does, the nearest to `from` first.
+  - `path` is the shortest route past what blocks movement, cell by cell with both ends, and `length` its length. Both are null when there is none. Steps are four-way unless `diagonal` is true, and a diagonal step counts √2. It needs both ways round its corner clear as well, so no corner is cut.
+  - What moves is a point, whatever its token's size. A shape over `from` or `to` counts, so a caller ignores the token that moves when it has blocking flags. Ids in `ignore` that aren't on the board do nothing.
+  - An invalid query throws an `Error`. The board itself isn't checked again.
+- **Search.** `boardRoute.ts` runs A* over places one cell apart. Each shape is first drawn into a byte per place that says which steps it blocks, so the search doesn't test shapes. An end between cell centres keeps its offset as it moves, and the cell centres and the other end's offset are tried too, so there are at most three searches of 65,536 places each. With diagonals, such a route may be slightly longer than the best at arbitrary angles. The limits above bound the work: on the development host, maps made to be as slow as the limits allow took up to 1.3 s and an empty map of the largest size about 10 ms.
+- **Tests:** `packages/shared/test/boardValidation.test.ts` and `boardEngine.test.ts`, which also compares routes on 150 random maps with a plain search that tests each step against the shapes. `test/fixtures/boards.ts` has sample maps: a chapel with a closed door, a pillar and a hidden guard, and a coast without a grid.
