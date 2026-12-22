@@ -5,7 +5,19 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { AsyncResult } from "effect/reactivity"
 import { Cause, Option } from "effect"
 import type { Version } from "@dreamspan/shared/chat.ts"
-import { approval, call, detail, NONE, script, step, subagent, type Step } from "./scriptFixtures.ts"
+import {
+  approval,
+  call,
+  detail,
+  details,
+  NONE,
+  script,
+  scratchReport,
+  step,
+  subagent,
+  type Step,
+  use
+} from "./scriptFixtures.ts"
 
 const reads = vi.hoisted(() => ({
   list: undefined as unknown,
@@ -30,6 +42,10 @@ vi.mock("@effect/atom-react", async (original) => ({
     atom === "list" ? reads.list : atom === "detail" ? reads.detail : AsyncResult.initial(false)
 }))
 import {
+  callerOf,
+  framePath,
+  functionTree,
+  listed,
   placed,
   scriptFacts,
   scriptOf,
@@ -37,6 +53,8 @@ import {
   scriptStamp,
   tookText
 } from "../src/features/chat/agent/scripts.ts"
+import { ScriptFunctions, ScriptLog } from "../src/features/chat/agent/ScriptFunctions.tsx"
+import { clearedText, outcomeOf, ScriptScratch } from "../src/features/chat/agent/ScriptScratch.tsx"
 import { ScriptCalls, ScriptCode, ScriptResultSection } from "../src/features/chat/agent/ScriptSteps.tsx"
 import { stepActions } from "../src/features/chat/agent/stepActions.ts"
 import { StepRow } from "../src/features/chat/agent/Steps.tsx"
@@ -83,6 +101,9 @@ describe("what a script's row says", () => {
     const before = scriptStamp(script())
     expect(scriptStamp(script({ ms: 9 }))).toBe(before)
     expect(scriptStamp(script({ counts: { ...NONE, total: 2, open: 1, waiting: 1 } }))).not.toBe(before)
+    // What is recorded beside its calls can change after its end, with the same calls.
+    expect(scriptStamp(script({ noted: "0/0/1/0/" }))).not.toBe(before)
+    expect(scriptStamp(script({ runLive: true }))).not.toBe(before)
   })
 
   it("puts a call's question on the call's own row, under whichever key it was asked", () => {
@@ -227,6 +248,93 @@ describe("the rows", () => {
       "Show all of it"
     ])
       expect(html).toContain(text)
+  })
+
+  const section = (component: typeof ScriptLog, over: Parameters<typeof detail>[1]) =>
+    renderToStaticMarkup(createElement(component, { script: detail([call("dsjs_a")], over), step: step(), ...common }))
+
+  it("shows what it printed, and that the rest wasn't kept", () => {
+    expect(section(ScriptLog, { details: details() })).toBe("")
+    expect(section(ScriptLog, {})).toBe("")
+    expect(section(ScriptLog, { details: details({ logs: ["one", "<two>"] }) })).toContain("one\n&lt;two&gt;")
+    expect(section(ScriptLog, { details: details({ logs: ["one"], logsTruncated: true }) })).toContain(
+      "Only the start was kept."
+    )
+    expect(section(ScriptLog, { details: details({ logsTruncated: true }) })).toContain("wasn’t kept")
+  })
+
+  it("shows each function under the one that called it, with its calls and how it ended", () => {
+    // Two called at once: the second began before the first called its own.
+    const functions = [
+      use(0, "check", { callIds: ["dsjs_a"] }),
+      use(1, "weigh", { status: "interrupted" }),
+      use(2, "roll", { parent: 0, depth: 2, status: "failed", error: { code: "x", message: "No such die" } })
+    ]
+    expect(functionTree(functions).order.map((one) => one.name)).toEqual(["check", "roll", "weigh"])
+    expect(framePath(functions, 2)).toEqual(["check", "roll"])
+    expect([callerOf(functions, "dsjs_a"), callerOf(functions, "dsjs_b")]).toEqual([0, undefined])
+    expect(listed(["Roll dice", "Look", "Roll dice"], 1)).toBe("Roll dice (2), 1 more")
+    const html = section(ScriptFunctions, { details: details({ functions }) })
+    expect(html).toMatch(/data-function="check".*Its calls: Search the library.*data-function="roll".*No such die/s)
+    for (const text of ["40 ms", "Didn’t finish", "Failed"]) expect(html).toContain(text)
+    const many = Array.from({ length: 300 }, (_, frame) => use(frame, "check"))
+    const cut = section(ScriptFunctions, { details: details({ functions: many }) })
+    expect(cut.match(/data-function-frame/g)).toHaveLength(20)
+    expect(cut).toContain("Show all 300")
+    expect(section(ScriptFunctions, { details: details() })).toBe("")
+  })
+
+  it("says what became of the keys it kept, and why they went, without a value", () => {
+    const scratch = scratchReport({ outcome: "discarded", discarded: "cleared", truncated: true, partial: true })
+    const html = section(ScriptScratch, {
+      details: details({
+        scratch: { ...scratch, reset: { reason: "permissions", keys: 2 } },
+        scratchResets: [{ reason: "permissions", keys: 2, at: 1 }]
+      })
+    })
+    for (const text of ["harbors", "90 B", "tides", "rows", "120 B", "Not every key is listed.", "cut off"])
+      expect(html).toContain(text)
+    expect(html).toContain("everything kept was cleared meanwhile")
+    // The one that came while it ran is said once.
+    expect(html.match(/what the agent may use was reduced/g)).toHaveLength(1)
+    // Nothing is offered once the run is over.
+    expect(html).not.toContain("Show what’s kept now")
+    expect(section(ScriptScratch, { scratchLive: true, details: details({ scratch }) })).toContain(
+      "Show what’s kept now"
+    )
+    // One that never touched it says nothing.
+    const none = scratchReport({ outcome: "none", read: [], missing: [], changes: [] })
+    expect(section(ScriptScratch, { scratchLive: true, details: details({ scratch: none }) })).toBe("")
+
+    const live = { status: "completed", runLive: true } as const
+    expect(outcomeOf({ outcome: "none" }, live)).toBeNull()
+    expect(outcomeOf({ outcome: "committed" }, live)).toBe("Its changes were kept.")
+    expect(outcomeOf({ outcome: "pending" }, live)).toBe("Its changes aren’t kept yet.")
+    expect(outcomeOf({ outcome: "pending" }, { ...live, runLive: false })).toContain("wasn’t recorded")
+    expect(outcomeOf({ outcome: "pending" }, { ...live, status: "running" })).toContain("once it finishes")
+    expect(clearedText({ reason: "restarted", keys: null })).toBe(
+      "Cleared because the server restarted. Everything kept before was lost."
+    )
+    expect(clearedText({ reason: "ended", keys: 0 })).toBe("Cleared because the agent finished.")
+  })
+
+  it("names the function a call comes from, and shows it beside a question", () => {
+    const functions = [
+      use(0, "outer"),
+      use(1, "check", { parent: 0, depth: 2, callIds: ["dsjs_a"], status: "running" })
+    ]
+    const waiting = call("dsjs_a", {
+      outcome: null,
+      step: step({ id: "dsjs_a", tool: "create_card", status: "waiting", approval })
+    })
+    reads.list = AsyncResult.success([
+      script({ status: "running", counts: { ...NONE, total: 1, open: 1, waiting: 1 } })
+    ])
+    reads.detail = AsyncResult.success(detail([waiting], { status: "running", details: details({ functions }) }))
+    const html = row(step({ status: "running" }))
+    expect(html).toContain("The code this comes from")
+    expect(html).toContain("The function this comes from: check")
+    expect(html).toContain("Called by outer › check")
   })
 
   it("a part registered later has a place of its own", () => {

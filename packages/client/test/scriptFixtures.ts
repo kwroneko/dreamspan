@@ -21,6 +21,9 @@ export const script = (over: Partial<ScriptStep> = {}): ScriptStep => ({
   subagent: false,
   stageId: null,
   status: "completed",
+  runLive: false,
+  scratch: false,
+  noted: "",
   counts: { ...NONE, total: 2, completed: 2 },
   ms: 2000,
   preview: "Two harbors",
@@ -72,6 +75,46 @@ export const detail = (calls: ReadonlyArray<ScriptCallView>, over: Partial<Scrip
   result: { text: "Two harbors", isError: false },
   media: [],
   calls,
+  scratchLive: false,
+  ...over
+})
+type Details = NonNullable<ScriptDetail["details"]>
+export const details = (over: Partial<Details> = {}): Details => ({
+  logs: [],
+  logsTruncated: false,
+  scratch: null,
+  scratchSettledAt: null,
+  scratchResets: [],
+  functions: [],
+  ...over
+})
+export const scratchReport = (
+  over: Partial<NonNullable<Details["scratch"]>> = {}
+): NonNullable<Details["scratch"]> => ({
+  outcome: "pending",
+  read: [{ key: "harbors", bytes: 90 }],
+  missing: ["tides"],
+  changes: [{ key: "rows", action: "added", bytes: 120 }],
+  ...over
+})
+/** One call of a stored function; `frame` names it and `parent` the one that called it. */
+export const use = (
+  frame: number,
+  name: string,
+  over: Partial<Details["functions"][number]> = {}
+): Details["functions"][number] => ({
+  frame,
+  name,
+  functionId: `${name}-id`,
+  revisionId: `${name}-r1`,
+  parent: null,
+  depth: 1,
+  status: "completed",
+  error: null,
+  callsBefore: 0,
+  callIds: [],
+  startedAt: 1000,
+  endedAt: 1040,
   ...over
 })
 export const subagent = (over: Partial<SubagentRow> = {}): SubagentRow => ({
