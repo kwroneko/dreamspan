@@ -49,7 +49,7 @@ vi.mock("../src/agent/javascript/launch.ts", async (importOriginal) => ({
   }
 }))
 
-const send = (header: FromHelper, payload?: string): Step => ({
+const send = (header: FromHelper, payload?: string) => ({
   send: encodeFrame(header, payload).toString("base64")
 })
 const ready = send({ type: "ready" })
@@ -216,4 +216,47 @@ describe("readiness", () => {
     expect(launched).toHaveLength(1)
     expect(logged).not.toContain("didn't finish")
   })
+})
+
+it("believes nothing about saved functions that it didn't grant", async () => {
+  const ran: Array<string> = []
+  const functions: JavaScriptOptions["functions"] = {
+    table: [{ name: "check", functionId: "f1", revisionId: "r1", parameters: { type: "object" } }],
+    load: async (fn) => ({ function: fn, body: "SECRET-BODY" }),
+    begin: async () => (ran.push("begin"), { frame: 7 }),
+    end: async () => ran.push("end")
+  }
+  const begin = (id: number, caller = 0, name = "check") => send({ type: "begin", id, name, caller })
+  const callIn = (id: number, frame: number) => send({ type: "call", id, name: "echo", frame }, "{}")
+  const end = (id: number, frame: number) => send({ type: "end", id, frame, ok: true })
+  const together = (...all: ReadonlyArray<ReturnType<typeof send>>) => ({
+    send: Buffer.concat(all.map((step) => Buffer.from(step.send, "base64"))).toString("base64")
+  })
+  // What the server sends for a use it grants: the source, then the answer.
+  const granted = [ready, begin(1), "result", "result"] as const
+  const lies: Record<string, ReadonlyArray<Step>> = {
+    "a name that isn't offered": [ready, begin(1, 0, "other")],
+    "a call by no use": [ready, callIn(1, 1)],
+    // In one write, so the server can't have granted it in between.
+    "a call by a use not granted yet": [ready, together(begin(1), callIn(2, 1))],
+    "a use begun by no use": [ready, begin(1, 5)],
+    "an end of no use": [ready, end(1, 1)],
+    "an end with a call still running": [...granted, callIn(2, 1), end(3, 1)],
+    "a call after the end": [...granted, end(2, 1), "result", callIn(3, 1)],
+    "a second end": [...granted, end(2, 1), "result", end(3, 1)],
+    "a result while a use is open": [...granted, done]
+  }
+  for (const [lie, script] of Object.entries(lies)) {
+    const result = await run([...script, "hang"], { functions, call: () => new Promise(() => undefined) })
+    expect([lie, result.error]).toEqual([lie, CRASHED])
+  }
+  expect((await run([ready, begin(1), "hang"])).error).toBe(CRASHED)
+  ran.length = 0
+  const frames: Array<number | undefined> = []
+  const honest = await run([...granted, callIn(2, 1), "result", end(3, 1), "result", done], {
+    functions,
+    call: async (_name, _args, { frame }) => frames.push(frame)
+  })
+  expect(honest).toEqual({ logs: [], images: [] })
+  expect([ran, frames]).toEqual([["begin", "end"], [7]])
 })
