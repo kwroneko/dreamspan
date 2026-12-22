@@ -190,6 +190,18 @@ export interface ToolExecutorDeps {
   readonly onLibraryChanged?: (() => void) | undefined
 }
 
+/** What went wrong, for a log: never the error's own words, which can quote arguments and secrets. */
+export const failureKind = (cause: Cause.Cause<unknown>): string => {
+  const tag = (Option.getOrUndefined(Cause.findErrorOption(cause)) as { readonly _tag?: unknown } | undefined)?._tag
+  return Cause.hasDies(cause)
+    ? "defect"
+    : typeof tag === "string" && /^\w{1,60}$/.test(tag)
+      ? tag
+      : Cause.hasFails(cause)
+        ? "failure"
+        : "interrupted"
+}
+
 export const makeToolExecutor = (deps: ToolExecutorDeps) => {
   const { userId, rolloutId, reader, writer, cache } = deps
   // Even independent reads can have a live Ask grant or share a snapshot hook.
@@ -374,17 +386,8 @@ export const makeToolExecutor = (deps: ToolExecutorDeps) => {
     )
 
   /** Logs that a caller's hook failed, without what it was saving or the error's own words. */
-  const hookFailed = (hook: "record" | "beforeDispatch" | "settled", id: string, cause: Cause.Cause<unknown>) => {
-    const tag = (Option.getOrUndefined(Cause.findErrorOption(cause)) as { readonly _tag?: unknown } | undefined)?._tag
-    const kind = Cause.hasDies(cause)
-      ? "defect"
-      : typeof tag === "string" && /^\w{1,60}$/.test(tag)
-        ? tag
-        : Cause.hasFails(cause)
-          ? "failure"
-          : "interrupted"
-    return Effect.logWarning(`nested call ${id} of run ${rolloutId}: its ${hook} hook failed (${kind})`)
-  }
+  const hookFailed = (hook: "record" | "beforeDispatch" | "settled", id: string, cause: Cause.Cause<unknown>) =>
+    Effect.logWarning(`nested call ${id} of run ${rolloutId}: its ${hook} hook failed (${failureKind(cause)})`)
 
   // The run's own controls and transports: only the model calls them, never a running tool. Named
   // here, not at the module's top: the worker bundles load this file in a cycle with workflowEngine.ts.

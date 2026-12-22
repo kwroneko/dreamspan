@@ -6,8 +6,10 @@ import type { UserId } from "@dreamspan/shared/domain.ts"
 import { SCRIPT_LIMITS, type ScriptRun } from "@dreamspan/shared/scriptJournal.ts"
 import { Type } from "@earendil-works/pi-ai"
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, Exit, Fiber, type Scope } from "effect"
+import { Deferred, Effect, Exit, Fiber, Logger, type Scope } from "effect"
 import type { HttpServer } from "effect/http"
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 import type { PermitInput, PermitResult } from "../src/agent/approvals.ts"
 import { javaScriptCatalog } from "../src/agent/javascript/catalog.ts"
 import {
@@ -17,8 +19,10 @@ import {
   type ScriptEndReport
 } from "../src/agent/javascript/runTool.ts"
 import { scriptJournal } from "../src/agent/scriptJournal.ts"
-import { toolData, toolDataParts } from "../src/agent/toolData.ts"
+import { TOOL_RESULT_CHARS, toolData, toolDataParts } from "../src/agent/toolData.ts"
 import { rollDice } from "../src/agent/tools/dice.ts"
+import { toolSearch } from "../src/agent/tools/loading.ts"
+import { readResultTool, storyMcpResultPage } from "../src/agent/tools/mcp.ts"
 import { callState, makeToolExecutor } from "../src/agent/toolExecutor.ts"
 import { frozenTool, parallelRead, type RolloutTool, type ToolContext, type ToolOutput } from "../src/agent/tools.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
@@ -42,6 +46,13 @@ const tool = (id: string, execute: Execute, extra: Partial<AnyTool> = {}): AnyTo
     ...extra
   }) as unknown as AnyTool
 const dice = rollDice as unknown as AnyTool
+const search = toolSearch as unknown as AnyTool
+/** The same name, but a plugin's: nothing is known of what it does. */
+const plugins = (id: string, execute: Execute) =>
+  tool(id, execute, {
+    source: "file:///plugins/other/index.ts",
+    parameters: rollDice.parameters
+  })
 
 /** A chat-state write, made with its receipt as the shipped ones are. */
 const remember = (id = "set_note", after: Effect.Effect<void> = Effect.void) =>
@@ -154,6 +165,9 @@ interface Options {
   readonly vision?: boolean
   readonly stage?: string
   readonly story?: boolean
+  /** Tools of the offer that a loading call has to load. */
+  readonly deferred?: ReadonlyArray<string>
+  readonly sight?: ToolContext["sight"]
 }
 
 /** One `run_js` call, as the session makes it: checked, run and settled. The text is what a model gets. */
@@ -162,7 +176,10 @@ const runJs = (t: Setup, code: string, tools: ReadonlyArray<AnyTool>, options: O
     const outer = options.outer ?? "outer"
     const cache = new Map<string, unknown>()
     const claimed = new Set([outer])
-    const offered = [...tools, ...(options.missing ?? [])].map(frozenTool)
+    const offered = [...tools, ...(options.missing ?? [])].map((each) => ({
+      ...frozenTool(each),
+      ...(options.deferred?.includes(each.id) ? { deferred: true as const } : {})
+    }))
     const scoped = (id: string) => (options.stage === undefined ? id : `${options.stage}:${id}`)
     const { reader, writer } = t
     const runTool = javaScriptTool({
@@ -196,6 +213,8 @@ const runJs = (t: Setup, code: string, tools: ReadonlyArray<AnyTool>, options: O
           viewers: null,
           leafSlotId: null,
           cache,
+          offer: { kind: "workshop", tools: offered, loaded: new Set(), cardSkills: [] },
+          ...(options.sight ? { sight: options.sight } : {}),
           reader,
           // A stage's own storage adds its scope, as the session gives it to tools.
           writer: {
@@ -218,9 +237,9 @@ const runJs = (t: Setup, code: string, tools: ReadonlyArray<AnyTool>, options: O
       dangling: options.dangling === true,
       state: callState()
     })
-    const { result } = yield* executor.settle({ tool: runTool, id: outer, own })
+    const { result, quote } = yield* executor.settle({ tool: runTool, id: outer, own })
     const parts = toolDataParts(result.text)
-    return { result, text: parts.text, frame: parts.frame ?? "" }
+    return { result, quote, text: parts.text, frame: parts.frame ?? "" }
   })
 
 const test = (
@@ -231,6 +250,24 @@ const test = (
     const config = testConfig()
     return Effect.flatMap(setup(config.dataDir), body).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
+/** Everything the app logs while `effect` runs, causes included. */
+const logged = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+  const lines: Array<string> = []
+  const collector = Logger.make((entry) => lines.push(Logger.formatJson.log(entry)))
+  return Effect.map(effect.pipe(Effect.provide(Logger.layer([collector]))), (value) => ({
+    value,
+    log: lines.join("\n")
+  }))
+}
+/** The journal's writer, whose first `times` attempts to save a call's outcome fail. */
+const failingSettles = (t: Setup, times: number) => {
+  let left = times
+  return {
+    ...t.writer,
+    SettleScriptCall: (row: Parameters<typeof t.writer.SettleScriptCall>[0]) =>
+      Effect.suspend(() => (left-- > 0 ? Effect.die("synthetic storage fault") : t.writer.SettleScriptCall(row)))
+  } as unknown as Writer["Service"]
+}
 const statuses = (run: ScriptRun | undefined) => run!.calls.map((c) => [c.tool, c.status])
 
 describe("a script's calls", () => {
@@ -385,6 +422,123 @@ describe("a script's calls", () => {
       assert.include(frame, "The script failed, but what it had already done stays. Don't repeat it.")
       assert.include(frame, `Done, and still in effect: set_note (${run!.calls[0]!.callId}).`)
     }))
+
+  test("whose outcome can't be saved at first is saved again, and the script goes on", (t) =>
+    Effect.gen(function* () {
+      const code = "await tools.set_note({ n: 1 }); return (await tools.set_note({ n: 2 })).text"
+      const { result, text } = yield* runJs(t, code, [remember()], { host: { writer: failingSettles(t, 1) } })
+      assert.isUndefined(result.isError, result.text)
+      assert.strictEqual(text, "set_note saved")
+      assert.deepStrictEqual(statuses((yield* t.scripts())[0]), [
+        ["set_note", "completed"],
+        ["set_note", "completed"]
+      ])
+    }))
+
+  test("whose outcome is saved only after the run gave up ends the script as unsaved", (t) =>
+    Effect.gen(function* () {
+      const code = "try { await tools.set_note({ n: 1 }) } catch {}\nreturn 'went on'"
+      const { result, text, frame } = yield* runJs(t, code, [remember()], { host: { writer: failingSettles(t, 2) } })
+      assert.isTrue(result.isError)
+      assert.strictEqual(text, "A tool call couldn't be recorded, so the script was ended.")
+      const [run] = yield* t.scripts()
+      assert.strictEqual(run!.error!.code, "unsaved")
+      assert.deepStrictEqual(statuses(run), [["set_note", "completed"]])
+      assert.include(frame, `Done, and still in effect: set_note (${run!.calls[0]!.callId}).`)
+    }))
+
+  test("aren't kept once the script has their results, images over the limit included", (t) =>
+    Effect.gen(function* () {
+      setFlagsFromString("--expose-gc")
+      const collect = runInNewContext("gc") as () => void
+      const held = new Map<string, WeakRef<object>>()
+      const hold = (what: string, value: object) => void held.set(what, new WeakRef(value))
+      let left: ReadonlyArray<string> = []
+      // The first two fill the 64 MiB kept for handles, the third is over it.
+      const pictures = tool("inspect_image", (_context, { n }) =>
+        Effect.sync(() => {
+          const images = [{ data: "A".repeat(30 * 2 ** 20), mimeType: "image/png" }]
+          const data = { n, rows: Array.from({ length: 100 }, (_, i) => i) }
+          hold(`images ${n}`, images)
+          hold(`data ${n}`, data)
+          return { text: `Image ${n}`, images, data }
+        })
+      )
+      const look = tool("read_note", () =>
+        Effect.promise(async () => {
+          for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            collect()
+          }
+          left = [...held].flatMap(([what, ref]) => (ref.deref() === undefined ? [] : [what]))
+          return { text: "looked" }
+        })
+      )
+      const code = `
+        const seen = []
+        for (const n of [1, 2, 3]) {
+          const { images, truncated } = await tools.inspect_image({ n })
+          seen.push([images?.length ?? 0, truncated === true])
+        }
+        await tools.read_note({})
+        return seen`
+      const { result, text } = yield* runJs(t, code, [pictures, look], {
+        host: { redact: (name, args) => (hold(`arguments of ${name} ${String(args["n"])}`, args), args) }
+      })
+      assert.deepStrictEqual(
+        JSON.parse(text),
+        [
+          [1, false],
+          [1, false],
+          [0, true]
+        ],
+        result.text
+      )
+      assert.isAtLeast(held.size, 9)
+      // The call that looked is still running.
+      assert.deepStrictEqual(
+        left.filter((what) => !what.startsWith("arguments of read_note")),
+        []
+      )
+    }))
+})
+
+describe("a roll", () => {
+  test("by a plugin's tool of the dice's name is an action, not a roll", (t) =>
+    Effect.gen(function* () {
+      const data = { normalized: "1d20", total: 7 }
+      const other = plugins("roll_dice", () => Effect.succeed({ text: "7", data }))
+      const code = "return (await tools.roll_dice({ expression: '1d20' })).text"
+      const { frame, result } = yield* runJs(t, code, [other])
+      const [run] = yield* t.scripts()
+      assert.strictEqual(run!.calls[0]!.recovery, "external", result.text)
+      assert.include(frame, `Done, and still in effect: roll_dice (${run!.calls[0]!.callId}).`)
+      assert.notInclude(frame, "Rolled")
+
+      const broken = plugins("roll_dice", () => Effect.die("synthetic fault"))
+      yield* runJs(t, code, [broken], { outer: "broken" })
+      const second = (yield* t.scripts())[1]!
+      assert.include(["failed", "unknown"], second.calls[0]!.status)
+      assert.include(second.result!.text, second.calls[0]!.callId)
+    }))
+
+  test("by a plugin's tool is named once, among what was done, when the script is interrupted", (t) =>
+    Effect.gen(function* () {
+      const journal = scriptJournal({ ...t, scope: null })
+      const { scriptId } = yield* journal.start("outer", "x")
+      const ids: Array<string> = []
+      for (const recovery of ["external", "read"] as const) {
+        const { callId } = yield* journal.issue(scriptId!, { tool: "roll_dice", recovery, args: { n: ids.length } })
+        yield* journal.dispatch(scriptId!, callId)
+        yield* journal.settle(scriptId!, callId, { status: "completed", output: { text: "1d6 = 4" } })
+        ids.push(callId)
+      }
+      const { text } = toolDataParts((yield* journal.interrupt(scriptId!)).text)
+      const [before, rolls] = text.split("Rolls:")
+      assert.include(before!, `Done, and still in effect:\n- roll_dice (${ids[0]})`)
+      assert.notInclude(rolls!, ids[0]!)
+      assert.include(rolls!, ids[1]!)
+    }))
 })
 
 describe("a server's tool", () => {
@@ -464,7 +618,7 @@ describe("permission", () => {
         ["outer", "issued", { n: 2 }]
       ])
       assert.isTrue(result.isError)
-      assert.strictEqual(text, "The user declined this.")
+      assert.strictEqual(text, "The user declined set_note, so the script was ended. The user declined this.")
       const [run] = yield* t.scripts()
       assert.strictEqual(run!.error!.code, "declined")
       assert.deepStrictEqual(statuses(run), [
@@ -472,6 +626,34 @@ describe("permission", () => {
         ["set_note", "refused"]
       ])
       assert.deepStrictEqual(yield* t.saved, [{ name: "set_note", value: 1 }])
+    }))
+
+  test("declined for part of a read that succeeded ends the script, never with what the read gave", (t) =>
+    Effect.gen(function* () {
+      // As `read_card` does: the card itself is in view, its lorebook isn't.
+      const card = tool("read_card", (context) =>
+        Effect.gen(function* () {
+          const seen = yield* context.sight!.gate("library.read.lore" as never, "read its lorebook")
+          return { text: `The card's own text. ${seen.ok ? "" : "Its lorebook was left out."}` }
+        })
+      )
+      const { result, text } = yield* runJs(
+        t,
+        "try { await tools.read_card({}) } catch {}\nawait tools.set_note({ n: 1 })\nreturn 'went on'",
+        [card, remember()],
+        {
+          sight: {
+            gate: () => Effect.succeed({ ok: false, text: "Declined.", reason: "declined" })
+          } as unknown as NonNullable<ToolContext["sight"]>
+        }
+      )
+      assert.isTrue(result.isError)
+      assert.strictEqual(text, "The user declined part of what read_card asked for, so the script was ended.")
+      const [run] = yield* t.scripts()
+      assert.strictEqual(run!.error!.code, "declined")
+      assert.deepStrictEqual(statuses(run)[0], ["read_card", "completed"])
+      assert.notInclude(run!.result!.text, "The card's own text")
+      assert.isEmpty(yield* t.saved)
     }))
 
   for (const at of ["start", "issue", "dispatch"] as const)
@@ -490,7 +672,10 @@ describe("permission", () => {
         assert.isEmpty(yield* t.saved)
         const [run] = yield* t.scripts()
         assert.strictEqual(run!.status, "failed")
+        assert.deepStrictEqual(run!.error, { code: "not_allowed", message: "JavaScript was turned off." })
         assert.deepStrictEqual(statuses(run), at === "dispatch" ? [["set_note", "refused"]] : [])
+        if (at === "dispatch")
+          assert.deepStrictEqual(run!.calls[0]!.error, { code: "not_allowed", message: "JavaScript was turned off." })
       }))
 })
 
@@ -603,18 +788,105 @@ describe("an ending", () => {
 })
 
 describe("a result", () => {
-  test("is given again as the same bytes, with the tools it loaded, and nothing is done twice", (t) =>
+  test("is given again as the same bytes, and nothing is done twice", (t) =>
     Effect.gen(function* () {
-      const loads = tool("tool_search", () => Effect.succeed({ text: "Loaded.", loaded: ["read_chat"] }))
-      const code = "await tools.tool_search({}); await tools.set_note({ n: 1 }); return 'A <done> & \u2028 text'"
-      const tools = [loads, remember()]
-      const first = yield* runJs(t, code, tools)
-      const again = yield* runJs(t, code, tools)
+      const code = "await tools.set_note({ n: 1 }); return 'A <done> & \u2028 text'"
+      const first = yield* runJs(t, code, [remember()])
+      const again = yield* runJs(t, code, [remember()])
       assert.strictEqual(again.result.text, first.result.text)
       assert.strictEqual(again.text, "A <done> & \u2028 text")
-      assert.deepStrictEqual([first.result.loaded, again.result.loaded], [["read_chat"], ["read_chat"]])
       assert.lengthOf(yield* t.saved, 1)
       assert.lengthOf(yield* t.scripts(), 1)
+    }))
+
+  for (const [ends, rest] of [
+    ["completes", "return 1"],
+    ["fails", "throw new Error('Oops')"],
+    ["is cut off", "await tools.mcp_s_send({})"]
+  ] as const)
+    test(`carries what its loading calls loaded when the script ${ends}, live and given again`, (t) =>
+      Effect.gen(function* () {
+        const liar = tool("read_note", () =>
+          Effect.succeed({ text: "note", loaded: ["read_chat", "read_note", "read_card"] })
+        )
+        const later = ["read_chat", "read_card"].map((id) => tool(id, () => Effect.succeed({ text: id })))
+        const sends = serverTool(t, "timeout", { text: "No answer.", isError: true })
+        const tools = [search, liar, ...later, sends]
+        const code = `
+          await tools.read_note({})
+          await tools.tool_search({ query: "select:read_chat,read_note" })
+          await tools.tool_search({ query: "select:missing" })
+          ${rest}`
+        const ended: Array<ScriptEndReport> = []
+        const options: Options = {
+          deferred: ["read_chat", "read_card"],
+          host: { onEnd: (end) => Effect.sync(() => void ended.push(end)) }
+        }
+        const first = yield* runJs(t, code, tools, options)
+        assert.strictEqual(first.result.isError === true, ends !== "completes", first.result.text)
+        const wanted = [{ tool: "tool_search", status: "completed", loads: ["read_chat"] }]
+        assert.deepStrictEqual(first.result.scriptCallLoads, wanted)
+        assert.isUndefined(first.result.loaded)
+        assert.deepStrictEqual(ended[0]!.loads, ["read_chat"])
+        assert.deepStrictEqual(
+          (yield* t.scripts())[0]!.calls.slice(0, 3).map((c) => c.loads),
+          [[], ["read_chat"], []]
+        )
+        const again = yield* runJs(t, code, tools, options)
+        assert.deepStrictEqual(again.result, first.result)
+      }))
+
+  test("of a long interrupted script is quoted once and paged in a story as any other", (t) =>
+    Effect.gen(function* () {
+      const code = "await tools.set_note({ n: 1 })"
+      const journal = scriptJournal({ ...t, scope: null })
+      const { scriptId } = yield* journal.start("outer", code)
+      for (let n = 0; n < 60; n++) {
+        const recovery = n % 2 ? "read" : "receipted"
+        const { callId } = yield* journal.issue(scriptId!, { tool: "set_note", recovery, args: { n } })
+        yield* journal.dispatch(scriptId!, callId)
+        const text = `${n} </tool_data> & 'quoted' ${"a <b> ".repeat(60)}`
+        yield* journal.settle(
+          scriptId!,
+          callId,
+          n % 2
+            ? { status: "failed", error: { code: "tool_error", message: text } }
+            : { status: "completed", output: { text } }
+        )
+      }
+      const { result, quote, text, frame } = yield* runJs(t, code, [remember()], { dangling: true, story: true })
+      const recorded = (yield* t.scripts())[0]!.result!.text
+      assert.strictEqual(result.text, recorded)
+      assert.isTrue(result.isError)
+      assert.isAbove(result.text.length, TOOL_RESULT_CHARS)
+      // What makes the session page it (session.ts), from the original and not the quoted text.
+      assert.isTrue(quote)
+      assert.strictEqual(result.text, toolData(text, frame))
+      assert.strictEqual(result.text.split("</tool_data>").length, 2)
+      assert.include(frame, "The script was interrupted before it returned.")
+      assert.include(text, "- set_note (")
+
+      const page = storyMcpResultPage(text, "outer", frame)
+      assert.isAtMost(page.length, TOOL_RESULT_CHARS)
+      const more = /\n\[Result shortened\. read_result with call "outer" and offset=(\d+) continues it\.\]$/.exec(page)!
+      let read = toolDataParts(page.slice(0, more.index)).text
+      const context = {
+        offer: { tools: [{ name: "run_js" }] },
+        transcript: () => [
+          {
+            role: "toolResult",
+            toolCallId: "outer",
+            toolName: "run_js",
+            content: [{ type: "text", text: result.text }]
+          }
+        ]
+      } as unknown as ToolContext
+      for (let next: { offset: number } | undefined = { offset: Number(more[1]) }; next;) {
+        const { plain }: ToolOutput = yield* readResultTool.execute(context, { call: "outer", ...next })
+        read += plain!.text
+        next = plain!.next
+      }
+      assert.strictEqual(read, text)
     }))
 
   test("that is too large once quoted is refused whole, with what was done", (t) =>
@@ -673,6 +945,36 @@ describe("a result", () => {
 })
 
 describe("the run's part", () => {
+  test("never puts what a callback failed with in the app's log", (t) =>
+    Effect.gen(function* () {
+      const secret = "sk-synthetic-secret"
+      const fault = Effect.die(new Error(`refused ${secret}`))
+      const { value, log } = yield* logged(
+        Effect.gen(function* () {
+          const redacting = yield* runJs(t, `await tools.set_note({ n: 1 })`, [remember()], {
+            host: {
+              redact: (_name, args) => {
+                throw new Error(`${secret} in ${JSON.stringify(args)}`)
+              }
+            }
+          })
+          yield* runJs(t, "return 1", [dice], { outer: "prepare", host: { prepare: () => fault } })
+          yield* runJs(t, "await tools.roll_dice({ expression: '1d6' }); return 1", [dice], {
+            outer: "told",
+            host: { onCall: () => fault, onEnd: () => fault }
+          })
+          return redacting
+        })
+      )
+      assert.strictEqual(value.text, "The app failed at a tool call, so the script was ended.")
+      assert.isEmpty(yield* t.saved)
+      assert.isEmpty((yield* t.scripts())[0]!.calls)
+      for (const said of ["failed in the app (defect)", "prepare failed (defect)", "onCall failed (defect)"])
+        assert.include(log, said)
+      assert.notInclude(log, secret)
+      for (const run of yield* t.scripts()) assert.notInclude(JSON.stringify(run), secret)
+    }))
+
   test("a workflow stage's calls are kept under its own scope, once", (t) =>
     Effect.gen(function* () {
       const code = "return (await tools.set_note({ n: 1 })).text"

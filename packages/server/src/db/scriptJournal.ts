@@ -323,11 +323,15 @@ const lineText = (call: ScriptCallRow, text: string, max: number) => {
     : `${excerpt(whole, max)}…`
 }
 
-/** What the model is told instead of the script's own result: what it did, and what isn't known. */
+/**
+ * What the model is told instead of the script's own result: what it did, and what isn't known. In
+ * the form of every script's result, the app's own words as the frame of one quoted body, so that
+ * the run quotes it once and pages it like any other.
+ */
 const interruptionText = Effect.fnUntraced(function* (sql: Sql, script: ScriptRow, stopped: boolean) {
   const calls = yield* sql<ScriptCallRow>`SELECT * FROM script_calls WHERE script_id = ${script.id} ORDER BY ordinal`
   const notice = `The script ${stopped ? "was stopped" : "was interrupted"} before it returned. It won't run again by itself.`
-  if (calls.length === 0) return `${notice} It had not used any tool.`
+  if (calls.length === 0) return toolData("It had not used any tool.", notice)
   const outputs = yield* readPayloads(
     sql,
     script.chat_id,
@@ -363,7 +367,7 @@ const interruptionText = Effect.fnUntraced(function* (sql: Sql, script: ScriptRo
       ...group(
         max,
         "Rolls",
-        done.filter((call) => call.tool === ROLL)
+        done.filter((call) => call.tool === ROLL && call.recovery === "read")
       ),
       ...group(
         max,
@@ -376,7 +380,7 @@ const interruptionText = Effect.fnUntraced(function* (sql: Sql, script: ScriptRo
   const next = unknown.length
     ? "Don't repeat what is done. Check what may have happened before doing it again."
     : "Don't repeat what is done."
-  const text = (max: number) => `${notice} ${next}\n${toolData(body(max))}`
+  const text = (max: number) => toolData(body(max), `${notice} ${next}`)
   const full = text(300)
   return Buffer.byteLength(full) <= SCRIPT_LIMITS.resultBytes ? full : text(60)
 })
