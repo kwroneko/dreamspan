@@ -83,9 +83,9 @@ export class CacheWarmth extends Context.Service<
       )
       const mcp = yield* Effect.serviceOption(McpConnections)
       /**
-       * The reader's estimate. Under JavaScript only the prompt has instructions that only a plan of the
-       * reply knows: where the reader guessed others, it estimates again with the plan's. A plan that
-       * can't be made leaves the guess.
+       * The reader's estimate. Only a plan of the reply knows JavaScript only's instructions, and whether
+       * the tools that dropped the prefill resolve to any: where the reader guessed otherwise, it
+       * estimates again with the plan's. A plan that can't be made leaves the guess.
        */
       const read = (
         at: Pick<Parameters<typeof reader.CacheWarmth>[0], "userId" | "chatId" | "leafSlotId" | "forkId">

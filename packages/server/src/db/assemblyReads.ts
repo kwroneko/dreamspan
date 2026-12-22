@@ -808,10 +808,15 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
                     health: decoratedHealth
                   }
                 : undefined
+        // Two guesses are the plan's to settle, which the main process makes from `run` (chat/CacheWarmth.ts):
+        // Only's guidance, and a prefill dropped for tools that may all resolve to none.
+        const guessed =
+          !planned &&
+          !(next instanceof AssemblyFailed) &&
+          (only || (told.toolRun && next.issues.some((issue) => issue.kind === "prefill_dropped")))
         const boundary = {
           ...estimate,
-          // Only's guidance is the plan's to say: the main process plans it from this (chat/CacheWarmth.ts).
-          ...(only && !(next instanceof AssemblyFailed) ? { run: JSON.stringify(nextRunOf(next, told, [])) } : {}),
+          ...(guessed ? { run: JSON.stringify(nextRunOf(next, told, [])) } : {}),
           ...size,
           forkId: nextFork,
           leafSlotId: sources.pins().target.parentSlotId,
