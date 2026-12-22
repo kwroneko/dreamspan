@@ -1,5 +1,6 @@
 // Errors as the user reads them. Each tag the server sends (@dreamspan/shared/errors.ts) gets a
 // sentence; the server's own messages are shown as given, since they name the problem.
+import { FunctionRefused } from "@dreamspan/shared/functions.ts"
 import { McpRefused } from "@dreamspan/shared/mcp.ts"
 import { PluginRejected } from "@dreamspan/shared/plugins.ts"
 import { LcmEstimateChanged } from "@dreamspan/shared/lcm.ts"
@@ -87,6 +88,20 @@ const CLOSE_CODES: Readonly<Record<number, string>> = {
   1012: "server restarting",
   1013: "server temporarily overloaded"
 }
+
+/** A stored function's refusal: a moved revision and a taken name in the user's words, the rest as given. */
+const functionRefused = ({ reason, message }: FunctionRefused) =>
+  make(
+    "FunctionRefused",
+    reason === "stale"
+      ? "This function changed since you opened it, maybe by an agent or in another tab. The latest version is loaded: check it, then make your change again."
+      : reason === "exists"
+        ? "A function with this name exists already. Use another name, or rename the other function first."
+        : reason === "missing"
+          ? "This function isn't here any more."
+          : sentence(message),
+    reason
+  )
 
 /** Rejects raw internal error names or stack frames so they never leak into user-visible copy. */
 const INTERNAL_ERROR_TEXT =
@@ -217,6 +232,7 @@ const describeError = (error: unknown): AppError => {
   if (error instanceof GrantRefused) return make("GrantRefused", sentence(error.message))
   // MCP servers: what to fix, in the server's words for the user.
   if (error instanceof McpRefused) return make("McpRefused", sentence(error.message))
+  if (error instanceof FunctionRefused) return functionRefused(error)
   // Editors
   if (error instanceof InvalidDocument) {
     return make("InvalidDocument", "These changes wouldn't make a valid document:", null, error.problems)

@@ -51,8 +51,12 @@ export function useDurableForm<T extends object>(key: string, field: string, sav
     ready: draft.ready,
     edit: (change: Partial<T>) => draft.setText(JSON.stringify({ ...values, ...change })),
     replace: (next: T) => draft.setText(JSON.stringify(next)),
-    /** Runs `save` with the values, and ends the workspace when it succeeds. */
-    commit: (save: (values: T) => Promise<boolean>) => draft.commit(draft.text, () => save(values)),
+    /**
+     * Runs `save` with the values, and ends the workspace when it succeeds. `rebase` moves what was
+     * typed while it ran onto what was saved (the revision it starts from now), before that is kept.
+     */
+    commit: (save: (values: T) => Promise<boolean>, rebase?: (typed: T) => T) =>
+      draft.commit(draft.text, () => save(values), rebase && ((text) => JSON.stringify(rebase(parse(text, saved))))),
     /** Ends the workspace without saving: the text stays recoverable in the bin. An untouched form ends nothing. */
     discard: () => (draft.text === JSON.stringify(saved) ? Promise.resolve(true) : draft.discard()),
     /**

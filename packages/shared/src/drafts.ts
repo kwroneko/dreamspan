@@ -203,6 +203,8 @@ export const isUserDraftForm = (targetId: string, field: string): boolean => {
       return targetId.startsWith("mass-edit:")
     case "Cache size limit":
       return targetId === "source-cache-cap"
+    case "Function": // A stored function's boxes, in the Functions panel.
+      return targetId.startsWith("function:")
     case "Changed meanwhile":
       return targetId.startsWith("save-conflict:")
     default:

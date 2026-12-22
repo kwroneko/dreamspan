@@ -5323,7 +5323,7 @@ The storage, revisions, sharing and RPCs of `spec/JAVASCRIPT.md` §9. The runtim
 - `functionCallProblem` finds cycles and calls nested deeper than eight. `unresolvedUses` lists needed names that are not there; its input comes from what the definition declares and from a text scan for `tools.x` and `fn.x`, so it is a hint and not a permission check.
 - `FunctionBodyCheck` is a `Context.Reference` the runtime provides to parse a body before it is saved. It runs before the storage operation, never in a transaction. Without a checker, saving a body fails with `unavailable`. Storage and isolation tests provide a stand-in.
 
-`FunctionsApi` (`shared/functionsApi.ts`, `api/functions.ts`) is the client's: list, read, history and change, for a branch and for the library, and the attachment count. Lists are paged and searchable and carry group counts, never sources. A branch change publishes the chat's `State` event and a library change `LibraryChanged`.
+`FunctionsApi` (`shared/functionsApi.ts`, `api/functions.ts`) is the client's: list, read, history and change, for a branch and for the library, and the attachment count. Lists are paged and searchable and carry group counts, never sources. `ListBranchFunctions` also takes `names`, up to 64 exact ones, and the status `any`: every row those names have, each agent's attachment of an alias included, in one read. A branch change publishes the chat's `State` event and a library change `LibraryChanged`.
 
 **Limits:** 256 KiB per body, 8 KiB and 12 levels per schema, 1,000 functions and 2 MiB of descriptions and schemas per branch, 200 attachments, 2,000 library functions, 32 sources per load.
 
@@ -5368,3 +5368,39 @@ After a restart the host rebuilds the table, and never by running a tool again:
 **Limits.** A body is only parsed before it is saved once the runtime provides `FunctionBodyCheck`.
 
 Tests: `packages/server/test/functionTools.test.ts`.
+
+### The Functions panel
+
+The client's manager for stored functions (`packages/client/src/features/functions/`). **No page mounts it yet**, and nothing in it runs a function.
+
+- `index.tsx` is the way in. `FunctionsButton` opens the panel in a wide dialog: `session` null shows the library alone, and `agent` is the workflow stage it stands beside, which attaching then starts with. `stageAgent(workflowRef, stage)` builds that agent with the id attachments use (`noteAgentId`; the Writer is `main`). `FunctionLibrarySection` is a card for a settings page. The panel's code loads when it is first opened.
+- `FunctionsPanel.tsx` can also be placed directly. Its host keeps `place` (`place.ts`: the list, a new function, a branch's own, an attachment with its agent, or a library entry). The button keeps it in the URL's `open` list, so a reload opens the same function. It changes only its own entry, in the URL as it is by then (`writePlaceValue`), and only while that is there. On a narrow screen, where the function takes the list's place, the focus goes to the function, and back to its row.
+- `acting.ts` guards what takes a while. `useOnce` runs one write from the press until its draft has ended, so a second press while the draft is still being kept starts nothing. `useWhileHere` drops a navigation asked for by a form or page that has gone.
+- `FunctionList.tsx` and `pages.ts` list by group with counts, search on the server, and read pages of 50. Above 60 functions the groups start folded, and only the rows near the viewport are mounted. A refresh reads as much as was loaded and swaps it in; an older answer never replaces a newer one.
+- `FunctionDetail.tsx` has one view per kind of function. An attachment is read-only and is read by its exact pinned revision, so one alias on two stages stays two functions. An update shows its differences and what it calls before the pin moves.
+- `DefinitionEditor.tsx` keeps its boxes as one durable draft (§3.10) under a `function:` key, with the revision the typing started from. If another revision was saved meanwhile, Save stays off until the user compares and picks one. Typing during its own save is moved onto the revision that made (`useDurableForm`'s `commit(save, rebase)`); a new function's boxes only read while it's created. Boxes that say the same laid out another way are no change (`formChanged`). A problem is tied to its box, a name the server refuses included, and Save goes to the first.
+- `KeptDraft.tsx` shows that same draft where the function can't be saved over: archived, removed, deleted, erased, or not on the branch a swipe shows. It can be edited, copied, saved as a new function or discarded, and the editor has it again if the function comes back. Archiving, removing, deleting and erasing here ask first when there are unsaved changes; deleting and erasing also say how many chats have it attached (`CountFunctionAttachments`). A draft is shown only at its function's place: there is no list of drafts whose function is gone.
+- `Needs.tsx` and `reach.ts` check what a function calls against the open branch, for the stage it is for, before it is saved, attached, restored or moved. All of them are one read (`branchRowsNamed`); another name or agent only changes what it means. `agentStanding` says whether the agent an attachment is for is on in this chat's workflow, off, or not in it, or that the workflow is being read, has errors or can't be read. Attaching shows that first. They warn and never block, except that attaching for one agent waits until the workflow is read. Tools are only listed: whether an agent has one isn't known here. In the library alone nothing can be checked.
+
+Everything is read again after each write, made or refused, after a chat event that can change the branch, and when the library changes (`useFunctionChanges`). The views say that a chat's functions and attachments hold from that point of that branch on, that exports and merges leave them out, that deleting a library function stops it in every chat that attached it, and that an attachment's stage is no longer in the workflow.
+
+**Fixture tests** plug into `functionTests` (`testing.ts`), a slot rendered under the editor and under read-only definitions. It receives the definition as typed (null while invalid), the saved revision, whether they differ, the branch or library function, the agent, and for an attachment (`attachment`) its alias and library function. It is outside the editor's form, so its buttons don't save.
+
+Call sites:
+
+```tsx
+// Beside a workflow stage's Tool calls setting. `refId` is the workflow's library id.
+<FunctionsButton session={session} agent={stageAgent(refId, stage)} />
+// A workshop, or a story without one stage in view.
+<FunctionsButton session={session} />
+// No chat open.
+<FunctionsButton session={null} />
+// The library's card in Settings → Assistant tools.
+assistantToolsSections.register({ id: "function-library", order: 40, component: FunctionLibrarySection })
+// The fixture runner.
+functionTests.register({ id: "functions.fixture", order: 10, component: FunctionFixtures })
+```
+
+One button per agent and page: two for the same agent would share the URL value and open together.
+
+Tests: `packages/client/test/functionModel.test.ts`, `functionsPanel.test.ts`, and `functionsPanelDrafts.test.ts` over the real draft store and URL with slow calls.

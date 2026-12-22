@@ -890,6 +890,7 @@ layer(storageOnly, { excludeTestServices: true, timeout: "120 seconds" })("store
       } as const
       const refused = [
         t.reader.ListBranchFunctions({ ...mine, status: "active" }),
+        t.reader.ListBranchFunctions({ ...mine, status: "any", names: ["check"] }),
         t.reader.GetBranchFunction({ ...mine, name: "check" }),
         t.reader.ListBranchFunctionHistory({ ...mine, name: "check" }),
         t.reader.ReadFunctionTable({ ...mine, agent: "main" }),
@@ -1132,6 +1133,43 @@ layer(storageOnly, { excludeTestServices: true, timeout: "120 seconds" })("store
       yield* refused("UPDATE js_functions SET chat_id = ? WHERE id = ?", chat.chatId, one.functionId)
       yield* refused("UPDATE js_functions SET owner_user_id = 'x' WHERE id = ?", one.functionId)
       yield* refused("UPDATE js_functions SET deleted_at = 1 WHERE id = ?", local.binding!.functionId)
+    })
+  )
+
+  it.effect("names are read together: each with every row it has, whatever its status, a page at a time", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const chat = yield* t.newChat()
+      yield* chat.append(null, "human")
+      const here = t.branch(chat.chatId)
+      const saved = yield* here.change(save("gone"))
+      yield* here.change(save("other"))
+      yield* here.change({ _tag: "Remove", name: "gone", expectedRevision: saved.revisionId! })
+      const { functionId, revisionId } = yield* t.library({ _tag: "Create", definition: define("shared") })
+      const agents = ["main", "wf/scout", "wf/scribe"]
+      for (const agent of agents)
+        yield* here.change({ _tag: "Attach", alias: "check", functionId, revisionId, agent, expectedRevision: null })
+      const ask = { userId: t.userId, chatId: chat.chatId, forkId: null, names: ["check", "gone", "missing"] }
+      const read = (more: { readonly offset?: number; readonly limit?: number; readonly agent?: string } = {}) =>
+        t.reader.ListBranchFunctions({ ...ask, status: "any", ...more })
+      const all = yield* read()
+      assert.sameDeepMembers(
+        all.items.map((one) => [one.name, one.agent, one.status]),
+        [...agents.map((agent) => ["check", agent, "active"]), ["gone", null, "removed"]]
+      )
+      assert.deepStrictEqual([all.total, all.nextOffset], [4, null])
+      const first = yield* read({ limit: 3 })
+      assert.deepStrictEqual(
+        [...first.items, ...(yield* read({ limit: 3, offset: first.nextOffset! })).items],
+        all.items
+      )
+      // An agent sees its own, as in every list.
+      assert.deepStrictEqual(
+        (yield* read({ agent: "wf/scout" })).items.map((one) => one.agent),
+        ["wf/scout", null]
+      )
+      const active = yield* t.reader.ListBranchFunctions({ ...ask, status: "active" })
+      assert.lengthOf(active.items, 3)
     })
   )
 

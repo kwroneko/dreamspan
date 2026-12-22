@@ -15,6 +15,7 @@ import {
   FunctionId,
   FunctionListQuery,
   FunctionName,
+  FunctionNames,
   FunctionRefused,
   FunctionRevisionId,
   FunctionSourceView,
@@ -37,7 +38,12 @@ const ChangeErrors = Schema.Union([NotFound, FunctionRefused, ServerError])
 export class FunctionsApi extends RpcGroup.make(
   /** The branch's own functions and those attached to it, without their sources. */
   Rpc.make("ListBranchFunctions", {
-    payload: { ...Branch, status: FunctionStatusFilter, ...FunctionListQuery },
+    payload: {
+      ...Branch,
+      status: FunctionStatusFilter,
+      names: Schema.optionalKey(FunctionNames),
+      ...FunctionListQuery
+    },
     success: BranchFunctionPage,
     error: ReadErrors
   }),
