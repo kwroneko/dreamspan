@@ -1,4 +1,9 @@
-import { AuthenticatedFunctionsApi, AuthenticatedNoticeApi, AuthenticatedWorkflowApi } from "@dreamspan/shared/api.ts"
+import {
+  AuthenticatedFunctionsApi,
+  AuthenticatedFunctionTestApi,
+  AuthenticatedNoticeApi,
+  AuthenticatedWorkflowApi
+} from "@dreamspan/shared/api.ts"
 import { TransportApi, type TransportRpcs } from "@dreamspan/shared/transportApi.ts"
 import { watchAccessWrites } from "./agent/accessWrites.ts"
 import { ScratchActors } from "./agent/javascript/scratchActors.ts"
@@ -140,6 +145,7 @@ import { makeComposerHandlers, makeComposerLibraryHandlers } from "./api/compose
 import { makeNoticeHandlers } from "./api/notices.ts"
 import { makeWorkflowHandlers } from "./api/workflows.ts"
 import { makeFunctionHandlers } from "./api/functions.ts"
+import { makeFunctionTestHandlers } from "./api/functionTest.ts"
 import { functionBodyCheckLayer } from "./functions/functionBodyCheck.ts"
 import { makeInspectorHandlers } from "./api/inspector.ts"
 import { Notices } from "./chat/Notices.ts"
@@ -303,6 +309,7 @@ const HandlerLayers = Layer.mergeAll(
   AuthenticatedNoticeApi.toLayer(makeNoticeHandlers),
   AuthenticatedWorkflowApi.toLayer(makeWorkflowHandlers),
   AuthenticatedFunctionsApi.toLayer(makeFunctionHandlers),
+  AuthenticatedFunctionTestApi.toLayer(makeFunctionTestHandlers),
   AuthenticatedOwnTurnNoteApi.toLayer(makeOwnTurnNoteHandlers),
   AuthenticatedComposerLibraryApi.toLayer(makeComposerLibraryHandlers),
   AuthenticatedSharedNoteRefsApi.toLayer(makeSharedNoteRefsHandlers),

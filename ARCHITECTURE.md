@@ -5320,7 +5320,7 @@ The adapters supply structured results alongside the existing direct tool output
 
 ### Agent JavaScript runtime (`spec/JAVASCRIPT.md` §§4–5, JS1 runtime part, 2026-12-22)
 
-`runJavaScript({ config, code, signal, names, call, bootstrap?, parent?, limits?, scratch?, functions? })` (`packages/server/src/agent/javascript/runtime.ts`) runs one script and resolves with `{ value?, logs, images, error?, scratch? }`. `config` is `AppConfig.javaScript`; the environment isn't read again. It never rejects. `javaScriptReadiness(config)` answers `{ available: true, protection }` or `{ available: false, reason }`, so a planner can leave JavaScript out before a request. It runs one small script the first time and then answers from memory, until a process fails to start. A failed check holds for 30 s. The `run_js` tool is its caller. Agent sessions do not yet offer it.
+`runJavaScript({ config, code, signal, names, call, bootstrap?, parent?, limits?, scratch?, functions?, trace? })` (`packages/server/src/agent/javascript/runtime.ts`) runs one script and resolves with `{ value?, logs, images, error?, scratch? }`. `config` is `AppConfig.javaScript`; the environment isn't read again. It never rejects. `javaScriptReadiness(config)` answers `{ available: true, protection }` or `{ available: false, reason }`, so a planner can leave JavaScript out before a request. It runs one small script the first time and then answers from memory, until a process fails to start. A failed check holds for 30 s. The `run_js` tool is its caller. Agent sessions do not yet offer it.
 
 - **Isolation.** Each script gets a new Node process (`launch.ts` starts `helper.ts` from source) holding QuickJS in WebAssembly, with one context for the script and one for each use of a saved function (`quickjs-emscripten-core` and `@jitl/quickjs-wasmfile-release-sync` 0.32.0). Agent code is never evaluated in the server's realm, and there's no fallback. The guest has no Node objects, modules or timers. After the trusted `bootstrap`, `eval` and every function constructor are removed. As a second layer the process runs under Node's `--permission`, reading only its own folder and QuickJS's packages, with an environment of `LANG` and `TZ=UTC`. On Linux, `/usr/bin/setpriv` adds what it supports: a system-call filter refusing sockets, and SIGKILL when the server dies. Without it, or on other systems, Node 24's permissions don't cover the network, so only the guest boundary keeps a script off it. What setpriv supports is tried once, at most 5 s a try, and the level found is logged. A try that failed for want of descriptors, memory or time isn't an answer: that script is refused rather than run with less, and the next one tries again.
 - **Script contract.** The code is the body of a strict async function. `tools` is a frozen, null-prototype object of the exact `names`. Only plain JSON data crosses (`data.ts`); anything else fails naming its place. `call` rejects with `JavaScriptCallError(code, message, { callId?, fatal? })`; `fatal` ends the script, and any other rejection reaches it only as `tool_failed`. `showImage` accepts handles from `images[].handle` of this script's results. Errors carry the script's own line and column. A script that ends with calls unfinished fails, and the `signal` in `call`'s third argument, `{ signal, invocation }`, aborts with the script.
@@ -5495,13 +5495,13 @@ Everything is read again after each write, made or refused, after a chat event t
 - **By branch.** Branches of one workshop can have different modes, and two pages can show different ones. `ListWorkshopCapabilities` and `SetWorkshopGrant` take the `forkId` shown (absent or null: the chat's current fork) and read the settings at that fork's display end, as `GetCast` does. A fork of another chat, or a deleted one, is `NotFound`. What is offered, and so what `SetWorkshopGrant` refuses, is that branch's. The grant itself is the workshop's and holds on every branch.
 - **On the client.** `useCapabilities(session)` (`features/workshop/capabilities.ts`) is the one way to read them: the chip, the working folder's chip and the subagent models use it. It keeps one read per workshop and fork, waits until the page's fork is known, and reads again when the chat's next context, a grant or the account's settings change.
 
-**Limits.** Runs don't offer the function tools yet, so the chip's row is ahead of what a workshop can do. The server provides no `FunctionBodyCheck` yet, so saving a function's code is refused as unavailable; what was typed stays in its draft.
+**Limits.** Runs don't offer the function tools yet, so the chip's row is ahead of what a workshop can do. Where scripts can't run, saving a function's code is refused as unavailable; what was typed stays in its draft.
 
 Tests: `packages/client/test/functionModel.test.ts`, `functionsPanel.test.ts`, and `functionsPanelDrafts.test.ts` over the real draft store and URL with slow calls. The mounts: `functionMounts.test.ts`, `packages/client/e2e/functionMounts.spec.ts`, three places in `textDurability.spec.ts`, and for the chip `packages/server/test/functionCapabilities.test.ts` and `packages/client/test/workshopCapabilities.test.ts`.
 
 #### Fixture tests of stored functions
 
-The Test section of the function editor, and the contract it calls (`shared/functionTestApi.ts`). The server has no handler yet. `register.ts` registers the section only if `AppApi` has `RunFunctionTest`, so until then nobody sees it.
+The Test section of the function editor, the contract it calls (`shared/functionTestApi.ts`) and the server's side of it. `AppApi` has the RPC and `register.ts` registers the section, so it is wherever the Functions panel is.
 
 **The contract.** `FunctionTestApi` is an RPC group of its own with one call, `RunFunctionTest`, for the user only.
 
@@ -5512,15 +5512,23 @@ The Test section of the function editor, and the contract it calls (`shared/func
 
 **Limits:** 64 tools, 256 results over all tools, 256 KiB of input and results together, 64 levels of JSON. An answer lists the first 256 calls with 2 KiB of each one's arguments and result, 64 KiB of the returned value and 8 KiB of console. Names of tools and functions have at most 200 characters, in the answer too. Every cut text says so and gives its whole size, and `callCount` counts all calls.
 
-**What a handler must do.** The schemas can't enforce these:
+**The handler** (`api/functionTest.ts`) has the reader and no writer.
 
-- Answer `tools.x` only from the request, never from a real tool, and write nothing.
-- Cut names in the answer at 200 characters (`MAX_TOOL_NAME`): a script can make up any name.
-- End the test at a call with no result left, so that code catching errors can't hide it (`JavaScriptCallError` with `fatal`).
-- Offer under `tools` the request's tools and the names that the tested function and the functions it reaches use (`functionUses`), so that a tool without results is a `MissingResult` and not a `TypeError`.
-- Put the tested definition in place of `fn.<attachment.alias>`, or else of `fn.<definition.name>`, under the function id of `revisionId`, so that calls back to it are cycles (`functionCallProblem`).
-- Load the other functions from the branch's table for `agent`, or for the library target from the user's active library functions by name, at their newest revision. Check that chat, branch, revision and library function are the user's.
-- Check the input and the result against the definition's schemas, share one script's budget between nested functions, and stop when the request is interrupted.
+- Where scripts can't run (`javaScriptAvailability`), it answers `FunctionTestRefused` `unavailable`.
+- It checks that chat, branch, saved revision and library function are the user's; anything else is `NotFound`. A branch revision must be one that this name had there. An attachment's must be of the user's library function, whether or not it's attached now.
+- The definition in the request takes the place of `fn.<attachment.alias>`, or else of `fn.<definition.name>`, under the function id its revision belongs to. So a call back to it, by any name, is a cycle.
+- The other functions are those the branch has for `agent` (`ReadFunctionTable`; null: only everyone's attachments), or the library's active ones at their newest revision (`ReadLibraryFunctionTable`). A source is read when it's called, and checked again then.
+
+**The run** (`testFunction`, `functions/functionTest.ts`) uses the real runtime, with a script of one line that calls the function. So schemas, compilation, realms, cycles, depth and limits are those of agents' scripts, with one budget for the function and all it calls.
+
+- `tools.x` answers only from the request. There is no path to a tool executor. `tools` has the request's names and those that the function and the ones it reaches spell out or declare (`functionUses`). A tool named only by a computed name and not in the request isn't there.
+- The first call without a result ends the test as `MissingResult`, whether or not the code awaits it, catches it or fails another way first. It is found when the call is made, and `calls` ends with it.
+- A result gets a made-up `callId`, `test-<tool>-<call>`. `lib` is there; `catalog` is, but lists no tools or functions.
+- A test waits at most 20 s for its turn, then is refused as `busy`. Interrupting the request, or losing the connection, ends its process.
+- `at` is where an error began: in the innermost function it came out of, or where the failing call was made. `message` tells the functions it passed through. A thrown error's own `code` never decides `kind`. An unusable schema is reported as `input` or `result`, by which one it is.
+- A call back to the tested function has a null `revisionId`, since the request's text needn't be that revision. A runtime that breaks down before the function begins is a `ServerError`, and after that an `error` with the calls so far.
+
+**The trace.** `runJavaScript` takes `trace` (`JavaScriptTrace`): `made` for each tool or function call in the order the code made it, with its caller and the start of its arguments, and `ended` for each function use. Only with it does the helper send the start of a function's arguments and result, and why it failed (`TracedFailure`). Without it nothing crosses that didn't before. `runtimeFailure(error)` tells a limit, a stop, a full server and a breakdown apart by the runtime's own words.
 
 **The section** (`FunctionFixtures.tsx`, `FixtureResult.tsx`, `fixtures.ts`) is closed at first. Opening, typing and browsing send no test; only **Run test** does. It then sends the boxes as they are, unsaved changes included. Stop and leaving the function interrupt it. A result stays only while it is shown and says when the function or the test changed since.
 
@@ -5532,9 +5540,9 @@ The Test section of the function editor, and the contract it calls (`shared/func
 - A whole returned value is laid out for reading up to 128 KiB (`laidOut`), counted before it's built, and shown as it came past that.
 - Ten results of a tool and 50 calls are mounted at first, more on request.
 
-**To turn it on:** merge `FunctionTestApi.middleware(Authentication)` into `AppApi` and add its handler layer in `server.ts`. The client needs no change (`registerFunctionTests`), except that `functionMounts.spec.ts` expects no Run test until then. The section's code loads when a function is first opened.
+The section's code loads when a function is first opened.
 
-Tests: `packages/shared/test/functionTestApi.test.ts`, `packages/client/test/functionFixtures.test.ts`, and `functionFixturesDrafts.test.ts` for the move, over the real draft store.
+Tests: `packages/shared/test/functionTestApi.test.ts`; `packages/server/test/functionTest.test.ts` (runs in the real runtime) and `functionTestRpc.test.ts` (over a connection: reach, ownership, isolation, interruption); `packages/client/test/functionFixtures.test.ts`, and `functionFixturesDrafts.test.ts` for the move, over the real draft store.
 
 ### The `run_js` tool (`spec/JAVASCRIPT.md` §§4–7, JS1–2 host part, 2026-12-22)
 
@@ -5616,7 +5624,7 @@ Tests: `javascriptScratchActors.test.ts` (lifetimes, reductions between and duri
 
 ### Saved functions in agent scripts (`spec/JAVASCRIPT.md` §9, runtime part of JS4, 2026-12-22)
 
-`runJavaScript({ …, functions })` gives a script `fn.name(args)`; without `functions` there is no `fn`. `checkJavaScriptFunction({ config, body, parameters, result?, signal, owner? })` says whether a function can be saved. Both work on plain structural types (`agent/javascript/functions.ts`), so storage and the journal are connected by whoever runs the script. The check is connected to saving ("Stored JavaScript functions" above). No agent run uses `functions` yet.
+`runJavaScript({ …, functions })` gives a script `fn.name(args)`; without `functions` there is no `fn`. `checkJavaScriptFunction({ config, body, parameters, result?, signal, owner? })` says whether a function can be saved. Both work on plain structural types (`agent/javascript/functions.ts`), so storage and the journal are connected by whoever runs the script. The check is connected to saving ("Stored JavaScript functions" above). Fixture tests use `functions` ("Fixture tests of stored functions" above); no agent run does yet.
 
 - **The table is frozen and its sources stay on the server.** `functions.table` holds `{ name, functionId, revisionId, parameters, result? }` for every function the actor may use. The guest gets the names. Names are a letter and up to 63 letters, digits or underscores; duplicates and `then` refuse the script.
 - **One use**, in order: the guest copies the arguments as JSON; the server refuses a cycle (by `functionId`, so a second name for a function is still a cycle) or a ninth level; `load(fn)` checks access again and returns the body, which must be of the frozen `functionId` and `revisionId`; `begin(fn, parent)` records the use and answers its frame; the arguments are checked and the body runs; `end(frame, { status, error? })` records the end, and only then does the caller get the result. `load` runs for every use, but a source crosses once. Loads, begins and ends run one at a time, in the order the script caused them. An answer of `load` that is missing or malformed is `function_unavailable`, which the script can catch. A null frame, or a `begin` or `end` that rejects, ends the script, so nothing runs unrecorded. A `JavaScriptCallError` that is `fatal` ends it from any of the three with its own message.
