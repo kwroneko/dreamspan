@@ -15,6 +15,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { createHash } from "node:crypto"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
+import { ANSWERED, REPEATING } from "../agent/javascript/notice.ts"
 import { toolData } from "../agent/toolData.ts"
 import { cloneDetails, closeFunctionUses, dropWaitingScratch } from "./scriptDetails.ts"
 import { nextReceiptTime, recoveredOperationText } from "./operationReceipts.ts"
@@ -384,7 +385,12 @@ const interruptionText = Effect.fnUntraced(function* (sql: Sql, script: ScriptRo
       ...group(
         max,
         "Done, and still in effect",
-        done.filter((call) => call.recovery !== "read")
+        done.filter((call) => call.recovery !== "read" && call.recovery !== "mcp")
+      ),
+      ...group(
+        max,
+        ANSWERED,
+        done.filter((call) => call.recovery === "mcp")
       ),
       ...group(
         max,
@@ -399,9 +405,7 @@ const interruptionText = Effect.fnUntraced(function* (sql: Sql, script: ScriptRo
       ...(reads.length ? [`Lookups finished: ${reads.length}`] : []),
       ...(cancelled ? [`Not done: ${cancelled}`] : [])
     ].join("\n")
-  const next = unknown.length
-    ? "Don't repeat what is done. Check what may have happened before doing it again."
-    : "Don't repeat what is done."
+  const next = unknown.length ? `${REPEATING} Check what may have happened before doing it again.` : REPEATING
   const text = (max: number) => toolData(body(max), `${notice} ${next}`)
   const full = text(300)
   return Buffer.byteLength(full) <= SCRIPT_LIMITS.resultBytes ? full : text(60)
@@ -588,8 +592,8 @@ export const cloneScripts = Effect.fnUntraced(function* (
     // The images of its result stay with it. The run's own hold on one is copied with its age and
     // kind, so the copy keeps it no longer and shows it no wider than the hold it came from; nothing
     // else's is made one.
-    yield* sql`INSERT INTO script_images (script_id, position, call_ordinal, media_id)
-      SELECT ${id}, position, call_ordinal, media_id FROM script_images WHERE script_id = ${script.id}`
+    yield* sql`INSERT INTO script_images (script_id, position, call_ordinal, media_id, source_json)
+      SELECT ${id}, position, call_ordinal, media_id, source_json FROM script_images WHERE script_id = ${script.id}`
     yield* sql`INSERT OR IGNORE INTO rollout_media (rollout_id, media_id, owner_user_id, created_at, replay_only)
       SELECT ${input.targetRolloutId}, media_id, owner_user_id, created_at, replay_only FROM rollout_media
       WHERE rollout_id = ${input.sourceRolloutId}

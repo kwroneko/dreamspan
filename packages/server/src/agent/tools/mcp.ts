@@ -31,7 +31,7 @@ import { boundedJson, type DataOmission, type JsonValue, scrubbedJsonText } from
 import { RUN_JS } from "@dreamspan/shared/scriptJournal.ts"
 import { escapeToolData, toolDataBody, toolDataPage } from "../toolData.ts"
 import type { Skill } from "../toolLoading.ts"
-import type { FrozenTool, McpToolRef, RolloutTool, ToolImageInfo, ToolOutput } from "../tools.ts"
+import type { FrozenTool, McpToolRef, RolloutTool, ToolContext, ToolImageInfo, ToolOutput } from "../tools.ts"
 
 /** One server as a workshop sees it: the user's use of it and the workshop's own choice. */
 export interface McpWorkshopEntry {
@@ -511,6 +511,10 @@ export const extractMcpImageGeneration = (input: {
   }
 }
 
+/** A call as the MCP ledger names it (`McpCallsFor`): in a workflow stage, with the stage. */
+export const ledgerCall = ({ toolCallId, scopedCallId }: Pick<ToolContext, "toolCallId" | "scopedCallId">) =>
+  scopedCallId === undefined ? { toolCallId } : { toolCallId: scopedCallId, bareCallId: toolCallId }
+
 /** One server tool, as a run offers it and Resume rebuilds it from the frozen offer. */
 const toolFor = (
   mcp: McpConnectionsShape,
@@ -529,12 +533,17 @@ const toolFor = (
   capability: MCP_CAPABILITY,
   effect: "mcp",
   mcp: ref,
+  secrets: (userId) =>
+    mcp.scrubber(userId, ref.connection as never).pipe(
+      // Gone, and its secrets with it. One that is there but can't be read isn't: that fails.
+      Effect.catchTag("NotFound", () => Effect.succeed({ scrub: (text: string) => text, version: "" }))
+    ),
   execute: (context, args) =>
     Effect.gen(function* () {
       // A workshop's calls are its changes; a story's are receipts only (spec/MCP.md §8.2).
       const workshop = chatKinds.get(context.offer?.kind ?? "")?.purpose === "workshop"
       const earlier = yield* context.reader
-        .McpCallsFor({ userId: context.userId, rolloutId: context.rolloutId, toolCallId: context.toolCallId })
+        .McpCallsFor({ userId: context.userId, rolloutId: context.rolloutId, ...ledgerCall(context) })
         .pipe(Effect.orElseSucceed(() => []))
       const outcome = yield* mcp.call({
         userId: context.userId,
@@ -545,7 +554,7 @@ const toolFor = (
           purpose: workshop ? "workshop" : "story",
           chatId: context.chatId,
           rolloutId: context.rolloutId,
-          toolCallId: context.toolCallId,
+          toolCallId: ledgerCall(context).toolCallId,
           attempt: earlier.length + 1
         },
         // The server's progress shows in the step's row while it runs, never to the model.

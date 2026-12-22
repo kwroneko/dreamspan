@@ -63,6 +63,11 @@ export interface CatalogInput {
   readonly groups?: ReadonlyArray<ToolGroup & Pick<Skill, "source">>
   /** The saved functions, or absent where `fn` isn't available. */
   readonly functions?: ReadonlyArray<CatalogFunction>
+  /**
+   * Tools known by name alone: those a function's test has results for (functions/functionTest.ts).
+   * Listed without a signature, as nothing is known of what the real ones take or give.
+   */
+  readonly testTools?: ReadonlyArray<string>
   /** `showImage` is installed. */
   readonly images?: boolean
   /** `scratch` is installed. */
@@ -195,6 +200,14 @@ const toolEntry = (tool: FrozenTool, group: string, outputs: ReadonlyMap<string,
       ])
     }
   }
+}
+
+const TEST_TOOLS = "tools:test"
+const testToolEntry = (tool: string): Entry => {
+  const name = memberText("tools", tool)
+  const purpose = "Answers with the test's results, in order."
+  const help = lines([name, purpose, "What the real tool takes and returns isn't known here."])
+  return { name, bare: [tool], group: TEST_TOOLS, aliases: [], purpose, help, detail: help }
 }
 
 const functionEntry = (fn: CatalogFunction, group: string, tools: ReadonlySet<string>): Entry => {
@@ -367,7 +380,12 @@ export const javaScriptCatalog = (input: CatalogInput): JavaScriptCatalog => {
     .toSorted((a, b) => a.rank - b.rank || (a.label < b.label ? -1 : a.label > b.label ? 1 : a.id < b.id ? -1 : 1))
     .map(({ id, label, purpose }) => ({ id, label, purpose }))
 
-  const names = new Set(tools.map((tool) => tool.name))
+  const testTools = (input.testTools ?? []).toSorted()
+  if (testTools.length)
+    groups.push({ id: TEST_TOOLS, label: "test tools", purpose: "Tools this test has results for." })
+  entries.push(...testTools.map(testToolEntry))
+
+  const names = new Set([...tools.map((tool) => tool.name), ...testTools])
   const functionGroups = new Set<string>()
   for (const fn of byName(functions)) {
     const label = fn.group ? oneLine(fn.group, 60) : ""

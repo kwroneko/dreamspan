@@ -27,9 +27,9 @@ const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const listed = <S extends Schema.Top>(item: S) =>
   Schema.Array(item).check(Schema.isMaxLength(SCRIPT_DETAIL_LIMITS.scratchListed))
 
-/** The store was emptied. `keys`: how many it lost, or null when they went with the process. */
+/** The store was emptied, or (`forked`) a fork began without its parent's. `keys`: how many it lost, or null when they went with the process. */
 export const ScratchReset = Schema.Struct({
-  reason: Schema.Literals(["ended", "stopped", "resumed", "edited", "permissions", "restarted"]),
+  reason: Schema.Literals(["ended", "stopped", "resumed", "edited", "permissions", "restarted", "forked"]),
   keys: Schema.NullOr(Count)
 })
 export type ScratchReset = typeof ScratchReset.Type

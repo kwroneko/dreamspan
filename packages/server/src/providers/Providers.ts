@@ -130,6 +130,7 @@ import { Reader, Writer } from "../db/Database.ts"
 import { makeExternalFetcher } from "../net/externalMedia.ts"
 import { AddressRefused, Network, type ProxyOverride, type RequestNetwork, RedirectRefused } from "../net/Network.ts"
 import { describeRoute, proxyUrlProblem, requestRoute, type Route } from "../net/route.ts"
+import { REDACTED } from "../redacted.ts"
 import { Secrets } from "../secrets.ts"
 import { isReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
 import { catalogEntry, withCatalog } from "./catalog.ts"
@@ -656,7 +657,7 @@ export const makeScrub = (secrets: ReadonlyArray<string | null | undefined>) => 
   const escapable = literalPattern(values.filter((value) => JSON_ESCAPED.test(value)))
   return (text: string) => {
     if (!written) return text
-    if (!text.includes("\\")) return text.replace(written, "[redacted]")
+    if (!text.includes("\\")) return text.replace(written, REDACTED)
     const plain = spansOf(text, written)
     const inner = escapable ? spansOf(text.replace(JSON_ESCAPE, unescaped), escapable) : []
     if (plain.length + inner.length === 0) return text
@@ -665,7 +666,7 @@ export const makeScrub = (secrets: ReadonlyArray<string | null | undefined>) => 
     let done = 0
     for (const [start, end] of spans) {
       // Both searches can find the same one, and two can share an escape.
-      if (start >= done) parts.push(text.slice(done, start), "[redacted]")
+      if (start >= done) parts.push(text.slice(done, start), REDACTED)
       done = Math.max(done, end)
     }
     parts.push(text.slice(done))

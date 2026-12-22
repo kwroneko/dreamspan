@@ -19,6 +19,14 @@ export interface NoticedCall {
   readonly changed: boolean
 }
 
+/**
+ * Completed `mcp` calls. Nothing tells a server's search from its changes (its own hints aren't
+ * trusted), so they are never called done and in effect, only answered.
+ */
+export const ANSWERED = "Answered by a server"
+/** What holds after any script. A call that may have happened has its own, stricter words. */
+export const REPEATING = "Don't repeat changes or rolls, but a lookup can be repeated if needed."
+
 const ROLL = "roll_dice"
 /** Calls named in one line. The page a model is shown must keep most of its room for the result. */
 const LISTED = 12
@@ -63,13 +71,18 @@ export const scriptNotice = (
   const is = (...statuses: ReadonlyArray<ScriptOutcome | undefined>) =>
     acting.filter((c) => statuses.includes(c.status))
   const unknown = is("unknown", undefined)
-  const done = is("completed")
+  const completed = is("completed")
+  const done = completed.filter((call) => call.recovery !== "mcp")
   const rolls = calls.filter((call) => isRoll(call) && call.status === "completed")
   const failed = is("failed")
   const partly = failed.filter((call) => call.changed)
   const lines = [
     ...line("May have happened, so check before doing it again", unknown),
     ...line("Done, and still in effect", done),
+    ...line(
+      ANSWERED,
+      completed.filter((call) => call.recovery === "mcp")
+    ),
     ...line("Rolled", rolls, rolled),
     ...line("Failed after changing something", partly),
     ...line(
@@ -78,13 +91,13 @@ export const scriptNotice = (
     ),
     ...line("Not done", is("refused", "cancelled"))
   ]
-  const kept = done.length + rolls.length + partly.length + unknown.length > 0
+  const kept = completed.length + rolls.length + partly.length + unknown.length > 0
   return [
     ...(kept
       ? [
           options.succeeded
-            ? "What this script did. Don't repeat it."
-            : "The script failed, but what it had already done stays. Don't repeat it."
+            ? `What this script did. ${REPEATING}`
+            : `The script failed, but what it had already done stays. ${REPEATING}`
         ]
       : []),
     ...lines,

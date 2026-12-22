@@ -24,6 +24,7 @@ import type { RolloutEffect, RolloutEffectRecord } from "@dreamspan/shared/works
 import { foldState, type ChatState } from "@dreamspan/shared/state.ts"
 import { EffectUndoRefused } from "@dreamspan/shared/workshopApi.ts"
 import type { Reader, Writer } from "../../db/Database.ts"
+import type { ImageSource } from "../../db/imageSource.ts"
 import { isMediaPath } from "../../db/media.ts"
 import { storeMedia } from "../../importer/mediaFiles.ts"
 import { describeImage } from "../../importer/images.ts"
@@ -45,6 +46,7 @@ import {
 import {
   accountEnv,
   accountMounts,
+  APP_SOURCE_MOUNT,
   diffScans,
   FILES_MOUNT,
   HOME_MOUNT,
@@ -72,6 +74,7 @@ import type { HostFolders } from "../../files/hostFolders.ts"
 import { QuotaExceeded, type FilesQuota } from "../../files/quota.ts"
 import { OUTPUT_KEEP_MS } from "../../files/commandOutput.ts"
 import { folderShareRefusal } from "../../files/pluginCopies.ts"
+import { folderIdentity, holdsPicture, isFolder, isGone, PICTURE_MAX_BYTES } from "../../files/imageSource.ts"
 import { isSharedFolder, shareMountNames } from "../../files/sharedFolders.ts"
 import { sandboxPath } from "../../sandbox/linuxBwrap.ts"
 import { CommandRefused } from "../../sandbox/refused.ts"
@@ -84,7 +87,15 @@ import {
   type CapabilityRegistries
 } from "../capabilities.ts"
 import { forkStart } from "../messages.ts"
-import { parallelRead, ToolInputRefused, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
+import {
+  imageSourceCheck,
+  type ImageSourceContext,
+  parallelRead,
+  ToolInputRefused,
+  type RolloutTool,
+  type ToolContext,
+  type ToolOutput
+} from "../tools.ts"
 import type { Formats } from "../../importer/Formats.ts"
 import { CARD_FILE_BYTES, makeCardFileTools } from "./cardFiles.ts"
 import { EXPORT_LAST_FILE_NUMBER, makeLibraryExportTool } from "./libraryExport.ts"
@@ -108,13 +119,14 @@ const COPIES = ".subagents"
 /**
  * Asks the user whether a copy may be made (spec/SUBAGENTS.md §3.3): where Change your files or
  * Run commands is Ask first. It names what's copied, where to, and whether on a new git branch.
+ * Fails where nobody waits for the copy any more (`ToolContext.callerEnded`).
  */
 export type ApproveCopy = (copy: {
   readonly path: string
   readonly from: string
   readonly branch?: string
   readonly again?: boolean
-}) => Effect.Effect<boolean>
+}) => Effect.Effect<boolean, ToolInputRefused>
 
 export interface WrittenCardFileReversal {
   readonly before: string
@@ -335,16 +347,18 @@ export const makeFileTools = (deps: FileToolDeps) => {
   /** The app's source copy, when there is one (made on first use); never fails a tool. */
   const appSourceOf = () =>
     deps.appSource ? Effect.promise(() => deps.appSource!().catch(() => null)) : Effect.succeed(null)
+  type Granted = Effect.Success<ReturnType<typeof deps.reader.FileSharesGrantedTo>>
   /**
    * Folders other accounts shared with this one, each with where it appears
    * (/files/Shared/<owner>/<folder>, " (2)" for a second of the same name) and its components in
-   * its owner's Files. Shares whose owner name or path can't be a path are left out.
+   * its owner's Files. Shares whose owner name or path can't be a path are left out. `granted`:
+   * the rows, where a caller must know that they could be read.
    */
-  const sharesOf = (userId: string) =>
+  const sharesOf = (userId: string, granted?: Granted) =>
     Effect.gen(function* () {
-      const shares = yield* deps.reader
-        .FileSharesGrantedTo({ userId: userId as never })
-        .pipe(Effect.orElseSucceed(() => []))
+      const shares =
+        granted ??
+        (yield* deps.reader.FileSharesGrantedTo({ userId: userId as never }).pipe(Effect.orElseSucceed(() => [])))
       // Named as the Files routes name them (files/sharedFolders.ts).
       const named = yield* Effect.promise(() =>
         shareMountNames(accountEnv(deps, userId).filesRoot, shares).catch(() => [])
@@ -375,10 +389,10 @@ export const makeFileTools = (deps: FileToolDeps) => {
    * recorded inode is left out. Commands bind `dir`; the file tools check and close it. The
    * caller closes every `dir`.
    */
-  const openShares = (userId: string) =>
+  const openShares = (userId: string, granted?: Granted) =>
     Effect.gen(function* () {
       const opened: Array<Effect.Success<ReturnType<typeof sharesOf>>[number] & { readonly dir: FileHandle }> = []
-      for (const found of yield* sharesOf(userId)) {
+      for (const found of yield* sharesOf(userId, granted)) {
         if (found.share.inode === null) continue
         const dir = yield* Effect.promise(() => openFolder(found.ownerRoot, found.segments).catch(() => null))
         if (!dir) continue
@@ -391,14 +405,22 @@ export const makeFileTools = (deps: FileToolDeps) => {
       }
       return opened
     })
-  /** The branch's stored working folder (`workshop.folder`), read once per run. */
+  /** The branch's stored working folder (`workshop.folder`) as it is now. */
+  const readStoredFolder = (ctx: ImageSourceContext) =>
+    Effect.map(
+      deps.reader.StateEventsAt({
+        userId: ctx.userId,
+        chatId: ctx.chatId,
+        slotId: ctx.leafSlotId,
+        forkId: ctx.forkId
+      }),
+      (events) => foldState(events).workshopFolder ?? null
+    )
+  /** The same, read once per run. */
   const storedFolder = (ctx: ToolContext) =>
     Effect.gen(function* () {
       if (ctx.cache.has(STORED_KEY)) return ctx.cache.get(STORED_KEY) as WorkshopFolderState | null
-      const events = yield* deps.reader
-        .StateEventsAt({ userId: ctx.userId, chatId: ctx.chatId, slotId: ctx.leafSlotId, forkId: ctx.forkId })
-        .pipe(Effect.orElseSucceed(() => []))
-      const folder = foldState(events).workshopFolder ?? null
+      const folder = yield* readStoredFolder(ctx).pipe(Effect.orElseSucceed(() => null))
       ctx.cache.set(STORED_KEY, folder)
       return folder
     })
@@ -408,11 +430,15 @@ export const makeFileTools = (deps: FileToolDeps) => {
    * inode). Null otherwise: the tools then work in Files only.
    */
   const hostPlace = (ctx: ToolContext) =>
+    Effect.suspend(() =>
+      !deps.hostFolders || actors.get(ctx)?.role !== "admin"
+        ? Effect.succeed(null)
+        : Effect.flatMap(storedFolder(ctx), checkedHost)
+    )
+  /** An admin's stored host folder, if it may be used now. */
+  const checkedHost = (stored: WorkshopFolderState | null) =>
     Effect.gen(function* () {
-      const actor = actors.get(ctx)
-      if (!deps.hostFolders || actor?.role !== "admin") return null
-      const stored = yield* storedFolder(ctx)
-      if (!stored?.host) return null
+      if (!stored?.host || !deps.hostFolders) return null
       const checked = yield* Effect.promise(() => deps.hostFolders!.check(stored.path).catch(() => null))
       if (!checked || (stored.inode !== null && checked.inode !== stored.inode)) return null
       return { path: checked.path, segments: checked.path.split("/").filter(Boolean) }
@@ -431,11 +457,17 @@ export const makeFileTools = (deps: FileToolDeps) => {
         ...(host
           ? [{ mount: host.path, hostRoot: "/", base: host.segments, writable: true, host: true } as ToolRoot]
           : []),
-        ...shares.map(({ target, ownerRoot, segments }): ToolRoot => ({
+        ...shares.map(({ share, target, ownerRoot, segments }): ToolRoot => ({
           mount: target,
           hostRoot: ownerRoot,
           base: segments,
-          writable: false
+          writable: false,
+          // `openShares` kept only folders with both recorded.
+          share: {
+            shareId: share.id,
+            ownerId: share.ownerId,
+            folder: { inode: share.inode!, device: share.device!, birthMs: share.birthMs }
+          }
         }))
       ]
     })
@@ -628,11 +660,109 @@ export const makeFileTools = (deps: FileToolDeps) => {
         const copy = yield* deps.reader
           .GetMediaFile({ userId: ctx.userId, mediaId, attachmentOnly: true })
           .pipe(Effect.mapError(() => new FilePathRefused("That attachment copy isn't available.")))
-        return { full, hostRoot: join(deps.dataDir, "media"), segments: copy.path.split("/").slice(1), mime: copy.mime }
+        return {
+          full,
+          hostRoot: join(deps.dataDir, "media"),
+          segments: copy.path.split("/").slice(1),
+          mime: copy.mime,
+          from: { mediaId }
+        }
       }
       const cwd = yield* currentDir(ctx, env)
       const file = resolveIn(ctx, input, cwd, yield* rootsOf(env, ctx))
-      return { full: file.full, hostRoot: file.root.hostRoot, segments: file.segments, mime: null }
+      return {
+        full: file.full,
+        hostRoot: file.root.hostRoot,
+        segments: file.segments,
+        mime: null,
+        from: { root: file.root }
+      }
+    })
+
+  /**
+   * What `readPlace` opened for a picture, as `pictureStands` finds it again. Undefined for a place
+   * neither names, whose picture a script then can't show.
+   */
+  const pictureSource = (ctx: ToolContext, place: Effect.Success<ReturnType<typeof readPlace>>, bytes: Uint8Array) =>
+    Effect.gen(function* () {
+      const accountId = ctx.userId
+      if ("mediaId" in place.from) return { kind: "attachment", accountId, mediaId: place.from.mediaId } as const
+      const { root } = place.from
+      if (root.mount === FILES_MOUNT) return { kind: "files", accountId, path: place.full } as const
+      const base = root.base ?? []
+      const picture = { file: place.segments.slice(base.length), sha256: sha256(bytes) }
+      if (root.share) return { kind: "share", accountId, ...root.share, ...picture } as const
+      if (root.host) {
+        const info = yield* attempt(() => statPath(root.hostRoot, base))
+        return info
+          ? ({ kind: "host", accountId, path: root.mount, folder: folderIdentity(info), ...picture } as const)
+          : undefined
+      }
+      return root.mount === APP_SOURCE_MOUNT ? ({ kind: "app", ...picture } as const) : undefined
+    })
+
+  /**
+   * Whether this run could still read a picture `read_file` gave (`imageSourceCheck`): the account
+   * is enabled and the same, and the place it came from is one the tools reach now. The account's own
+   * Files are its own whatever became of the file since, so a script may write a preview over the
+   * one before. In a folder someone else decides about (a share, the server's, the app's source) the
+   * file itself must be there too, with the bytes that were read.
+   */
+  const pictureStands = (ctx: ImageSourceContext, source: ImageSource): Effect.Effect<boolean, unknown> =>
+    Effect.gen(function* () {
+      const account = yield* deps.reader.GetPasswordHash({ userId: ctx.userId })
+      if (!account || (source.kind !== "app" && source.accountId !== ctx.userId)) return false
+      switch (source.kind) {
+        case "files": {
+          const root = ctx.workspace?.root
+          return root === undefined || source.path.startsWith(`${root}/`)
+        }
+        case "attachment":
+          return yield* deps.reader
+            .GetMediaFile({ userId: ctx.userId, mediaId: source.mediaId, attachmentOnly: true })
+            .pipe(
+              Effect.as(true),
+              Effect.catchTag("NotFound", () => Effect.succeed(false))
+            )
+        case "app": {
+          const copy = yield* appSourceOf()
+          return copy !== null && (yield* attempt(() => holdsPicture(copy, source.file, source.sha256)))
+        }
+        case "share": {
+          const granted = yield* deps.reader.FileSharesGrantedTo({ userId: ctx.userId })
+          // Opened and checked as for a read: suspended, moved or replaced folders aren't here.
+          const opened = yield* openShares(
+            ctx.userId,
+            granted.filter(
+              (share) =>
+                share.id === source.shareId &&
+                share.ownerId === source.ownerId &&
+                share.inode === source.folder.inode &&
+                share.device === source.folder.device &&
+                share.birthMs === source.folder.birthMs
+            )
+          )
+          yield* Effect.promise(() => Promise.all(opened.map(({ dir }) => dir.close().catch(() => undefined))))
+          const [share] = opened
+          if (!share) return false
+          return yield* attempt(() => holdsPicture(share.ownerRoot, [...share.segments, ...source.file], source.sha256))
+        }
+        case "host": {
+          if (account.user.role !== "admin") return false
+          const host = yield* checkedHost(yield* readStoredFolder(ctx))
+          if (host?.path !== source.path) return false
+          const info = yield* attempt(() =>
+            statPath("/", host.segments).catch((error: unknown) => {
+              if (isGone(error)) return null
+              throw error
+            })
+          )
+          if (!isFolder(source.folder, info)) return false
+          return yield* attempt(() => holdsPicture("/", [...host.segments, ...source.file], source.sha256))
+        }
+        default:
+          return false
+      }
     })
 
   // --- read_file
@@ -643,6 +773,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
     capability: "files",
     effect: "read",
     [parallelRead]: true,
+    [imageSourceCheck]: pictureStands,
     replyTool: false,
     storyRead: "account",
     titleField: "path",
@@ -661,7 +792,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
     summarize: (args) => String(args.path ?? ""),
     execute: wrap("files", (ctx, args, env) =>
       Effect.gen(function* () {
-        const { full, hostRoot, segments, mime } = yield* readPlace(ctx, env, String(args.path))
+        const place = yield* readPlace(ctx, env, String(args.path))
+        const { full, hostRoot, segments, mime } = place
         const extension = posix.extname(full).toLowerCase()
         const isPdf = extension === ".pdf" || mime === "application/pdf"
         const { bytes, info, truncated } = yield* attempt(() =>
@@ -682,13 +814,16 @@ export const makeFileTools = (deps: FileToolDeps) => {
           }
         }
         const image = mime === null ? IMAGE_TYPES[extension] : Object.values(IMAGE_TYPES).includes(mime) ? mime : null
-        if (image && !truncated && bytes.byteLength <= 5 * 2 ** 20)
-          return ctx.vision
-            ? {
-                text: `${full}: ${image}, ${info.size.toLocaleString("en-US")} bytes.`,
-                images: [{ data: bytes.toString("base64"), mimeType: image }]
-              }
-            : { text: `${full}: ${image}, ${info.size.toLocaleString("en-US")} bytes. This model can't see images.` }
+        if (image && !truncated && bytes.byteLength <= PICTURE_MAX_BYTES) {
+          const text = `${full}: ${image}, ${info.size.toLocaleString("en-US")} bytes.`
+          if (!ctx.vision) return { text: `${text} This model can't see images.` }
+          const source = yield* pictureSource(ctx, place, bytes)
+          return {
+            text,
+            images: [{ data: bytes.toString("base64"), mimeType: image }],
+            ...(source ? { imageInfo: [{ source }] } : {})
+          }
+        }
         if (isBinary(bytes))
           return {
             text: `${full}: a binary file (${mime ?? (extension || "no extension")}), ${info.size.toLocaleString("en-US")} bytes.${mime === null ? " Use bash to work with it." : ""}`
@@ -3002,9 +3137,16 @@ export const makeFileTools = (deps: FileToolDeps) => {
   /**
    * Runs one of the copies' scripts in the sandbox: its output lines; a failure says why. It is a
    * running command like any other (files4afix): Reset waits for it, and it stops with the app or
-   * when the account, or the workshop's Run commands (`chatId`), is taken away.
+   * when the account, or the workshop's Run commands (`chatId`), is taken away. `start` runs once it
+   * has its turn, right before the script, which doesn't run where it fails.
    */
-  const copyScript = (env: AccountEnv, script: string, timeoutMs: number, chatId: string | null) =>
+  const copyScript = (
+    env: AccountEnv,
+    script: string,
+    timeoutMs: number,
+    chatId: string | null,
+    start: Effect.Effect<void, unknown> = Effect.void
+  ) =>
     Effect.gen(function* () {
       const selected = yield* sandboxFor()
       if (typeof selected === "string")
@@ -3025,9 +3167,10 @@ export const makeFileTools = (deps: FileToolDeps) => {
         Semaphore.withPermit(instance)(
           Semaphore.withPermit(accountPermits(env.userId))(
             Effect.suspend(() => {
+              // Before `start`, so a recheck can stop it even while that reads storage.
               live.add(entry)
               let runningCommand: Promise<RunResult> | undefined
-              return attempt((signal) => {
+              const command = attempt((signal) => {
                 signal.addEventListener("abort", () => entry.controller.abort(), { once: true })
                 if (signal.aborted) entry.controller.abort()
                 return (runningCommand = selected.run(
@@ -3042,6 +3185,11 @@ export const makeFileTools = (deps: FileToolDeps) => {
                   entry.controller.signal
                 ))
               }).pipe(Effect.ensuring(Effect.promise(async () => void (await runningCommand?.catch(() => undefined)))))
+              return Effect.flatMap(start, () =>
+                entry.controller.signal.aborted
+                  ? Effect.fail(new ToolInputRefused("The copy was stopped before it was made."))
+                  : command
+              )
             })
           )
         )
@@ -3067,7 +3215,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
 
   /**
    * Whether the workshop lets the app make a copy: its files and commands aren't Off. Where
-   * either is Ask first, making it asks the user (`approve`), saying what's copied and where.
+   * either is Ask first, making it asks the user, saying what's copied and where.
    */
   const copyMode = (ctx: ToolContext) =>
     Effect.gen(function* () {
@@ -3086,11 +3234,56 @@ export const makeFileTools = (deps: FileToolDeps) => {
         )
       return modes.every((mode) => mode === "allow") ? ("allow" as const) : ("ask" as const)
     })
-  const allowedCopy = (mode: "allow" | "ask", approve: ApproveCopy | undefined, copy: Parameters<ApproveCopy>[0]) =>
+
+  /**
+   * `making` a copy, where the workshop lets the app make one. When it fails and one of the two
+   * permissions is off by then, the user withdrew it: a nested call's caller ends with it
+   * (`ToolContext.userDenied`), whatever the failure was. Off from the start is only a refusal.
+   */
+  const whilePermitted = <A>(ctx: ToolContext, making: Effect.Effect<A, unknown>): Effect.Effect<A, unknown> =>
+    Effect.flatMap(copyMode(ctx), () =>
+      making.pipe(
+        Effect.tapError(() =>
+          copyMode(ctx).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => void (error instanceof ToolInputRefused && ctx.userDenied?.("revoked")))
+            )
+          )
+        )
+      )
+    )
+
+  /** The copy's script had its turn, and making the copy has to ask by now. */
+  class CopyMustAsk extends Error {}
+
+  /**
+   * Runs `work`, the script that makes `copy`, as both permissions are now, not as they were before
+   * the probe: under Ask first only once the user allowed it (`approve`), and with neither Off when
+   * the script starts. `work` passes `start` to `copyScript`, as the script may wait for its turn.
+   * Turned to Ask first during that wait, it gives its turn up, asks, and waits again.
+   */
+  const withConsent = <A>(
+    ctx: ToolContext,
+    approve: ApproveCopy | undefined,
+    copy: Parameters<ApproveCopy>[0],
+    work: (start: Effect.Effect<void, unknown>) => Effect.Effect<A, unknown>
+  ): Effect.Effect<A, unknown> =>
     Effect.gen(function* () {
-      if (mode === "allow") return
-      if (!approve || !(yield* approve(copy)))
-        return yield* Effect.fail(new ToolInputRefused("The user didn't allow making the copy."))
+      let allowed = false
+      const ask = Effect.gen(function* () {
+        if (!approve || !(yield* approve(copy)))
+          return yield* Effect.fail(new ToolInputRefused("The user didn't allow making the copy."))
+        allowed = true
+      })
+      const start = Effect.flatMap(copyMode(ctx), (mode) =>
+        mode === "ask" && !allowed ? Effect.fail(new CopyMustAsk()) : Effect.void
+      )
+      if ((yield* copyMode(ctx)) === "ask") yield* ask
+      return yield* work(start).pipe(
+        Effect.catch((error) =>
+          error instanceof CopyMustAsk ? Effect.flatMap(ask, () => work(start)) : Effect.fail(error)
+        )
+      )
     })
 
   /** The copy made: checked to be a folder of the user's Files, and its bytes measured. */
@@ -3130,14 +3323,16 @@ export const makeFileTools = (deps: FileToolDeps) => {
   /**
    * A copy of `from` for a subagent at /files/.subagents/<name>: a git worktree on the new branch
    * subagent/<name> when `from` is in a repository with a commit, else a file copy (the copies
-   * folder left out). Within the Files quota, checked before it's made; under Ask first, only
-   * once the user allows it. A branch of that name that's already there is the user's: refused,
+   * folder left out). Within the Files quota, checked before it's made; only with the permissions
+   * it has by then (`withConsent`). A branch of that name that's already there is the user's: refused,
    * never touched.
    */
   const makeCopy = (ctx: ToolContext, name: string, from: string, approve?: ApproveCopy) =>
+    !/^[a-z0-9][a-z0-9_-]{0,80}$/.test(name)
+      ? Effect.fail(new ToolInputRefused("Bad copy name."))
+      : whilePermitted(ctx, newCopy(ctx, name, from, approve))
+  const newCopy = (ctx: ToolContext, name: string, from: string, approve?: ApproveCopy) =>
     Effect.gen(function* () {
-      if (!/^[a-z0-9][a-z0-9_-]{0,80}$/.test(name)) return yield* Effect.fail(new ToolInputRefused("Bad copy name."))
-      const mode = yield* copyMode(ctx)
       const env = accountEnv(deps, ctx.userId)
       yield* attempt(() => prepareAccount(env))
       const source = yield* folderAt(env, from)
@@ -3181,25 +3376,22 @@ export const makeFileTools = (deps: FileToolDeps) => {
         )
       if (deps.quota && Number.isFinite(bytes))
         yield* deps.quota.check(env.userId, bytes, "copy a folder for a subagent")
-      yield* allowedCopy(mode, approve, { path, from: source, ...(isGit ? { branch } : {}) })
-      const made = yield* copyScript(
-        env,
-        isGit
-          ? [
-              SAFE_GIT,
-              `top=${q(top)}; branch=${q(branch)}`,
-              `safe_git "$top"`,
-              // Made only now, so a branch made meanwhile is never taken over (or removed below).
-              `if ${GIT} -C "$top" rev-parse --verify -q "refs/heads/$branch" >/dev/null; then echo taken; exit 1; fi`,
-              `mkdir -p ${q(`${FILES_MOUNT}/${COPIES}`)} && ${GIT} -C "$top" worktree add --quiet -b "$branch" ${q(path)} ${q(base)}`
-            ].join("\n")
-          : [
-              "set -o pipefail",
-              `mkdir -p ${q(path)} && tar -C ${q(source)} --exclude=./${COPIES} -cf - . | tar -C ${q(path)} -xf - || exit 1`,
-              `fingerprint=$(${copyFingerprint(path)}) && printf 'fingerprint:%s\\n' "\${fingerprint%% *}" || :`
-            ].join("\n"),
-        600_000,
-        ctx.chatId
+      const script = isGit
+        ? [
+            SAFE_GIT,
+            `top=${q(top)}; branch=${q(branch)}`,
+            `safe_git "$top"`,
+            // Made only now, so a branch made meanwhile is never taken over (or removed below).
+            `if ${GIT} -C "$top" rev-parse --verify -q "refs/heads/$branch" >/dev/null; then echo taken; exit 1; fi`,
+            `mkdir -p ${q(`${FILES_MOUNT}/${COPIES}`)} && ${GIT} -C "$top" worktree add --quiet -b "$branch" ${q(path)} ${q(base)}`
+          ].join("\n")
+        : [
+            "set -o pipefail",
+            `mkdir -p ${q(path)} && tar -C ${q(source)} --exclude=./${COPIES} -cf - . | tar -C ${q(path)} -xf - || exit 1`,
+            `fingerprint=$(${copyFingerprint(path)}) && printf 'fingerprint:%s\\n' "\${fingerprint%% *}" || :`
+          ].join("\n")
+      const made = yield* withConsent(ctx, approve, { path, from: source, ...(isGit ? { branch } : {}) }, (start) =>
+        copyScript(env, script, 600_000, ctx.chatId, start)
       )
       if (!made.ok) {
         // The branch goes only where this made it: one that was there before is the user's.
@@ -3272,7 +3464,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
   /**
    * A copy for a run that carries a subagent on: the same folder when it's still there, else made
    * again at the same place (a worktree on its branch when that's still there, keeping its commits),
-   * within the quota and, under Ask first, once the user allows it.
+   * within the quota and with the permissions it has by then (`withConsent`).
    */
   const ensureCopy = (ctx: ToolContext, copy: SubagentCopyRecord, approve?: ApproveCopy, start = copy.path) =>
     Effect.gen(function* () {
@@ -3287,7 +3479,19 @@ export const makeFileTools = (deps: FileToolDeps) => {
         const name = copy.path.slice(`${FILES_MOUNT}/${COPIES}/`.length)
         return yield* makeCopy(ctx, name, copy.from, approve)
       }
-      const mode = yield* copyMode(ctx)
+      return yield* whilePermitted(
+        ctx,
+        worktreeAgain(ctx, env, { ...copy, top: copy.top, branch: copy.branch }, approve, start)
+      )
+    })
+  const worktreeAgain = (
+    ctx: ToolContext,
+    env: AccountEnv,
+    copy: SubagentCopyRecord & { readonly top: string; readonly branch: string },
+    approve: ApproveCopy | undefined,
+    wanted: string
+  ) =>
+    Effect.gen(function* () {
       // What it takes: its branch's files where the branch is still there, else its base's.
       const size = yield* copyScript(
         env,
@@ -3304,25 +3508,25 @@ export const makeFileTools = (deps: FileToolDeps) => {
       if (!size.ok || !Number.isFinite(bytes))
         return yield* Effect.fail(new ToolInputRefused("The copy couldn't be made again."))
       if (deps.quota) yield* deps.quota.check(env.userId, bytes, "copy a folder for a subagent")
-      yield* allowedCopy(mode, approve, { path: copy.path, from: copy.from, branch: copy.branch, again: true })
-      const made = yield* copyScript(
-        env,
-        [
-          SAFE_GIT,
-          `top=${q(copy.top)}; dest=${q(copy.path)}; branch=${q(copy.branch)}`,
-          `safe_git "$top"`,
-          `mkdir -p ${q(`${FILES_MOUNT}/${COPIES}`)} && ${GIT} -C "$top" worktree prune || exit 1`,
-          `if ${GIT} -C "$top" rev-parse --verify -q "refs/heads/$branch" >/dev/null; then ${GIT} -C "$top" worktree add --quiet "$dest" "$branch" || exit 1; echo kept`,
-          `else ${GIT} -C "$top" worktree add --quiet -b "$branch" "$dest" ${q(copy.base ?? "HEAD")} || exit 1; echo made; fi`
-        ].join("\n"),
-        600_000,
-        ctx.chatId
+      const script = [
+        SAFE_GIT,
+        `top=${q(copy.top)}; dest=${q(copy.path)}; branch=${q(copy.branch)}`,
+        `safe_git "$top"`,
+        `mkdir -p ${q(`${FILES_MOUNT}/${COPIES}`)} && ${GIT} -C "$top" worktree prune || exit 1`,
+        `if ${GIT} -C "$top" rev-parse --verify -q "refs/heads/$branch" >/dev/null; then ${GIT} -C "$top" worktree add --quiet "$dest" "$branch" || exit 1; echo kept`,
+        `else ${GIT} -C "$top" worktree add --quiet -b "$branch" "$dest" ${q(copy.base ?? "HEAD")} || exit 1; echo made; fi`
+      ].join("\n")
+      const made = yield* withConsent(
+        ctx,
+        approve,
+        { path: copy.path, from: copy.from, branch: copy.branch, again: true },
+        (start) => copyScript(env, script, 600_000, ctx.chatId, start)
       )
       if (!made.ok || !made.lines.some((line) => line === "kept" || line === "made"))
         return yield* Effect.fail(new ToolInputRefused("The copy couldn't be made again."))
       const { kept: _kept, ...again } = copy
       yield* madeCopy(env, again)
-      return { copy: again, start: yield* copyStart(env, copy.path, start) }
+      return { copy: again, start: yield* copyStart(env, copy.path, wanted) }
     })
 
   const workspaces: SubagentWorkspaces = {

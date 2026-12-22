@@ -263,6 +263,12 @@ const Plan = Schema.Struct({
 const isPlan = Schema.is(Plan)
 const PLAN = Object.keys(Plan.fields) as ReadonlyArray<keyof typeof Plan.fields>
 
+/**
+ * Whether a record has every part of a plan, in the right shape. The session asks it of each run;
+ * `resumedJavaScript` checks more, against what was saved beside it.
+ */
+export const hasWholePlan = (javaScript: RunJavaScript): boolean => isPlan(javaScript)
+
 /** Whether a record has any of a plan: without, it's a stage's that never got to start. */
 const hasPlan = (javaScript: RunJavaScript) => PLAN.some((part) => javaScript[part] !== undefined)
 
@@ -727,6 +733,29 @@ export const replannedJavaScript = (
       javaScript
     )
   }
+}
+
+/**
+ * The direct offer a resumed subagent's plan was frozen with, by its own definitions. Its requests go
+ * on with that wire: a tool it has lost since is still named there, and a call to it is unavailable.
+ * `saved`: its snapshot's tools, which after a follow-up can be more than its plan has. Never for a
+ * fork, whose offer is its parent's.
+ */
+export const frozenChildOffer = (
+  { mode, wire, offer, catalog }: RunJavaScript,
+  saved: ReadonlyArray<FrozenTool>
+): ReadonlyArray<FrozenTool> => {
+  const controls = new Set(wire?.controls)
+  const callable = new Map(catalog?.tools.map((tool) => [tool.name, tool]))
+  const sent = mode === "mixed" ? new Set(offer?.tools.map((tool) => tool.name)) : undefined
+  const direct = saved.flatMap((tool) => (controls.has(tool.name) ? [tool] : (callable.get(tool.name) ?? [])))
+  if (!sent) return direct
+  // Mixed says itself what was direct, a tool its snapshot doesn't list included.
+  const listed = new Set(direct.map((tool) => tool.name))
+  return [
+    ...direct.filter((tool) => sent.has(tool.name)),
+    ...[...callable.values()].filter((tool) => sent.has(tool.name) && !listed.has(tool.name))
+  ]
 }
 
 /** A new subagent's: its parent's mode, less anything the parent froze for its own offer. */

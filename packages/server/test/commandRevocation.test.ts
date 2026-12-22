@@ -14,6 +14,8 @@
 // - a subagent in its own copy reads the workshop's shared folders but writes only in its copy;
 // - the app's commands for subagents' copies are running commands: Reset waits for them, and
 //   revocation and the app's stop end them;
+// - making a subagent's copy (again) goes by Change your files and Run commands as they are when its
+//   script starts: Off makes none and ends a script, Ask first asks, once;
 // - a command waiting for a free slot is checked again before it starts;
 // - turning off Internet from commands stops the commands that have the internet;
 // - when storage fails, the recheck counts the account as not an admin and the no-sandbox grant
@@ -737,6 +739,187 @@ it.live("the app's commands for subagents' copies are running commands: Reset, r
     yield* w.files.resetHome("ben")
   })
 )
+
+/**
+ * A sandbox for the scripts of one copy, `c1`: the first, the probe, waits for `probed()`, and the
+ * second makes the folder. `bash` runs until it's stopped.
+ */
+const copySandbox = (kind: "files" | "git", place: () => string) => {
+  const started = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const scripts: Array<"probe" | "make"> = []
+  const result = (head: string, exitCode: number | null = 0): RunResult => ({
+    exitCode,
+    timedOut: false,
+    outputCapped: false,
+    head,
+    tail: "",
+    outputBytes: head.length,
+    cwd: null,
+    durationMs: 1
+  })
+  const sandbox = {
+    ...linuxBwrap,
+    id: "copies",
+    available: async () => ({ ok: true as const }),
+    run: async ({ command }: { command: string }, signal: AbortSignal) => {
+      const stopped = new Promise<void>((resolve) => {
+        if (signal.aborted) resolve()
+        signal.addEventListener("abort", () => resolve(), { once: true })
+      })
+      if (command.includes("holds the slot")) {
+        await stopped
+        return result("", null)
+      }
+      scripts.push(scripts.length === 0 ? "probe" : "make")
+      if (scripts.length === 1) {
+        started.resolve()
+        await Promise.race([gate.promise, stopped])
+        return signal.aborted ? result("", null) : result(kind === "git" ? "10\n" : "files\n10\n")
+      }
+      await mkdir(place(), { recursive: true })
+      return result("made\n")
+    }
+  } as unknown as CommandSandbox
+  return { sandbox, scripts, probing: started.promise, probed: () => gate.resolve() }
+}
+
+for (const kind of ["files", "git"] as const) {
+  const copyWorld = (perAccount = 4) =>
+    Effect.gen(function* () {
+      const place = (): string => join(w.root("ben"), ".subagents/c1")
+      const box = copySandbox(kind, place)
+      const w = world({ sandbox: box.sandbox, perAccount })
+      yield* Effect.promise(() => mkdir(join(w.root("ben"), "notes"), { recursive: true }))
+      const denied: Array<string> = []
+      const ctx = { ...w.context("ben"), userDenied: (reason: string) => void denied.push(reason) } as ToolContext
+      const path = "/files/.subagents/c1"
+      const git = { path, from: "/files/notes", kind: "git", top: "/files/notes", branch: "subagent/c1" } as const
+      /** A new file copy, or a worktree made again. */
+      const make = (approve?: () => Effect.Effect<boolean>) =>
+        Effect.runPromise(
+          Effect.result(
+            kind === "git"
+              ? w.files.workspaces.ensureCopy(ctx, git, approve)
+              : w.files.workspaces.makeCopy(ctx, "c1", "/files/notes", approve)
+          )
+        )
+      const none = (made: Awaited<ReturnType<typeof make>>, text?: string) => {
+        assert.strictEqual(made._tag, "Failure")
+        if (text && made._tag === "Failure") assert.include(String((made.failure as Error).message), text)
+        assert.isFalse(existsSync(place()), "no copy was made")
+      }
+      return { ...w, box, denied, make, none }
+    })
+
+  for (const capability of ["files", "commands"] as const)
+    it.live(`a copy (${kind}) isn't made once ${capability} is turned off during its probe`, () =>
+      Effect.gen(function* () {
+        const w = yield* copyWorld()
+        const making = w.make()
+        yield* Effect.promise(() => w.box.probing)
+        w.state.grants.set(capability, "off")
+        // Run commands stops the probe itself.
+        assert.strictEqual(yield* w.files.recheckCommands(["ben"]), capability === "commands" ? 1 : 0)
+        w.box.probed()
+        w.none(yield* Effect.promise(() => making))
+        assert.deepStrictEqual(w.box.scripts, ["probe"])
+        assert.deepStrictEqual(w.denied, ["revoked"])
+      })
+    )
+
+  it.live(`a copy (${kind}) refused as a permission was off already is no withdrawal`, () =>
+    Effect.gen(function* () {
+      const w = yield* copyWorld()
+      w.state.grants.set("commands", "off")
+      w.none(yield* Effect.promise(() => w.make()), "one of them is off here")
+      assert.deepStrictEqual(w.box.scripts, [])
+      assert.deepStrictEqual(w.denied, [])
+    })
+  )
+
+  it.live(`a copy (${kind}) asks once its permission is turned to Ask first during its probe`, () =>
+    Effect.gen(function* () {
+      for (const allow of [false, true]) {
+        const w = yield* copyWorld()
+        let asked = 0
+        const making = w.make(() => Effect.sync(() => (asked++, allow)))
+        yield* Effect.promise(() => w.box.probing)
+        w.state.grants.set("commands", "ask")
+        w.box.probed()
+        const made = yield* Effect.promise(() => making)
+        assert.strictEqual(asked, 1)
+        assert.deepStrictEqual(w.denied, [])
+        if (!allow) w.none(made, "The user didn't allow making the copy.")
+        else assert.strictEqual(made._tag, "Success")
+        assert.deepStrictEqual(w.box.scripts, allow ? ["probe", "make"] : ["probe"])
+      }
+    })
+  )
+
+  it.live(`a copy (${kind}) whose question couldn't be shown as its permission went is a withdrawal`, () =>
+    Effect.gen(function* () {
+      const w = yield* copyWorld()
+      w.state.grants.set("files", "ask")
+      w.box.probed()
+      const made = yield* Effect.promise(() =>
+        w.make(() => Effect.sync(() => (w.state.grants.set("files", "off"), false)))
+      )
+      w.none(made, "The user didn't allow making the copy.")
+      assert.deepStrictEqual(w.box.scripts, ["probe"])
+      assert.deepStrictEqual(w.denied, ["revoked"])
+    })
+  )
+
+  it.live(`an allowed copy (${kind}) waiting for its turn isn't made once files is turned off`, () =>
+    Effect.gen(function* () {
+      const w = yield* copyWorld(1)
+      w.state.grants.set("files", "ask")
+      w.box.probed()
+      const stop = new AbortController()
+      let holding: Promise<unknown> | undefined
+      const asked = Promise.withResolvers<void>()
+      const making = w.make(() =>
+        Effect.gen(function* () {
+          holding = Effect.runPromiseExit(w.run("ben", "bash", { command: ": holds the slot" }), {
+            signal: stop.signal
+          })
+          // Its command has the only slot by now.
+          yield* Effect.sleep("300 millis")
+          asked.resolve()
+          return true
+        })
+      )
+      yield* Effect.promise(() => asked.promise)
+      yield* Effect.sleep("100 millis")
+      assert.deepStrictEqual(w.box.scripts, ["probe"])
+      w.state.grants.set("files", "off")
+      stop.abort()
+      yield* Effect.promise(() => holding!)
+      w.none(yield* Effect.promise(() => making), "one of them is off here")
+      assert.deepStrictEqual(w.box.scripts, ["probe"])
+      assert.deepStrictEqual(w.denied, ["revoked"])
+    })
+  )
+
+  it.live(`a copy (${kind}) turned to Ask first just before its script asks, and then is made`, () =>
+    Effect.gen(function* () {
+      const w = yield* copyWorld()
+      // Allowed when making it began and after the probe, Ask first at the script's turn.
+      let reads = 0
+      Object.defineProperty(w.state, "grants", {
+        get: () => new Map<string, CapabilityMode>([["files", ++reads > 2 ? "ask" : "allow"]])
+      })
+      w.box.probed()
+      let asked = 0
+      const made = yield* Effect.promise(() => w.make(() => Effect.sync(() => (asked++, true))))
+      assert.strictEqual(made._tag, "Success")
+      assert.strictEqual(asked, 1)
+      assert.deepStrictEqual(w.box.scripts, ["probe", "make"])
+      assert.deepStrictEqual(w.denied, [])
+    })
+  )
+}
 
 it.live("a command waiting for a free slot doesn't start once Run commands was turned off", () =>
   Effect.gen(function* () {

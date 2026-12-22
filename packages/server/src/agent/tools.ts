@@ -9,6 +9,8 @@ import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.t
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect, type Scope } from "effect"
 import type { Reader, Writer } from "../db/Database.ts"
+import type { SecretScrubber } from "../redacted.ts"
+import type { ImageSource } from "../db/imageSource.ts"
 import type { LibrarySight } from "./librarySight.ts"
 
 /**
@@ -57,8 +59,25 @@ export interface ToolContext {
   readonly versionId: VersionId
   readonly rolloutId: string
   readonly toolCallId: string
+  /**
+   * In a workflow stage: this call's id with the stage before it, as the run's receipts, its MCP
+   * ledger and its questions keep it, since stages share a run and can reuse a provider's ids.
+   */
+  readonly scopedCallId?: string
   /** A nested call's: the call in the transcript it is made inside. Absent: `toolCallId` is the transcript's own. */
   readonly parentCallId?: string
+  /**
+   * A nested call's: why the code that made it can't have it go on, or undefined while it may. A tool
+   * asks it right before a question of its own to the user and again once that was allowed, and
+   * nowhere else (`askUser` and `sight.gate` do). Once it has answered, the tool does nothing more.
+   */
+  readonly callerEnded?: () => string | undefined
+  /**
+   * A nested call's: told when the user declined making a subagent's copy, or withdrew a permission it
+   * needs meanwhile. That ends the caller, whatever the tool makes of it. `sight.gate` tells it by
+   * itself.
+   */
+  readonly userDenied?: (reason: "declined" | "revoked") => void
   /** Makes calls of this one's own (`nestedCaller` tools only), through the run's executor. */
   readonly nested?: import("./toolExecutor.ts").NestedCalls
   /** Active workflow's working-context token budget, if set (spec/WORKFLOWS.md §5.2). */
@@ -245,6 +264,27 @@ interface SubagentHost {
    * mailbox for its first request (§8).
    */
   readonly dangled?: Effect.Effect<void>
+  /**
+   * The memory of the script this call is made in, while the call runs: a run the call waits for
+   * goes before other scripts (javascript/admission.ts). Undefined for the model's own calls.
+   */
+  readonly invocation?: () => import("./javascript/runtime.ts").JavaScriptInvocation | undefined
+  /**
+   * What the scripts this run kept did, from their journal: their calls aren't in its transcript.
+   * In order, each with the model's call its script was. Null: the journal couldn't be read.
+   */
+  readonly scriptCalls?: Effect.Effect<ReadonlyArray<KeptScriptCall> | null>
+}
+
+/** A script's call as its journal has it. `text`: what it answered, where it completed. */
+export interface KeptScriptCall {
+  readonly outerCallId: string
+  readonly callId: string
+  readonly tool: string
+  readonly status: string
+  /** Undefined where they were too large to keep. */
+  readonly args: unknown
+  readonly text: string | null
 }
 
 /** What the app knows of a result's image besides its bytes. */
@@ -253,7 +293,15 @@ export interface ToolImageInfo {
   readonly mediaId?: string
   readonly width?: number
   readonly height?: number
+  /** The file it was read from. Host-only: never given to a script or a model (`imageSourceCheck`). */
+  readonly source?: ImageSource
 }
+
+/** Where a run stands, for `imageSourceCheck`: reads only, and nothing it may have cached. */
+export type ImageSourceContext = Pick<
+  ToolContext,
+  "reader" | "userId" | "chatId" | "forkId" | "slotId" | "leafSlotId" | "workspace"
+>
 
 /** Arguments that read on from a page, given over those of the call that returned it. */
 export type NextArguments = Readonly<Record<string, string | number>>
@@ -321,12 +369,20 @@ export type WorkshopStoryRead = "positioned" | "conversation" | "library" | "acc
 export const parallelRead = Symbol("parallelRead")
 /** Host-only, as `parallelRead`: the tool is given `ToolContext.nested`. No nested call can reach it. */
 export const nestedCaller = Symbol("nestedCaller")
+/** Host-only, as `parallelRead`: the tool gives images from files, each with its `source`. */
+export const imageSourceCheck = Symbol("imageSourceCheck")
 
 export interface RolloutTool<A = never> {
   /** Independent, repeatable, no metered work or dependency on sibling results.
    * Snapshot and permit run serially. The body must not ask for approval. */
   readonly [parallelRead]?: boolean
   readonly [nestedCaller]?: boolean
+  /**
+   * Whether this run may still open the file an image of this tool came from, and it is the same one:
+   * asked of storage and the disk as they are now. Fails where that can't be told. An image of a tool
+   * that has this, without a source, is never shown by a script.
+   */
+  readonly [imageSourceCheck]?: (context: ImageSourceContext, source: ImageSource) => Effect.Effect<boolean, unknown>
   /** Shipped implementation, used only by the authenticated editable-copy catalog. */
   readonly source?: string
   /** Declares how a workshop tool reads story facts; deliberately not sent to the model. */
@@ -374,6 +430,12 @@ export interface RolloutTool<A = never> {
   readonly adminOnly?: true
   /** A tool of an MCP server (spec/MCP.md §4.2): which, frozen with the offer. */
   readonly mcp?: McpToolRef
+  /**
+   * Takes what the tool keeps secret (its server's key, headers and sign-in) out of a text that is
+   * recorded outside its own calls, as they are now. A script's arguments and logs go through it.
+   * It fails when they can't be read: then what to take out isn't known, and nothing is recorded.
+   */
+  readonly secrets?: (userId: UserId) => Effect.Effect<SecretScrubber, unknown>
   /** False: never one of a story's reply tools (This chat's Tools list leaves it out), only a planner's. */
   readonly replyTool?: false
   /**
@@ -402,8 +464,9 @@ export interface RolloutTool<A = never> {
   /**
    * A call of this tool whose work went on in the background (`ToolOutput.background`) and hadn't
    * reported when its run stopped: the resumed run carries it on (spec/SUBAGENTS.md §8).
+   * `args` is undefined for a script's call whose arguments its journal had no room for.
    */
-  readonly resumeBackground?: (ctx: ToolContext, args: A) => Effect.Effect<void>
+  readonly resumeBackground?: (ctx: ToolContext, args: A | undefined) => Effect.Effect<void>
   /** The step's one-line title from its arguments: “lighthouse”. */
   readonly summarize?: (args: A) => string
   /** Optional state frozen before a result is returned; shared keys prepare once per run.

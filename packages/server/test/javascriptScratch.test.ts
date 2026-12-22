@@ -618,6 +618,10 @@ describe("resets", () => {
       expect(scratchResetNote({ reason, keys: 1 })).toMatch(/^scratch was cleared because .+\. 1 kept key is gone\.$/)
       expect(scratchResetNote(newStore().clear(reason))).toBeUndefined()
     }
+    // A fork's own store lost nothing, and its parent's isn't gone.
+    expect(scratchNote((await step(newStore({ after: "forked" }), "return 1")).scratch)).toBe(
+      "scratch starts empty. What scripts kept before your task isn't shared with you."
+    )
   })
 
   it("names only a few keys to the model", () => {

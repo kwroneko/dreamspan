@@ -149,7 +149,7 @@ const responsesOutput = (res: ServerResponse, output: ReadonlyArray<Json>) =>
     ]),
     { type: "response.completed", response: { id: "resp_acceptance", status: "completed", output } }
   ])
-const responses: AcceptanceWire = {
+export const responses: AcceptanceWire = {
   label: "Responses",
   kind: "openai-responses",
   basePath: "/v1",

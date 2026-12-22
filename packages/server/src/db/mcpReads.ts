@@ -88,7 +88,7 @@ export const makeMcpReadHandlers = Effect.gen(function* () {
         const chosen = new Map(grants.map((g) => [g.target, g.mode]))
         return rows.map((row) => ({ connection: toMcpConnection(row), grant: chosen.get(row.id) ?? null }))
       }).pipe(query("McpWorkshopConnections")),
-    McpCallsFor: ({ userId, rolloutId, toolCallId }) =>
+    McpCallsFor: ({ userId, rolloutId, toolCallId, bareCallId = toolCallId }) =>
       // A resumed run's version names the one it carries on (origin `resumed`, as approvals find
       // theirs, db/workshopGrants.ts): the call may have been sent by any run of that line.
       sql<McpCallRow>`WITH RECURSIVE line(id, depth) AS (
@@ -99,8 +99,9 @@ export const makeMcpReadHandlers = Effect.gen(function* () {
             WHERE src.rollout_id IS NOT NULL AND line.depth < 64
         )
         SELECT DISTINCT c.* FROM mcp_calls c JOIN line ON c.rollout_id = line.id
-        WHERE c.owner_user_id = ${userId} AND c.tool_call_id = ${toolCallId} AND c.method = 'tools/call'
-        ORDER BY c.started_at, c.id`.pipe(
+        WHERE c.owner_user_id = ${userId} AND c.tool_call_id IN (${toolCallId}, ${bareCallId}) AND c.method = 'tools/call'
+        ORDER BY c.tool_call_id = ${toolCallId},
+          c.tool_call_id <> ${toolCallId} AND c.status NOT IN ('complete', 'error'), c.started_at, c.id`.pipe(
         Effect.map((rows) => rows.map(toMcpCall)),
         query("McpCallsFor")
       )

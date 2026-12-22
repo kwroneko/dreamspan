@@ -62,6 +62,7 @@ import {
   type RunOffer,
   usesJavaScript
 } from "../agent/javaScript.ts"
+import { makeUncertainDirect } from "../agent/javascript/liveRun.ts"
 import { mcpOutputs } from "../agent/javascript/toolDocs.ts"
 import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
@@ -506,7 +507,9 @@ export const layer = Layer.effect(
             resume: {
               transcript: resume.transcript,
               historical: (snapshot as ContinuousSnapshot).continuity?.historical ?? 0,
-              ...(resume.continuation === undefined ? {} : { continuation: resume.continuation })
+              ...(resume.continuation === undefined ? {} : { continuation: resume.continuation }),
+              ...(resume.edited === undefined ? {} : { edited: resume.edited }),
+              ...(resume.restarted ? { restarted: true } : {})
             }
           },
           resolveImages: (input) =>
@@ -2366,6 +2369,8 @@ export const layer = Layer.effect(
           }
           const snapshotLiveStages = (): ReadonlyArray<VersionStage> => [...liveStages.values()]
           const chatStateMutex = yield* Semaphore.make(1)
+          /** What a stage's direct calls may have done, for the scripts of every other stage of the turn. */
+          const uncertainDirect = makeUncertainDirect()
           const keptMessages = (request.splitSwipe?.keptMessages ?? []) as ReadonlyArray<AgentMessage>
           const keptSegments = sliceTranscriptStages(keptMessages)
           let accumulatedSteps: Array<RolloutStep> = []
@@ -2442,7 +2447,9 @@ export const layer = Layer.effect(
           /** What an unfinished stage of a resumed turn had done: it carries on from there. */
           const carriedOn = (stageId: string) => {
             const transcript = request.splitSwipe?.unfinished?.[stageId] as ReadonlyArray<AgentMessage> | undefined
-            return transcript?.length ? { resume: { transcript } } : {}
+            return transcript?.length
+              ? { resume: { transcript, ...(request.splitSwipe?.restarted ? { restarted: true } : {}) } }
+              : {}
           }
 
           /**
@@ -2831,6 +2838,7 @@ export const layer = Layer.effect(
                   },
                   receiptScope: stage.id,
                   chatStateMutex,
+                  uncertainDirect,
                   reader,
                   writer,
                   media: makeMediaFor(rolloutId, stageImageModels),
@@ -3346,6 +3354,7 @@ export const layer = Layer.effect(
                       },
                       receiptScope: replyStage.id,
                       chatStateMutex,
+                      uncertainDirect,
                       reader,
                       writer,
                       media: makeMediaFor(rolloutId, replyImageModels),

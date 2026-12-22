@@ -384,6 +384,7 @@ import { ModelPatches, ModelPatchResult } from "@dreamspan/shared/modelPatch.ts"
 import { Schema } from "effect"
 import { CardTextHit, CardTextPart, CardTextQuery } from "@dreamspan/shared/cardTextSearch.ts"
 import { Rpc, RpcGroup } from "effect/rpc"
+import { ImageSource } from "./imageSource.ts"
 import { mergeOps } from "./opsOf.ts"
 import { CastCard, ChatSummary, FrozenMacros, QueuedMessage } from "@dreamspan/shared/chat.ts"
 import {
@@ -1218,6 +1219,12 @@ const FunctionReadOps = RpcGroup.make(
     success: Schema.Struct({ function: LibraryFunction, source: FunctionSourceView }),
     error: Schema.Union([NotFound, StorageError])
   }),
+  /** Every active function of the user's library at its newest revision, as calling it by name needs it: no sources. */
+  Rpc.make("ReadLibraryFunctionTable", {
+    payload: { userId: UserId },
+    success: Schema.Array(FrozenFunction),
+    error: StorageError
+  }),
   /** Where a library function is attached now (functions.ts `FunctionAttachmentCount`). */
   Rpc.make("CountFunctionAttachments", {
     payload: { userId: UserId, functionId: FunctionId },
@@ -1543,10 +1550,17 @@ const McpReadOps = RpcGroup.make(
   }),
   /**
    * The `tools/call` requests the app sent for one tool call, in this run and the runs it was
-   * resumed from (spec/MCP.md §8.3), oldest first.
+   * resumed from (spec/MCP.md §8.3), oldest first. `toolCallId` is the id the ledger keeps, with
+   * its workflow stage. `bareCallId`: the id without the stage, as older runs kept it. Those rows
+   * can be another stage's, so they come first, and one without an answer comes last of them.
    */
   Rpc.make("McpCallsFor", {
-    payload: { userId: UserId, rolloutId: Schema.String, toolCallId: Schema.String },
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      toolCallId: Schema.String,
+      bareCallId: Schema.optionalKey(Schema.String)
+    },
     success: Schema.Array(McpCall),
     error: StorageError
   })
@@ -6005,7 +6019,13 @@ const ScriptJournalWriteOps = RpcGroup.make(
        */
       images: Schema.optionalKey(
         Schema.Array(
-          Schema.Struct({ callId: Schema.String, mediaId: Schema.NullOr(Schema.String), sha256: Schema.String })
+          Schema.Struct({
+            callId: Schema.String,
+            mediaId: Schema.NullOr(Schema.String),
+            sha256: Schema.String,
+            /** The file its tool read it from, as the host saw it. */
+            source: Schema.optionalKey(ImageSource)
+          })
         ).check(Schema.isMaxLength(SCRIPT_LIMITS.images))
       ),
       counters: Schema.optionalKey(ScriptCounters),
@@ -8272,7 +8292,9 @@ const ReadOpsOwn = RpcGroup.make(
       Schema.Struct({
         rolloutId: Schema.String,
         status: Schema.Literals(["pending", "allowed", "denied", "cancelled", "used"]),
-        note: Schema.NullOr(Schema.String)
+        note: Schema.NullOr(Schema.String),
+        /** The question already said that the call may have run before a stop. */
+        uncertain: Schema.Boolean
       })
     ),
     error: Schema.Union([NotFound, StorageError])
@@ -9348,7 +9370,8 @@ const ScriptJournalReadOps = RpcGroup.make(
   /**
    * The images the completed script behind this outer call chose for its result, in order, with the
    * tool that gave each. `mediaId` is null once the file is gone. Whether the user may still see one
-   * is asked when it is read (agent/javascript/recordedResult.ts).
+   * is asked when it is read (agent/javascript/recordedResult.ts). `source` is an `ImageSource` as it
+   * was stored, for that check alone: it never goes to a model, a script or a client.
    */
   Rpc.make("ScriptImages", {
     payload: {
@@ -9364,7 +9387,8 @@ const ScriptJournalReadOps = RpcGroup.make(
         mediaId: Schema.NullOr(Schema.String),
         mimeType: Schema.NullOr(Schema.String),
         width: Schema.NullOr(Schema.Int),
-        height: Schema.NullOr(Schema.Int)
+        height: Schema.NullOr(Schema.Int),
+        source: Schema.NullOr(Schema.Unknown)
       })
     ),
     error: Schema.Union([NotFound, StorageError])
@@ -9412,6 +9436,29 @@ const ScriptJournalReadOps = RpcGroup.make(
   Rpc.make("StepScriptFunction", {
     payload: { userId: UserId, versionId: VersionId, scriptId: Schema.String, frame: Schema.Int },
     success: Schema.NullOr(StepFunction),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /**
+   * The direct calls of this run and the runs it carries on, of every workflow stage, that may have
+   * acted, though its own transcript needn't have them any more: those marked so (`digest`), and
+   * those nothing answered. For the latter the caller knows the tool, and whether it acts at all.
+   * One that a later run, or this one, settled is left out. `args` are the model's own, before its
+   * tool's schema converted them.
+   */
+  Rpc.make("UncertainDirectCalls", {
+    payload: { userId: UserId, rolloutId: Schema.String },
+    success: Schema.Array(
+      Schema.Struct({
+        /** The workflow stage that made it; null in a run without stages. Provider ids repeat across stages. */
+        stage: Schema.NullOr(Schema.String),
+        toolCallId: Schema.String,
+        tool: Schema.String,
+        args: Schema.Unknown,
+        digest: Schema.NullOr(Schema.String),
+        /** Whether its request to an MCP server got an answer; null: none was sent. */
+        server: Schema.NullOr(Schema.Literals(["answered", "open"]))
+      })
+    ),
     error: Schema.Union([NotFound, StorageError])
   }),
   /** The script call that may already have done this, here or in a run this one resumes, for a direct call. */

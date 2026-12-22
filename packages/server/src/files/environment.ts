@@ -5,6 +5,7 @@
 import { mkdir } from "node:fs/promises"
 import { join, posix } from "node:path"
 import { FilePathRefused, listFolder, segmentsOf } from "./safePath.ts"
+import type { ImageSource } from "../db/imageSource.ts"
 import type { SandboxMount } from "../sandbox/registry.ts"
 
 export const FILES_MOUNT = "/files"
@@ -12,7 +13,7 @@ export const HOME_MOUNT = "/home/user"
 /** Where folders other accounts shared with this one appear (§1.4). */
 export const SHARED_MOUNT = "/files/Shared"
 /** The app's own source for the running version, read-only (§3.6, files/appSource.ts). */
-const APP_SOURCE_MOUNT = "/app-source"
+export const APP_SOURCE_MOUNT = "/app-source"
 
 /** A folder the file tools reach: its path for the agent, where it is on the host, and whether they may change it. */
 export interface ToolRoot {
@@ -23,6 +24,8 @@ export interface ToolRoot {
   readonly base?: ReadonlyArray<string>
   /** A folder on the server outside Files (§3.7): no quota. */
   readonly host?: true
+  /** The share of another account's folder this is, for where a picture came from. */
+  readonly share?: Pick<Extract<ImageSource, { kind: "share" }>, "shareId" | "ownerId" | "folder">
 }
 
 export interface AccountEnv {

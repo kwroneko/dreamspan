@@ -2,8 +2,7 @@
 // editor sends, and what comes back. The only RPC that runs a function for the user. It writes
 // nothing and reaches no real tool: `tools.x` answers from the request's own results, in order.
 //
-// Not part of `AppApi` yet: the server has no handler for it. ARCHITECTURE.md, "Fixture tests of
-// stored functions", has what a handler must do and how to mount both sides.
+// ARCHITECTURE.md, "Fixture tests of stored functions", has what the server does with it.
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { ChatId, ForkId } from "./chatPosition.ts"
@@ -16,25 +15,36 @@ export const MAX_TEST_TOOLS = 64
 export const MAX_TEST_RESULTS = 256
 /** The input and every result, as JSON in UTF-8 bytes. */
 export const MAX_TEST_DATA_BYTES = 256 * 1024
-const MAX_TEST_DATA_DEPTH = 64
+/** One level less than a script can be given: `data` comes inside the tool's result, `input`'s values inside `args`. */
+const MAX_TEST_DATA_DEPTH = 63
 /** The name of a tool, or of a function as it's called. */
 export const MAX_TOOL_NAME = 200
 /** Calls a trace lists, from the first. */
-const MAX_TEST_CALLS = 256
+export const MAX_TEST_CALLS = 256
 /** One call's arguments or result, as shown. */
-const MAX_CALL_TEXT = 2 * 1024
-const MAX_VALUE_TEXT = 64 * 1024
-const MAX_LOG_TEXT = 8 * 1024
-const MAX_MESSAGE = 2000
+export const MAX_CALL_TEXT = 2 * 1024
+export const MAX_VALUE_TEXT = 64 * 1024
+export const MAX_LOG_TEXT = 8 * 1024
+export const MAX_MESSAGE = 2000
 
 const utf8 = new TextEncoder()
 export const testDataBytes = (value: unknown) => utf8.encode(JSON.stringify(value)).length
 
-/** Whether a value read from JSON is nested deeper than a script can be given. */
+/** Whether a tool's `data`, or one of the input's values, is nested deeper than a test can give it. */
 export const testDataTooDeep = (value: unknown, left = MAX_TEST_DATA_DEPTH): boolean =>
   typeof value === "object" &&
   value !== null &&
   (left === 0 || Object.values(value).some((child) => testDataTooDeep(child, left - 1)))
+
+/**
+ * Whether a tool's `data` has a key `__proto__`, which the runtime refuses in all data. Not asked of
+ * the input: there the test reports it, like any argument the function can't be given. For data
+ * that isn't too deep.
+ */
+export const testDataHasProto = (value: unknown): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  Object.entries(value).some(([key, child]) => key === "__proto__" || testDataHasProto(child))
 
 const ShallowJson = Schema.Json.check(
   Schema.makeFilter((value) => !testDataTooDeep(value), {
@@ -42,9 +52,15 @@ const ShallowJson = Schema.Json.check(
   })
 )
 
+const ResultData = ShallowJson.check(
+  Schema.makeFilter((value) => testDataTooDeep(value) || !testDataHasProto(value), {
+    expected: 'JSON without a key "__proto__"'
+  })
+)
+
 /** One answer of a tool: what `await tools.x()` resolves to, without its call id, or rejects with. */
 const TestResult = Schema.Union([
-  Schema.Struct({ _tag: Schema.tag("Returns"), text: Schema.String, data: Schema.optionalKey(ShallowJson) }),
+  Schema.Struct({ _tag: Schema.tag("Returns"), text: Schema.String, data: Schema.optionalKey(ResultData) }),
   Schema.Struct({
     _tag: Schema.tag("Fails"),
     code: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
@@ -146,16 +162,25 @@ const TestOutcome = Schema.Union([
   Schema.Struct({
     _tag: Schema.tag("Failed"),
     /**
-     * `syntax`: a body doesn't parse, and nothing ran. `input`: the input doesn't match its schema,
-     * and nothing ran. `result`: what it returned doesn't match its schema, or isn't JSON.
+     * `syntax`: a body doesn't parse, and nothing ran. `schema`: its input or result schema is one
+     * the runtime can't check, and nothing ran. `input`: the input doesn't match its schema, and
+     * nothing ran. `result`: what it returned doesn't match its schema, or isn't JSON.
      * `limit`: time, memory, calls or size. `error`: anything it threw or left unfinished.
      */
-    kind: Schema.Literals(["syntax", "input", "result", "limit", "error"]),
+    kind: Schema.Literals(["syntax", "schema", "input", "result", "limit", "error"]),
     message: Message,
     at: Schema.NullOr(TestPlace)
   }),
-  /** Its `call`th call of `tool` had no result. This ends the test, even if the code catches errors. */
-  Schema.Struct({ _tag: Schema.tag("MissingResult"), tool: CalledName, call: Schema.Natural })
+  /**
+   * Its `call`th call of `tool` had no result. This ends the test, even if the code catches errors.
+   * `cut`: `tool` is only the start of a name too long for a fixture.
+   */
+  Schema.Struct({
+    _tag: Schema.tag("MissingResult"),
+    tool: CalledName,
+    call: Schema.Natural,
+    cut: Schema.optionalKey(Schema.Literal(true))
+  })
 ])
 
 export const FunctionTestResult = Schema.Struct({

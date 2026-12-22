@@ -9,7 +9,7 @@ import type { SlotId, Version, VersionId, VersionStatus } from "@dreamspan/share
 import type { McpConnection } from "@dreamspan/shared/mcp.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { assert } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, type Layer, type Scope } from "effect"
 import { FINISH_STAGE } from "../../src/agent/workflowEngine.ts"
 import type { AppConfigShape } from "../../src/config.ts"
 import { prepareTokenizer } from "../../src/importer/tokenizer.ts"
@@ -364,12 +364,12 @@ export const acceptanceStory = (options: {
 
 /** Runs a test of the story on a server of its own, with any settings of it over the defaults. */
 export const runStory = <A, E>(
-  test: Effect.Effect<A, E, Effect.Services<ReturnType<typeof acceptanceStory>>>,
+  test: Effect.Effect<A, E, Layer.Success<ReturnType<typeof serverLayer>> | Scope.Scope>,
   config: Partial<AppConfigShape> = {}
 ) => test.pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(config))))
 
 /** Every string and key in a request, decoded, so nothing hides behind JSON's escapes. */
-const textIn = (value: unknown): string => {
+export const textIn = (value: unknown): string => {
   if (typeof value === "string") return value
   if (typeof value !== "object" || value === null) return ""
   return Object.entries(value)

@@ -16,7 +16,7 @@ import { Reader, Writer } from "../src/db/Database.ts"
 import { decodePayloadFromDbSync } from "../src/db/rolloutPayloadCodec.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { posted } from "./support/config.ts"
-import { eventually, finished } from "./support/generation.ts"
+import { eventually } from "./support/generation.ts"
 import {
   account,
   type Api,
@@ -27,7 +27,9 @@ import {
   nextEstimate,
   record,
   rowVersion,
+  savedChildren,
   savedSnapshot,
+  SEND,
   server,
   setup,
   sidecarEnded,
@@ -36,7 +38,21 @@ import {
 } from "./support/javaScriptPlanner.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import type { Recorded } from "./support/mockProvider.ts"
-import { resume, scripted, task, workshop } from "./support/subagentFlow.ts"
+import { callIn, names } from "./support/javascriptSession.ts"
+import {
+  type Body,
+  childRollouts,
+  children,
+  completions,
+  parents,
+  resume,
+  scripted,
+  task,
+  text,
+  toolResults,
+  toolsDone,
+  workshop
+} from "./support/subagentFlow.ts"
 import { tempDir } from "./support/tempDir.ts"
 
 const START = "Do all work through run_js."
@@ -80,6 +96,8 @@ const SPAWN = {
 }
 /** The Workshop's own requests and its subagent's, not the first story's. */
 const TASK = /Workshop task:|Your task:/
+/** A subagent's request, a fork's too: its task is a message of its own. */
+const ofChild = ({ messages }: Body) => messages.some((m) => m.role === "user" && text(m).includes("Your task:"))
 
 /** Every snapshot saved, oldest first. */
 const snapshots = (dataDir: string) => {
@@ -120,11 +138,19 @@ describe("the prompt of a JavaScript-only run", () => {
   it.live("a story reply: sent, saved and rebuilt alike", () => {
     const dataDir = tempDir("javascript-prompt")
     return Effect.gen(function* () {
-      const { api, requests, story } = yield* setup
+      const { api, control, requests, story } = yield* setup
       yield* account(api, "only")
+      control.answer = ({ messages }) =>
+        toolsDone(messages as never) === 0 ? callIn("only", "roll_dice", { expression: "2d6" }, "roll") : SEND
       const { version } = yield* story([stage({ id: "reply", ...DICE })])
-      assert.isAbove(requests().length, 0)
-      for (const request of requests()) assert.strictEqual(times(sentText(request), START), 1)
+      assert.strictEqual(version.status, "complete", JSON.stringify(version.error))
+      const sent = completions(requests())
+      assert.lengthOf(sent, 2)
+      for (const body of sent) {
+        assert.strictEqual(times(JSON.stringify(body.messages), START), 1)
+        assert.deepStrictEqual(names(body), ["run_js", "send_message", "no_reply"])
+      }
+      assert.match(toolResults(sent[1]!.messages)[0]!, /2d6 = \d+/)
       const { id: userId } = yield* api.Whoami()
       const reader = yield* Reader
       const { snapshot } = yield* reader.RolloutMaterial({ userId, versionId: version.id })
@@ -157,45 +183,71 @@ describe("the prompt of a JavaScript-only run", () => {
   })
 
   for (const context of ["task", "fork"] as const)
-    it.live(`a Workshop turn, its ${context} subagent and their Resume`, () => {
+    it.live(`a Workshop turn, its ${context} subagent and a follow-up after their Resume`, () => {
       const dataDir = tempDir("javascript-prompt")
       return Effect.gen(function* () {
         const flow = scripted({
           parent: (messages) =>
-            messages.some((m) => m.role === "tool")
-              ? "Done."
-              : {
-                  call: {
-                    name: "agent",
-                    args: { type: "general", task: "Look.", model: "same", context },
-                    id: "spawn"
-                  }
-                },
-          child: () => "Two cards."
+            [
+              callIn(
+                "only",
+                "agent",
+                { type: "general", task: "Look.", model: "same", name: "cards", context },
+                "spawn"
+              ),
+              callIn("only", "message_agent", { agent: "cards", message: "Which is newest?" }, "tell")
+            ][toolsDone(messages)] ?? "Done.",
+          child: (messages) =>
+            toolsDone(messages) === 0 ? callIn("only", "list_library", { kind: "card" }, "child-list") : "Two cards.",
+          isChild: ofChild
         })
-        flow.holdChild(0)
+        // Once it has something to carry on: its own script has run.
+        flow.holdChild(1)
         const { api, chat, events, mock } = yield* workshop(flow.handler)
         yield* account(api, "only")
         const versionId = yield* task(api, chat, "look")
-        const childRequests = () =>
-          mock.requests().filter((r) => r.path === "/v1/chat/completions" && sentText(r).includes("Your task:"))
-        yield* eventually(() => childRequests().length > 0)
-        const [child] = childRequests()
+        yield* eventually(() => flow.isHeld())
+        const sent = completions(mock.requests()).filter((b) => TASK.test(JSON.stringify(b.messages)))
+        const [parent] = sent
+        const [first, held, ...more] = sent.filter(ofChild)
+        assert.isEmpty(more)
         // A fork repeats its parent's, a task subagent has its own: once either way.
-        assert.strictEqual(times(sentText(child!), START), 1)
-        assert.strictEqual(sentText(child!).includes("called through run_js"), context === "fork")
+        for (const body of sent) assert.strictEqual(times(JSON.stringify(body.messages), START), 1)
+        assert.deepStrictEqual(names(parent!), ["run_js", "ask_user"])
+        assert.deepStrictEqual(names(first!), context === "fork" ? names(parent!) : ["run_js"])
+        assert.strictEqual(JSON.stringify(first!.messages).includes("called through run_js"), context === "fork")
+        assert.include(toolResults(held!.messages)[0]!, "Assistant")
         yield* api.StopGeneration({ versionId })
-        yield* eventually(() => finished(events, versionId) !== undefined)
+        assert.strictEqual((yield* ended(events, versionId)).status, "stopped")
+
         flow.holdChild(null)
-        const sent = mock.requests().length
+        const before = completions(mock.requests()).length
         const resumed = yield* resume(api, chat, versionId)
-        yield* eventually(() => finished(events, resumed)?.status === "complete")
-        const after = mock.requests().slice(sent)
-        assert.isAbove(after.length, 0)
-        for (const request of after) assert.strictEqual(times(sentText(request), START), 1)
-        const [again] = after.filter((r) => sentText(r).includes("Your task:"))
-        const system = (r: Recorded) => JSON.stringify((r.body!.messages as ReadonlyArray<unknown>)[0])
-        assert.strictEqual(system(again!), system(child!), "a resumed child keeps its prompt")
+        assert.strictEqual((yield* ended(events, resumed)).status, "complete")
+        const after = completions(mock.requests()).slice(before)
+        for (const body of after) assert.strictEqual(times(JSON.stringify(body.messages), START), 1)
+        // The stopped script had started its subagent, so it's closed and never run again. The
+        // model hears that, and only its own message carries the subagent on.
+        const [closed, answered] = toolResults(after.at(-1)!.messages)
+        assert.include(closed!, "It won't run again by itself.")
+        assert.match(closed!, /May have happened:\n- agent \(dsjs_/)
+        assert.include(answered!, "Two cards.")
+        const [again, ...others] = after.filter(ofChild)
+        assert.isEmpty(others)
+        assert.include(text(again!.messages.at(-1)!), "Which is newest?")
+        assert.deepStrictEqual(again!.messages.slice(0, held!.messages.length), held!.messages, "it keeps its prompt")
+        assert.deepStrictEqual(again!.tools, held!.tools)
+        assert.deepStrictEqual(
+          (yield* childRollouts(dataDir)).map((r) => [r["agent_handle"], r["status"]]),
+          [
+            ["general-1", "stopped"],
+            ["general-1", "completed"]
+          ]
+        )
+        const [was, now] = savedChildren(dataDir, "subagent").map((s) => javaScriptAssembly(s.agent!.javaScript))
+        assert.include(was!.javaScript!.guidance!, START)
+        assert.include(was!.javaScript!.guidance!, "list_library")
+        assert.deepStrictEqual(now, was)
       }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
     })
 
@@ -208,42 +260,45 @@ describe("the prompt of a JavaScript-only run", () => {
       return Effect.gen(function* () {
         const flow = scripted({
           parent: (messages) =>
-            messages.some((m) => m.role === "tool")
+            toolsDone(messages) > 0
               ? "Done."
-              : JSON.stringify(messages[0]).includes("again")
-                ? { call: { name: "message_agent", args: { agent: "cards", message: "Which is newest?" }, id: "msg" } }
-                : {
-                    call: {
-                      name: "agent",
-                      args: { type: "general", task: "Look.", model: "same", name: "cards" },
-                      id: "spawn"
-                    }
-                  },
+              : text(messages[0]!).includes("again")
+                ? callIn(to, "message_agent", { agent: "cards", message: "Which is newest?" }, "msg")
+                : callIn(from, "agent", { type: "general", task: "Look.", model: "same", name: "cards" }, "spawn"),
           child: () => "Two cards."
         })
         const { api, chat, events, mock } = yield* workshop(flow.handler)
-        const childSystems = () =>
-          mock
-            .requests()
-            .filter((r) => r.path === "/v1/chat/completions" && sentText(r).includes("Your task:"))
-            .map((r) => (r.body!.messages as unknown as ReadonlyArray<{ readonly content: string }>)[0]!.content)
         for (const [mode, content] of [
           [from, "look"],
           [to, "again"]
         ] as const) {
           yield* account(api, mode)
           const versionId = yield* task(api, chat, content)
-          yield* eventually(() => finished(events, versionId)?.status === "complete")
+          assert.strictEqual((yield* ended(events, versionId)).status, "complete")
+          const last = parents(mock.requests()).at(-1)!
+          assert.include(toolResults(last.messages).at(-1)!, "Two cards.", `the ${mode} turn's call got its report`)
+          if (mode === "only") assert.deepStrictEqual(names(last), ["run_js", "ask_user"])
+          else assert.notInclude(names(last), "run_js")
         }
-        const [first, second] = childSystems()
-        const without = (text: string) => text.split(`\n\n${START}`)[0]
+        const sent = children(mock.requests())
+        assert.lengthOf(sent, 2)
+        for (const [i, mode] of [from, to].entries())
+          if (mode === "only") assert.deepStrictEqual(names(sent[i]!), ["run_js"])
+          else assert.notInclude(names(sent[i]!), "run_js")
+        assert.include(text(sent[1]!.messages.at(-1)!), "Which is newest?")
+        const [first, second] = sent.map((body) => text(body.messages[0]!))
+        const without = (system: string) => system.split(`\n\n${START}`)[0]
         assert.strictEqual(times(first!, START), from === "only" ? 1 : 0)
         assert.strictEqual(times(second!, START), to === "only" ? 1 : 0)
         assert.strictEqual(without(second!), without(first!), "its own instructions stay")
         const saved = snapshots(dataDir)
-          .map((s) => JSON.parse(s) as ContextSnapshot & { readonly subagent?: { readonly continued?: boolean } })
+          .map((s) => JSON.parse(s) as Saved & { readonly subagent?: { readonly continued?: boolean } })
           .find((s) => s.subagent?.continued)
         assert.strictEqual(saved?.request.messages[0]!.content, second)
+        assert.strictEqual(saved?.agent.javaScript?.mode, to)
+        const guidance = javaScriptAssembly(saved?.agent.javaScript).javaScript?.guidance
+        if (to === "only") assert.include(second!, guidance!)
+        else assert.isUndefined(guidance)
       }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
     })
 })
@@ -337,7 +392,7 @@ describe("Resume", () => {
             ? stop
               ? new Promise(() => {})
               : "Done."
-            : { call: { name: "list_library", args: { kind: "card" }, id: "list" } },
+            : callIn("only", "list_library", { kind: "card" }, "list"),
         child: () => ""
       })
       const { api, chat, events, mock } = yield* workshop(flow.handler)
@@ -345,6 +400,10 @@ describe("Resume", () => {
       const waiting = () => mock.requests().filter((r) => sentText(r).includes('"role":"tool"')).length
       const versionId = yield* task(api, chat, "look")
       yield* eventually(() => waiting() === 1)
+      const listed = () => toolResults(parents(mock.requests()).at(-1)!.messages)
+      const [found, ...others] = listed()
+      assert.include(found!, "Assistant", "the script called the tool")
+      assert.isEmpty(others)
       yield* api.StopGeneration({ versionId })
       yield* ended(events, versionId)
       const { id: userId } = yield* api.Whoami()
@@ -356,6 +415,7 @@ describe("Resume", () => {
       yield* eventually(() => waiting() === 2)
       yield* api.StopGeneration({ versionId: same })
       yield* ended(events, same)
+      assert.deepStrictEqual(listed(), [found], "a finished script isn't run again")
       const frozen = yield* material(versionId)
       assert.strictEqual(yield* material(same), frozen)
 
@@ -370,6 +430,7 @@ describe("Resume", () => {
       stop = false
       const changed = yield* resume(api, chat, same)
       assert.strictEqual((yield* ended(events, changed)).status, "complete")
+      assert.deepStrictEqual(listed(), [found])
       const was = JSON.parse(frozen) as Saved
       const now = yield* saved(api, changed)
       const guidance = (s: Saved) => javaScriptAssembly(s.agent.javaScript).javaScript!.guidance!

@@ -4,6 +4,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { LIMIT_STOP } from "@dreamspan/shared/subagents.ts"
 import { TOOL_RESULT_CHARS } from "../agent/toolData.ts"
 import type { ForkId, SlotId } from "@dreamspan/shared/chat.ts"
+import { SCRIPT_CALL_PREFIX } from "@dreamspan/shared/scriptJournal.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { detachedLaunch } from "../agent/messages.ts"
@@ -14,6 +15,44 @@ import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { activePathSlots } from "./thinkingPreservation.ts"
 import { detachedReportText } from "./subagents.ts"
 import { query } from "./tx.ts"
+
+interface ScriptLaunch {
+  readonly version: string
+  /** The model's call the script was. */
+  readonly outer: string
+  readonly child: string
+}
+
+/**
+ * The jobs that scripts kept in `versions` started: no transcript has those calls, their runs'
+ * journals do. A call whose answer was lost is `unknown` there. Its job is the proof that it started.
+ */
+const scriptLaunches = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  versions: ReadonlyArray<string>,
+  jobs: ReadonlyArray<{ readonly id: string; readonly call: string }>
+) {
+  const byCall = new Map(
+    jobs.flatMap((job) => (job.call.startsWith(SCRIPT_CALL_PREFIX) ? [[job.call, job.id] as const] : []))
+  )
+  if (byCall.size === 0) return []
+  const rows = yield* sql<{ version: string; outer: string; call: string }>`SELECT v.id AS version,
+      s.outer_call_id AS outer, c.call_id AS call
+    FROM versions v JOIN script_runs s ON s.rollout_id = v.rollout_id JOIN script_calls c ON c.script_id = s.id
+    WHERE v.id IN (SELECT value FROM json_each(${JSON.stringify(versions)})) AND c.status IN ('completed', 'unknown')
+      AND c.call_id IN (SELECT value FROM json_each(${JSON.stringify([...byCall.keys()])}))`
+  return rows.map(({ version, outer, call }): ScriptLaunch => ({ version, outer, child: byCall.get(call)! }))
+})
+
+const launchedIn = (messages: ReadonlyArray<AgentMessage>, launches: ReadonlyArray<ScriptLaunch>) => {
+  if (launches.length === 0) return []
+  const calls = new Set(
+    messages.flatMap((m) =>
+      m.role === "assistant" ? m.content.flatMap((p) => (p.type === "toolCall" ? [p.id] : [])) : []
+    )
+  )
+  return launches.flatMap((launch) => (calls.has(launch.outer) ? [launch.child] : []))
+}
 
 export const makeDetachedReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
@@ -27,8 +66,9 @@ export const makeDetachedReadHandlers = Effect.gen(function* () {
           slot_id: string
           status: string
           parent: string
+          call: string
         }>`
-          SELECT c.id AS chat_id, f.id AS fork_id, f.tip_slot_id AS tip, v.slot_id, v.status, r.status AS parent
+          SELECT child.spawned_by_call_id AS call, c.id AS chat_id, f.id AS fork_id, f.tip_slot_id AS tip, v.slot_id, v.status, r.status AS parent
           FROM rollouts r JOIN chats c ON c.id = r.chat_id
           JOIN users u ON u.id = c.owner_user_id AND u.disabled_at IS NULL
           JOIN forks f ON f.id = r.fork_id AND f.chat_id = c.id
@@ -52,18 +92,22 @@ export const makeDetachedReadHandlers = Effect.gen(function* () {
         // Text edits preserve the launch. Swiping to another generation does not.
         // Completed transcripts have immutable tool results, so verify once per selection.
         if (shown !== verifiedVersion) {
-          const [selected] = yield* sql<{ transcript_json: string }>`
+          const [selected] = yield* sql<{ id: string; transcript_json: string }>`
             WITH RECURSIVE edits(id) AS (
               SELECT ${shown} UNION
               SELECT v.source_version_id FROM edits e JOIN versions v ON v.id = e.id
               WHERE v.slot_id = ${row.slot_id} AND v.origin = 'edited' AND v.source_version_id IS NOT NULL
             )
-            SELECT p.transcript_json FROM versions v JOIN rollout_payloads p ON p.rollout_id = v.rollout_id
+            SELECT v.id, p.transcript_json FROM versions v JOIN rollout_payloads p ON p.rollout_id = v.rollout_id
             WHERE v.id = ${shown} AND EXISTS (SELECT 1 FROM edits WHERE id = ${versionId})`
           if (!selected) return null
           const messages = JSON.parse(selected.transcript_json) as AgentMessage[]
           const { after, through } = messageBounds(messages, shown, true)
-          if (!messages.slice(after + 1, through + 1).some((m) => detachedLaunch(m) === childId)) return null
+          const own = messages.slice(after + 1, through + 1)
+          if (!own.some((m) => detachedLaunch(m) === childId)) {
+            const scripted = yield* scriptLaunches(sql, [selected.id], [{ id: childId, call: row.call }])
+            if (!launchedIn(own, scripted).includes(childId)) return null
+          }
         }
         return { ...position, verifiedVersion: shown }
       }).pipe(query("DetachedPosition")),
@@ -84,6 +128,7 @@ export const makeDetachedReadHandlers = Effect.gen(function* () {
           status: string
           error: string | null
           slot_id: string
+          call: string
           ended: number
         }>`
           WITH RECURSIVE lineage(id, cutoff) AS (
@@ -93,7 +138,7 @@ export const makeDetachedReadHandlers = Effect.gen(function* () {
             WHERE f.parent_fork_id IS NOT NULL AND f.chat_id = ${run.chat_id}
           )
           SELECT r.id, r.agent_handle AS handle, r.status, r.error, parent.slot_id,
-            coalesce(r.completed_at, r.updated_at) AS ended
+            r.spawned_by_call_id AS call, coalesce(r.completed_at, r.updated_at) AS ended
           FROM rollouts r JOIN lineage l ON l.id = r.fork_id JOIN rollout_payloads p ON p.rollout_id = r.id
           JOIN rollouts parent ON parent.id = r.spawned_by_rollout_id
           WHERE r.chat_id = ${run.chat_id} AND r.status NOT IN ('running','created')
@@ -108,6 +153,7 @@ export const makeDetachedReadHandlers = Effect.gen(function* () {
         if (!path.some((p) => p.visibleVersionId && launchSlots.has(p.slotId))) return []
         const versions = path.flatMap((p) => (p.visibleVersionId ? [p.visibleVersionId] : []))
         const visible = new Set<string>()
+        const scripted = yield* scriptLaunches(sql, versions, jobs)
         const receipts = new Map<string, Map<number, number | null>>()
         // Check the selected transcript, including an edited copy or retained
         // Resume. A different swipe has no launch. Skip unrelated earlier turns
@@ -117,11 +163,15 @@ export const makeDetachedReadHandlers = Effect.gen(function* () {
           JOIN versions v ON v.id = ids.value JOIN rollout_payloads p ON p.rollout_id = v.rollout_id
           WHERE (v.slot_id IN (SELECT value FROM json_each(${JSON.stringify([...launchSlots])}))
             OR v.created_at >= ${jobs[0]!.ended})
-            AND coalesce(json_extract(p.sent_meta_json, '$.detachedEvents'),
-              instr(p.transcript_json, '"detached":true') OR instr(p.transcript_json, '"detachedReport":'))`) {
+            AND (coalesce(json_extract(p.sent_meta_json, '$.detachedEvents'),
+              instr(p.transcript_json, '"detached":true') OR instr(p.transcript_json, '"detachedReport":'))
+              OR v.id IN (SELECT value FROM json_each(${JSON.stringify(scripted.map((l) => l.version))})))`) {
           const messages = JSON.parse(row.transcript_json) as AgentMessage[]
           const { after, through } = messageBounds(messages, row.id, true)
-          for (const m of messages.slice(after + 1, through + 1)) {
+          const own = messages.slice(after + 1, through + 1)
+          const here = scripted.filter((launch) => launch.version === row.id)
+          for (const child of launchedIn(own, here)) visible.add(child)
+          for (const m of own) {
             if (m.role === "rpApp" && m.detachedReport) {
               let pages = receipts.get(m.detachedReport)
               if (!pages) receipts.set(m.detachedReport, (pages = new Map()))

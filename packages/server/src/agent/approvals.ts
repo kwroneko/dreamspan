@@ -14,7 +14,7 @@ import { Deferred, Effect } from "effect"
 import type { Reader, Writer } from "../db/Database.ts"
 import { mcpToolAllowed } from "@dreamspan/shared/mcp.ts"
 import { type CapabilityRegistries, MCP_CAPABILITY, resolveMode } from "./capabilities.ts"
-import { mcpHostOf, mcpStoryOn, mcpWorkshopMode } from "./tools/mcp.ts"
+import { ledgerCall, mcpHostOf, mcpStoryOn, mcpWorkshopMode } from "./tools/mcp.ts"
 import type { McpToolRef, RolloutTool, ToolContext } from "./tools.ts"
 
 /** Classes whose calls never leave the reply: no capability, no asking (a swipe undoes them). */
@@ -38,12 +38,14 @@ export const argsDigest = (args: unknown) =>
     .digest("hex")
 
 const DECLINED = "The user declined this."
-/** "Don't run it" on an interrupted MCP call (spec/MCP.md §8.3). */
+/** What the model hears of an interrupted call that isn't run again (spec/MCP.md §8.3): never that nothing was done. */
 const NOT_RERUN = "This was interrupted and may already have happened; it wasn't run again."
-const storyOffText = (label: string) =>
-  `“${label}” is turned off for this chat, so this wasn't done. Don't try it again unless the user turns it on.`
-const offText = (label: string) =>
-  `“${label}” is turned off in this workshop, so this wasn't done. Don't try it again unless the user turns it on.`
+/** `open`: the call may have run before a stop, so nothing says that it wasn't done. */
+const notDone = (open: boolean) => (open ? "" : ", so this wasn't done")
+const storyOffText = (label: string, open: boolean) =>
+  `“${label}” is turned off for this chat${notDone(open)}. Don't try it again unless the user turns it on.`
+const offText = (label: string, open: boolean) =>
+  `“${label}” is turned off in this workshop${notDone(open)}. Don't try it again unless the user turns it on.`
 
 /** Waiting calls by `<rollout>:<call>`. A rollout id is unique, so one map serves every server. */
 type Answer = { readonly answer: ApprovalAnswer; readonly note: string | null; readonly revoked?: boolean }
@@ -94,10 +96,19 @@ export type PermitResult =
       readonly text: string
       /** The user refused this action, or turned its access off while it waited. */
       readonly reason?: "declined" | "revoked"
+      /**
+       * It isn't run now, but it was made before a stop and may have happened then. Whoever keeps
+       * the result goes by this, never by the text.
+       */
+      readonly uncertain?: true
     }
 
 export interface PermitInput {
-  /** Dispatcher lookups must not reveal a forbidden name. */
+  /**
+   * Why the call can't go ahead, or undefined. Asked before anything is described, and again right
+   * before the user is asked: reading what the question shows may take a while. Dispatcher lookups
+   * must not reveal a forbidden name.
+   */
   readonly validate?: () => string | undefined
   readonly unavailableText?: string
   readonly tool: RolloutTool<never>
@@ -110,6 +121,8 @@ export interface PermitInput {
   readonly grantTarget?: string
   /** The call was made before a stop or a restart and had no result: it may have run. */
   readonly dangling: boolean
+  /** The user gave it new arguments since, so this call was never made: it is asked about, but nothing says it may have run. */
+  readonly edited?: boolean
   /** The call starts or stops waiting, with what it will do. */
   readonly onWaiting: (prompt: ApprovalPrompt | null) => void
 }
@@ -185,10 +198,65 @@ export interface PermitDeps {
 }
 
 /**
- * Whether a call may run now. Interrupting it (Stop) while it waits cancels the approval, and
- * the call's result says it was stopped, as for any running tool.
+ * Whether a call may run now. `access`: whose grants, servers and live bindings it goes by, for a
+ * run's scratch, which is cleared once some of that is taken away (javascript/scratchAccess.ts).
  */
-export const makePermit =
+export interface Permit {
+  (input: PermitInput): Effect.Effect<PermitResult>
+  readonly access?: Omit<PermitDeps, "reader" | "writer"> | undefined
+}
+
+export const makePermit = ({ reader, writer, ...access }: PermitDeps): Permit =>
+  Object.assign(permitWith({ reader, writer, ...access }), { access })
+
+/**
+ * What a story allows now, read once. Fails where it can't be read: a call then goes by no servers
+ * or by the frozen choices (`readMcpAccess`), neither of which says what is so now.
+ */
+const storyNow = (story: NonNullable<PermitDeps["story"]>) =>
+  Effect.gen(function* () {
+    const bindings = story.workflowBindingsNow ? yield* story.workflowBindingsNow : null
+    if (bindings !== null) return { mcpChoices: story.mcpChoices, workflowBindingsNow: Effect.succeed(bindings) }
+    return { mcpChoices: story.choicesNow ? yield* story.choicesNow : story.mcpChoices }
+  })
+
+/**
+ * Whether what this tool gave earlier may still be seen, by the access its calls go by now: the same
+ * grants, servers and live bindings, where a permit would refuse the call outright. It never asks the
+ * user anything, and a grant that asks first counts unless `asks` is false (a run that can't ask).
+ * Fails where the access can't be read.
+ */
+export const stillAllowed = (
+  deps: Omit<PermitDeps, "writer">,
+  tool: Pick<RolloutTool<never>, "capability" | "requiredCapabilities" | "effect" | "mcp">,
+  { asks = true }: { readonly asks?: boolean } = {}
+) =>
+  Effect.gen(function* () {
+    const { capability, requiredCapabilities = [], effect, mcp } = tool
+    // As `resolveMode` has it: what leaves the reply without a capability is off.
+    if (capability === undefined && !IN_REPLY.has(effect)) return false
+    const needed = capability === undefined ? requiredCapabilities : [capability, ...requiredCapabilities]
+    if (needed.length > 0) {
+      const grants = new Map<string, CapabilityMode>(
+        (yield* deps.reader.WorkshopGrants({
+          userId: deps.userId as never,
+          chatId: deps.chatId as never,
+          now: Date.now()
+        })).map((g) => [g.capability, g.mode])
+      )
+      const modes = needed.map((id) => resolveMode(deps.registries, grants, id, effect))
+      if (modes.some((mode) => mode === "off" || (mode === "ask" && !asks))) return false
+    }
+    if (mcp === undefined) return true
+    const story = deps.story && (yield* storyNow(deps.story))
+    return (yield* readMcpAccess({ ...deps, ...(story ? { story } : {}) }))(mcp).standing === "allowed"
+  })
+
+/**
+ * Interrupting it (Stop) while it waits cancels the approval, and the call's result says it was
+ * stopped, as for any running tool.
+ */
+const permitWith =
   (deps: PermitDeps) =>
   ({
     tool,
@@ -196,6 +264,7 @@ export const makePermit =
     args,
     grantTarget,
     dangling,
+    edited = false,
     onWaiting,
     unavailableText,
     validate
@@ -227,35 +296,60 @@ export const makePermit =
               : resolved
       const capability = tool.capability ?? `effect:${tool.effect}`
       const capabilityLabel = registries.workshopCapabilities.get(tool.capability ?? "")?.label ?? tool.label
-      if (mode === "off") return { run: false, text: unavailableText ?? offText(capabilityLabel) } as const
+      // Stages asking at once can have the same provider id. A script's calls have ids of their own,
+      // which its journal finds their questions by.
+      const toolCallId =
+        context.parentCallId === undefined ? (context.scopedCallId ?? context.toolCallId) : context.toolCallId
+      // The content's digest is part of what an answer names: an answer can't move to other content.
+      const digest = argsDigest({ tool: tool.id, capability, args, ...(grantTarget ? { target: grantTarget } : {}) })
+      const again = dangling && !IN_REPLY.has(tool.effect)
+      const mcpCall = tool.capability === MCP_CAPABILITY && tool.mcp !== undefined
+      /** What the ledger knows of a server's call made before a stop. */
+      const sent =
+        again && mcpCall
+          ? yield* reader.McpCallsFor({ userId: userId as never, rolloutId, ...ledgerCall(context) })
+          : []
+      const prior =
+        again && !mcpCall
+          ? yield* reader.ToolApprovalFor({ userId: userId as never, rolloutId, toolCallId, digest })
+          : null
+      // Only waiting before: it never ran, unless that very question already said that it may have.
+      const uncertain =
+        again &&
+        (mcpCall
+          ? sent.length > 0
+          : prior?.uncertain === true || (prior?.status !== "pending" && prior?.status !== "cancelled"))
+      /** What a refusal may say, and keep for later. */
+      const open = uncertain && !edited
+      const refused = (text: string, reason?: "declined" | "revoked") =>
+        ({
+          run: false,
+          text: open ? `${NOT_RERUN} ${text}` : text,
+          ...(reason ? { reason } : {}),
+          ...(open ? { uncertain: true as const } : {})
+        }) as const
+      if (mode === "off") return refused(unavailableText ?? offText(capabilityLabel, open))
       // An MCP server's tool (spec/MCP.md §5.1, §8.3): the server's own On or Off here decides,
       // checked at the call (it may have been turned off since the turn began). Enabling is the
       // consent: a fresh call runs. A call the app may already have sent asks first, with what
       // the ledger knows; one it never sent runs.
       let rerun: ApprovalPrompt["rerun"] | undefined
-      if (tool.capability === MCP_CAPABILITY && tool.mcp) {
+      if (mcpCall && tool.mcp) {
         const ref = tool.mcp
         const story = deps.story
         const now = (yield* readMcpAccess(deps))(ref)
         if (now.standing === "missing")
-          return { run: false, text: unavailableText ?? `${ref.connectionName} isn't available here now.` } as const
+          return refused(unavailableText ?? `${ref.connectionName} isn't available here now.`)
         const { connection } = now
         if (now.standing === "off")
-          return {
-            run: false,
-            text: unavailableText ?? (story ? storyOffText(connection.name) : offText(connection.name))
-          } as const
+          return refused(unavailableText ?? (story ? storyOffText : offText)(connection.name, open))
         if (now.standing === "tool_off")
-          return {
-            run: false,
-            text:
-              unavailableText ??
-              `${connection.name}'s tool “${ref.tool}” isn't allowed now, so this wasn't done. Don't try it again unless the user allows it.`
-          } as const
+          return refused(
+            unavailableText ??
+              `${connection.name}'s tool “${ref.tool}” isn't allowed now${notDone(open)}. Don't try it again unless the user allows it.`
+          )
         const invalidCall = validate?.()
         if (invalidCall) return { run: false, text: invalidCall } as const
-        if (!dangling) return { run: true } as const
-        const sent = yield* reader.McpCallsFor({ userId: userId as never, rolloutId, toolCallId: context.toolCallId })
         const last = sent.at(-1)
         if (!last) return { run: true } as const
         rerun = {
@@ -268,17 +362,7 @@ export const makePermit =
       }
       const invalid = rerun ? undefined : validate?.()
       if (invalid) return { run: false, text: invalid } as const
-      // The content's digest is part of what an answer names: an answer can't move to other content.
-      const digest = argsDigest({ tool: tool.id, capability, args, ...(grantTarget ? { target: grantTarget } : {}) })
-      const toolCallId = context.toolCallId
-      let uncertain = rerun !== undefined
-      if (rerun) {
-        // Asked below, whatever an earlier answer said: the ledger is what decides.
-      } else if (dangling && !IN_REPLY.has(tool.effect)) {
-        const prior = yield* reader.ToolApprovalFor({ userId: userId as never, rolloutId, toolCallId, digest })
-        // Only waiting before: it never ran. Otherwise it may have.
-        uncertain = prior?.status !== "pending" && prior?.status !== "cancelled"
-      } else if (mode === "allow") return { run: true } as const
+      // One that may have run asks below, whatever an earlier answer said.
       if (mode === "allow" && !uncertain) return { run: true } as const
       // This exact content was allowed in this workshop before (and the capability isn't Off).
       if (grantTarget && !uncertain && !rerun) {
@@ -305,12 +389,9 @@ export const makePermit =
               Effect.catchCause(() => Effect.succeed(undefined))
             )
           : undefined
-      if (described && "refused" in described) return { run: false, text: described.refused } as const
+      if (described && "refused" in described) return refused(described.refused)
       if (tool.describe && !described && !rerun)
-        return {
-          run: false,
-          text: "This change couldn't be described safely. Read the item again before trying."
-        } as const
+        return refused("This change couldn't be described safely. Read the item again before trying.")
       const prompt: ApprovalPrompt = {
         // Only a call on the story is bound to the asking tab's position; a library or
         // setting change can be allowed from any tab.
@@ -331,6 +412,8 @@ export const makePermit =
         uncertain,
         ...(rerun ? { rerun } : {})
       }
+      const late = validate?.()
+      if (late) return { run: false, text: late } as const
       const key = keyOf(rolloutId, toolCallId)
       if (waiters.has(key)) return { run: false, text: "This call is already waiting. Use a new call." } as const
       // Waiting before the row exists, so an answer can't arrive with no one to hand it to.
@@ -353,23 +436,21 @@ export const makePermit =
           ),
           Effect.ensuring(Effect.sync(() => (waiters.delete(key), onWaiting(null))))
         )
-      if (answered.revoked)
-        return { run: false, text: unavailableText ?? offText(capabilityLabel), reason: "revoked" } as const
+      const off = () => refused(unavailableText ?? offText(capabilityLabel, open), "revoked")
+      if (answered.revoked) return off()
       if (answered.answer === "deny") {
-        const declined = rerun ? NOT_RERUN : DECLINED
+        const declined = rerun ? NOT_RERUN : open ? `${DECLINED} ${NOT_RERUN}` : DECLINED
         return {
-          run: false,
-          text: answered.note ? `${declined} Their note: ${answered.note}` : declined,
-          reason: "declined"
-        } as const
+          ...refused("", "declined"),
+          text: answered.note ? `${declined} Their note: ${answered.note}` : declined
+        }
       }
       const grantsNow = new Map<string, CapabilityMode>(
         (yield* reader.WorkshopGrants({ userId: userId as never, chatId: deps.chatId as never, now: Date.now() })).map(
           (g) => [g.capability, g.mode]
         )
       )
-      if (resolveMode(registries, grantsNow, tool.capability, tool.effect) === "off")
-        return { run: false, text: unavailableText ?? offText(capabilityLabel), reason: "revoked" } as const
+      if (resolveMode(registries, grantsNow, tool.capability, tool.effect) === "off") return off()
       const consumed = yield* writer.SettleToolApproval({
         userId: userId as never,
         rolloutId,
@@ -378,10 +459,15 @@ export const makePermit =
       })
       return consumed
         ? ({ run: true, approvalDigest: digest } as const)
-        : ({ run: false, text: "This approval is no longer current. Ask again." } as const)
+        : refused("This approval is no longer current. Ask again.")
     }).pipe(
       Effect.catchTag(["NotFound", "StorageError", "RpcClientError", "ApprovalRefused"], () =>
-        Effect.succeed<PermitResult>({ run: false, text: "The app couldn't check whether this is allowed. Try again." })
+        // One made before a stop may have run, and now nothing can tell.
+        Effect.succeed<PermitResult>(
+          dangling && !edited && !IN_REPLY.has(tool.effect)
+            ? { run: false, text: `${NOT_RERUN} The app couldn't check whether this is allowed.`, uncertain: true }
+            : { run: false, text: "The app couldn't check whether this is allowed. Try again." }
+        )
       )
     )
 
@@ -433,6 +519,13 @@ export const offeredByGrants = <
  * "Start the task again" or "Leave it". `allow` only when the user chose to; Stop, Off and a
  * stale answer are `deny`. Its row (and the prompt's `toolCallId`, which an answer names) is
  * `<call>:ask`; the prompt shows on the call's own step.
+ *
+ * `callerEnded` (`ToolContext.callerEnded`) is asked right before the question, which then isn't
+ * shown, and once the user allowed it, which then counts for nothing here. The answer has its text.
+ * What the user declined, or Off, is told as that.
+ *
+ * `denied`: the user declined it, or its access was withdrawn before the answer could be used. Absent
+ * on another `allow: false`: the question couldn't be asked or its answer couldn't be read.
  */
 export const askUser = (
   deps: Pick<PermitDeps, "reader" | "writer" | "userId" | "chatId" | "rolloutId">,
@@ -443,8 +536,14 @@ export const askUser = (
     readonly onWaiting: (prompt: ApprovalPrompt | null) => void
     /** Its row's key beside the call's (`<call>:<key>`): one per question a call may ask. Default `ask`. */
     readonly key?: string
+    readonly callerEnded?: (() => string | undefined) | undefined
   }
-): Effect.Effect<{ readonly allow: boolean; readonly note: string | null }> =>
+): Effect.Effect<{
+  readonly allow: boolean
+  readonly note: string | null
+  readonly callerEnded?: string
+  readonly denied?: "declined" | "revoked"
+}> =>
   Effect.gen(function* () {
     const { writer, userId, rolloutId } = deps
     const { capability } = input
@@ -455,6 +554,8 @@ export const askUser = (
     const prompt: ApprovalPrompt = { ...input.prompt, rolloutId, toolCallId, digest, capability }
     const key = keyOf(rolloutId, toolCallId)
     if (waiters.has(key)) return { allow: false, note: null }
+    const over = input.callerEnded?.()
+    if (over !== undefined) return { allow: false, note: null, callerEnded: over }
     const deferred = Deferred.makeUnsafe<Answer>()
     waiters.set(key, {
       chatId: deps.chatId,
@@ -473,14 +574,18 @@ export const askUser = (
         ),
         Effect.ensuring(Effect.sync(() => (waiters.delete(key), input.onWaiting(null))))
       )
-    if (answered.revoked || answered.answer === "deny") return { allow: false, note: answered.note }
+    if (answered.revoked) return { allow: false, note: answered.note, denied: "revoked" as const }
+    if (answered.answer === "deny") return { allow: false, note: answered.note, denied: "declined" as const }
     const consumed = yield* writer.SettleToolApproval({
       userId: userId as never,
       rolloutId,
       toolCallId,
       status: "used"
     })
-    return { allow: consumed, note: null }
+    // Allowed, but turned off (or its run stopped) before the answer was used.
+    if (!consumed) return { allow: false, note: null, denied: "revoked" as const }
+    const late = input.callerEnded?.()
+    return late === undefined ? { allow: true, note: null } : { allow: false, note: null, callerEnded: late }
   }).pipe(
     Effect.catchTag(["NotFound", "StorageError", "RpcClientError", "ApprovalRefused"], () =>
       Effect.succeed({ allow: false, note: null })
