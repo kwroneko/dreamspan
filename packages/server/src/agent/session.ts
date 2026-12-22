@@ -13,8 +13,8 @@ import {
   refuseRepairedScripts,
   REPEAT_UNCHECKED,
   REPEATED_ACTION,
-  ranScript,
   RESERVED_CALL,
+  scratchAfter,
   scrubbedArgs,
   uncertainActions,
   uncertainDirect
@@ -3002,6 +3002,13 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               Effect.orElseSucceed(() => null)
             )
           : null
+        const lostScratch =
+          seed &&
+          scratchAfter(seed, {
+            own: run.subagent ? forkStart(seed) : 0,
+            receiptStart,
+            restarted: run.resume?.restarted === true
+          })
         const acquired = actors
           ? yield* actors
               .acquire({
@@ -3014,10 +3021,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 scope: receiptScope ?? null,
                 tools: runTools.filter((t) => callable.has(t.id)),
                 card,
-                // Only a run whose kept steps have a script can have lost what one kept.
-                ...(seed && ranScript(seed.slice(receiptStart))
-                  ? { after: run.resume?.restarted ? ("restarted" as const) : ("resumed" as const) }
-                  : {}),
+                // Every script the model can see may have kept something that this run hasn't.
+                ...(lostScratch ? { after: lostScratch } : {}),
                 onReset: journal.scratchReset
               })
               .pipe(Effect.option)

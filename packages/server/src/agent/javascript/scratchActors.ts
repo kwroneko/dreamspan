@@ -18,7 +18,13 @@ import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Schema, type Scope,
 import { AppConfig } from "../../config.ts"
 import { Reader } from "../../db/Database.ts"
 import type { NestedResult } from "../toolExecutor.ts"
-import { type ScratchReport, type ScratchReset, type ScratchResetReason, ScratchStore } from "./scratch.ts"
+import {
+  type ScratchLost,
+  type ScratchReport,
+  type ScratchReset,
+  type ScratchResetReason,
+  ScratchStore
+} from "./scratch.ts"
 import { isReduced, readAccess, type ScratchActorAccess } from "./scratchAccess.ts"
 
 /** Whose scratch: the same three the script journal keeps a script under. */
@@ -42,8 +48,8 @@ interface ScratchLook extends ReturnType<ScratchStore["inspect"]> {
 
 export interface ScratchActorOptions extends ScratchActorAccess {
   readonly scope: string | null
-  /** This run replaces one whose scratch is gone, so the first script's report says so. */
-  readonly after?: "resumed" | "restarted"
+  /** Its transcript has scripts whose scratch it doesn't have, so the first script's report says why. */
+  readonly after?: ScratchLost
   /**
    * Told of each reset that lost something kept or stopped a script, once it is done, one at a
    * time and in order. Whoever caused the reset waits at most 2 seconds for it, and it is cut off

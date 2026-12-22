@@ -125,6 +125,8 @@ export interface GenerationRequest {
       readonly transcript: ReadonlyArray<AgentMessage>
       /** How it called its tools, as frozen with it. */
       readonly javaScript?: unknown
+      /** The server had stopped under it. */
+      readonly restarted?: boolean
     }>
     /** `resume`: what each stage that hadn't finished had done, by stage id. */
     readonly unfinished?: Readonly<Record<string, ReadonlyArray<unknown>>>

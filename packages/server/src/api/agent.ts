@@ -365,6 +365,7 @@ const agentVersionResumer = Effect.gen(function* () {
         rolloutId: string
         transcript: ReadonlyArray<AgentMessage>
         javaScript?: unknown
+        restarted?: boolean
       }> = []
       const checkCalls = (id: string, messages: ReadonlyArray<AgentMessage>, child?: string) =>
         Effect.gen(function* () {
@@ -418,7 +419,8 @@ const agentVersionResumer = Effect.gen(function* () {
           sourceId: sc.rolloutId,
           rolloutId: uuidv7(),
           transcript,
-          ...(javaScript === undefined ? {} : { javaScript })
+          ...(javaScript === undefined ? {} : { javaScript }),
+          ...(sc.status === "interrupted" ? { restarted: true } : {})
         })
       }
       // A background stage's latest attempt can differ from the turn. Saved with the new version, so

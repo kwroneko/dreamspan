@@ -12,7 +12,12 @@ import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { Effect, Stream } from "effect"
 import { BAD_ARGS, DISPATCH_DEFINITIONS, dispatchRefusal } from "../src/agent/dispatcher.ts"
-import { type FrozenWireOffer, freezeJavaScript, type RunJavaScript } from "../src/agent/javaScript.ts"
+import {
+  type FrozenWireOffer,
+  freezeJavaScript,
+  frozenChildOffer,
+  type RunJavaScript
+} from "../src/agent/javaScript.ts"
 import {
   actionDigest,
   countedOffer,
@@ -832,6 +837,22 @@ describe("a run's own JavaScript", () => {
       const parent = plan("only")
       return live("only", parent, { direct: parent.offer!.tools, forkOwn: [work] })
     }, /don't match/)
+  })
+
+  it("goes on in a resumed subagent with the offer its plan has, not its snapshot's longer list", () => {
+    const other = frozen("other")
+    for (const mode of MODES) {
+      const own = plan(mode, { loadingWire: undefined }, [work, other])
+      const newer = { ...work, description: "Changed since." }
+      const direct = frozenChildOffer(own, [newer, other, frozen("not_in_its_plan")])
+      assert.deepStrictEqual(direct, [work, other])
+      const made = live(mode, own, { direct: direct.map(wire), deferred: [], dispatch: false })
+      assert.deepStrictEqual(made.offer.tools, own.offer!.tools)
+    }
+    assert.deepStrictEqual(frozenChildOffer(plan("mixed", { loadingWire: undefined }, [work, other]), [work]), [
+      work,
+      other
+    ])
   })
 
   it("counts the definitions each request sends", () => {
