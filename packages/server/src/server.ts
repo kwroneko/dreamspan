@@ -140,6 +140,7 @@ import { makeComposerHandlers, makeComposerLibraryHandlers } from "./api/compose
 import { makeNoticeHandlers } from "./api/notices.ts"
 import { makeWorkflowHandlers } from "./api/workflows.ts"
 import { makeFunctionHandlers } from "./api/functions.ts"
+import { functionBodyCheckLayer } from "./functions/functionBodyCheck.ts"
 import { makeInspectorHandlers } from "./api/inspector.ts"
 import { Notices } from "./chat/Notices.ts"
 import {
@@ -1013,6 +1014,8 @@ export const serverWith = <E>(
       Layer.provideMerge(rolloutMaintenanceLayer),
       Layer.provideMerge(Layer.mergeAll(StorageLive, EventLoopMonitor.layer, formats)),
       Layer.provide(InFlightRpcs.layer),
+      // For whoever saves a stored function: RPC handlers and the tools of agent runs alike.
+      Layer.provide(functionBodyCheckLayer),
       Layer.provide(serverLogs)
     )
 

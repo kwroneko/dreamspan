@@ -31,7 +31,7 @@ export const makeFunctionHandlers = Effect.gen(function* () {
     ChangeBranchFunction: ({ chatId, forkId, change }) =>
       Effect.gen(function* () {
         const id = yield* userId
-        yield* checkChange(change)
+        yield* checkChange(change, id)
         const changed = yield* writer.ChangeBranchFunction({ userId: id, chatId, forkId, change })
         if (changed.action !== "unchanged") hub.publish(chatId, { _tag: "State" })
         return changed
@@ -55,7 +55,7 @@ export const makeFunctionHandlers = Effect.gen(function* () {
     ChangeLibraryFunction: ({ change }) =>
       Effect.gen(function* () {
         const id = yield* userId
-        yield* checkChange(change)
+        yield* checkChange(change, id)
         const changed = yield* writer.ChangeLibraryFunction({ userId: id, change })
         notices.publish(id, { _tag: "LibraryChanged" })
         return changed
