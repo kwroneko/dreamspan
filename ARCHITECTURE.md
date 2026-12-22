@@ -5156,7 +5156,7 @@ The id a model sees for a call isn't always the id the run keeps. `agent/callIde
 
 ### Script details for Steps (`spec/JAVASCRIPT.md` §§4, 7–9)
 
-What Steps can show of a script beside its journal: console output, scratch activity and the stored functions it ran. An opened script shows them ("Scripts in Steps"). The `run_js` host writes the logs and scratch records. No session offers it yet. Code: `packages/shared/src/scriptDetails.ts`, `packages/server/src/db/{migrationScriptDetails,scriptDetails,scriptDetailOps}.ts`, and the same `scriptJournal(run)` the journal has.
+What Steps can show of a script beside its journal: console output, scratch activity and the stored functions it ran. An opened script shows them ("Scripts in Steps"). The `run_js` host writes the logs and scratch records. Code: `packages/shared/src/scriptDetails.ts`, `packages/server/src/db/{migrationScriptDetails,scriptDetails,scriptDetailOps}.ts`, and the same `scriptJournal(run)` the journal has.
 
 - **Reading.** `RolloutScripts` with `steps` adds `details` to each script. `detail` (code, arguments and outputs, which handoffs read) doesn't, and `steps` doesn't bring `detail`. Results, receipts, interruption texts, transcripts and workflow handoffs never contain any of it.
 - **Privacy.** Logs, scratch keys and the errors of functions can hold hidden rolls and private values. The host takes secrets out of each before recording it: storage only shortens them. Steps shows all three only inside an opened script, under the same spoiler rule as its code and result.
@@ -5491,7 +5491,7 @@ Tests: `packages/server/test/storedFunctions.test.ts`, `packages/shared/test/fun
 
 ### Stored function tools
 
-`agent/tools/functions.ts` has the tools scripts author functions with (`spec/JAVASCRIPT.md` §9). **No run offers them yet.** They are not in the tool registry, so no provider request declares them; the JavaScript catalog is to add what `functionTools({ read, write, workshop })` returns for the actor.
+`agent/tools/functions.ts` has the tools scripts author functions with (`spec/JAVASCRIPT.md` §9). They are absent from direct provider declarations. The JavaScript catalog includes what `functionTools({ read, write, workshop })` returns for the actor.
 
 | Tool | Given to | Effect and permission |
 |---|---|---|
@@ -5702,7 +5702,7 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
 
 ### Scratch and logs of `run_js` (`spec/JAVASCRIPT.md` §§4, 7, 8, 2026-12-22)
 
-`javaScriptTool(host)` (`packages/server/src/agent/javascript/runTool.ts`) uses the run's scratch when `host.scratch` is its `ScratchActor`, and records each script's console output and scratch report with its result. **No session gives it an actor yet.**
+`javaScriptTool(host)` (`packages/server/src/agent/javascript/runTool.ts`) uses the run's scratch when `host.scratch` is its `ScratchActor`, and records each script's console output and scratch report with its result.
 
 - **Running.** The script runs inside `scratch.script`, with the store and a signal that ends with Stop or the actor's own. An actor of another user, rollout or `scope` is never touched, also when the gate closes, and the script isn't run. `scratch.denied(reason)` is called for each nested result with a reason, while its script still counts as running, and `denied("revoked")` when the gate answers that access was taken away: at the start, before a call is issued (no call is recorded) and before its tool runs. A gate's text leaves scratch as it is. A reset for `permissions` that ends the script makes it fail as `revoked`, and the run goes on. Any other reset means the run is over, so the script ends as by Stop and the tool is interrupted.
 - **Publishing.** `finish` stores the report as `pending`. Only when it answers that this result is the recorded one, and the script completed, is the runtime's own report object published. It is discarded after an error, a result that is too large, Stop, an interruption, a lost result or a receipt that already stood. A repeated call never reaches scratch. `scratchSettled` then records the outcome, tried twice, also where the answer of `finish`, or of `interrupt` after it, was lost, so no change is left waiting. If the script turns out to be still open, storage refuses that, and whatever closes the script drops its changes.
@@ -5776,4 +5776,5 @@ Tests: `javascriptFunctions.test.ts` (mock tools and an in-memory table), `javas
 - **Stop, approvals and limits** are the executor's and the host's: a stop ends the script and its open calls at once, a question shows on the `run_js` step, and the host's `gate` also asks whether the run has ended, is stopping at a limit or lost its permission.
 - **For later work.** `AgentRun.scriptHost` takes `prepare` (saved functions), `gate`, `limits`, `redact`, `scrub`, `imageAllowed`, `onCall`, `onEnd` (charges), and `parent` and `onInvocation` (a subagent that a script waits for).
 - **Limitations.** Saved functions can't run yet, and context preview and script images aren't connected. Resume doesn't find background subagents that a script started, and a subagent isn't yet admitted with its script's memory.
+- **Workshop in Chromium.** `packages/client/e2e/workshopJavaScript.spec.ts` disconnects the first tab before a second tab stops a script. Both tabs see its changes on reconnect, and Resume carries on without repeating them. A second case declines a nested call, answers a native question and completes a fresh script. Both cases run in Mixed and Only.
 - **Tests:** `packages/server/test/javascriptSession.test.ts` (real Workshop and story loops in both modes: requests, corrections, fabricated and dangling direct calls, approval, Stop and Resume, paging, reserved ids, uncertain actions of plain and MCP tools across Stop, Resume and an earlier step, loads on the dispatcher, frozen and broken plans; and `liveRun.ts` alone, on plans made by the real `freezeJavaScript`). `javascriptSessionHost.test.ts` has `fn`, scratch across scripts, Resume and lost permissions, secrets, and a subagent's and a fork's own scripts. `runJavaScriptStepEdits.test.ts` edits and cuts Workshop runs in both modes and runs the edited script. `javascriptLoads.test.ts` counts and summarizes with `countedOffer` in both modes.
