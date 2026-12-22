@@ -374,6 +374,11 @@ export interface RolloutTool<A = never> {
   readonly adminOnly?: true
   /** A tool of an MCP server (spec/MCP.md §4.2): which, frozen with the offer. */
   readonly mcp?: McpToolRef
+  /**
+   * Takes what the tool keeps secret (its server's key, headers and sign-in) out of a text that is
+   * recorded outside its own calls, as they are now. A script's arguments and logs go through it.
+   */
+  readonly secrets?: (userId: UserId) => Effect.Effect<(text: string) => string, unknown>
   /** False: never one of a story's reply tools (This chat's Tools list leaves it out), only a planner's. */
   readonly replyTool?: false
   /**

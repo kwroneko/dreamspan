@@ -85,6 +85,10 @@ export interface GenerationRequest {
     readonly snapshot: string
     readonly transcript: ReadonlyArray<unknown>
     readonly continuation?: string
+    /** The call the user gave new arguments (`ResumePlan.edited`). */
+    readonly edited?: string
+    /** The server had stopped under the run. */
+    readonly restarted?: boolean
   }
   /**
    * Partial multi-stage workflow swipe (`rewrite_keep_upstream`, `rerun_stage`, or `rerun_upstream`),
@@ -124,6 +128,8 @@ export interface GenerationRequest {
     }>
     /** `resume`: what each stage that hadn't finished had done, by stage id. */
     readonly unfinished?: Readonly<Record<string, ReadonlyArray<unknown>>>
+    /** `resume`: the server had stopped under the turn. */
+    readonly restarted?: boolean
   }
 }
 

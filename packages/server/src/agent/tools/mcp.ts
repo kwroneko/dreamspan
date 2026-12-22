@@ -529,6 +529,11 @@ const toolFor = (
   capability: MCP_CAPABILITY,
   effect: "mcp",
   mcp: ref,
+  secrets: (userId) =>
+    mcp.scrubber(userId, ref.connection as never).pipe(
+      // Gone, or it can't be called now: its secrets are nowhere a script can read.
+      Effect.catchTag(["NotFound", "McpRefused", "StaleWrite"], () => Effect.succeed((text: string) => text))
+    ),
   execute: (context, args) =>
     Effect.gen(function* () {
       // A workshop's calls are its changes; a story's are receipts only (spec/MCP.md §8.2).
