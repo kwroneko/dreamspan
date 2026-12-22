@@ -321,6 +321,10 @@ export class FakeServer {
           source: this.view(ask.revisionId ?? entry.revisionId, entry.revisionId)
         }
       }
+      case "CountFunctionAttachments": {
+        const branches = this.attached.some((one) => one.functionId === ask.functionId) ? 1 : 0
+        return { chats: branches, branches }
+      }
       case "ListLibraryFunctionHistory":
         return this.history(ask.functionId, this.library.get(ask.functionId)!.revisionId)
       case "ChangeBranchFunction": {

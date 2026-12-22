@@ -546,6 +546,22 @@ it("revises with a message, and leaves what a chat pinned", async () => {
   expect(db.attached[0]!.revisionId).toBe(revisionId)
 })
 
+it("says how many chats have a function before it's deleted, or that it can't", async () => {
+  const functionId = db.addLibrary(define("weather"))
+  const { revisionId } = db.library.get(functionId)!
+  db.attached.push({ alias: "weather", agent: null, functionId, revisionId })
+  await open(inLibrary(functionId))
+  await shows(() => button("Delete"))
+  await press("Delete")
+  await shows(() => text().includes("Attached now in 1 story or workshop, on 1 branch."))
+  await press("Cancel")
+  db.failing.add("CountFunctionAttachments")
+  await press("Delete")
+  await shows(() => text().includes("Where it’s attached couldn’t be counted"))
+  await press("Delete", document.querySelector('[role="alertdialog"]')!)
+  await shows(() => button("Put back"))
+})
+
 it("deletes, puts back and erases, asking first", async () => {
   const functionId = db.addLibrary(define("weather"))
   await open(inLibrary(functionId))
@@ -553,6 +569,7 @@ it("deletes, puts back and erases, asking first", async () => {
   await press("Delete")
   await shows(() => document.querySelector('[role="alertdialog"]'))
   expect(text()).toContain("stops working in every story and workshop that attached it")
+  await shows(() => text().includes("No story or workshop shows it attached now."))
   expect(db.changes).toEqual([])
   await press("Delete", document.querySelector('[role="alertdialog"]')!)
   await shows(() => button("Put back"))

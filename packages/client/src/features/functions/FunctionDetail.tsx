@@ -692,6 +692,25 @@ function LibraryHistory({
   )
 }
 
+/** Before a library function is taken away: how many chats have it now. */
+function AttachedNow({ ctx, functionId }: { ctx: FunctionsContext; functionId: FunctionId }) {
+  const count = useLoaded(`attached:${functionId}`, ctx.version, () =>
+    ctx.run((client) => client("CountFunctionAttachments", { functionId }))
+  )
+  const some = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`
+  return (
+    <p role="status" className="text-sm">
+      {count.value
+        ? count.value.chats === 0
+          ? "No story or workshop shows it attached now. Chats in the bin aren’t counted."
+          : `Attached now in ${some(count.value.chats, "story or workshop", "stories and workshops")}, on ${some(count.value.branches, "branch", "branches")}. Chats in the bin aren’t counted.`
+        : count.error
+          ? `Where it’s attached couldn’t be counted: ${count.error.message}`
+          : "Counting where it’s attached…"}
+    </p>
+  )
+}
+
 function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: FunctionId }) {
   const loaded = useLoaded(`library:${functionId}`, ctx.version, () => readLibrary(ctx.run, functionId))
   const action = useLibraryChange(ctx)
@@ -924,6 +943,7 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
             .then((ok) => ok && setAsking(null))
         }
       >
+        {asking === "delete" && <AttachedNow ctx={ctx} functionId={functionId} />}
         {unsaved && (
           <Alert tone="warning" title="Your unsaved changes aren’t saved with it">
             They stay with the deleted function until you save them as a new one or discard them.
@@ -948,6 +968,7 @@ function LibraryDetail({ ctx, open, functionId }: DetailProps & { functionId: Fu
           })
         }
       >
+        {asking === "purge" && <AttachedNow ctx={ctx} functionId={functionId} />}
         {unsaved && (
           <Alert tone="warning" title="You have unsaved changes to it">
             Save them as a new function, or discard them, before you leave this page.

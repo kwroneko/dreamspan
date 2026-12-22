@@ -38,7 +38,7 @@ export interface BranchAgent extends NoteAgent {
   readonly off: boolean
 }
 /** Whether the story's agents are known: its workflow is there, being read, broken, or can't be read. */
-export type WorkflowState = "ready" | "loading" | "invalid" | "unavailable"
+type WorkflowState = "ready" | "loading" | "invalid" | "unavailable"
 export interface Branch {
   readonly at: BranchAt
   readonly workshop: boolean
