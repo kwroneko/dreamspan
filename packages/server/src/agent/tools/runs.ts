@@ -157,6 +157,23 @@ const forScripts = (
 const RUN_DATA =
   "{message, steps:[{step, call, tool, failed?, offset, end, characters, arguments?:string, result?:string}], leftOut:number}"
 
+/**
+ * A page cursor's parts: v1 and v2 read on in their step, v4 through the step numbered `through`.
+ * Its `stamp` is the digest of the step and, for v4, of the selection.
+ */
+const pageCursor = (call: string | undefined) => {
+  const match = call?.match(/^page:(?:(v[12]):(\d+):(\d+)|(v4(?:-call)?):(\d+):(\d+):(\d+)):([a-f0-9]{24})$/)
+  if (!match) return undefined
+  const [, single, step, offset, onward, first, at, through, stamp] = match
+  return {
+    version: single ?? onward!,
+    step: Number(step ?? first),
+    offset: Number(offset ?? at),
+    through: through === undefined ? undefined : Number(through),
+    stamp: stamp!
+  }
+}
+
 const readRun: RolloutTool<{
   readonly message: number
   readonly call?: string
@@ -301,17 +318,16 @@ const readRun: RolloutTool<{
         // `call` is already a string in the frozen definition. Continuation cursors use it
         // without changing any tool declaration in an existing chat's provider prefix. The others
         // read on in one step. A v4 cursor, which only scripts are given, then carries on with the
-        // steps chosen after it (v4-call: those of the same call id), so that following `next`
-        // alone reads everything the first call asked for.
-        const cursor = steps.some((s) => s.id === call)
-          ? undefined
-          : call?.match(/^page:(v[12]|v4(?:-call)?):(\d+):(\d+):([a-f0-9]{24})$/)
-        const onward = cursor?.[1]?.startsWith("v4") === true
-        const offset = target?.offset ?? Number(cursor?.[3] ?? 0)
+        // steps chosen after it (v4-call: those of the same call id), up to the last one the first
+        // call chose. Following `next` alone reads everything that call asked for and nothing else,
+        // whatever the run has done since.
+        const cursor = steps.some((s) => s.id === call) ? undefined : pageCursor(call)
+        const onward = cursor?.through !== undefined
+        const offset = target?.offset ?? cursor?.offset ?? 0
         // Provider call ids and plugin tool names are source text too, not app metadata. A stored
         // quoted result is paged from its original, so the page quotes it once, by its offsets.
         const payload = (s: RunStep, legacy: boolean) => stepContent(s, legacy).content
-        const fingerprint = (s: RunStep, content: string, stable = false) =>
+        const fingerprint = (s: RunStep, content: string, stable = false, selection: ReadonlyArray<unknown> = []) =>
           createHash("sha256")
             .update(
               JSON.stringify(
@@ -325,35 +341,46 @@ const readRun: RolloutTool<{
                       s.n,
                       s.id,
                       s.tool,
-                      content
+                      content,
+                      ...selection
                     ]
               )
             )
             .digest("hex")
             .slice(0, 24)
-        const cursorStep = cursor && steps.find((s) => s.n === Number(cursor[2]))
+        const cursorStep = cursor && steps.find((s) => s.n === cursor.step)
         // For a time v1 was also emitted for decoded bodies. The digest identifies which was paged.
         const legacy =
-          cursor?.[1] === "v1" && !!cursorStep && fingerprint(cursorStep, payload(cursorStep, true)) === cursor[4]
+          cursor?.version === "v1" &&
+          !!cursorStep &&
+          fingerprint(cursorStep, payload(cursorStep, true)) === cursor.stamp
         const pageVersion = legacy ? "v1" : "v2"
-        const sameCall = cursor?.[1] === "v4-call" ? cursorStep?.id : onward ? undefined : call
+        const sameCall = cursor?.version === "v4-call" ? cursorStep?.id : onward ? undefined : call
         const chosen = steps.filter(
           (s) =>
             (target
               ? s.ref === target.ref
               : s.n >= from_step &&
                 (cursor && !onward
-                  ? s.n === Number(cursor[2])
-                  : s.n >= Number(cursor?.[2] ?? 0) && (sameCall === undefined || s.id === sameCall))) &&
+                  ? s.n === cursor.step
+                  : s.n >= (cursor?.step ?? 0) &&
+                    s.n <= (cursor?.through ?? Infinity) &&
+                    (sameCall === undefined || s.id === sameCall))) &&
             words.every((w) => payload(s, legacy).toLowerCase().includes(w))
         )
         if (chosen.length === 0)
           return { text: `No step of message ${message} matches (it has ${steps.length}).`, isError: true }
+        // For scripts, a selection ends before a call still running: the script's own is one.
+        const running = target || cursor ? -1 : chosen.findIndex((s) => s.status === "running")
+        const settled = running < 0 ? chosen : chosen.slice(0, running)
+        const through = cursor?.through ?? settled.at(-1)?.n ?? 0
+        /** What a v4 cursor's digest binds besides its step: which steps follow, and the last of them. */
+        const selection = [sameCall === undefined ? "v4" : "v4-call", through, steps.find((s) => s.n === through)?.id]
         if (cursor || target?.stamp) {
           const first = chosen[0]!
           const content = payload(first, legacy)
           if (
-            fingerprint(first, content, !!target) !== (target?.stamp ?? cursor?.[4]) ||
+            fingerprint(first, content, !!target, onward ? selection : []) !== (target?.stamp ?? cursor?.stamp) ||
             !Number.isSafeInteger(offset) ||
             offset >= content.length
           )
@@ -368,9 +395,9 @@ const readRun: RolloutTool<{
         const prepared = new Map<number, ReturnType<typeof stepContent> & { stamp: string }>()
         const onwardStamps = new Map<number, string>()
         const onwardCursor = (step: RunStep, content: string, at: number) => {
-          const stamp = onwardStamps.get(step.n) ?? fingerprint(step, content)
+          const stamp = onwardStamps.get(step.n) ?? fingerprint(step, content, false, selection)
           onwardStamps.set(step.n, stamp)
-          return `page:${sameCall === undefined ? "v4" : "v4-call"}:${step.n}:${at}:${stamp}`
+          return `page:${selection[0]}:${step.n}:${at}:${through}:${stamp}`
         }
         const render = (budget: number) => {
           const shown: Array<string> = []
@@ -433,9 +460,15 @@ const readRun: RolloutTool<{
             ? { message: 0, call: resultCursor(step.ref, at, stamp) }
             : { message, call: `page:${pageVersion}:${step.n}:${at}:${stamp}` }
         }
+        const own = parts.slice(0, settled.length)
         return {
           text,
-          ...forScripts(message, parts, chosen.length - parts.length, rest && readOn(rest)),
+          ...forScripts(
+            message,
+            own,
+            settled.length - own.length,
+            rest && settled.includes(rest.step) ? readOn(rest) : undefined
+          ),
           dataOnly: true as const,
           renderPage: (budget: number) => render(budget).text
         }
@@ -563,7 +596,8 @@ export const workshopHistoryVariants = historyTools.flatMap((tool) => {
             ...(tool.id === "search_summaries"
               ? {
                   [parallelRead]: false, // run: expansion reads the live transcript.
-                  execute: (context: ToolContext, args: never) =>
+                  returns: `${tool.returns}, with runs?:[{messages:"run:<id>", content}] for this run's own summaries; messages is what expand_summary takes`,
+                  execute: (context: ToolContext, args: never): Effect.Effect<ToolOutput> =>
                     Effect.gen(function* () {
                       const result = yield* tool.execute(context, args)
                       const words = (args as { query: string }).query.toLowerCase().split(/\s+/).filter(Boolean)
@@ -575,7 +609,16 @@ export const workshopHistoryVariants = historyTools.flatMap((tool) => {
                         text: [
                           result.text,
                           ...found.map((s) => `<summary messages="run:${s.id}">\n${s.content}\n</summary>`)
-                        ].join("\n")
+                        ].join("\n"),
+                        // Apart from `matches`: a run's summary covers steps, so it has no messages from and to.
+                        ...(found.length && result.data !== undefined && !result.isError
+                          ? {
+                              data: {
+                                ...(result.data as object),
+                                runs: found.map((s) => ({ messages: `run:${s.id}`, content: s.content }))
+                              }
+                            }
+                          : {})
                       }
                     })
                 }

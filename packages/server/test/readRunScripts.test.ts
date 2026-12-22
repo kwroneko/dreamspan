@@ -193,7 +193,7 @@ describe("read_run for scripts", () => {
     // Given to a direct call, a script's cursor continues there too.
     const direct = await read(context, { message: 0, ...page.next, max_tokens: 200 })
     assert.include(direct.text, '<step n="2" failed="true" offset="')
-    assert.match(direct.text, /message 0 and call "page:v4:2:\d+:[a-f0-9]{24}"; keep query and from_step unchanged/)
+    assert.match(direct.text, /message 0 and call "page:v4:2:\d+:5:[a-f0-9]{24}"; keep query and from_step unchanged/)
     assert.notInclude(direct.text, "More steps")
   })
 
@@ -219,7 +219,57 @@ describe("read_run for scripts", () => {
       await refused({}, { ...args, from_step: 3 })
       await refused({}, { ...args, call: String(args.call).replace(/:2:\d+:/, ":2:9999999:") })
       await refused({}, { ...args, call: String(args.call).replace(/:2:/, ":3:") })
+      // Nor with another end, without one, or for other steps after its own.
+      const parts = String(args.call).split(":")
+      for (const end of ["1", "2", "4", "6", "99"]) {
+        if (end === parts[4]) continue
+        await refused({}, { ...args, call: parts.with(4, end).join(":") })
+      }
+      await refused({}, { ...args, call: parts.toSpliced(4, 1).join(":") })
+      await refused({}, { ...args, call: parts.with(1, parts[1] === "v4" ? "v4-call" : "v4").join(":") })
     }
+  })
+
+  it("ends where the first call's selection did, however the run has grown", async () => {
+    const running = {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "now", name: "run_js", arguments: { code: "RUNNING" } }],
+      timestamp: 9
+    } as unknown as AgentMessage
+    const list = [calls[0]!, calls[1]!, calls[4]!]
+    const whole = list.map(contentOf).join("\n\n")
+    for (const args of [
+      { message: 0 },
+      { message: 0, from_step: 2 },
+      { message: 0, query: "big" },
+      { message: 0, call: "two" }
+    ])
+      for (const max_tokens of [200, 8000]) {
+        const before = contextOf([...saved(list), running])
+        const expected = args.call
+          ? contentOf(list[1]!)
+          : args.from_step || args.query
+            ? list.slice(1).map(contentOf).join("\n\n")
+            : whole
+        // The call still running isn't in it.
+        assert.strictEqual((await follow(before, { ...args, max_tokens })).text, expected)
+        const first = scripted(await read(before, { ...args, max_tokens }))
+        if (!first.next) {
+          assert.strictEqual(first.data.leftOut, 0)
+          continue
+        }
+        // By then that call has ended, and others with the same words and call id came after it.
+        const after = contextOf(
+          saved([...list, { id: "now", tool: "run_js", result: "BIG" }, { ...calls[1]!, result: "BIG later" }])
+        )
+        const rest = await follow(after, { ...args, max_tokens, ...first.next })
+        assert.strictEqual(first.text + rest.text, expected)
+        assert.strictEqual(rest.pages.at(-1)!.data.leftOut, 0)
+      }
+    const only = scripted(await read(contextOf([running]), { message: 0 }))
+    assert.deepStrictEqual([only.text, only.data], ["", { message: 0, steps: [], leftOut: 0 }])
+    // A direct call still shows it.
+    assert.include((await read(contextOf([running]), { message: 0 })).text, "RUNNING")
   })
 
   it("gives nothing a reader can't have, and withholds story reads from every field", async () => {
@@ -277,20 +327,60 @@ describe("read_run for scripts", () => {
 
   it("inside expand_summary, gives the read_run call for the rest and no next of its own", async () => {
     const expand = workshopHistoryVariants.find((variant) => variant.id === "workshop:expand_summary")!.tool
-    const steps = saved(calls)
     const context = contextOf([
-      ...steps,
-      { role: "rpCompaction", id: "s1", from: 0, through: 4, content: "Two reads.", timestamp: 3 }
+      ...saved(calls),
+      { role: "rpCompaction", id: "s1", from: 0, through: 4, content: "Two reads.", timestamp: 3 },
+      { role: "rpCompaction", id: "s2", from: 4, through: 8, content: "Two more.", timestamp: 3 }
     ] as unknown as ReadonlyArray<AgentMessage>)
-    const output = await Effect.runPromise(
-      expand.execute(context, { messages: "run:s1", max_tokens: 200 } as never) as Effect.Effect<ToolOutput>
-    )
-    const page = projected(output)
-    assert.isUndefined(page.next)
-    assert.isTrue(page.truncated)
-    assert.notInclude(page.text, "&lt;")
-    assert.strictEqual(page.data.readOn?.tool, "read_run")
-    const rest = await follow(context, { ...page.data.readOn!.args, max_tokens: 2000 })
-    assert.isTrue((page.text + rest.text).startsWith([calls[0]!, calls[1]!].map(contentOf).join("\n\n")))
+    for (const [id, covered] of [
+      ["s1", calls.slice(0, 2)],
+      ["s2", calls.slice(2, 4)]
+    ] as const)
+      for (const max_tokens of [200, 8000]) {
+        const output = await Effect.runPromise(
+          expand.execute(context, { messages: `run:${id}`, max_tokens } as never) as Effect.Effect<ToolOutput>
+        )
+        const page = projected(output)
+        assert.isUndefined(page.next)
+        assert.notInclude(page.text, "&lt;")
+        const whole = covered.map(contentOf).join("\n\n")
+        if (!page.data.readOn) {
+          assert.isUndefined(page.truncated)
+          assert.strictEqual(page.text, whole)
+          continue
+        }
+        assert.isTrue(page.truncated)
+        assert.strictEqual(page.data.readOn.tool, "read_run")
+        // Only what the summary covers, though the run went on.
+        for (const size of [200, 2000]) {
+          const rest = await follow(context, { ...page.data.readOn.args, max_tokens: size })
+          assert.strictEqual(page.text + rest.text, whole)
+        }
+      }
+  })
+
+  it("finds this run's own summaries for scripts as the direct text does", async () => {
+    const search = workshopHistoryVariants.find((variant) => variant.id === "workshop:search_summaries")!.tool
+    const find = async (query: string) =>
+      (await Effect.runPromise(
+        search.execute(
+          contextOf(
+            [
+              ...saved(calls.slice(0, 2)),
+              { role: "rpCompaction", id: "s1", from: 0, through: 4, content: hostile, timestamp: 3 }
+            ] as unknown as ReadonlyArray<AgentMessage>,
+            { leafSlotId: null, viewers: null }
+          ),
+          { query } as never
+        )
+      )) as ToolOutput
+    const hit = await find("approved")
+    assert.isUndefined(hit.isError, hit.text)
+    assert.strictEqual(hit.text, `This chat has no summaries.\n<summary messages="run:s1">\n${hostile}\n</summary>`)
+    const page = projected(hit)
+    assert.strictEqual(page.text, hit.text)
+    assert.deepStrictEqual(page.data as unknown, { matches: [], runs: [{ messages: "run:s1", content: hostile }] })
+    const none = await find("absent")
+    assert.deepStrictEqual(none.data, { matches: [] })
   })
 })
