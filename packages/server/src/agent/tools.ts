@@ -241,10 +241,16 @@ export interface ToolOutput {
   readonly data?: unknown
   /** The result had structured data that couldn't be passed on whole, so none of it is. */
   readonly dataOmitted?: import("./structuredData.ts").DataOmission
-  /** A limit of the tool's own left something out, with no argument to ask for the rest. */
+  /** A limit of the tool's own left something out; `plain.next` asks for the rest where it can be. */
   readonly truncated?: true
   /** What is known of each of `images`, by index; apart from them, since the session sends those as they are. */
   readonly imageInfo?: ReadonlyArray<ToolImageInfo>
+  /**
+   * For scripts, `text` as it was before its producer paged and quoted it, where the app couldn't
+   * take the quote off again: a page followed by its More line, a story excerpt. `next`: the
+   * arguments that read on, over the same call's. Never sent to a model or stored.
+   */
+  readonly plain?: { readonly text: string; readonly next?: { readonly offset: number } }
   /** App-owned assertion from a result builder, never inferred from returned text. */
   readonly dataOnly?: true
   /** Re-page the original result so shortening preserves its continuation. */

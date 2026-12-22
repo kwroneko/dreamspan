@@ -8,7 +8,7 @@
 //   const projected = projectToolOutput({
 //     callId,
 //     output,
-//     framed: textCameFromFormatResult,
+//     framed: false, // the executor has taken the app's quoting off already
 //     registerImage: (image) => invocation.addImage(image) // mints a handle, keeps the bytes
 //   })
 //   projected.ok ? resolve(projected.result) : reject(projected.error)
@@ -16,7 +16,7 @@
 // and charges `projected.bytes` to the invocation's bridge budget before sending it. When the
 // script ends, `selectResultImages` turns the handles given to `showImage` into the outer result's
 // `images`, all of them or none.
-import { boundedJson, type DataOmission, type JsonValue, MAX_DATA_BYTES } from "../structuredData.ts"
+import { boundedJson, type DataOmission, isCheckedJson, type JsonValue, MAX_DATA_BYTES } from "../structuredData.ts"
 import { toolDataBody } from "../toolData.ts"
 import type { ToolImageInfo, ToolOutput } from "../tools.ts"
 
@@ -41,6 +41,8 @@ export interface ScriptToolResult {
   readonly images?: ReadonlyArray<ScriptImage>
   /** A limit left something out: of the text, the images, the data, or what the tool looked at. */
   readonly truncated?: true
+  /** `text` is one page: the same call with these arguments over its own gives the next. */
+  readonly next?: { readonly offset: number }
 }
 
 /** What it rejects with. */
@@ -83,8 +85,10 @@ export const projectToolOutput = (input: {
   readonly callId: string
   readonly output: ToolOutput
   /**
-   * The text came back already quoted as tool data (a receipt written through
-   * `ToolContext.formatResult`). Receipts being replayed and `dataOnly` results are known to be.
+   * Whether the text is still quoted as tool data. Absent: as the tool returned it, so receipts
+   * being replayed and `dataOnly` results are. True for one written through
+   * `ToolContext.formatResult`. False where the caller unquoted it already, as the shared executor
+   * does: a second time would unwrap text that only looks quoted.
    */
   readonly framed?: boolean
   /** Keeps the image for this invocation and gives its handle; undefined leaves the image out. */
@@ -95,7 +99,8 @@ export const projectToolOutput = (input: {
 }): ProjectedToolOutput => {
   const { callId, output } = input
   // Only text the app itself framed is unwrapped: a server's text may merely look framed.
-  const text = input.framed || output.replayed || output.dataOnly ? toolDataBody(output.text) : output.text
+  const framed = input.framed ?? (output.replayed === true || output.dataOnly === true)
+  const text = output.plain?.text ?? (framed ? toolDataBody(output.text) : output.text)
   if (output.isError) {
     const message = text.length > MAX_ERROR_CHARS ? `${text.slice(0, MAX_ERROR_CHARS).toWellFormed()}…` : text
     const error = { code: input.errorCode ?? "tool_error", message, callId }
@@ -105,7 +110,10 @@ export const projectToolOutput = (input: {
   const data =
     output.data === undefined
       ? undefined
-      : boundedJson(output.data, { maxBytes: input.limits?.dataBytes ?? MAX_DATA_BYTES })
+      : boundedJson(output.data, {
+          maxBytes: input.limits?.dataBytes ?? MAX_DATA_BYTES,
+          parsed: isCheckedJson(output.data)
+        })
   const dataOmitted = data ? (data.ok ? undefined : data.reason) : output.dataOmitted
   const available = output.images ?? []
   const images = available.flatMap((image, index): Array<ScriptImage> => {
@@ -128,7 +136,9 @@ export const projectToolOutput = (input: {
     text: shownText,
     ...(data?.ok ? { data: data.value } : {}),
     ...(images.length ? { images } : {}),
-    ...(truncated ? { truncated: true as const } : {})
+    ...(truncated ? { truncated: true as const } : {}),
+    // Of a page that was itself cut here, the next one would skip a part.
+    ...(output.plain?.next && shownText.length === text.length ? { next: output.plain.next } : {})
   }
   return { ok: true, result, bytes: sizeOf(result), ...(dataOmitted ? { dataOmitted } : {}) }
 }

@@ -26,7 +26,7 @@ import { Effect } from "effect"
 import type { ImageGenerationMeta } from "../../db/ops.ts"
 import type { McpConnectionsShape, McpProgress } from "../../mcp/McpConnections.ts"
 import { MCP_CAPABILITY } from "../capabilities.ts"
-import { boundedJson, type DataOmission, type JsonValue } from "../structuredData.ts"
+import { boundedJson, type DataOmission, type JsonValue, scrubbedJsonText } from "../structuredData.ts"
 import { escapeToolData, toolDataBody, toolDataPage } from "../toolData.ts"
 import type { Skill } from "../toolLoading.ts"
 import type { FrozenTool, McpToolRef, RolloutTool, ToolImageInfo, ToolOutput } from "../tools.ts"
@@ -220,13 +220,22 @@ const sizeLabel = (bytes: number) =>
       ? `${Math.round(bytes / 1000)} KB`
       : `${(bytes / 1_000_000).toFixed(1)} MB`
 const base64Bytes = (data: string) => Math.floor((data.replace(/=+$/, "").length * 3) / 4)
+/** What the server sent, for the cut's note; 0 for nesting `JSON.stringify` can't follow. */
+const jsonBytes = (value: unknown) => {
+  try {
+    return Buffer.byteLength(JSON.stringify(value))
+  } catch {
+    return 0
+  }
+}
 
 /**
  * A `tools/call` result as the model is given it (spec/MCP.md §9): text as text, an image as a
  * canonical block for projection at dispatch (at most 4, each at most 5 MB), anything else as a short line.
  * The text is cut at 4 MiB, saying how much the server sent. `structuredContent` is kept as data
- * for scripts whether or not there is text too, whole or not at all. Secrets are taken out of the
- * data's keys and values one by one: in serialized JSON an escaped secret no longer reads as itself.
+ * for scripts whether or not there is text too, whole or not at all. Secrets are taken out of its
+ * keys and values one by one, as they are of any JSON written here: once escaped, a secret no
+ * longer reads as itself.
  */
 const resultOf = (
   raw: unknown,
@@ -247,6 +256,13 @@ const resultOf = (
   const lines: Array<string> = []
   const images: Array<{ data: string; mimeType: string }> = []
   let truncated = false
+  /** Bytes of JSON left unwritten beyond the cut below. */
+  let unwritten = 0
+  const json = (value: unknown) => {
+    const { text, cut } = scrubbedJsonText(value, { scrub, maxChars: MAX_RESULT_CHARS })
+    if (cut) unwritten += Math.max(1, jsonBytes(value) - Buffer.byteLength(text))
+    return text
+  }
   const content = Array.isArray(result.content) ? result.content : []
   for (const block of content) {
     const type = block.type
@@ -265,7 +281,7 @@ const resultOf = (
       lines.push(`[audio: ${String(block.mimeType ?? "audio")}, ${sizeLabel(base64Bytes(block.data))}]`)
     else if (type === "resource_link")
       lines.push(
-        JSON.stringify({
+        json({
           uri: block.uri,
           name: block.name,
           ...(typeof block.title === "string" ? { title: block.title } : {}),
@@ -276,27 +292,23 @@ const resultOf = (
       const resource = (block.resource ?? {}) as Record<string, unknown>
       // Its address first, in a resource link's form, so what the text says can be cited.
       if (typeof resource.text === "string")
-        lines.push(JSON.stringify({ uri: resource.uri, mimeType: resource.mimeType ?? null }), resource.text)
+        lines.push(json({ uri: resource.uri, mimeType: resource.mimeType ?? null }), resource.text)
       else
         lines.push(
           `[file: ${String(resource.uri ?? "")}, ${String(resource.mimeType ?? "unknown type")}, ${typeof resource.blob === "string" ? sizeLabel(base64Bytes(resource.blob)) : "?"}]`
         )
-    } else lines.push(JSON.stringify(block))
+    } else lines.push(json(block))
   }
+  // The client's answers come out of `JSON.parse`, and nothing else holds this one.
   const structured =
-    result.structuredContent === undefined ? undefined : boundedJson(result.structuredContent, { scrub })
+    result.structuredContent === undefined ? undefined : boundedJson(result.structuredContent, { scrub, parsed: true })
   if (structured && !content.some((block) => block.type === "text"))
-    lines.push(
-      JSON.stringify(
-        structured.ok ? structured.value : result.structuredContent,
-        structured.ok ? undefined : (_key, value: unknown) => (typeof value === "string" ? scrub(value) : value)
-      )
-    )
+    lines.push(structured.ok ? JSON.stringify(structured.value) : json(result.structuredContent))
   // Before the cut, which could leave the first part of a secret.
   let text = scrub(lines.join("\n"))
-  if (text.length > MAX_RESULT_CHARS) {
+  if (text.length > MAX_RESULT_CHARS || unwritten > 0) {
     truncated = true
-    const bytes = Buffer.byteLength(text)
+    const bytes = Buffer.byteLength(text) + unwritten
     text = `${text.slice(0, MAX_RESULT_CHARS)}\n[cut: the server sent ${sizeLabel(bytes)}]`
   }
   return {
@@ -706,6 +718,12 @@ export const readResultTool: RolloutTool<{ readonly call: string; readonly offse
             ? `[Result continues: read_result with call "${call}" and offset=${end}.]`
             : `[Result continues: read_result with the same call and offset=${end}.]`
       })
-      return { text: page.text, dataOnly: true }
+      const more = page.end < text.length
+      return {
+        text: page.text,
+        dataOnly: true,
+        plain: { text: text.slice(offset, page.end), ...(more ? { next: { offset: page.end } } : {}) },
+        ...(more ? { truncated: true as const } : {})
+      }
     })
 }

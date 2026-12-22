@@ -24,18 +24,80 @@ class Refused extends Error {
   }
 }
 
+const checked = new WeakSet<object>()
+
+/**
+ * Whether `boundedJson` gave this value out: the script bridge passes such a one on as `parsed`
+ * instead of copying it again. Not for what a plugin returns, which it could have changed since.
+ */
+export const isCheckedJson = (value: unknown): boolean =>
+  typeof value === "object" && value !== null && checked.has(value)
+
+/**
+ * The size of plain JSON that fits and that `scrub` leaves alone, so that it can be passed on as it
+ * is; undefined where only the careful copy can tell. Reads properties directly: never for a value
+ * that could hold an accessor.
+ */
+const cleanSize = (value: unknown, maxBytes: number, scrub: ((text: string) => string) | undefined) => {
+  const texts: Array<string> = []
+  let nodes = 0
+  let length = 0
+  const text = (item: string) => {
+    texts.push(item)
+    return (length += item.length) <= maxBytes
+  }
+  const fits = (item: unknown, depth: number): boolean => {
+    if (++nodes > MAX_DATA_NODES) return false
+    if (typeof item === "string") return text(item)
+    if (typeof item === "number") return Number.isFinite(item)
+    if (item === null || typeof item === "boolean") return true
+    if (typeof item !== "object" || depth >= MAX_DATA_DEPTH) return false
+    if (Array.isArray(item)) {
+      if (nodes + item.length > MAX_DATA_NODES) return false
+      for (let i = 0; i < item.length; i++) if (!fits(item[i], depth + 1)) return false
+      return true
+    }
+    for (const key of Object.keys(item))
+      if (!text(key) || !fits((item as Record<string, unknown>)[key], depth + 1)) return false
+    return true
+  }
+  if (!fits(value, 0)) return undefined
+  const json = JSON.stringify(value)
+  const bytes = Buffer.byteLength(json)
+  if (bytes > maxBytes) return undefined
+  // Unescaped, every key, string and number stands in the JSON as it reads. With an escape, the
+  // strings are looked at as they are too. A match across two of them only costs the copy.
+  if (scrub) {
+    if (scrub(json) !== json) return undefined
+    const raw = json.includes("\\") ? texts.join("\n") : ""
+    if (scrub(raw) !== raw) return undefined
+  }
+  return bytes
+}
+
 /**
  * A plain, bounded copy of `value` with its serialized size, or why there is none. `scrub` runs on
  * every key and value, numbers included, since a secret made of digits can come back as one.
  * Properties set to undefined are left out, as `JSON.stringify` leaves them.
+ *
+ * `parsed`: the caller knows that `value` came out of `JSON.parse` and is its alone. It is then
+ * given back itself, uncopied, where nothing in it needs scrubbing: several times faster on the
+ * main thread. Never for a value from a plugin or other code, which may hold accessors.
  */
 export const boundedJson = (
   value: unknown,
-  options: { readonly maxBytes?: number; readonly scrub?: (text: string) => string } = {}
+  options: { readonly maxBytes?: number; readonly scrub?: (text: string) => string; readonly parsed?: boolean } = {}
 ):
   | { readonly ok: true; readonly value: JsonValue; readonly bytes: number }
   | { readonly ok: false; readonly reason: DataOmission } => {
   const maxBytes = options.maxBytes ?? MAX_DATA_BYTES
+  if (options.parsed) {
+    const size = cleanSize(value, maxBytes, options.scrub)
+    if (size !== undefined) {
+      if (typeof value === "object" && value !== null) checked.add(value)
+      return { ok: true, value: value as JsonValue, bytes: size }
+    }
+  }
   const scrub = options.scrub ?? ((text: string) => text)
   const ancestors = new Set<object>()
   let bytes = 0
@@ -100,7 +162,9 @@ export const boundedJson = (
     return out
   }
   try {
-    return { ok: true, value: copy(value, 0), bytes }
+    const copied = copy(value, 0)
+    if (typeof copied === "object" && copied !== null) checked.add(copied)
+    return { ok: true, value: copied, bytes }
   } catch (error) {
     return { ok: false, reason: error instanceof Refused ? error.reason : "unsupported" }
   }
@@ -111,4 +175,61 @@ const ownValue = (item: object, key: string): unknown => {
   const property = Object.getOwnPropertyDescriptor(item, key)
   if (property && !("value" in property)) throw new Refused("unsupported")
   return property?.value
+}
+
+/**
+ * `value` (parsed JSON) as JSON text for reading, `JSON.stringify`'s own where nothing is secret:
+ * for a value `boundedJson` refused, or one never offered as data. `scrub` runs on each key, string
+ * and number before it is escaped, since an escaped secret no longer reads as itself, so the text
+ * may be cut anywhere. Keys that read the same afterwards all stay. It stops soon after `maxChars`
+ * (`cut`), and nesting is no limit.
+ */
+export const scrubbedJsonText = (
+  value: unknown,
+  options: { readonly scrub: (text: string) => string; readonly maxChars: number }
+): { readonly text: string; readonly cut: boolean } => {
+  const { scrub, maxChars } = options
+  const parts: Array<string> = []
+  let length = 0
+  const write = (text: string) => {
+    parts.push(text)
+    length += text.length
+  }
+  const open: Array<{
+    readonly item: object
+    readonly keys: ReadonlyArray<string> | null
+    at: number
+    first: boolean
+  }> = []
+  const begin = (item: unknown) => {
+    if (typeof item === "string") write(JSON.stringify(scrub(item)))
+    else if (typeof item === "object" && item !== null) {
+      const keys = Array.isArray(item) ? null : Object.keys(item)
+      write(keys ? "{" : "[")
+      open.push({ item, keys, at: 0, first: true })
+    } else {
+      const text = JSON.stringify(item) ?? "null"
+      const clean = scrub(text)
+      write(clean === text ? text : JSON.stringify(clean))
+    }
+  }
+  begin(value)
+  while (open.length > 0) {
+    if (length > maxChars) return { text: parts.join(""), cut: true }
+    const top = open.at(-1)!
+    if (top.at >= (top.keys ?? (top.item as ReadonlyArray<unknown>)).length) {
+      write(top.keys ? "}" : "]")
+      open.pop()
+      continue
+    }
+    const at = top.at++
+    const key = top.keys?.[at]
+    const field = key === undefined ? (top.item as ReadonlyArray<unknown>)[at] : ownValue(top.item, key)
+    if (key !== undefined && field === undefined) continue
+    if (!top.first) write(",")
+    top.first = false
+    if (key !== undefined) write(`${JSON.stringify(scrub(key))}:`)
+    begin(field)
+  }
+  return { text: parts.join(""), cut: false }
 }

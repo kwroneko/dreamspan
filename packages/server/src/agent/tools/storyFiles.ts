@@ -7,7 +7,14 @@ import { FILES_TOP } from "@dreamspan/shared/files.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import { accountEnv } from "../../files/environment.ts"
-import { extractPdf, formatPdfOutline, formatPdfPages, parsePageSpec, searchPdf } from "../../files/pdfReader.ts"
+import {
+  extractPdf,
+  formatPdfOutline,
+  formatPdfPages,
+  outlineCut,
+  parsePageSpec,
+  searchPdf
+} from "../../files/pdfReader.ts"
 import { FilePathRefused, listFolder, readRegularFile, segmentsOf } from "../../files/safePath.ts"
 import { parallelRead, type RolloutTool, type ToolContext, type ToolOutput } from "../tools.ts"
 import { safely } from "./history.ts"
@@ -63,6 +70,12 @@ const isLikelyText = (bytes: Buffer): boolean => {
   return true
 }
 
+/** What a walk left out: entries over the cap, and what is in folders at the depth it stops at. */
+interface WalkLimits {
+  readonly capped: boolean
+  readonly unopened: boolean
+}
+
 const walkTree = async (
   filesRoot: string,
   baseSegments: ReadonlyArray<string>,
@@ -70,29 +83,24 @@ const walkTree = async (
   maxDepth: number,
   maxEntries: number,
   out: Array<{ readonly rel: string; readonly kind: "file" | "folder"; readonly size: number }>
-): Promise<boolean> => {
-  let truncated = false
+): Promise<WalkLimits> => {
+  let unopened = false
   const listed = await listFolder(filesRoot, [...baseSegments, ...prefixSegments], maxEntries - out.length + 1)
-  if (listed.more) truncated = true
+  let capped = listed.more
   for (const entry of listed.entries) {
-    if (out.length >= maxEntries) return true
+    if (out.length >= maxEntries) return { capped: true, unopened }
     if (entry.kind === "link" || entry.kind === "other") continue
     if (entry.kind === "folder" && SKIP_DIRS.has(entry.name)) continue
     const rel = [...prefixSegments, entry.name].join("/")
     out.push({ rel, kind: entry.kind, size: entry.size })
-    if (entry.kind === "folder" && prefixSegments.length + 1 < maxDepth) {
-      const subTruncated = await walkTree(
-        filesRoot,
-        baseSegments,
-        [...prefixSegments, entry.name],
-        maxDepth,
-        maxEntries,
-        out
-      )
-      if (subTruncated) truncated = true
-    }
+    if (entry.kind !== "folder") continue
+    if (prefixSegments.length + 1 < maxDepth) {
+      const sub = await walkTree(filesRoot, baseSegments, [...prefixSegments, entry.name], maxDepth, maxEntries, out)
+      if (sub.capped) capped = true
+      if (sub.unopened) unopened = true
+    } else unopened = true
   }
-  return truncated
+  return { capped, unopened }
 }
 
 export const STORY_REF_TOOLS = ["ref_list_files", "ref_search_files", "ref_read_file"] as const
@@ -181,7 +189,7 @@ export const makeStoryFileTools = (deps: {
             try: async (): Promise<ToolOutput> => {
               const target = resolveRelative(folder.baseSegments, args.path)
               const items: Array<{ readonly rel: string; readonly kind: "file" | "folder"; readonly size: number }> = []
-              const truncated = await walkTree(
+              const { capped, unopened } = await walkTree(
                 folder.filesRoot,
                 target,
                 [],
@@ -205,11 +213,10 @@ export const makeStoryFileTools = (deps: {
                 text:
                   `Reference folder: ${folder.displayPath}${args.path ? `/${args.path.replace(/^\/+/, "")}` : ""}\n` +
                   lines.join("\n") +
-                  (truncated
-                    ? `\n[List capped at ${MAX_LIST_ENTRIES} entries; pass a subfolder path to see more.]`
-                    : ""),
+                  (capped ? `\n[List capped at ${MAX_LIST_ENTRIES} entries; pass a subfolder path to see more.]` : ""),
                 data,
-                ...(truncated ? { truncated: true as const } : {}),
+                // A depth the call chose is what it asked for; the default one leaves folders unopened.
+                ...(capped || (unopened && args.depth === undefined) ? { truncated: true as const } : {}),
                 dataOnly: true
               }
             },
@@ -243,7 +250,7 @@ export const makeStoryFileTools = (deps: {
       outline: Type.Optional(Type.Boolean({ description: "PDF: return outline & page count." }))
     }),
     returns:
-      "{path, kind:'text', fromLine, toLine, totalLines, nextOffset:number|null, content} | {path, kind:'pdf', pageCount, outline:[{title, page, level}]} | {path, kind:'pdf', pageCount, pages:[{page, text}]} | {path, kind:'image', mimeType, bytes}",
+      "{path, kind:'text', fromLine, toLine, totalLines, nextOffset:number|null, content} | {path, kind:'pdf', pageCount, outline:[{title, page, level}]} | {path, kind:'pdf', pageCount, pages:[{page, text:string|null}]} | {path, kind:'image', mimeType, bytes}",
     summarize: ({ path, pages, outline }) => (outline ? `${path} (outline)` : pages ? `${path} (p. ${pages})` : path),
     execute: (context, args) =>
       safely(
@@ -300,6 +307,7 @@ export const makeStoryFileTools = (deps: {
                       pageCount: pdf.pageCount,
                       outline: pdf.outline.map(({ title, page, level }) => ({ title, page, level }))
                     },
+                    ...(outlineCut(pdf) ? { truncated: true as const } : {}),
                     dataOnly: true
                   }
                 }
@@ -313,8 +321,10 @@ export const makeStoryFileTools = (deps: {
                     path: refPath(rel),
                     kind: "pdf",
                     pageCount: pdf.pageCount,
-                    pages: parsed.pages.map((page) => ({ page, text: pdf.pages[page - 1] ?? "" }))
+                    // Null: past the pages extracted, which is not the same as an empty page.
+                    pages: parsed.pages.map((page) => ({ page, text: pdf.pages[page - 1] ?? null }))
                   },
+                  ...(parsed.pages.some((page) => page > pdf.pages.length) ? { truncated: true as const } : {}),
                   dataOnly: true
                 }
               }
@@ -401,8 +411,10 @@ export const makeStoryFileTools = (deps: {
                 const target = resolveRelative(folder.baseSegments, args.path)
                 const items: Array<{ readonly rel: string; readonly kind: "file" | "folder"; readonly size: number }> =
                   []
-                // More files or matches than the caps: true too when a cap was only just reached.
-                let limited = await walkTree(folder.filesRoot, target, [], 5, MAX_SEARCH_FILES, items)
+                // Something wasn't searched, or matches were left out: true too when a cap was only
+                // just reached, or a folder too deep to open is empty.
+                const walked = await walkTree(folder.filesRoot, target, [], 5, MAX_SEARCH_FILES, items)
+                let limited = walked.capped || walked.unopened
                 const hits: Array<string> = []
                 const found: Array<{ path: string; page?: number; line?: number; excerpt: string }> = []
                 for (const item of items) {
@@ -423,6 +435,7 @@ export const makeStoryFileTools = (deps: {
                         continue
                       }
                       const pdf = await extractPdf(bytes, pdfCacheDir)
+                      if (pdf.pages.length < pdf.pageCount) limited = true
                       for (const hit of searchPdf(pdf, args.query, cap - hits.length)) {
                         hits.push(`${item.rel} (p. ${hit.page}): ${hit.excerpt}`)
                         found.push({ path: refPath(args.path, item.rel), page: hit.page, excerpt: hit.excerpt })
@@ -430,6 +443,7 @@ export const makeStoryFileTools = (deps: {
                       }
                     } catch {
                       // Skip unreadable PDF rather than failing the whole search.
+                      limited = true
                     }
                     continue
                   }
@@ -466,6 +480,7 @@ export const makeStoryFileTools = (deps: {
                     }
                   } catch {
                     // Skip unreadable file.
+                    limited = true
                   }
                 }
                 const structured = {
@@ -494,7 +509,7 @@ export const makeStoryFileTools = (deps: {
       const base = baseSegmentsOf(located)
       return yield* Effect.tryPromise(async () => {
         const items: Array<{ readonly rel: string; readonly kind: "file" | "folder"; readonly size: number }> = []
-        const truncated = await walkTree(env.filesRoot, base, [], 3, MAX_MANIFEST_ENTRIES, items)
+        const { capped } = await walkTree(env.filesRoot, base, [], 3, MAX_MANIFEST_ENTRIES, items)
         const treeLines = items.map((item) =>
           item.kind === "folder" ? `- ${item.rel}/` : `- ${item.rel} (${formatSize(item.size)})`
         )
@@ -518,7 +533,7 @@ export const makeStoryFileTools = (deps: {
           `Attached read-only reference folder: ${located}\n` +
           `Use ref_list_files, ref_search_files, and ref_read_file to consult these files (for PDFs, use outline=true or pages='1-5').\n` +
           (treeLines.length > 0 ? treeLines.join("\n") : "(empty folder)") +
-          (truncated ? `\n… (showing first ${MAX_MANIFEST_ENTRIES} entries)` : "") +
+          (capped ? `\n… (showing first ${MAX_MANIFEST_ENTRIES} entries)` : "") +
           indexExcerpt
         return raw.length > MAX_MANIFEST_CHARS ? `${raw.slice(0, MAX_MANIFEST_CHARS)}\n…` : raw
       }).pipe(Effect.orElseSucceed(() => null))

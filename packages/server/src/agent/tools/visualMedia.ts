@@ -524,6 +524,7 @@ const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
         const imageInfo: Array<ToolImageInfo> = []
         const savedImages: Array<ToolImageInfo & { mimeType: string; file?: string; revisedPrompt?: string }> = []
         const fileEffects: Array<RolloutEffectRecord> = []
+        let unshown = false
         for (let i = 0; i < generated.images.length; i++) {
           const img = generated.images[i]!
           const genMeta: ImageGenerationMeta = {
@@ -561,7 +562,8 @@ const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
             ...(img.revisedPrompt ? { revisedPrompt: img.revisedPrompt } : {})
           })
           if (saved.fileEffects?.length) fileEffects.push(...saved.fileEffects)
-          if (ctx.vision && img.bytes.byteLength <= MAX_INSPECT_BYTES) {
+          if (ctx.vision && img.bytes.byteLength > MAX_INSPECT_BYTES) unshown = true
+          else if (ctx.vision) {
             visionImages.push({ data: Buffer.from(img.bytes).toString("base64"), mimeType: saved.mime })
             imageInfo.push(info)
           }
@@ -585,7 +587,8 @@ const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
           text: recordedText,
           data: { images: savedImages },
           ...(workshop ? { dataOnly: true as const } : {}),
-          ...(visionImages.length > 0 ? { images: visionImages, imageInfo } : {})
+          ...(visionImages.length > 0 ? { images: visionImages, imageInfo } : {}),
+          ...(unshown ? { truncated: true as const } : {})
         }
       })
     )

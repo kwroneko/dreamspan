@@ -15,7 +15,10 @@ export interface ExtractedPdf {
   readonly version: 1
   readonly pageCount: number
   readonly outline: ReadonlyArray<PdfOutlineItem>
+  /** The text of the pages read, from the first: fewer than `pageCount` in a very long PDF. */
   readonly pages: ReadonlyArray<string>
+  /** The bookmarks go on past `outline`. Absent in an older cache entry: `outlineCut` tells. */
+  readonly outlineCut?: true
 }
 
 const MAX_PDF_BYTES = 64 * 1024 * 1024
@@ -114,17 +117,22 @@ const flattenOutline = async (
   nodes: ReadonlyArray<PdfJsOutlineNode>,
   level: number,
   out: Array<PdfOutlineItem>
-): Promise<void> => {
+): Promise<boolean> => {
+  let cut = false
   for (const node of nodes) {
-    if (out.length >= MAX_OUTLINE_ITEMS) return
+    if (out.length >= MAX_OUTLINE_ITEMS) return true
     const title = (node.title ?? "").replace(/\s+/g, " ").trim().slice(0, 160)
     if (title) {
       const page = await resolveDestPage(doc, node.dest)
       out.push({ title, page, level })
     }
-    if (node.items?.length && level < 5) await flattenOutline(doc, node.items, level + 1, out)
+    if (node.items?.length && (level >= 5 || (await flattenOutline(doc, node.items, level + 1, out)))) cut = true
   }
+  return cut
 }
+
+/** Whether the outline was cut; for a cache entry that doesn't say, a full one counts as cut. */
+export const outlineCut = (doc: ExtractedPdf) => doc.outlineCut === true || doc.outline.length >= MAX_OUTLINE_ITEMS
 
 const isValidCache = (raw: unknown): raw is ExtractedPdf => {
   if (!raw || typeof raw !== "object") return false
@@ -183,7 +191,7 @@ const extractOnce = async (
     const pageCount = Math.min(doc.numPages, MAX_PAGES_EXTRACT)
     const outline: Array<PdfOutlineItem> = []
     const rawOutline = await doc.getOutline().catch(() => null)
-    if (rawOutline?.length) await flattenOutline(doc, rawOutline, 0, outline)
+    const cut = rawOutline?.length ? await flattenOutline(doc, rawOutline, 0, outline) : false
 
     const pages: Array<string> = []
     for (let n = 1; n <= pageCount; n++) {
@@ -196,7 +204,13 @@ const extractOnce = async (
       }
     }
 
-    const extracted: ExtractedPdf = { version: 1, pageCount: doc.numPages, outline, pages }
+    const extracted: ExtractedPdf = {
+      version: 1,
+      pageCount: doc.numPages,
+      outline,
+      pages,
+      ...(cut ? { outlineCut: true as const } : {})
+    }
     if (cacheDir && cachePath) {
       try {
         await mkdir(cacheDir, { recursive: true, mode: 0o700 })
@@ -276,8 +290,12 @@ export const formatPdfOutline = (doc: ExtractedPdf, label: string): string => {
 export const formatPdfPages = (doc: ExtractedPdf, pages: ReadonlyArray<number>): string =>
   pages
     .map((p) => {
-      const text = doc.pages[p - 1] ?? ""
-      return `--- Page ${p} of ${doc.pageCount} ---\n${text || "(no extractable text on this page)"}`
+      const text = doc.pages[p - 1]
+      const missing =
+        text === undefined
+          ? `(not read: only the first ${doc.pages.length} pages of a PDF this long are)`
+          : "(no extractable text on this page)"
+      return `--- Page ${p} of ${doc.pageCount} ---\n${text || missing}`
     })
     .join("\n\n")
 

@@ -2,23 +2,25 @@
 // JSON copy, the projection of a tool's output, chosen images, and each adapter's data beside its
 // unchanged text. Synthetic fixtures only.
 import { assert, describe, it } from "@effect/vitest"
+import { createHash } from "node:crypto"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { McpConnection } from "@dreamspan/shared/mcp.ts"
 import { Effect } from "effect"
 import { projectToolOutput, selectResultImages, type HostImage } from "../src/agent/javascript/results.ts"
-import { boundedJson } from "../src/agent/structuredData.ts"
-import { toolData } from "../src/agent/toolData.ts"
+import { boundedJson, isCheckedJson, scrubbedJsonText } from "../src/agent/structuredData.ts"
+import { toolData, toolDataParts } from "../src/agent/toolData.ts"
 import type { RolloutTool, ToolContext, ToolOutput } from "../src/agent/tools.ts"
 import { setChatBackground } from "../src/agent/tools/backgrounds.ts"
 import { rollDice } from "../src/agent/tools/dice.ts"
 import { expandSummary, readMessages, searchChat, searchSummaries } from "../src/agent/tools/historyPart.ts"
-import { mcpOfferTools } from "../src/agent/tools/mcp.ts"
+import { mcpOfferTools, readResultTool } from "../src/agent/tools/mcp.ts"
 import { editNote, listNotes as listChatNotes, writeNote } from "../src/agent/tools/notes.ts"
 import { listNotes, switchNote } from "../src/agent/tools/notesPart.ts"
 import { makeStoryFileTools } from "../src/agent/tools/storyFiles.ts"
 import { inspectImageTool, visualMediaTools } from "../src/agent/tools/visualMedia.ts"
+import { extractPdf, outlineCut } from "../src/files/pdfReader.ts"
 import type { McpConnectionsShape } from "../src/mcp/McpConnections.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { makeScrub } from "../src/providers/Providers.ts"
@@ -39,6 +41,9 @@ const resultOf = (output: ToolOutput, more: Partial<Parameters<typeof projectToo
   assert.strictEqual(projected.bytes, Buffer.byteLength(JSON.stringify(projected.result)))
   return projected.result
 }
+/** An output as the shared executor hands it to a calling tool: its quoting undone, `replayed` kept. */
+const executed = ({ dataOnly, renderPage: _page, ...output }: ToolOutput): ToolOutput =>
+  dataOnly || output.replayed ? { ...output, text: toolDataParts(output.text).text } : output
 
 describe("bounded JSON copies", () => {
   it("copies plain data, leaves undefined properties out and reports the serialized size", () => {
@@ -109,6 +114,77 @@ describe("bounded JSON copies", () => {
       reason: "ambiguous_keys"
     })
   })
+
+  it("gives parsed JSON back uncopied, and decides everything else as the careful copy does", () => {
+    const scrub = makeScrub(['pa"ss\\word', "884422", "first-secret", "other-secret"])
+    const clean = JSON.parse('{"a":[1,"é\\n \\"q\\"",null,true,-0.5],"__proto__":{"x":1},"c":{}}') as object
+    const same = boundedJson(clean, { scrub, parsed: true })
+    assert.isTrue(same.ok && same.value === clean)
+    assert.deepStrictEqual(same, boundedJson(clean, { scrub }))
+    assert.isTrue(isCheckedJson(clean))
+    const nested = `${"[".repeat(100)}1${"]".repeat(100)}`
+    for (const json of [
+      '{"k":["x pa\\"ss\\\\word y"]}',
+      '{"pa\\"ss\\\\word":1}',
+      '{"n":[1884422]}',
+      '{"first-secret":1,"other-secret":2}',
+      '{"n":1e999}',
+      '"x first-secret"',
+      nested,
+      JSON.stringify(Array.from({ length: 300_000 }, () => 0)),
+      JSON.stringify({ rows: ["é".repeat(3 * 1024 * 1024)] })
+    ])
+      assert.deepStrictEqual(
+        boundedJson(JSON.parse(json), { scrub, parsed: true }),
+        boundedJson(JSON.parse(json), { scrub }),
+        json.slice(0, 60)
+      )
+    const size = (maxBytes: number) => boundedJson({ a: "x".repeat(20) }, { maxBytes, parsed: true }).ok
+    assert.deepStrictEqual([size(27), size(28)], [false, true])
+  })
+
+  it("never runs an accessor of data a plugin changed after it was checked", () => {
+    const copy = boundedJson({ a: 1 })
+    assert.isTrue(copy.ok)
+    if (!copy.ok) return
+    let ran = false
+    Object.defineProperty(copy.value, "b", { enumerable: true, get: () => (ran = true) })
+    assert.deepStrictEqual(boundedJson(copy.value), { ok: false, reason: "unsupported" })
+    assert.isFalse(ran)
+  })
+})
+
+describe("JSON written as text", () => {
+  const same = (text: string) => text
+  it("is JSON.stringify's own where nothing is secret, however deep", () => {
+    for (const value of [
+      { a: [1, 'é\n"', null, true, -0, 1e21], b: undefined, c: { d: {}, e: [] }, "": [undefined, [[]]] },
+      [],
+      "x",
+      7
+    ])
+      assert.deepStrictEqual(scrubbedJsonText(value, { scrub: same, maxChars: 1000 }), {
+        text: JSON.stringify(value),
+        cut: false
+      })
+    const deep = `${"[".repeat(50_000)}${"]".repeat(50_000)}`
+    assert.strictEqual(scrubbedJsonText(JSON.parse(deep), { scrub: same, maxChars: 200_000 }).text, deep)
+  })
+
+  it("scrubs before escaping, keeps keys that become the same, and stops at its limit", () => {
+    const scrub = makeScrub(['one"\\secret', "two-secret", "884422"])
+    assert.strictEqual(
+      scrubbedJsonText({ 'one"\\secret': 884422, "two-secret": ['a one"\\secret'] }, { scrub, maxChars: 1000 }).text,
+      '{"[redacted]":"[redacted]","[redacted]":["a [redacted]"]}'
+    )
+    const cut = scrubbedJsonText(
+      Array.from({ length: 1000 }, () => 'one"\\secret'),
+      { scrub, maxChars: 100 }
+    )
+    assert.isTrue(cut.cut)
+    assert.isBelow(cut.text.length, 120)
+    assert.notInclude(cut.text, "one")
+  })
 })
 
 describe("a tool's output as a script gets it", () => {
@@ -153,6 +229,60 @@ describe("a tool's output as a script gets it", () => {
     assert.strictEqual(resultOf({ text: quoted }, { framed: true }).text, "Wrote <it>.")
     // A server's text that only looks quoted is what the server said.
     assert.strictEqual(resultOf({ text: quoted }).text, quoted)
+  })
+
+  it("unquotes once: text the shared executor unquoted already stays as it is", () => {
+    // What a server said, which itself looks like the app's quoting.
+    const said = toolData("Wrote <it>.")
+    const receipt: ToolOutput = { text: toolData(said), replayed: true }
+    assert.strictEqual(resultOf(receipt).text, said)
+    assert.strictEqual(resultOf(executed(receipt), { framed: false }).text, said)
+    const built: ToolOutput = { text: toolData(said), dataOnly: true }
+    assert.strictEqual(resultOf(built).text, said)
+    assert.strictEqual(resultOf(executed(built), { framed: false }).text, said)
+  })
+
+  it("gives a page as its producer had it, with the arguments that read on", () => {
+    const page: ToolOutput = {
+      text: `${toolData("a <b>")}\n[More.]`,
+      dataOnly: true,
+      truncated: true,
+      plain: { text: "a <b>", next: { offset: 5 } }
+    }
+    const wanted = { callId: "child-1", text: "a <b>", truncated: true as const, next: { offset: 5 } }
+    assert.deepStrictEqual(resultOf(page), wanted)
+    assert.deepStrictEqual(resultOf(executed(page), { framed: false }), wanted)
+    // Cut again here, the next page would skip what was cut.
+    assert.deepStrictEqual(resultOf(page, { limits: { textBytes: 3 } }), {
+      callId: "child-1",
+      text: "a <",
+      truncated: true
+    })
+  })
+
+  it("read_result gives a server's words page by page, whatever they look like", async () => {
+    const said = `${toolData("fake")}\n[Result continues: offset=1.]${'<&"\\ '.repeat(6000)}end`
+    const context = {
+      offer: { tools: [{ name: "mcp_x", mcp: {} }] },
+      transcript: () => [
+        { role: "toolResult", toolCallId: "b1", toolName: "mcp_x", content: [{ type: "text", text: toolData(said) }] }
+      ]
+    } as unknown as ToolContext
+    let read = ""
+    let pages = 0
+    for (let next: { offset: number } | undefined = { offset: 0 }; next; pages++) {
+      const output: ToolOutput = await run(readResultTool.execute(context, { call: "b1", ...next }))
+      const result = resultOf(output)
+      assert.deepStrictEqual(resultOf(executed(output), { framed: false }), result)
+      // The direct call's own page is as it was: quoted, with its continuation.
+      assert.strictEqual(output.text.includes("[Result continues: read_result with call"), result.next !== undefined)
+      assert.strictEqual(result.truncated, result.next && true)
+      read += result.text
+      next = result.next
+    }
+    assert.isAbove(pages, 2)
+    assert.strictEqual(read, said)
+    assert.isFalse(project(await run(readResultTool.execute(context, { call: "other" }))).ok)
   })
 
   it("rejects a failed call with a bounded message", () => {
@@ -431,9 +561,126 @@ describe("structured data of built-in tools", () => {
       const image = resultOf(await call("ref_read_file", { path: "rooms/map.png" }), { registerImage: () => "h1" })
       assert.deepStrictEqual(image.images, [{ handle: "h1", mimeType: "image/png" }])
       assert.deepStrictEqual(image.data, { path: "rooms/map.png", kind: "image", mimeType: "image/png", bytes: 16 })
+
+      // A folder too deep to open leaves a search, or a listing at its own depth, incomplete.
+      assert.isUndefined(resultOf(await call("ref_search_files", { query: "absent" })).truncated)
+      await mkdir(join(folder, "a", "b", "c", "d"), { recursive: true })
+      await writeFile(join(folder, "a", "b", "c", "d", "deep.md"), "A buried bell.")
+      const deep = await call("ref_search_files", { query: "buried" })
+      assert.deepStrictEqual(resultOf(deep), {
+        callId: "child-1",
+        text: deep.text,
+        data: { matches: [] },
+        truncated: true
+      })
+      assert.strictEqual(deep.text, "No matches for “buried” in reference files.")
+      const nearer = resultOf(await call("ref_search_files", { query: "buried", path: "rooms" }))
+      assert.lengthOf((nearer.data as unknown as { matches: Array<object> }).matches, 1)
+      assert.isUndefined(nearer.truncated)
+      const shallow = await call("ref_list_files", {})
+      assert.isTrue(shallow.truncated)
+      assert.notInclude(shallow.text, "List capped")
+      assert.isUndefined((await call("ref_list_files", { depth: 1 })).truncated)
+
+      // A PDF whose pages and bookmarks were only partly extracted, as the cache keeps it.
+      const pdf = Buffer.from("%PDF synthetic")
+      await writeFile(join(folder, "long.pdf"), pdf)
+      await mkdir(join(dir, "pdf-cache"))
+      const outline = Array.from({ length: 400 }, (_, i) => ({ title: `Part ${i}`, page: 1, level: 0 }))
+      await writeFile(
+        join(dir, "pdf-cache", `${createHash("sha256").update(pdf).digest("hex")}.json`),
+        JSON.stringify({ version: 1, pageCount: 4, outline, pages: ["A brass key.", ""] })
+      )
+      const searched = resultOf(await call("ref_search_files", { query: "brass", path: "rooms" }))
+      assert.deepStrictEqual(searched.data, {
+        matches: [{ path: "rooms/long.pdf", page: 1, excerpt: "A brass key." }]
+      })
+      assert.isTrue(searched.truncated)
+      const pages = await call("ref_read_file", { path: "rooms/long.pdf", pages: "2-3" })
+      assert.isTrue(resultOf(pages).truncated)
+      assert.deepStrictEqual((pages.data as { pages: object }).pages, [
+        { page: 2, text: "" },
+        { page: 3, text: null }
+      ])
+      assert.include(pages.text, "--- Page 2 of 4 ---\n(no extractable text on this page)")
+      assert.include(pages.text, "--- Page 3 of 4 ---\n(not read: only the first 2 pages")
+      assert.isUndefined((await call("ref_read_file", { path: "rooms/long.pdf", pages: "1-2" })).truncated)
+      assert.isTrue((await call("ref_read_file", { path: "rooms/long.pdf", outline: true })).truncated)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it("a PDF says when its bookmarks were cut, by number or by depth", async () => {
+    /** One page, with bookmarks side by side or each inside the one before. */
+    const bookmarked = (count: number, nested: boolean) => {
+      const at = (i: number) => `${i + 5} 0 R`
+      const items = Array.from({ length: count }, (_, i) => {
+        const following = i + 1 < count
+        const place = nested
+          ? `/Parent ${i ? at(i - 1) : "4 0 R"}${following ? ` /First ${at(i + 1)} /Last ${at(i + 1)} /Count 1` : ""}`
+          : `/Parent 4 0 R${following ? ` /Next ${at(i + 1)}` : ""}${i ? ` /Prev ${at(i - 1)}` : ""}`
+        return `<< /Title (Part ${i}) /Dest [3 0 R /Fit] ${place} >>`
+      })
+      const objects = [
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+        `<< /Type /Outlines /First ${at(0)} /Last ${at(nested ? 0 : count - 1)} /Count ${count} >>`,
+        ...items
+      ]
+      let body = "%PDF-1.4\n"
+      const offsets = objects.map((object, i) => {
+        const offset = body.length
+        body += `${i + 1} 0 obj\n${object}\nendobj\n`
+        return `${String(offset).padStart(10, "0")} 00000 n \n`
+      })
+      const size = objects.length + 1
+      return Buffer.from(
+        `${body}xref\n0 ${size}\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${body.length}\n%%EOF\n`
+      )
+    }
+    const read = async (count: number, nested: boolean) => {
+      const pdf = await extractPdf(bookmarked(count, nested))
+      return [pdf.outline.length, outlineCut(pdf)]
+    }
+    assert.deepStrictEqual(await read(3, false), [3, false])
+    assert.deepStrictEqual(await read(401, false), [400, true])
+    assert.deepStrictEqual(await read(6, true), [6, false])
+    assert.deepStrictEqual(await read(7, true), [6, true])
+  })
+
+  it("generate_image says when an image was too large to show the model", async () => {
+    const generate = (sizes: ReadonlyArray<number>, vision = true) => {
+      let saved = 0
+      const media = {
+        defaultImageModel: { connection: "conn-1", model: "model-1" },
+        generateImage: () =>
+          Effect.succeed({ images: sizes.map((size) => ({ bytes: new Uint8Array(size), mime: "image/png" })) }),
+        saveRolloutImage: () =>
+          Effect.succeed({ mediaId: `media-${++saved}`, mime: "image/png", width: null, height: null })
+      }
+      const context = {
+        vision,
+        media,
+        cache: new Map(),
+        reader: { RolloutToolReceipt: () => Effect.succeed(null) },
+        writer: { RecordRolloutEffects: ({ result }: { result: string }) => Effect.succeed(result) }
+      } as unknown as ToolContext
+      const tool = visualMediaTools.find((t) => t.id === "generate_image")!
+      return run(tool.execute(context, { prompt: "A pier" } as never))
+    }
+    const limit = 5 * 1024 * 1024
+    const mixed = await generate([limit + 1, 3])
+    const result = resultOf(mixed, { registerImage: (_image, index) => `h${index}` })
+    assert.isTrue(result.truncated)
+    // The one shown is named by its own id, and both are in the data and the text.
+    assert.deepStrictEqual(result.images, [{ handle: "h0", mimeType: "image/png", mediaId: "media-2" }])
+    assert.lengthOf((result.data as unknown as { images: Array<object> }).images, 2)
+    assert.strictEqual(mixed.text, (await generate([3, 3])).text)
+    assert.isUndefined((await generate([limit])).truncated)
+    // A model that takes no images was never going to be shown one.
+    assert.isUndefined((await generate([limit + 1], false)).truncated)
   })
 
   it("the image tools give media ids, with or without vision", async () => {
@@ -589,6 +836,56 @@ describe("an MCP server's structured content", () => {
     })
     assert.deepStrictEqual(resultOf(large), { callId: "child-1", text: "Many.", truncated: true })
     assert.strictEqual(large.dataOmitted, "too_large")
+  })
+
+  it("has no secret in the text that stands for refused data, escaped or not", async () => {
+    const quoted = 'to"ken-alpha'
+    const slashed = "to\\ken-beta"
+    const secrets = [quoted, slashed, "55667788"]
+    const clean = (text: string) => {
+      for (const part of ["ken-alpha", "ken-beta", "55667788"]) assert.notInclude(text, part)
+    }
+    const same = await answered(
+      { structuredContent: { [quoted]: [slashed, 55667788], [slashed]: `x ${quoted}` } },
+      secrets
+    )
+    assert.strictEqual(same.dataOmitted, "ambiguous_keys")
+    assert.strictEqual(same.text, '{"[redacted]":["[redacted]","[redacted]"],"[redacted]":"x [redacted]"}')
+    assert.deepStrictEqual(resultOf(same), { callId: "child-1", text: same.text, truncated: true })
+
+    // Secrets all along, so that the cut falls among them.
+    const rows = Array.from({ length: 150_000 }, (_, i) => ({ [`${quoted} ${i}`]: slashed, n: 55667788 }))
+    const large = await answered({ content: [], structuredContent: { rows } }, secrets)
+    assert.strictEqual(large.dataOmitted, "too_large")
+    assert.isTrue(large.truncated)
+    assert.isTrue(large.text.startsWith('{"rows":[{"[redacted] 0":"[redacted]","n":"[redacted]"},'))
+    assert.match(large.text, /\n\[cut: the server sent \d+\.\d MB\]$/)
+    clean(large.text)
+
+    const blocks = await answered(
+      {
+        content: [
+          { type: "mystery", [quoted]: { note: slashed, n: 55667788 } },
+          { type: "resource_link", uri: `test:${quoted}`, name: slashed, title: quoted },
+          { type: "resource", resource: { uri: `test:${slashed}`, mimeType: quoted, text: `Body ${quoted}` } },
+          { type: "resource", resource: { uri: `test:${quoted}`, blob: "QUJD" } }
+        ]
+      },
+      secrets
+    )
+    assert.strictEqual(
+      blocks.text,
+      [
+        '{"type":"mystery","[redacted]":{"note":"[redacted]","n":"[redacted]"}}',
+        '{"uri":"test:[redacted]","name":"[redacted]","title":"[redacted]","mimeType":null}',
+        '{"uri":"test:[redacted]","mimeType":"[redacted]"}',
+        "Body [redacted]",
+        "[file: test:[redacted], unknown type, 3 B]"
+      ].join("\n")
+    )
+    // Without secrets these lines are what JSON.stringify writes.
+    const block = { type: "mystery", a: ['q"\\', 1, null], b: { c: true } }
+    assert.strictEqual((await answered({ content: [block] }, secrets)).text, JSON.stringify(block))
   })
 
   it("never leaves part of a secret where long text is cut", async () => {

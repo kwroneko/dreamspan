@@ -922,6 +922,7 @@ const overStory = <A>(
           ...(!output.isError ? { dataOnly: true as const } : {}),
           // The page is cut for the model; the data beside it is the whole read.
           ...(more ? { truncated: true as const } : {}),
+          plain: { text: page, ...(more ? { next: { offset: end } } : {}) },
           text: (output.isError ? page : wrapStory(story.place, page)) + more
         }
       })
