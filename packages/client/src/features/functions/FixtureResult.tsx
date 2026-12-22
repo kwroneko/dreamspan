@@ -4,7 +4,7 @@ import type { FunctionTestResult, TestCall, TestExcerpt } from "@dreamspan/share
 import { memo, useMemo, useState } from "react"
 import { Button } from "../../ui/Button.tsx"
 import { Alert, Badge, Disclosure } from "../../ui/Surface.tsx"
-import { callDepths } from "./fixtures.ts"
+import { callDepths, laidOut } from "./fixtures.ts"
 
 const FAILED: Record<Extract<FunctionTestResult["outcome"], { _tag: "Failed" }>["kind"], string> = {
   syntax: "The code can’t be read",
@@ -16,14 +16,13 @@ const FAILED: Record<Extract<FunctionTestResult["outcome"], { _tag: "Failed" }>[
 
 const sizeText = (bytes: number) => (bytes < 1024 ? `${bytes} bytes` : `${(bytes / 1024).toFixed(1)} KiB`)
 
-/** JSON laid out for reading, when all of it is here; else as it came. */
-const laidOut = ({ text, cut }: TestExcerpt) => {
-  if (cut) return text
-  try {
-    return JSON.stringify(JSON.parse(text), null, 2)
-  } catch {
-    return text
-  }
+interface ResultProps {
+  readonly result: FunctionTestResult
+  /** The function or the test was changed after it ran. */
+  readonly outdated: boolean
+  /** The call it had no result for has one now. */
+  readonly supplied: boolean
+  readonly addResult: (() => void) | undefined
 }
 
 function Excerpt({ label, excerpt, json = true }: { label: string; excerpt: TestExcerpt; json?: boolean }) {
@@ -45,7 +44,7 @@ function Excerpt({ label, excerpt, json = true }: { label: string; excerpt: Test
   )
 }
 
-function Outcome({ result, addResult }: { result: FunctionTestResult; addResult: (() => void) | undefined }) {
+function Outcome({ result, supplied, addResult }: Pick<ResultProps, "result" | "supplied" | "addResult">) {
   const { outcome, durationMs } = result
   switch (outcome._tag) {
     case "Returned":
@@ -84,7 +83,9 @@ function Outcome({ result, addResult }: { result: FunctionTestResult; addResult:
             )
           }
         >
-          The test stopped there. Give that call a result, then run it again.
+          {supplied
+            ? "The test stopped there. That call has a result now: run it again."
+            : "The test stopped there. Give that call a result, then run it again."}
         </Alert>
       )
   }
@@ -174,16 +175,7 @@ const Given = memo(function Given({ result }: { result: FunctionTestResult }) {
   )
 })
 
-export function FixtureResult({
-  result,
-  outdated,
-  addResult
-}: {
-  result: FunctionTestResult
-  /** The function or the test was changed after it ran. */
-  outdated: boolean
-  addResult: (() => void) | undefined
-}) {
+export function FixtureResult({ result, outdated, supplied, addResult }: ResultProps) {
   return (
     <section aria-label="Test result" className="flex min-w-0 flex-col gap-3">
       {outdated && (
@@ -191,7 +183,7 @@ export function FixtureResult({
           Changed since this run. Run the test again to see what it does now.
         </p>
       )}
-      <Outcome result={result} addResult={addResult} />
+      <Outcome result={result} supplied={supplied} addResult={addResult} />
       <Given result={result} />
     </section>
   )

@@ -8,7 +8,10 @@ import { defineSlot } from "../../slots.tsx"
 export interface FunctionTestProps {
   /** What the boxes hold now, unsaved changes included; null while they don't make a valid function. */
   readonly definition: FunctionDefinition | null
-  /** The saved revision shown or being edited; null for a function not saved yet. */
+  /**
+   * The saved revision the editor shows now; null for a function not saved yet. Unsaved text may have
+   * been started from an earlier one.
+   */
   readonly revisionId: FunctionRevisionId | null
   /** Whether `definition` differs from that revision. */
   readonly unsaved: boolean

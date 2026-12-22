@@ -21,6 +21,7 @@ import {
   EMPTY_FIXTURES,
   type FixtureForm,
   fixtureKey,
+  laidOut,
   NEW_RESULT,
   newTool,
   readFixtures,
@@ -285,6 +286,27 @@ describe("the Test section", () => {
     expect(text()).toContain("Changed since this run.")
   })
 
+  it("shows the result it adds for a call past those shown, once", async () => {
+    answer = Effect.succeed(gave({ outcome: { _tag: "MissingResult", tool: "roll_dice", call: 11 } }))
+    kept.drafts.set(
+      "function-test:chat-1::local:check",
+      JSON.stringify({ input: "{}", tools: [{ ...newTool("roll_dice"), results: Array(10).fill(NEW_RESULT) }] })
+    )
+    await openTest()
+    await press("Run test")
+    const offer = () => host.querySelector<HTMLElement>('[role="alert"] button')
+    await act(async () => offer()!.click())
+    await settle()
+    expect(host.querySelector('[aria-label="Result 11"]')!.contains(document.activeElement)).toBe(true)
+    expect(offer()).toBeNull()
+    expect(text()).toContain("That call has a result now")
+    // Taken away again, it's offered again.
+    await press("Remove result 11")
+    expect(offer()).not.toBeNull()
+    await act(async () => host.querySelector<HTMLElement>('[role="checkbox"]')!.click())
+    expect(offer()).toBeNull()
+  })
+
   it("says where the code fails, and lists calls in order under the function that made them", async () => {
     answer = Effect.succeed(
       gave({
@@ -363,19 +385,6 @@ describe("the Test section", () => {
     await press("Run test")
     expect(text()).toContain("The test wasn’t runToo many scripts are running.")
   })
-
-  it("follows a new function to its saved one", async () => {
-    const made = { definition: define("return 1"), target: { kind: "branch", chatId, forkId: null } } as const
-    await openTest(props({ ...made, revisionId: null, unsaved: true }))
-    await type("Test input", '{"a":1}')
-    act(() => root.render(null))
-    await show(props({ ...made, revisionId: revision("r2") }))
-    expect(boxes("Test input")[0]!.value).toBe('{"a":1}')
-    expect([...kept.drafts.keys()]).toEqual(["function-test:chat-1::local:check"])
-    // Another function gets nothing.
-    await show(props({ definition: define("return 1", "other"), revisionId: revision("r3") }))
-    expect(boxes("Test input")[0]!.value).toBe("{}")
-  })
 })
 
 describe("the boxes as a request", () => {
@@ -389,6 +398,12 @@ describe("the boxes as a request", () => {
     const large = { ...newTool("a"), results: [{ ...NEW_RESULT, text: "x".repeat(MAX_TEST_DATA_BYTES) }] }
     expect([...form({ tools: [large] }).problems.keys()]).toEqual(["size"])
     expect([...form({ input: `{"a":${"[".repeat(70)}${"]".repeat(70)}}` }).problems.keys()]).toEqual(["input"])
+  })
+  it("refuses numbers JSON can't carry", () => {
+    expect([...form({ input: '{"a":[1e999]}' }).problems]).toEqual([["input", "A number in this is too large."]])
+    const data = { ...newTool("a"), results: [{ ...NEW_RESULT, data: "-1e999" }] }
+    expect([...form({ tools: [data] }).problems.keys()]).toEqual(["data:0:0"])
+    expect(form({ input: '{"a":1e308}' }).fixtures?.input).toEqual({ a: 1e308 })
   })
   it("adds a result to a tool, or the tool", () => {
     expect(withResultFor([], "a")).toEqual([newTool("a")])
@@ -410,5 +425,23 @@ describe("the boxes as a request", () => {
   })
   it("counts how deep calls are, whatever the parents say", () => {
     expect(callDepths([{ parent: null }, { parent: 0 }, { parent: 1 }, { parent: 9 }])).toEqual([0, 1, 2, 0])
+  })
+})
+
+describe("a value laid out", () => {
+  it("is indented when that isn't much longer, with brackets in its texts left alone", () => {
+    const value = { a: [1, { b: '[{,"\\' }], c: {} }
+    expect(laidOut(excerpt(JSON.stringify(value)))).toBe(JSON.stringify(value, null, 2))
+    const brackets = JSON.stringify([`"${"[".repeat(60_000)}`])
+    expect(laidOut(excerpt(brackets))).toBe(JSON.stringify(JSON.parse(brackets), null, 2))
+  })
+  it("is as it came when it's cut, or would grow far past its size", () => {
+    expect(laidOut({ text: '{"a":1}', bytes: 9000, cut: true })).toBe('{"a":1}')
+    const row = Array(32_000).fill(0).join()
+    const nested = `${"[".repeat(64)}${row}${"]".repeat(64)}`
+    expect(nested.length).toBeLessThanOrEqual(64 * 1024)
+    expect(laidOut(excerpt(nested))).toBe(nested)
+    const deep = `${"[".repeat(32_000)}${"]".repeat(32_000)}`
+    expect(laidOut(excerpt(deep))).toBe(deep)
   })
 })

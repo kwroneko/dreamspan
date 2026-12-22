@@ -5,13 +5,16 @@ import {
   type FunctionTestRequest,
   type FunctionTestResult,
   MAX_TEST_DATA_BYTES,
+  MAX_TOOL_NAME,
   type TestCall,
   testDataBytes,
   testDataTooDeep,
+  type TestExcerpt,
   type TestTool
 } from "@dreamspan/shared/functionTestApi.ts"
 import type { Effect } from "effect"
 import type { AppClient } from "../../rpc.ts"
+import { type CreatedFunction, placeOf } from "./created.ts"
 import type { FunctionTestProps } from "./testing.ts"
 
 /** Sends one test to the server. */
@@ -69,10 +72,17 @@ export const withResultFor = (tools: ReadonlyArray<ToolForm>, name: string): Rea
 type Fixtures = Pick<FunctionTestRequest, "input" | "tools">
 type Json = FunctionTestRequest["input"][string]
 
+/** Whether it holds a number JSON can't carry: `1e999` reads as infinity, and would be sent as null. */
+const holdsInfinity = (value: Json): boolean =>
+  typeof value === "number"
+    ? !Number.isFinite(value)
+    : typeof value === "object" && value !== null && Object.values(value).some(holdsInfinity)
+
 const readJson = (text: string): { readonly value: Json } | { readonly problem: string } => {
   try {
     const value = JSON.parse(text) as Json
-    return testDataTooDeep(value) ? { problem: "This is nested too deeply." } : { value }
+    if (testDataTooDeep(value)) return { problem: "This is nested too deeply." }
+    return holdsInfinity(value) ? { problem: "A number in this is too large." } : { value }
   } catch (error) {
     return { problem: `This isn’t valid JSON: ${error instanceof Error ? error.message : "it can’t be read"}.` }
   }
@@ -93,7 +103,8 @@ export const readFixtures = (
   const tools = form.tools.map((one, at): TestTool => {
     const tool = toolName(one.tool)
     if (tool === "") problems.set(`tool:${at}`, "Name the tool.")
-    else if (tool.length > 200) problems.set(`tool:${at}`, "A tool’s name has at most 200 characters.")
+    else if (tool.length > MAX_TOOL_NAME)
+      problems.set(`tool:${at}`, `A tool’s name has at most ${MAX_TOOL_NAME} characters.`)
     else if (names.has(tool)) problems.set(`tool:${at}`, "This tool is here already.")
     names.add(tool)
     const results = one.results.map((result, index): TestTool["results"][number] => {
@@ -126,9 +137,16 @@ export const requestOf = (
   ...fixtures
 })
 
-/** The branch, or the library. */
-export const placeOf = ({ target }: Pick<FunctionTestProps, "target">) =>
-  target.kind === "branch" ? `${target.chatId}:${target.forkId ?? ""}` : "library"
+type Target = FunctionTestProps["target"]
+const newKey = (target: Target) => `function-test:${placeOf(target)}:new`
+const savedKey = (target: Target, name: string) =>
+  `function-test:${placeOf(target)}:${target.kind === "library" ? target.functionId : `local:${name}`}`
+
+/** Where the test of a function just created is, and where it belongs now. */
+export const createdKeys = ({ target, name }: Pick<CreatedFunction, "target" | "name">) => ({
+  from: newKey(target),
+  to: savedKey(target, name)
+})
 
 /**
  * What a function's test is kept under, whatever revision is shown; null while its name isn't
@@ -136,11 +154,37 @@ export const placeOf = ({ target }: Pick<FunctionTestProps, "target">) =>
  */
 export const fixtureKey = (props: Omit<FunctionTestProps, "definition" | "unsaved">, name: string | null) => {
   const { target, attachment, revisionId } = props
-  const at = `function-test:${placeOf(props)}`
-  if (attachment !== undefined) return `${at}:attached:${attachment.functionId}`
-  if (target.kind === "library") return `${at}:${target.functionId ?? "new"}`
-  if (revisionId === null) return `${at}:new`
-  return name === null ? null : `${at}:local:${name}`
+  if (attachment !== undefined) return `function-test:${placeOf(target)}:attached:${attachment.functionId}`
+  if (target.kind === "library" ? target.functionId === null : revisionId === null) return newKey(target)
+  return target.kind === "branch" && name === null ? null : savedKey(target, name ?? "")
+}
+
+/** Characters a value is laid out in at most: 64 KiB of deeply nested JSON would take megabytes. */
+const MAX_LAID_OUT = 128 * 1024
+
+/** JSON laid out for reading when all of it is here and that isn't much longer; else as it came. */
+export const laidOut = ({ text, cut }: TestExcerpt) => {
+  if (cut) return text
+  // Counted before it's built, by the line each bracket and comma starts.
+  let size = text.length
+  let depth = 0
+  let inText = false
+  for (let at = 0; at < text.length && size <= MAX_LAID_OUT; at++) {
+    const char = text[at]
+    if (inText) {
+      if (char === "\\") at++
+      else if (char === '"') inText = false
+    } else if (char === '"') inText = true
+    else if (char === ":") size++
+    else if (char === "," || char === "{" || char === "[") size += 1 + 2 * (char === "," ? depth : ++depth)
+    else if (char === "}" || char === "]") size += 1 + 2 * --depth
+  }
+  if (size > MAX_LAID_OUT) return text
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2)
+  } catch {
+    return text
+  }
 }
 
 /** How deep in other functions' calls each one was made. */

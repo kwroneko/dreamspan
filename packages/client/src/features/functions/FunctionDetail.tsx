@@ -17,6 +17,7 @@ import { Icon } from "../../ui/Icon.tsx"
 import { InlinePanel, pressedButtonClass } from "../../ui/InlinePanel.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { Alert, Badge, Disclosure, EmptyState } from "../../ui/Surface.tsx"
+import { useFunctionCreated } from "./created.ts"
 import {
   agentName,
   type Branch,
@@ -158,6 +159,7 @@ const Actions = ({ children }: { children: ReactNode }) => (
 )
 
 function NewLocal({ ctx, open, branch }: DetailProps & { branch: Branch }) {
+  const created = useFunctionCreated()
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <Heading
@@ -180,7 +182,10 @@ function NewLocal({ ctx, open, branch }: DetailProps & { branch: Branch }) {
             })
           )
           ctx.changed()
-          if (result.ok) open({ view: "chat", item: { source: "local", name: definition.name } })
+          if (result.ok) {
+            created({ kind: "branch", ...branch.at }, definition.name)
+            open({ view: "chat", item: { source: "local", name: definition.name } })
+          }
           return result.ok
         }}
       />
@@ -189,6 +194,7 @@ function NewLocal({ ctx, open, branch }: DetailProps & { branch: Branch }) {
 }
 
 function NewLibraryFunction({ ctx, open }: DetailProps) {
+  const created = useFunctionCreated()
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <Heading title="New library function" meta="Nothing uses it until you attach it to a chat." />
@@ -205,8 +211,11 @@ function NewLibraryFunction({ ctx, open }: DetailProps) {
             client("ChangeLibraryFunction", { change: { _tag: "Create", definition } })
           )
           ctx.changed()
-          if (result.ok && result.value)
-            open({ view: "library", item: { source: "library", functionId: result.value.functionId } })
+          if (result.ok && result.value) {
+            const { functionId } = result.value
+            created({ kind: "library", functionId }, definition.name)
+            open({ view: "library", item: { source: "library", functionId } })
+          }
           return result.ok
         }}
       />

@@ -17,6 +17,8 @@ export const MAX_TEST_RESULTS = 256
 /** The input and every result, as JSON in UTF-8 bytes. */
 export const MAX_TEST_DATA_BYTES = 256 * 1024
 const MAX_TEST_DATA_DEPTH = 64
+/** The name of a tool, or of a function as it's called. */
+export const MAX_TOOL_NAME = 200
 /** Calls a trace lists, from the first. */
 const MAX_TEST_CALLS = 256
 /** One call's arguments or result, as shown. */
@@ -53,7 +55,7 @@ const TestResult = Schema.Union([
 /** A tool's answers: the first call gets the first one, and so on. */
 const TestTool = Schema.Struct({
   /** The exact name under `tools`. */
-  tool: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  tool: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_TOOL_NAME)),
   results: Schema.Array(TestResult).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_TEST_RESULTS)),
   /** Calls after the last result get it again. Without it they have none, which ends the test. */
   repeatLast: Schema.Boolean
@@ -77,7 +79,10 @@ const TestAttachment = Schema.Struct({ alias: FunctionName, functionId: Function
 const FunctionTestRequest = Schema.Struct({
   /** What to run: the editor's boxes as they are, saved or not. */
   definition: FunctionDefinition,
-  /** The saved revision it started from, which says whose place it takes; null for a new function. */
+  /**
+   * The function's saved revision the editor shows now, which says whose place it takes; null for a
+   * new function. Not what an unsaved `definition` was started from, which may be an earlier one.
+   */
   revisionId: Schema.NullOr(FunctionRevisionId),
   /** Where `fn` finds the other functions: a branch's own and attached ones, or the user's library. */
   target: Schema.Union([
@@ -104,10 +109,12 @@ const excerpt = (max: number) =>
 export type TestExcerpt = ReturnType<typeof excerpt>["Type"]
 
 const Message = Schema.String.check(Schema.isMaxLength(MAX_MESSAGE))
+/** What a script called may be no name at all: a longer one is cut. */
+const CalledName = Schema.String.check(Schema.isMaxLength(MAX_TOOL_NAME))
 const callFields = {
   /** The function call it was made in, by its place in the trace, always earlier; null: the tested function. */
   parent: Schema.NullOr(Schema.Natural),
-  name: Schema.String.check(Schema.isMaxLength(200)),
+  name: CalledName,
   /** As JSON. */
   args: excerpt(MAX_CALL_TEXT),
   /**
@@ -128,7 +135,7 @@ export type TestCall = typeof TestCall.Type
 
 /** Where in a body: `function` as it's called, null for the tested one. Lines and columns from 1. */
 const TestPlace = Schema.Struct({
-  function: Schema.NullOr(Schema.String),
+  function: Schema.NullOr(CalledName),
   line: Schema.Natural,
   column: Schema.NullOr(Schema.Natural)
 })
@@ -148,7 +155,7 @@ const TestOutcome = Schema.Union([
     at: Schema.NullOr(TestPlace)
   }),
   /** Its `call`th call of `tool` had no result. This ends the test, even if the code catches errors. */
-  Schema.Struct({ _tag: Schema.tag("MissingResult"), tool: Schema.String, call: Schema.Natural })
+  Schema.Struct({ _tag: Schema.tag("MissingResult"), tool: CalledName, call: Schema.Natural })
 ])
 
 export const FunctionTestResult = Schema.Struct({

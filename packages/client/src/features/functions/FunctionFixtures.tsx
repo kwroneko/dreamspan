@@ -3,7 +3,12 @@
 // and what's in the function's boxes then, saved or not. The test's own boxes are one durable
 // draft per function (editor/durable.tsx); what a run gave is kept only while it's shown.
 import { functionUses } from "@dreamspan/shared/functions.ts"
-import { type FunctionTestResult, MAX_TEST_RESULTS, MAX_TEST_TOOLS } from "@dreamspan/shared/functionTestApi.ts"
+import {
+  type FunctionTestResult,
+  MAX_TEST_RESULTS,
+  MAX_TEST_TOOLS,
+  MAX_TOOL_NAME
+} from "@dreamspan/shared/functionTestApi.ts"
 import { Deferred, Effect } from "effect"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { ErrorAlert, useAction } from "../../actions.tsx"
@@ -13,12 +18,14 @@ import { CodeEditor } from "../../ui/CodeEditor.tsx"
 import { Field, Fieldset, Input, Textarea } from "../../ui/Field.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Segmented } from "../../ui/Segmented.tsx"
+import { Loading } from "../../ui/Spinner.tsx"
 import { Alert, Disclosure } from "../../ui/Surface.tsx"
 import { IconButton } from "../../ui/Tooltip.tsx"
 import { useDurableForm, useOpenPlace } from "../editor/durable.tsx"
 import { UserDraftUndo } from "../editor/userDraft.tsx"
-import { definitionText } from "./definition.ts"
+import { type CreatedFunction, moveAgain, startMoving, stopMoving, useCreatedFunctions } from "./created.ts"
 import {
+  createdKeys,
   EMPTY_FIXTURES,
   type FixtureForm,
   fixtureKey,
@@ -26,7 +33,6 @@ import {
   moved,
   NEW_RESULT,
   newTool,
-  placeOf,
   readFixtures,
   replaced,
   requestOf,
@@ -43,18 +49,8 @@ import type { FunctionTestProps } from "./testing.ts"
 const DRAFT = "Function test"
 const useFixtureForm = (key: string) => useDurableForm<FixtureForm>(key, DRAFT, EMPTY_FIXTURES)
 type FixtureDraft = ReturnType<typeof useFixtureForm>
-const isEmpty = (form: FixtureForm) => JSON.stringify(form) === JSON.stringify(EMPTY_FIXTURES)
-
-/** The new function last tested in this tab: once created it's another function, and takes its test along. */
-interface LastNew {
-  readonly key: string
-  readonly place: string
-  readonly definition: string
-}
-let lastNew: LastNew | null = null
-const setLastNew = (next: LastNew | null) => {
-  lastNew = next
-}
+const isSame = (one: FixtureForm, other: FixtureForm) => JSON.stringify(one) === JSON.stringify(other)
+const isEmpty = (form: FixtureForm) => isSame(form, EMPTY_FIXTURES)
 
 export function FunctionFixtures(props: FunctionTestProps & { readonly runTest: RunFunctionTest }) {
   const [open, setOpen] = useOpenPlace("function-test")
@@ -62,20 +58,46 @@ export function FunctionFixtures(props: FunctionTestProps & { readonly runTest: 
   const [name, setName] = useState(props.definition?.name ?? null)
   if (props.definition !== null && props.definition.name !== name) setName(props.definition.name)
   const key = fixtureKey(props, name)
+  const [by] = useState(() => Symbol())
+  // A test on its way from or to this function: nothing is typed under either key until it's there.
+  const made = useCreatedFunctions().find((one) => {
+    const { from, to } = createdKeys(one)
+    return key === from || key === to
+  })
   return (
-    <Disclosure
-      title="Test"
-      lazy
-      open={open}
-      onOpenChange={setOpen}
-      hint="Try the code with an input and tool results you write. Real tools aren’t used."
-    >
-      {key === null ? (
-        <p className="text-sm text-muted">Fix what’s wrong in the function’s boxes to test it.</p>
-      ) : (
-        <Fixtures key={key} {...props} draftKey={key} />
+    <>
+      {/* Outside the disclosure: it moves whether or not anyone looks. */}
+      {made && (made.test.at === "waiting" || (made.test.at === "moving" && made.test.by === by)) && (
+        <MoveTest key={createdKeys(made).to} made={made} by={by} />
       )}
-    </Disclosure>
+      <Disclosure
+        title="Test"
+        lazy
+        open={open}
+        onOpenChange={setOpen}
+        hint="Try the code with an input and tool results you write. Real tools aren’t used."
+      >
+        {key === null ? (
+          <p className="text-sm text-muted">Fix what’s wrong in the function’s boxes to test it.</p>
+        ) : made === undefined ? (
+          <Fixtures key={key} {...props} draftKey={key} />
+        ) : made.test.at === "failed" ? (
+          <Alert
+            tone="danger"
+            title="A test couldn’t be moved"
+            actions={
+              <Button hint="Moves the test to its function." onClick={() => moveAgain(made)}>
+                Try again
+              </Button>
+            }
+          >
+            What you wrote to test {made.name} before creating it is kept, but isn’t with the function yet.
+          </Alert>
+        ) : (
+          <Loading label="Loading…" />
+        )}
+      </Disclosure>
+    </>
   )
 }
 
@@ -84,7 +106,7 @@ function Fixtures({
   runTest,
   ...props
 }: FunctionTestProps & { readonly runTest: RunFunctionTest; readonly draftKey: string }) {
-  const { definition, revisionId, unsaved } = props
+  const { definition } = props
   const form = useFixtureForm(draftKey)
   const { values } = form
   const { fixtures, problems } = readFixtures(values)
@@ -92,16 +114,7 @@ function Fixtures({
   const [tried, setTried] = useState(false)
   const shownProblems: FixtureProblems = tried ? problems : new Map()
 
-  const text = definition === null ? null : definitionText(definition)
-  const place = placeOf(props)
   const untouched = isEmpty(values)
-  useEffect(() => {
-    if (revisionId !== null || text === null) return
-    setLastNew(untouched ? null : { key: draftKey, place, definition: text })
-  }, [revisionId, text, untouched, draftKey, place])
-  const [from, setFrom] = useState(() =>
-    revisionId !== null && !unsaved && lastNew?.place === place && lastNew.definition === text ? lastNew.key : null
-  )
 
   const action = useAction()
   const [ran, setRan] = useState<{ readonly of: string; readonly result: FunctionTestResult } | null>(null)
@@ -127,10 +140,17 @@ function Fixtures({
   const toolsFull = full || values.tools.length >= MAX_TEST_TOOLS
   const names = new Set(values.tools.map(({ tool }) => toolName(tool)))
   const without = definition === null ? [] : functionUses(definition).tools.filter((tool) => !names.has(tool))
-  const missing = ran?.result.outcome._tag === "MissingResult" ? ran.result.outcome.tool : null
+  const missing = ran?.result.outcome._tag === "MissingResult" ? ran.result.outcome : null
+  const given = missing && values.tools.find(({ tool }) => toolName(tool) === missing.tool)
+  const supplied = missing !== null && !!given && (given.repeatLast || given.results.length >= missing.call)
+  // The result added for a missing call, which may be further down than those shown.
+  const [added, setAdded] = useState<AddedResult | null>(null)
+  const addMissing = (tool: string) => {
+    setTools(withResultFor(values.tools, tool))
+    setAdded({ tool, count: (given?.results.length ?? 0) + 1 })
+  }
   return (
     <>
-      {from !== null && <TakeAlong from={from} into={form} done={() => setFrom(null)} />}
       <Fieldset legend="Test input" about="The arguments, as a JSON object. The code gets them as args.">
         <CodeEditor
           label="Test input"
@@ -156,6 +176,7 @@ function Fixtures({
             index={index}
             problems={shownProblems}
             full={full}
+            added={added?.tool === toolName(tool.tool) ? added : null}
             edit={edit && ((next) => setTools(replaced(values.tools, index, next)))}
             remove={() => setTools(values.tools.filter((_, at) => at !== index))}
           />
@@ -204,7 +225,7 @@ function Fixtures({
       <div className="flex flex-wrap items-center gap-2">
         <Button
           pending={action.pending}
-          disabled={edit === undefined || from !== null}
+          disabled={edit === undefined}
           focusableWhenDisabled
           hint="Runs the code as it’s written now, once. Nothing is saved and no real tool is used."
           onClick={() => void run()}
@@ -248,9 +269,10 @@ function Fixtures({
         <FixtureResult
           result={ran.result}
           outdated={ran.of !== (request && JSON.stringify(request))}
+          supplied={supplied}
           addResult={
-            missing !== null && edit && !(names.has(missing) ? full : toolsFull)
-              ? () => setTools(withResultFor(values.tools, missing))
+            missing !== null && !supplied && edit && !(given ? full : toolsFull)
+              ? () => addMissing(missing.tool)
               : undefined
           }
         />
@@ -259,20 +281,40 @@ function Fixtures({
   )
 }
 
-/** Moves the test of a function just created to it, unless it has one, and ends the new function's. */
-function TakeAlong({ from, into, done }: { from: string; into: FixtureDraft; done: () => void }) {
+/**
+ * Gives a function just created what was written to test it as a new one, and ends the new one's, so
+ * that the next new function starts without it. Another test already kept under its name, of a
+ * function removed since, goes to the bin. What was written ends only once the server has it in its
+ * place: every step can be done again from what the last one left.
+ */
+const carry = async (source: FixtureDraft, into: FixtureDraft) => {
+  if (source.draft.error !== null || into.draft.error !== null) return false
+  const { values } = source
+  if (isEmpty(values)) return true
+  if (!isSame(into.values, values)) {
+    if (!(await into.discard())) return false
+    into.replace(values)
+  }
+  const kept = await into.kept()
+  if (!kept || !isSame(kept, values)) return false
+  return (await source.commit(async () => true)) && (await source.kept()) === null
+}
+
+/** Moves one test. Once begun it's finished, shown or not. */
+function MoveTest({ made, by }: { made: CreatedFunction; by: symbol }) {
+  const { from, to } = createdKeys(made)
   const source = useFixtureForm(from)
-  const take = useEffectEvent(() => {
-    if (isEmpty(into.values)) into.edit(source.values)
-    void source.commit(async () => true).then(done)
-  })
-  const taken = useRef(false)
+  const into = useFixtureForm(to)
   const ready = source.ready && into.ready
+  const start = useEffectEvent(() => {
+    if (!startMoving(made, by)) return
+    void carry(source, into).then(
+      (moved) => stopMoving(made, moved),
+      () => stopMoving(made, false)
+    )
+  })
   useEffect(() => {
-    if (!ready || taken.current) return
-    taken.current = true
-    setLastNew(null)
-    take()
+    if (ready) start()
   }, [ready])
   return null
 }
@@ -288,11 +330,18 @@ const Problem = ({ text }: { text: string | undefined }) =>
 const FIRST_RESULTS = 10
 const MORE_RESULTS = 25
 
+/** `count`: how many its tool has with it. */
+interface AddedResult {
+  readonly tool: string
+  readonly count: number
+}
+
 function ToolResults({
   tool,
   index,
   problems,
   full,
+  added,
   edit,
   remove
 }: {
@@ -301,10 +350,21 @@ function ToolResults({
   problems: FixtureProblems
   /** No room for another result. */
   full: boolean
+  /** Shown and focused when it changes. */
+  added: AddedResult | null
   edit: ((next: ToolForm) => void) | undefined
   remove: () => void
 }) {
   const [limit, setLimit] = useState(FIRST_RESULTS)
+  const [revealed, setRevealed] = useState<AddedResult | null>(null)
+  if (added !== revealed) {
+    setRevealed(added)
+    if (added !== null) setLimit(Math.max(limit, added.count))
+  }
+  const newest = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    if (added !== null) newest.current?.querySelector("textarea")?.focus()
+  }, [added])
   const { results } = tool
   const name = toolName(tool.tool)
   // One with a problem is shown however far down it is.
@@ -324,7 +384,7 @@ function ToolResults({
           <Input
             value={tool.tool}
             readOnly={edit === undefined}
-            maxLength={210}
+            maxLength={MAX_TOOL_NAME + 10}
             autoComplete="off"
             spellCheck={false}
             className="font-mono"
@@ -341,7 +401,7 @@ function ToolResults({
       </div>
       <ol className="flex min-w-0 flex-col gap-3">
         {results.slice(0, shown).map((result, at) => (
-          <li key={at} className="border-t border-border pt-3">
+          <li key={at} ref={at + 1 === added?.count ? newest : undefined} className="border-t border-border pt-3">
             <ResultBoxes
               result={result}
               number={at + 1}

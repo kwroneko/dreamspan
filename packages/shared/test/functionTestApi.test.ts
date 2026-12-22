@@ -10,6 +10,7 @@ import {
   MAX_TEST_DATA_BYTES,
   MAX_TEST_RESULTS,
   MAX_TEST_TOOLS,
+  MAX_TOOL_NAME,
   testDataTooDeep,
   type TestTool
 } from "../src/functionTestApi.ts"
@@ -74,6 +75,7 @@ describe("a request", () => {
   it("takes only an object of plain, shallow JSON as input", () => {
     expect(fits({ input: [1] })).toBe(false)
     expect(fits({ input: { at: () => 1 } })).toBe(false)
+    expect(fits({ input: { at: Infinity } })).toBe(false)
     let deep: unknown = 1
     for (let i = 0; i < 64; i++) deep = [deep]
     expect(testDataTooDeep(deep)).toBe(false)
@@ -105,6 +107,16 @@ describe("an answer", () => {
     expect(Schema.is(FunctionTestResult)(answer({ calls: Array(257).fill(one) }))).toBe(false)
     const long = { ...one, args: { text: "x".repeat(2049), bytes: 2049, cut: false } }
     expect(Schema.is(FunctionTestResult)(answer({ calls: [long] }))).toBe(false)
+  })
+  it("is bounded in the names it gives, which a script can make up", () => {
+    const named = (name: string) => [
+      { _tag: "MissingResult", tool: name, call: 1 },
+      { _tag: "Failed", kind: "error", message: "", at: { function: name, line: 1, column: null } }
+    ]
+    for (const outcome of named("x".repeat(MAX_TOOL_NAME)))
+      expect(Schema.is(FunctionTestResult)(answer({ outcome }))).toBe(true)
+    for (const outcome of named("x".repeat(MAX_TOOL_NAME + 1)))
+      expect(Schema.is(FunctionTestResult)(answer({ outcome }))).toBe(false)
   })
   it("has an error of its own for a server that can't run it", () => {
     expect(Schema.is(rpc.errorSchema)(new FunctionTestRefused({ reason: "busy", message: "Later" }))).toBe(true)

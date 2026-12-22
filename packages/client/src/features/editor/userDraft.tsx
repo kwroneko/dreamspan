@@ -762,6 +762,8 @@ export class UserDraftStore {
     })
   }
   acknowledge = () => this.update({ displaced: null })
+  /** The server's draft once everything typed so far was answered; undefined when some is kept only in this browser. */
+  settled = () => this.queue.then(() => (this.copy === null ? this.draft : undefined))
 }
 
 /**
@@ -822,6 +824,7 @@ export function useUserDraft(targetId: string, field: string, initialSaved: stri
     showHistory: store.history,
     restore: store.restore,
     acknowledge: store.acknowledge,
+    settled: store.settled,
     /** Brings back this tab's refused version: it becomes the draft, the one it replaces one step back. */
     restoreTabVersion: () => {
       if (state.refused) store.type(state.refused.content, saved)
