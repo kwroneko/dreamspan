@@ -23,7 +23,8 @@ export const makeBoardQueries = (sql: SqlClient.SqlClient) => {
     userId: UserId,
     at: { readonly chatId: ChatId; readonly forkId: ForkId | null; readonly leafSlotId: SlotId | null }
   ) {
-    const [fork] = yield* sql<ForkRow & { readonly chat_kind: string }>`SELECT f.*, c.kind AS chat_kind
+    const [fork] = yield* sql<ForkRow & { readonly chat_kind: string; readonly chat_status: string }>`
+      SELECT f.*, c.kind AS chat_kind, c.status AS chat_status
       FROM forks f JOIN chats c ON c.id = f.chat_id
       WHERE f.id = coalesce(${at.forkId}, c.current_fork_id) AND c.id = ${at.chatId} AND c.owner_user_id = ${userId}
         AND c.deleted_at IS NULL AND f.deleted_at IS NULL`
@@ -38,7 +39,9 @@ export const makeBoardQueries = (sql: SqlClient.SqlClient) => {
       slotId,
       end,
       /** Only a story has maps: a workshop reads none. */
-      story: chatKinds.get(fork.chat_kind)?.allowsOutside === false
+      story: chatKinds.get(fork.chat_kind)?.allowsOutside === false,
+      /** Still a new-chat page (db/pendingChats.ts), which a sweep can delete with all it has. */
+      pending: fork.chat_status === "pending"
     }
   })
 
@@ -76,5 +79,20 @@ export const makeBoardQueries = (sql: SqlClient.SqlClient) => {
       return { revision: boardRevision(boards), active: boards.active, boards: list } satisfies BoardSet
     })
 
-  return { positionOf, boardsAt, boardSet }
+  /**
+   * The length of that set as compact JSON in UTF-8, from the sizes kept with its documents and
+   * without reading one: a document is stored as canonical JSON, exactly as long as compact JSON.
+   */
+  const boardSetBytes = (chatId: ChatId, boards: StoryBoards) =>
+    Effect.map(
+      sql<{ bytes: number }>`SELECT coalesce(sum(b.byte_size), 0) AS bytes
+        FROM json_each(${JSON.stringify(boards.list.map((one) => one.doc))}) asked
+        CROSS JOIN story_boards b ON b.chat_id = ${chatId} AND b.id = asked.value`,
+      ([documents]) =>
+        Buffer.byteLength(JSON.stringify({ revision: boardRevision(boards), active: boards.active, boards: [] })) +
+        documents!.bytes +
+        Math.max(boards.list.length - 1, 0)
+    )
+
+  return { positionOf, boardsAt, boardSet, boardSetBytes }
 }

@@ -2,7 +2,7 @@
 // small `board.*` events naming it, so forks, swipes, Resume and deleted messages treat maps as they
 // do every other state. Each change names the revision it replaces, checked in its transaction.
 import type { Board, BoardChange } from "@dreamspan/shared/board.ts"
-import { boardMediaIds, boardSetProblem } from "@dreamspan/shared/boardEngine.ts"
+import { boardMediaIds, boardProblem, boardSetSizeProblem } from "@dreamspan/shared/boardEngine.ts"
 import { BoardRefused } from "@dreamspan/shared/boardsApi.ts"
 import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
@@ -35,7 +35,16 @@ interface Target {
 
 export const makeBoardWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts"]) => {
   const graph = makeGraphWrites(sql, drafts, false, false, true)
-  const { positionOf, boardsAt, boardSet } = makeBoardQueries(sql)
+  const { positionOf, boardsAt, boardSet, boardSetBytes } = makeBoardQueries(sql)
+
+  /** A document is checked once, as it comes in and before the transaction; a stored one never again. */
+  const checking =
+    (change: BoardChange) =>
+    <A, E, R>(write: Effect.Effect<A, E, R>) =>
+      Effect.suspend((): Effect.Effect<A, E | BoardRefused, R> => {
+        const problem = change.board === undefined ? null : boardProblem(change.board)
+        return problem === null ? write : Effect.fail(refuse("invalid", problem))
+      })
 
   /** Images a map shows are the account's from then on, so no cleanup takes one an earlier map has. */
   const holdImages = (userId: UserId, board: Board) =>
@@ -122,9 +131,12 @@ export const makeBoardWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts"])
 
     // Read back as everyone will; a refusal takes the whole change with it. Taking a map away is
     // never refused for what the others hold: swipes can bring more together than one save may.
-    const set = yield* boardSet(at.chatId, yield* boardsAt(at, versionId), operation)
-    const problem = board === undefined ? null : boardSetProblem(set)
-    if (problem !== null) return yield* refuse("limit", problem, current)
+    const after = yield* boardsAt(at, versionId)
+    if (board !== undefined && after !== undefined) {
+      const problem = boardSetSizeProblem(after.list.length, yield* boardSetBytes(at.chatId, after))
+      if (problem !== null) return yield* refuse("limit", problem, current)
+    }
+    const set = yield* boardSet(at.chatId, after, operation)
     return { set, changed: set.revision !== current }
   })
 
@@ -133,6 +145,9 @@ export const makeBoardWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts"])
       Effect.gen(function* () {
         const position = yield* positionOf(userId, { chatId, forkId, leafSlotId })
         if (!position.story) return yield* refuse("read_only", "Only a story has maps.")
+        // Saving doesn't start the chat, so a sweep of unused new-chat pages would take the map.
+        if (position.pending)
+          return yield* refuse("read_only", "Start the chat before saving a map: it has no first message yet.")
         if (position.slotId !== position.end)
           return yield* refuse(
             "stale",
@@ -140,7 +155,7 @@ export const makeBoardWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts"])
             boardRevision(yield* boardsAt({ ...position, slotId: position.end }))
           )
         return yield* applyChange(userId, position, change, "ChangeBoard")
-      }).pipe(transaction(sql, "ChangeBoard")),
+      }).pipe(transaction(sql, "ChangeBoard"), checking(change)),
 
     ApplyBoardEffect: ({ userId, rolloutId, toolCallId, change, result }) =>
       Effect.gen(function* () {
@@ -181,6 +196,6 @@ export const makeBoardWrites = (sql: SqlClient.SqlClient, drafts: Bin["drafts"])
           created_at: Date.now()
         })}`
         return set
-      }).pipe(transaction(sql, "ApplyBoardEffect"))
+      }).pipe(transaction(sql, "ApplyBoardEffect"), checking(change))
   } satisfies Partial<Parameters<typeof WriteOps.of>[0]>
 }

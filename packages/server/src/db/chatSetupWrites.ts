@@ -41,7 +41,7 @@ import type { Bin } from "./bin.ts"
 import { chatStateAt, loadLiveCards } from "./cards.ts"
 import { forkRecency } from "./forks.ts"
 import { eraseUnreachable } from "./functionPurge.ts"
-import { selectedIn, slotDeletedIn, nextSeq, writeSelect } from "./forkState.ts"
+import { selectedIn, selectionIn, slotDeletedIn, nextSeq, writeSelect } from "./forkState.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
 import { LeafMoved, NotFound, StaleWrite, type WriteOps } from "./ops.ts"
 import { chatQueue, ownedQueued, type QueuedRow, queuedLibrary, toQueued } from "./queueRows.ts"
@@ -1393,18 +1393,17 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
               }>`
                 SELECT key, scope, value_json, origin_ref, fork_id, created_at FROM state_events WHERE slot_id = ${row.slot_id} ORDER BY seq`
               if (events.length && safe.parent_slot_id) {
-                const [parent] = yield* sql<{
-                  selected_version_id: string
-                }>`SELECT selected_version_id FROM slots WHERE id = ${safe.parent_slot_id}`
                 const [last] = yield* sql<{
                   n: number
                 }>`SELECT coalesce(max(seq), -1) + 1 AS n FROM state_events WHERE slot_id = ${safe.parent_slot_id}`
-                for (const [i, event] of events.entries())
+                for (const [i, event] of events.entries()) {
+                  // Each goes to the swipe its own branch shows there: another's would never apply.
+                  const parent = yield* selectionIn(sql, event.fork_id, safe.parent_slot_id)
                   yield* sql`INSERT INTO state_events ${sql.insert({
                     id: uuidv7(),
                     chat_id: slot!.chat_id,
                     slot_id: safe.parent_slot_id,
-                    version_id: parent!.selected_version_id,
+                    version_id: parent!.version_id,
                     seq: last!.n + i,
                     key: event.key,
                     scope: event.scope,
@@ -1415,6 +1414,7 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
                     fork_seq: event.fork_id ? yield* nextSeq(sql, slot!.chat_id) : null,
                     created_at: event.created_at
                   })}`
+                }
               }
               yield* sql`UPDATE forks SET tip_slot_id = ${safe.parent_slot_id}, row_version = row_version + 1 WHERE tip_slot_id = ${row.slot_id}`
               yield* sql`UPDATE rollouts SET slot_id = ${safe.parent_slot_id} WHERE slot_id = ${row.slot_id}`
@@ -1453,13 +1453,14 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
               // With no message before it to take its state changes, they went with it.
               if (safe.parent_slot_id === null) yield* eraseUnreachable(sql, slot!.chat_id)
               const queue = safe.parent_slot_id ? yield* afterReply(safe.parent_slot_id, "reply") : nothing
-              const [parent] = safe.parent_slot_id
-                ? yield* sql<{
-                    selected_version_id: string
-                  }>`SELECT selected_version_id FROM slots WHERE id = ${safe.parent_slot_id}`
-                : []
+              const [run] = yield* sql<{
+                fork_id: string | null
+              }>`SELECT fork_id FROM rollouts WHERE id = ${row.rollout_id}`
+              const parent = safe.parent_slot_id
+                ? yield* selectionIn(sql, run?.fork_id ?? null, safe.parent_slot_id)
+                : null
               const last = parent
-                ? toVersion(yield* graph.ownedVersion(userId, parent.selected_version_id as VersionId, false))
+                ? toVersion(yield* graph.ownedVersion(userId, parent.version_id as VersionId, false))
                 : version
               return { version: last, chatId: slot!.chat_id as ChatId, ...queue, removedSlotId: row.slot_id as SlotId }
             }

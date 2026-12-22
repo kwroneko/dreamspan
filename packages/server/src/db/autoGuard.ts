@@ -412,6 +412,7 @@ const own = (sql: SqlClient.SqlClient, guard: GuardRow, by: Actor) =>
       "StartRollout",
       "FinishRollout",
       "ApplyRolloutEffect",
+      "ApplyBoardEffect",
       "DeclareRolloutPresence",
       "PostRolloutMessage",
       "PickSpeaker",
