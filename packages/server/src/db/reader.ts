@@ -53,6 +53,7 @@ import { makeWorkflowReadHandlers } from "./workflowReads.ts"
 import { makeAgentTurnReadHandlers } from "./agentTurnReads.ts"
 import { makeThinkingPreservationReadHandlers } from "./thinkingPreservation.ts"
 import { makeMcpReadHandlers } from "./mcpReads.ts"
+import { makeFunctionReadHandlers } from "./functionReads.ts"
 import { makeReadHandlers } from "./reads.ts"
 import { makeStImportReadHandlers } from "./stImportReads.ts"
 import { makeStImportPlanReadHandlers } from "./stImportPlanReads.ts"
@@ -109,6 +110,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                 makeWorkshopAttachReadHandlers,
                 makePluginReadHandlers,
                 makeMcpReadHandlers,
+                makeFunctionReadHandlers,
                 makeFileVersionReadHandlers,
                 makeFileShareReadHandlers,
                 makeWorkingFolderReadHandlers,
@@ -150,6 +152,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                 attached,
                 plugins,
                 mcp,
+                functions,
                 fileVersions,
                 fileShares,
                 workingFolders,
@@ -199,6 +202,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                         ...attached,
                         ...plugins,
                         ...mcp,
+                        ...functions,
                         ...fileVersions,
                         ...fileShares,
                         ...workingFolders,

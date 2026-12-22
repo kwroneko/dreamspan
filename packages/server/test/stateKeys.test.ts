@@ -106,7 +106,13 @@ const oracle: { readonly [K in StateEventData["key"]]?: Expected } = {
   // Written only by CreateWorkshop and the fork hook (pairing), and by the version insert (story_at).
   // A chat's first fork has the chat's id.
   "workshop.paired": { value: (t) => ({ fork: t.chat }), creationOnly: true },
-  "workshop.story_at": { value: (t) => ({ leaf: t.chat }), creationOnly: true }
+  "workshop.story_at": { value: (t) => ({ leaf: t.chat }), creationOnly: true },
+  // Written only by the function operations, which check what they name (storedFunctions.test.ts).
+  "function.bind": { value: (t) => ({ name: "check", function: t.chat, revision: t.chat }), creationOnly: true },
+  "function.attach": {
+    value: (t) => ({ alias: "check", function: t.chat, revision: t.chat, agent: null }),
+    creationOnly: true
+  }
 }
 
 const kinds: ReadonlyArray<EntityKind> = ["card", "preset", "lorebook", "note", "preset_overlay", "workflow"]

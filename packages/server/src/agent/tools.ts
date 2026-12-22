@@ -402,7 +402,9 @@ export const USER_ONLY_WRITES = [
   "RequestToolApproval",
   "SettleToolApproval",
   "RemoveLibraryGrant",
-  "SetNoteAudience"
+  "SetNoteAudience",
+  "ChangeBranchFunction",
+  "ChangeLibraryFunction"
 ] as const
 export type ToolWriter = Omit<Writer["Service"], (typeof USER_ONLY_WRITES)[number]>
 

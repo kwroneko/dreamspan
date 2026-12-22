@@ -724,6 +724,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 return (req: Parameters<Writer["Service"]["ApplyRolloutEffect"]>[0]) =>
                   target.ApplyRolloutEffect({ ...req, toolCallId: scopedCallId(req.toolCallId) })
               }
+              if (key === "ApplyFunctionEffect") {
+                return (req: Parameters<Writer["Service"]["ApplyFunctionEffect"]>[0]) =>
+                  target.ApplyFunctionEffect({ ...req, toolCallId: scopedCallId(req.toolCallId) })
+              }
               if (key === "AttachRolloutImage") {
                 return (req: Parameters<Writer["Service"]["AttachRolloutImage"]>[0]) =>
                   target.AttachRolloutImage({ ...req, toolCallId: scopedCallId(req.toolCallId) })

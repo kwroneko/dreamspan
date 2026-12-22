@@ -36,7 +36,9 @@ export const storageKinds = makeRegistry<StorageKind>([
       "file.create",
       "shell.run",
       // A subagent's isolated copy kept with its changes (spec/SUBAGENTS.md §3.3): target kind `folder`.
-      "subagent.copy"
+      "subagent.copy",
+      // A workshop's change to the function library (db/functionWrites.ts): target kind `function`.
+      "function.change"
     ]
   },
   // Who or what made a file's earlier content (spec/FILES-AND-ENVIRONMENT.md §1.3).
@@ -46,6 +48,7 @@ export const storageKinds = makeRegistry<StorageKind>([
     values: ["upload", "editor", "agent", "command", "restore", "delete", "attachment"]
   },
   { id: "changeset_groups.origin", values: ["user", "agent"] },
+  { id: "js_function_revisions.origin", values: ["user", "agent"] },
   {
     id: "bin_items.kind",
     values: [

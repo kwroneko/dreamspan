@@ -28,16 +28,24 @@ const eventsOnPath = <A extends StateEventRow>(
   columns: string,
   shown: ReadonlyArray<PathPiece> | null = null,
   /** Only these keys (the change markers' read); null: every key. */
-  keys: ReadonlyArray<string> | null = null
+  keys: ReadonlyArray<string> | null = null,
+  /** This version stands for its message, shown or not: what the reply being written sees. */
+  as: string | null = null
 ) => {
   const view = fork ?? sql`(SELECT current_fork_id FROM chats WHERE id = ${chatId})`
+  const attached = attachedApplies(sql, view, "s", "ev.version_id")
   return sql<A>`
     ${shown === null ? pathEvents(sql, chatId, slotId) : displayEvents(sql, chatId, shown)}
     SELECT ${sql.literal(columns)}
     FROM path_events ev LEFT JOIN slots s ON s.id = ev.slot_id
     WHERE ${eventApplies(sql, view, "ev")}
       AND (ev.slot_id IS NULL OR NOT ${slotDeletedIn(sql, view, "s")})
-      AND ${attachedApplies(sql, view, "s", "ev.version_id")}
+      AND ${
+        as === null
+          ? attached
+          : sql`(ev.version_id = ${as} OR (${attached} AND (ev.version_id IS NULL
+              OR ev.slot_id IS NOT (SELECT slot_id FROM version_records WHERE id = ${as}))))`
+      }
       AND ${keys === null ? sql`1` : sql`ev.key IN ${sql.in(keys)}`}
     ORDER BY ${sql.literal(shown === null ? eventOrder("ev") : eventOrder("ev", "ev.position"))}`
 }
@@ -90,6 +98,38 @@ export const stateOfKeys = (
       })) as ReadonlyArray<FoldableEvent>
     ) satisfies ChatState
   })
+
+/**
+ * The stored-function events (`function.*`) on the fork's display path through `slotId`, in fold
+ * order. `versionId`: as the reply of that version sees them, its own included when another swipe
+ * is shown by now, and no other swipe's of its message.
+ */
+export const functionEventsThrough = (
+  sql: SqlClient.SqlClient,
+  chatId: ChatId,
+  slotId: SlotId | null,
+  fork: string,
+  versionId: string | null
+) =>
+  Effect.flatMap(displayIn(sql, chatId, slotId, fork), (shown) =>
+    eventsOnPath<StateEventRow>(
+      sql,
+      chatId,
+      slotId,
+      fork,
+      "ev.key, ev.scope, ev.value_json",
+      shown,
+      FUNCTION_KEYS,
+      versionId
+    )
+  )
+const FUNCTION_KEYS = [
+  "function.bind",
+  "function.remove",
+  "function.archive",
+  "function.attach",
+  "function.detach"
+] satisfies ReadonlyArray<StateEventData["key"]>
 
 /** The same branch projection as StateEventsAt, rechecked inside the writer transaction. */
 export const tasksStillMatch = (
