@@ -1,6 +1,7 @@
 import { serverEnvironment } from "./serverEnvironment.ts"
 import { fileURLToPath } from "node:url"
 import { Config, Context, Layer, Schema } from "effect"
+import { javaScriptConfig } from "./agent/javascript/limits.ts"
 
 const defaultClientDist = fileURLToPath(new URL("../../client/dist", import.meta.url))
 
@@ -143,7 +144,9 @@ const AppConfigFromEnv = Config.all({
   mcpLocalPrograms: Config.String(serverEnvironment.MCP_LOCAL_PROGRAMS).pipe(
     Config.withDefault("off"),
     Config.map((value) => value === "on")
-  )
+  ),
+  /** What agent scripts may use (agent/javascript/limits.ts). */
+  javaScript: javaScriptConfig
 })
 
 export type AppConfigShape = Config.Success<typeof AppConfigFromEnv>

@@ -40,7 +40,12 @@ const workers = objectStrings(join(server, "scripts/build-workers.ts"), "WORKERS
 const dockerfile = readFileSync(join(root, "Dockerfile"), "utf8")
 const command = JSON.parse(dockerfile.match(/^CMD (.+)$/m)![1]!) as Array<string>
 if (command.length !== 2 || command[0] !== "node") throw new Error("Review the production CMD entry")
-const ENTRIES = [join(root, command[1]!), ...workers.map(([, source]) => join(server, "src", source))]
+const ENTRIES = [
+  join(root, command[1]!),
+  ...workers.map(([, source]) => join(server, "src", source)),
+  // Shipped and checked in the image, though no tool offers it yet (ARCHITECTURE.md "Agent JavaScript runtime").
+  join(server, "src/agent/javascript/runtime.ts")
+]
 const pluginEntries = Object.values(
   JSON.parse(readFileSync(join(root, "packages/plugin-api/package.json"), "utf8")).exports as Record<string, string>
 ).map((source) => join(root, "packages/plugin-api", source))
@@ -404,6 +409,10 @@ const readReviews: Record<string, { reason: string; expressions: Array<string> }
   },
   "packages/server/src/plugins/processSupervisor.ts": {
     reason: "Only the checked child PID in /proc; sampled RSS limit, no process discovery.",
+    expressions: ['readFile(`/proc/${child.pid}/status`, "utf8")']
+  },
+  "packages/server/src/agent/javascript/runtime.ts": {
+    reason: "Only the script helper's own PID in /proc; sampled RSS limit, no process discovery.",
     expressions: ['readFile(`/proc/${child.pid}/status`, "utf8")']
   },
   "packages/server/src/plugins/repo.ts": {

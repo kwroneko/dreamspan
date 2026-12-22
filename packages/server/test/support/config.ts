@@ -53,6 +53,7 @@ export const testConfig = (overrides: Partial<AppConfigShape> = {}): AppConfigSh
   thumbnailWorkers: 1,
   dbAllowNetworkFs: false,
   shellPassPauseMs: 0,
+  javaScript: { memoryMb: 256, totalMemoryMb: 2048, activeSeconds: 15 },
   // The run's own bundles unless TEST_DB_WORKERS=source (bundles.ts); tests of the source
   // entry points ask for source.
   dbWorkers: testWorkerMode,

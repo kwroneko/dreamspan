@@ -1,0 +1,108 @@
+// The private protocol between the server and a script's helper process: length-prefixed
+// frames over the helper's stdin and stdout. A frame is two big-endian lengths, a small JSON
+// header, and a payload, usually JSON text the script or a tool produced. Lengths are checked
+// before anything is collected, since the server treats the helper as untrusted.
+import type { JavaScriptLimits } from "./limits.ts"
+
+const MAX_HEADER = 16_384
+
+/**
+ * QuickJS checks this itself and throws an error the script can catch. V8's stack, which its
+ * WebAssembly also uses, must be larger (`V8_STACK_KB`), or deep recursion ends the script
+ * instead. Windows gives a process 1 MiB of stack, so there both stay small.
+ */
+export const GUEST_STACK_BYTES = process.platform === "win32" ? 192 * 1024 : 512 * 1024
+export const V8_STACK_KB = process.platform === "win32" ? 984 : 3900
+
+/** WebAssembly memory above the guest's heap limit: the interpreter, and text on its way in or out. */
+export const WASM_HEADROOM_BYTES = 96 * 2 ** 20
+
+export interface Frame {
+  readonly header: unknown
+  readonly payload: string
+}
+
+/** The payload of the first frame to the helper. */
+export interface Start {
+  readonly code: string
+  readonly bootstrap: string
+  readonly names: ReadonlyArray<string>
+  readonly limits: JavaScriptLimits
+}
+
+export type ToHelper =
+  { readonly type: "start" } | { readonly type: "result"; readonly id: number; readonly ok: boolean }
+
+/** `idle`: nothing left to run until another result, having received `results` of them. */
+export type FromHelper =
+  | { readonly type: "call"; readonly id: number; readonly name: string }
+  | { readonly type: "log" }
+  | { readonly type: "image" }
+  | { readonly type: "idle"; readonly results: number; readonly memoryBytes: number }
+  | { readonly type: "done"; readonly outcome: "value" | "empty" | "error" }
+
+const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
+
+/** The header as a message, or undefined when it isn't one. */
+export const fromHelper = (header: unknown): FromHelper | undefined => {
+  if (typeof header !== "object" || header === null) return undefined
+  const { type, id, name, results, memoryBytes, outcome } = header as Record<string, unknown>
+  switch (type) {
+    case "call":
+      return count(id) && typeof name === "string" ? { type, id, name } : undefined
+    case "log":
+    case "image":
+      return { type }
+    case "idle":
+      return count(results) && count(memoryBytes) ? { type, results, memoryBytes } : undefined
+    case "done":
+      return outcome === "value" || outcome === "empty" || outcome === "error" ? { type, outcome } : undefined
+    default:
+      return undefined
+  }
+}
+
+export const encodeFrame = (header: ToHelper | FromHelper, payload = ""): Buffer => {
+  const head = Buffer.from(JSON.stringify(header))
+  const size = Buffer.byteLength(payload)
+  const frame = Buffer.allocUnsafe(8 + head.length + size)
+  frame.writeUInt32BE(head.length, 0)
+  frame.writeUInt32BE(size, 4)
+  head.copy(frame, 8)
+  frame.write(payload, 8 + head.length)
+  return frame
+}
+
+export class FrameReader {
+  #chunks: Array<Buffer> = []
+  #size = 0
+  /** Bytes to wait for before looking again, so a large frame's chunks are joined once. */
+  #need = 8
+  readonly #maxPayload: number
+
+  constructor(maxPayload: number) {
+    this.#maxPayload = maxPayload
+  }
+
+  /** The frames this chunk completes. Throws on one that is oversized or has no JSON header. */
+  *push(chunk: Buffer): Generator<Frame> {
+    this.#chunks.push(chunk)
+    this.#size += chunk.length
+    while (this.#size >= this.#need) {
+      const all = this.#chunks.length === 1 ? this.#chunks[0]! : Buffer.concat(this.#chunks)
+      this.#chunks = [all]
+      const head = 8 + all.readUInt32BE(0)
+      const payload = all.readUInt32BE(4)
+      if (head - 8 > MAX_HEADER || payload > this.#maxPayload) throw new RangeError("Oversized frame")
+      if (all.length < head + payload) {
+        this.#need = head + payload
+        return
+      }
+      const rest = all.subarray(head + payload)
+      this.#chunks = [rest]
+      this.#size = rest.length
+      this.#need = 8
+      yield { header: JSON.parse(all.toString("utf8", 8, head)), payload: all.toString("utf8", head, head + payload) }
+    }
+  }
+}
