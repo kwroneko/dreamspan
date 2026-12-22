@@ -27,6 +27,31 @@ export const tokensBetween = (
   countText?: (text: string) => number
 ) => snapshot.request.messages.slice(from, to + 1).reduce((sum, message) => sum + tokensOf(message, countText), 0)
 
+/**
+ * The snapshot of a turn of several stages is from before its Reply's JavaScript guidance was known,
+ * and its captured wire has that guidance. This puts it where it was sent, so that the messages,
+ * breakpoints and pieces count as the wire's do. Unchanged when the wire has no message of its own for it.
+ */
+export const withSentGuidance = (snapshot: ContextSnapshot, guidance: string): ContextSnapshot => {
+  const { request, pieces, wire } = snapshot
+  const at = wire?.messages.find((m) => m.content === guidance)?.inputs[0]
+  if (at === undefined || request.messages.some((m) => m.content === guidance)) return snapshot
+  const moved = (index: number) => (index < at ? index : index + 1)
+  return {
+    ...snapshot,
+    request: {
+      ...request,
+      messages: [
+        ...request.messages.slice(0, at),
+        { role: "system", content: guidance },
+        ...request.messages.slice(at)
+      ],
+      breakpoints: request.breakpoints.map((b) => ({ ...b, message: moved(b.message) }))
+    },
+    pieces: pieces.map((piece) => ({ ...piece, messages: piece.messages.map(moved) }))
+  }
+}
+
 const same = (
   a: Pick<WireContext["messages"][number], "role" | "content" | "name">,
   b: Pick<WireContext["messages"][number], "role" | "content" | "name"> | undefined

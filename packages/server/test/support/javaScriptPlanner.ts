@@ -2,12 +2,13 @@
 // Synthetic data only.
 import { DatabaseSync } from "node:sqlite"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
-import type { SlotId, VersionId } from "@dreamspan/shared/chat.ts"
+import type { Chat, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { valueField } from "@dreamspan/shared/editing.ts"
 import type { JavaScriptMode } from "@dreamspan/shared/javaScriptMode.ts"
 import type { StateEventData } from "@dreamspan/shared/state.ts"
+import { assert } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { type RunJavaScript, savedStageJavaScript } from "../../src/agent/javaScript.ts"
 import type { AgentRun } from "../../src/agent/session.ts"
@@ -333,3 +334,31 @@ export const sidecar = (events: ReadonlyArray<ChatEvent>, versionId: VersionId, 
   events.flatMap((e) => (e._tag === "Sidecar" && e.versionId === versionId && e.stageId === stageId ? [e] : [])).at(-1)
 export const sidecarEnded = (events: ReadonlyArray<ChatEvent>, versionId: VersionId, stageId: string) =>
   eventually(() => ["done", "failed"].includes(sidecar(events, versionId, stageId)?.status ?? ""))
+
+/** A tool no catalog takes, since `tools.then` would make the namespace a promise: an inherited mode becomes Off. */
+export const unusableTool = Effect.gen(function* () {
+  const { rolloutTools } = yield* ExecutionRegistry
+  yield* rolloutTools.register({ ...rolloutTools.get("roll_dice")!, id: "then" })
+})
+
+/** What the context chip counts, and the request it opens, on a branch. */
+export const nextEstimate = (
+  api: Api,
+  chat: Chat,
+  forkId: Chat["currentForkId"] = chat.currentForkId,
+  leafSlotId: SlotId | null = null
+) =>
+  Effect.gen(function* () {
+    const { id: userId } = yield* api.Whoami()
+    const reader = yield* Reader
+    const at = { userId, chatId: chat.id, forkId, leafSlotId, javaScriptAvailable: true }
+    const { builtAt: _builtAt, ...shown } = (yield* reader.NextRequest(at))!
+    const request = JSON.stringify(shown)
+    const { size, warmth } = yield* reader.CacheWarmth(at)
+    assert.strictEqual(
+      size!.tokens,
+      shown.messages.reduce((sum, m) => sum + m.tokens, 0),
+      "the chip counts the request it opens"
+    )
+    return { request, tokens: size!.tokens, changed: warmth?.changed ?? null }
+  })

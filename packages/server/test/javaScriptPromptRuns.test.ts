@@ -4,7 +4,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { DatabaseSync } from "node:sqlite"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
-import type { Chat, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
+import type { SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import type { ChatState } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
@@ -24,13 +24,15 @@ import {
   chooseMode,
   DICE,
   ended,
+  nextEstimate,
   record,
   rowVersion,
   savedSnapshot,
   server,
   setup,
   sidecarEnded,
-  stage
+  stage,
+  unusableTool
 } from "./support/javaScriptPlanner.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import type { Recorded } from "./support/mockProvider.ts"
@@ -59,12 +61,6 @@ const swipe = (
     })
     return yield* ended(events, again.version.id)
   })
-
-/** A tool no catalog takes, since `tools.then` would make the namespace a promise: an inherited mode becomes Off. */
-const unusableTool = Effect.gen(function* () {
-  const { rolloutTools } = yield* ExecutionRegistry
-  yield* rolloutTools.register({ ...rolloutTools.get("roll_dice")!, id: "then" })
-})
 
 /** The Workshop's planner with its tools changed, by the state where a turn stands. */
 const workshopPlan = (change: (tools: ReadonlyArray<string>, state: ChatState) => ReadonlyArray<string>) =>
@@ -399,50 +395,28 @@ describe("Resume", () => {
 })
 
 describe("the next request's estimate", () => {
-  /** What the chip counts and what its request shows, on a branch. */
-  const next = (
-    api: Api,
-    chat: Chat,
-    forkId: Chat["currentForkId"] = chat.currentForkId,
-    leafSlotId: SlotId | null = null
-  ) =>
-    Effect.gen(function* () {
-      const { id: userId } = yield* api.Whoami()
-      const reader = yield* Reader
-      const at = { userId, chatId: chat.id, forkId, leafSlotId, javaScriptAvailable: true }
-      const { builtAt: _builtAt, ...shown } = (yield* reader.NextRequest(at))!
-      const request = JSON.stringify(shown)
-      const { size, warmth } = yield* reader.CacheWarmth(at)
-      assert.strictEqual(
-        size!.tokens,
-        shown.messages.reduce((sum, m) => sum + m.tokens, 0),
-        "the chip counts the request it opens"
-      )
-      return { request, tokens: size!.tokens, changed: warmth?.changed ?? null }
-    })
-
   it.live("has the guidance under Only, in the chip and its request, and none once that's off", () => {
     const dataDir = tempDir("javascript-prompt")
     return Effect.gen(function* () {
       const { api, story } = yield* setup
       yield* account(api, "only")
       const { chat } = yield* story([stage({ id: "reply", ...DICE })])
-      const only = yield* next(api, chat)
+      const only = yield* nextEstimate(api, chat)
       assert.include(only.request, START)
       assert.include(only.request, "roll_dice")
       const preview = yield* api.GetNextRequest({ chatId: chat.id, leafSlotId: null })
       assert.include(JSON.stringify(preview), START)
       yield* account(api, "off")
-      const off = yield* next(api, chat)
+      const off = yield* nextEstimate(api, chat)
       assert.notInclude(off.request, START)
       assert.isBelow(off.tokens, only.tokens)
       assert.notInclude(JSON.stringify(yield* api.GetNextRequest({ chatId: chat.id, leafSlotId: null })), START)
       // The stage's own choice decides over the account's.
       yield* chooseMode(api, "reply", "only")
-      assert.deepStrictEqual((yield* next(api, chat)).tokens, only.tokens)
+      assert.deepStrictEqual((yield* nextEstimate(api, chat)).tokens, only.tokens)
       yield* account(api, "only")
       yield* chooseMode(api, "reply", "off")
-      assert.strictEqual((yield* next(api, chat)).request.includes(START), false)
+      assert.strictEqual((yield* nextEstimate(api, chat)).request.includes(START), false)
     }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
   })
 
@@ -453,7 +427,7 @@ describe("the next request's estimate", () => {
       yield* unusableTool
       yield* account(api, "only")
       const { chat, events, version } = yield* story([stage({ id: "reply", ...DICE })])
-      const main = yield* next(api, chat)
+      const main = yield* nextEstimate(api, chat)
       assert.include(main.request, "roll_dice")
       // Another branch's newer reply has a tool no script can use, so it fell back to Off.
       const { fork } = yield* api.CreateFork({
@@ -466,12 +440,12 @@ describe("the next request's estimate", () => {
         api.Generate({ chatId: chat.id, forkId: fork.id, parentSlotId: version.slotId, branch: false })
       )).entry
       yield* ended(events, other.id)
-      const fell = yield* next(api, chat, fork.id, other.slotId)
+      const fell = yield* nextEstimate(api, chat, fork.id, other.slotId)
       assert.notInclude(fell.request, START)
       yield* account(api, "off")
-      assert.deepStrictEqual(yield* next(api, chat, fork.id, other.slotId), fell)
+      assert.deepStrictEqual(yield* nextEstimate(api, chat, fork.id, other.slotId), fell)
       yield* account(api, "only")
-      const again = yield* next(api, chat, chat.currentForkId, version.slotId)
+      const again = yield* nextEstimate(api, chat, chat.currentForkId, version.slotId)
       assert.deepStrictEqual([again.request, again.tokens], [main.request, main.tokens])
     }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
   })
@@ -502,11 +476,11 @@ describe("the next request's estimate", () => {
             FROM llm_requests ORDER BY started_at LIMIT 1`
         }
       ])
-      const at = yield* next(api, chat)
+      const at = yield* nextEstimate(api, chat)
       assert.include(at.request, guidance)
       assert.notInclude(at.request, START)
       yield* account(api, "off")
-      assert.notInclude((yield* next(api, chat)).request, guidance)
+      assert.notInclude((yield* nextEstimate(api, chat)).request, guidance)
     }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
   })
 })
