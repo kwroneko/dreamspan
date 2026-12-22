@@ -1227,8 +1227,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       /**
        * Whether an image a script chose may be seen here now, asked when it is first shown and each
        * time its result is given again, by `run_js` or from its receipt. It asks the user nothing.
+       * Fails where that can't be read: the image isn't shown then, and isn't called gone either.
        */
-      const imageAllowed = (image: ScriptImageAccess): Effect.Effect<boolean> =>
+      const imageAllowed = (image: ScriptImageAccess): Effect.Effect<boolean, unknown> =>
         Effect.gen(function* () {
           const tool = callable.has(image.tool) ? runTools.find((t) => t.id === image.tool) : undefined
           if (!tool || tool[nestedCaller] || !admits(tool.effect)) return false
@@ -1238,14 +1239,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           if (!(yield* stillAllowed({ ...access, reader: run.reader }, tool, { asks: authorize === undefined })))
             return false
           return yield* run.scriptHost?.imageAllowed?.(image) ?? Effect.succeed(true)
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.as(
-              Effect.logWarning(`checking whether a script's image may be shown failed (${failureKind(cause)})`),
-              false
-            )
-          )
-        )
+        })
       /** What this run's scripts keep between them. Set before the first script can start. */
       let scratch: ScratchActor | undefined
       const scriptTool =

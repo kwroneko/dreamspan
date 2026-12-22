@@ -206,6 +206,17 @@ export const makePermit = ({ reader, writer, ...access }: PermitDeps): Permit =>
   Object.assign(permitWith({ reader, writer, ...access }), { access })
 
 /**
+ * What a story allows now, read once. Fails where it can't be read: a call then goes by no servers
+ * or by the frozen choices (`readMcpAccess`), neither of which says what is so now.
+ */
+const storyNow = (story: NonNullable<PermitDeps["story"]>) =>
+  Effect.gen(function* () {
+    const bindings = story.workflowBindingsNow ? yield* story.workflowBindingsNow : null
+    if (bindings !== null) return { mcpChoices: story.mcpChoices, workflowBindingsNow: Effect.succeed(bindings) }
+    return { mcpChoices: story.choicesNow ? yield* story.choicesNow : story.mcpChoices }
+  })
+
+/**
  * Whether what this tool gave earlier may still be seen, by the access its calls go by now: the same
  * grants, servers and live bindings, where a permit would refuse the call outright. It never asks the
  * user anything, and a grant that asks first counts unless `asks` is false (a run that can't ask).
@@ -232,7 +243,9 @@ export const stillAllowed = (
       const modes = needed.map((id) => resolveMode(deps.registries, grants, id, effect))
       if (modes.some((mode) => mode === "off" || (mode === "ask" && !asks))) return false
     }
-    return mcp === undefined || (yield* readMcpAccess(deps))(mcp).standing === "allowed"
+    if (mcp === undefined) return true
+    const story = deps.story && (yield* storyNow(deps.story))
+    return (yield* readMcpAccess({ ...deps, ...(story ? { story } : {}) }))(mcp).standing === "allowed"
   })
 
 /**
