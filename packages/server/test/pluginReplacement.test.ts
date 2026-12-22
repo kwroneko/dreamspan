@@ -212,3 +212,30 @@ it("a copied read-only note tool cannot obtain a switch or storage method", () =
       expect(yield* registry.get("list_notes")!.execute({} as never, {})).toEqual({ text: "safe" })
     })
   ))
+
+it("a copied tool may return JSON data; data that isn't plain JSON is left out and the text stands", () =>
+  inScope((scope) =>
+    Effect.gen(function* () {
+      const { listNotes } = yield* Effect.promise(() => import("../src/agent/tools/notes.ts"))
+      const { listNotes: part } = yield* Effect.promise(() => import("../src/agent/tools/notesPart.ts"))
+      const registry = makeRegistry([listNotes])
+      let faults = 0
+      const handles = declaredHandles(
+        manifest(["server:rolloutTools", "server:notes"], ["rolloutTools:list_notes"]),
+        "server",
+        { rolloutTools: registry },
+        scope,
+        new Map(),
+        () => {
+          faults++
+        }
+      ) as { rolloutTools: { register: (entry: unknown) => Effect.Effect<void, unknown> } }
+      let data: unknown = { notes: [{ id: "n1" }] }
+      yield* handles.rolloutTools.register({ ...part, execute: () => Effect.sync(() => ({ text: "safe", data })) })
+      const call = registry.get("list_notes")!.execute({} as never, {})
+      expect(yield* call).toEqual({ text: "safe", data })
+      data = { run: () => "host" }
+      expect(yield* call).toEqual({ text: "safe", dataOmitted: "unsupported" })
+      expect(faults).toBe(0)
+    })
+  ))

@@ -5,12 +5,13 @@ import {
   type StoryToolV1,
   type StoryMessageV1 as PathMessage,
   type PrivateStoryV1 as PrivateHistory,
-  type StorySummaryV1 as SummaryNode
+  type StorySummaryV1 as SummaryNode,
+  type StoryToolResultV1
 } from "../../../../plugin-api/src/server.ts"
 type Address = number | string
 const JOINED_READ_REFUSAL = "History tools are unavailable for this separate thread view."
 const PRIVATE_EMPTY = "No earlier messages match."
-const safely = <E>(_tool: string, run: Effect.Effect<{ readonly text: string; readonly isError?: boolean }, E>) => run
+const safely = <E>(_tool: string, run: Effect.Effect<StoryToolResultV1, E>) => run
 const wordsOf = (query: string) =>
   query
     .toLowerCase()
@@ -48,6 +49,15 @@ const place = (m: PathMessage) => {
 
 export const line = (m: PathMessage) =>
   m.joined?.summary ? `${place(m)}: ${m.content}` : `${place(m)}, ${m.speaker}: ${m.content}`
+
+/** Which message it is and who wrote it, for scripts: only what `place` and `line` show. */
+const messageRef = (m: PathMessage) => ({
+  message: m.n,
+  ...(m.address ? { address: m.address } : {}),
+  ...(m.joined?.summary ? {} : { speaker: m.speaker }),
+  ...(m.joined && !m.address ? { joined: { ...m.joined } } : {})
+})
+export const messageData = (m: PathMessage) => ({ ...messageRef(m), content: m.content })
 
 /** A tool's failure as text the model can act on; storage errors never reach the loop. */
 const privateIndex = (read: PrivateHistory, address: Address) =>
@@ -92,7 +102,7 @@ export const searchChat: StoryToolV1<{
           if (privateRead.refused) return { text: JOINED_READ_REFUSAL, isError: true }
           const before =
             before_message === undefined ? privateRead.messages.length : privateIndex(privateRead, before_message)
-          if (before < 0) return { text: PRIVATE_EMPTY }
+          if (before < 0) return { text: PRIVATE_EMPTY, data: { matches: [] } }
           const hits = privateRead.messages
             .slice(0, before)
             .toReversed()
@@ -102,10 +112,11 @@ export const searchChat: StoryToolV1<{
             text: hits.length
               ? hits.map((m) => `${place(m)}, ${m.speaker}: ${excerpt(m.content, words)}`).join("\n") +
                 "\n[Pass the v… address to read_messages or before_message.]"
-              : PRIVATE_EMPTY
+              : PRIVATE_EMPTY,
+            data: { matches: hits.map((m) => ({ ...messageRef(m), excerpt: excerpt(m.content, words) })) }
           }
         }
-        if (typeof before_message === "string") return { text: PRIVATE_EMPTY }
+        if (typeof before_message === "string") return { text: PRIVATE_EMPTY, data: { matches: [] } }
         // The indexed reader returns null for every chat containing a merge. Keep ordinary
         // no-merge searches indexed; a joined view must pass the same guard before any output.
         const path = indexed === null ? yield* context.messages : []
@@ -122,7 +133,7 @@ export const searchChat: StoryToolV1<{
               matches(m.content, words)
           )
           .slice(0, Math.min(limit, 20))
-        if (hits.length === 0) return { text: `No earlier messages match “${query}”.` }
+        if (hits.length === 0) return { text: `No earlier messages match “${query}”.`, data: { matches: [] } }
         return {
           text: hits
             .map((m) =>
@@ -130,7 +141,8 @@ export const searchChat: StoryToolV1<{
                 ? `${place(m)}: ${excerpt(m.content, words)}`
                 : `${place(m)}, ${m.speaker}: ${excerpt(m.content, words)}`
             )
-            .join("\n")
+            .join("\n"),
+          data: { matches: hits.map((m) => ({ ...messageRef(m), excerpt: excerpt(m.content, words) })) }
         }
       })
     )
@@ -162,11 +174,15 @@ export const readMessages: StoryToolV1<{
         if (privateRead !== null) {
           if (privateRead.refused) return { text: JOINED_READ_REFUSAL, isError: true }
           const at = privateIndex(privateRead, from)
-          if (at < 0 || joined_from !== undefined) return { text: PRIVATE_EMPTY }
+          if (at < 0 || joined_from !== undefined) return { text: PRIVATE_EMPTY, data: { messages: [] } }
           const rows = privateRead.messages.slice(at, at + Math.min(count, 20))
-          return { text: rows.length ? rows.map(line).join("\n\n") : PRIVATE_EMPTY }
+          return {
+            text: rows.length ? rows.map(line).join("\n\n") : PRIVATE_EMPTY,
+            data: { messages: rows.map(messageData) }
+          }
         }
-        if (typeof from === "string" || typeof joined_from === "string") return { text: PRIVATE_EMPTY }
+        if (typeof from === "string" || typeof joined_from === "string")
+          return { text: PRIVATE_EMPTY, data: { messages: [] } }
         const messages = yield* context.messages
         const last = messages.at(-1)?.n ?? 0
         const read = messages
@@ -182,7 +198,7 @@ export const readMessages: StoryToolV1<{
             text: last === 0 ? "There are no earlier messages." : `The earlier messages end at message ${last}.`,
             isError: true
           }
-        return { text: read.map(line).join("\n\n") }
+        return { text: read.map(line).join("\n\n"), data: { messages: read.map(messageData) } }
       })
     )
 }
@@ -199,6 +215,15 @@ const summaryPlace = (s: SummaryNode) =>
   s.joined
     ? `Messages ${s.from}–${s.to} of “${s.joined.title}” (joined at message ${s.joined.at})`
     : `Messages ${s.from}–${s.to}`
+
+/** Which summary it is, for scripts; a joined one's range is in the thread or chat it came from. */
+const summaryRef = (s: SummaryNode) => ({
+  id: s.id,
+  level: s.level,
+  from: s.from,
+  to: s.to,
+  ...(s.joined ? { joined: { title: s.joined.title, message: s.joined.at } } : {})
+})
 
 const range = (text: string) => {
   const found = /(\d+)\D+(\d+)/.exec(text) ?? /(\d+)/.exec(text)
@@ -252,14 +277,17 @@ export const expandSummary: StoryToolV1<{
               : "This chat has no summaries.",
             isError: true
           }
-        const parts = node.joined
-          ? node.joined.messages.map(line)
+        const messagesIn = node.joined
+          ? node.joined.messages
           : node.level <= 1
-            ? (yield* context.messages).filter((m) => m.n >= node.from && m.n <= node.to).map(line)
-            : tree
-                .filter((s) => node.children.includes(s.id))
-                .toSorted((a, b) => node.children.indexOf(a.id) - node.children.indexOf(b.id))
-                .map((s) => `<summary level="${s.level}" from="${s.from}" to="${s.to}">\n${s.content}\n</summary>`)
+            ? (yield* context.messages).filter((m) => m.n >= node.from && m.n <= node.to)
+            : null
+        const summariesIn = tree
+          .filter((s) => messagesIn === null && node.children.includes(s.id))
+          .toSorted((a, b) => node.children.indexOf(a.id) - node.children.indexOf(b.id))
+        const parts =
+          messagesIn?.map(line) ??
+          summariesIn.map((s) => `<summary level="${s.level}" from="${s.from}" to="${s.to}">\n${s.content}\n</summary>`)
         const shown: Array<string> = []
         let used = 0
         for (const part of parts) {
@@ -269,7 +297,16 @@ export const expandSummary: StoryToolV1<{
         }
         const left = parts.length - shown.length
         return {
-          text: `${shown.join("\n\n")}${left > 0 ? `\n\n[${left} more left out: ask for a higher max_tokens, or read_messages.]` : ""}`
+          text: `${shown.join("\n\n")}${left > 0 ? `\n\n[${left} more left out: ask for a higher max_tokens, or read_messages.]` : ""}`,
+          data: {
+            summary: summaryRef(node),
+            ...(messagesIn
+              ? { messages: messagesIn.slice(0, shown.length).map(messageData) }
+              : {
+                  summaries: summariesIn.slice(0, shown.length).map((s) => ({ ...summaryRef(s), content: s.content }))
+                }),
+            leftOut: left
+          }
         }
       })
     )
@@ -295,15 +332,16 @@ export const searchSummaries: StoryToolV1<{ readonly query: string; readonly lim
         const words = wordsOf(query)
         if (words.length === 0) return { text: "Give some words to search for.", isError: true }
         const tree = yield* context.summaries
-        if (tree.length === 0) return { text: "This chat has no summaries." }
+        if (tree.length === 0) return { text: "This chat has no summaries.", data: { matches: [] } }
         // The most detailed first: a first-level match names the shortest range.
         const hits = tree
           .filter((s) => matches(s.content, words))
           .toSorted((a, b) => a.level - b.level || b.from - a.from)
           .slice(0, Math.min(limit, 20))
-        if (hits.length === 0) return { text: `No summaries match “${query}”.` }
+        if (hits.length === 0) return { text: `No summaries match “${query}”.`, data: { matches: [] } }
         return {
-          text: hits.map((s) => `${summaryPlace(s)} (level ${s.level}): ${excerpt(s.content, words)}`).join("\n")
+          text: hits.map((s) => `${summaryPlace(s)} (level ${s.level}): ${excerpt(s.content, words)}`).join("\n"),
+          data: { matches: hits.map((s) => ({ ...summaryRef(s), excerpt: excerpt(s.content, words) })) }
         }
       })
     )

@@ -8,8 +8,10 @@ import type { ApprovalPrompt } from "@dreamspan/shared/agent.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { writeFileSync } from "node:fs"
 import { foldState } from "@dreamspan/shared/state.ts"
+import { decodeToolData } from "@dreamspan/shared/toolData.ts"
 import { Effect, Stream } from "effect"
 import { Reader, Writer } from "../src/db/Database.ts"
+import { projectToolOutput } from "../src/agent/javascript/results.ts"
 import { storyTools } from "../src/agent/tools/history.ts"
 import { type ToolContext, type RolloutTool, toolWriter } from "../src/agent/tools.ts"
 import { planToolLoading } from "../src/agent/loadingPlan.ts"
@@ -238,6 +240,25 @@ describe("side chat", () => {
         assert.strictEqual(output.text.match(/<\/story_excerpt>/g)?.length, 1)
         assert.strictEqual(Buffer.from(output.text).toString(), output.text, "a page survives UTF-8 transport")
         pages.push(quoted(output.text))
+        // A script gets the page itself, and where the next one starts.
+        const { dataOnly: _, ...executed } = output
+        for (const [shape, framed] of [
+          [output, undefined],
+          [executed, false]
+        ] as const) {
+          const projected = projectToolOutput({
+            callId: "child",
+            output: shape,
+            ...(framed === undefined ? {} : { framed }),
+            registerImage: () => undefined
+          })
+          assert.isTrue(projected.ok)
+          if (!projected.ok) return
+          assert.strictEqual(projected.result.text, decodeToolData(quoted(output.text)))
+          const more = /\[More: repeat with offset=(\d+)\.\]/.exec(output.text)
+          assert.deepStrictEqual(projected.result.next, more ? { offset: Number(more[1]) } : undefined)
+          assert.strictEqual(projected.result.truncated, more ? true : undefined)
+        }
         const next = /\[More: repeat with offset=(\d+)\.\]/.exec(output.text)
         if (!next) break
         assert.isAbove(Number(next[1]), offset)

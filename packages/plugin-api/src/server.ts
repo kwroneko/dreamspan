@@ -19,6 +19,15 @@ export interface PluginToolContext {
   readonly leafSlotId: string | null
   readonly viewers: ReadonlyArray<string> | null
 }
+/**
+ * What a rollout tool returns: the text a model reads and, optionally, the same result as plain
+ * JSON for the assistant's scripts. Leave `data` out and scripts get the text alone.
+ */
+export interface StoryToolResultV1 {
+  readonly text: string
+  readonly isError?: boolean
+  readonly data?: unknown
+}
 export interface PluginTool {
   readonly source?: string
   readonly id: string
@@ -28,10 +37,7 @@ export interface PluginTool {
   readonly capability?: string
   readonly effect: "read" | "chat_state" | "external" | "library" | "setup" | "outside"
   readonly parameters: Readonly<Record<string, unknown>> | TSchema
-  readonly execute: (
-    context: PluginToolContext,
-    args: unknown
-  ) => Effect.Effect<{ readonly text: string; readonly isError?: boolean }>
+  readonly execute: (context: PluginToolContext, args: unknown) => Effect.Effect<StoryToolResultV1>
 }
 /** Only the cast before this reply; no database clients, providers or credentials. */
 export interface PresenceContext {
@@ -57,10 +63,7 @@ export interface PresenceTool extends Omit<PluginTool, "execute" | "effect" | "c
   /** The host preserves the built-in state-write permission, receipts and Undo. */
   readonly effect: "chat_state"
   readonly summarize: (args: PresenceArgs) => string
-  readonly execute: (
-    context: PresenceContext,
-    args: PresenceArgs
-  ) => Effect.Effect<{ readonly text: string; readonly isError?: boolean }, unknown>
+  readonly execute: (context: PresenceContext, args: PresenceArgs) => Effect.Effect<StoryToolResultV1, unknown>
 }
 export interface PluginCommand {
   readonly id: string
@@ -186,10 +189,7 @@ export interface StoryToolV1<A = never> extends Omit<PluginTool, "execute" | "ef
   readonly id: "search_chat" | "read_messages" | "expand_summary" | "search_summaries"
   readonly effect: "read"
   readonly summarize?: (args: A) => string
-  readonly execute: (
-    context: HistoryContextV1,
-    args: A
-  ) => Effect.Effect<{ readonly text: string; readonly isError?: boolean }, unknown>
+  readonly execute: (context: HistoryContextV1, args: A) => Effect.Effect<StoryToolResultV1, unknown>
 }
 
 export interface NoteViewV1 {
@@ -216,18 +216,12 @@ export interface NoteReadToolV1<A = never> extends Omit<PluginTool, "execute" | 
   readonly id: "list_notes"
   readonly effect: "read"
   readonly summarize?: (args: A) => string
-  readonly execute: (
-    context: NotesReadContextV1,
-    args: A
-  ) => Effect.Effect<{ readonly text: string; readonly isError?: boolean }, unknown>
+  readonly execute: (context: NotesReadContextV1, args: A) => Effect.Effect<StoryToolResultV1, unknown>
 }
 export interface NoteSwitchToolV1<A = never> extends Omit<PluginTool, "execute" | "effect" | "capability"> {
   readonly id: "switch_note"
   readonly effect: "chat_state"
   readonly summarize?: (args: A) => string
-  readonly execute: (
-    context: NotesContextV1,
-    args: A
-  ) => Effect.Effect<{ readonly text: string; readonly isError?: boolean }, unknown>
+  readonly execute: (context: NotesContextV1, args: A) => Effect.Effect<StoryToolResultV1, unknown>
 }
 export type NoteToolV1<A = never> = NoteReadToolV1<A> | NoteSwitchToolV1<A>
