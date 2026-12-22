@@ -1,5 +1,5 @@
-import { type FrozenJavaScript, offeredTools } from "../agent/javascript/wireOffer.ts"
-import type { JavaScriptAssembly } from "../assembler/javaScriptPrompt.ts"
+import { offeredTools } from "../agent/javascript/wireOffer.ts"
+import { type JavaScriptAssembly, javaScriptAssembly } from "../assembler/javaScriptPrompt.ts"
 import { isStretchView } from "./knowers.ts"
 import { blockedSummaries, combinedNotes, excludedNotes, noteAccess, noteAudiencesAt } from "./lcmNotes.ts"
 import { summaryTip } from "./lcmStage.ts"
@@ -11,6 +11,7 @@ import { backlogChunk, planningContext, summaryChunkBudget } from "./lcmModelBud
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
 import { workshopText, workshopTranscript } from "./workshopTranscript.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
+import { type SentRecords, sentReplyJavaScript, type ToldSnapshot } from "./nextJavaScript.ts"
 import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
 import { activePathSlots, findValidMidRunCompactionOnPath, validCompactionsOnPath } from "./thinkingPreservation.ts"
 import { compactionScopeForModel, nativeCompactionStrategy, selectActiveCompaction } from "../providers/compaction.ts"
@@ -867,42 +868,63 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         }
         if (liveWorkshopPrefix || (liveReplyCompaction && !context)) {
           const rolloutKind = liveWorkshopPrefix ? "workshop" : "generation"
-          const [latestRollout] = yield* sql<{
-            context_snapshot_json: string | null
-            context_snapshot_blob: Uint8Array | null
-          }>`
-            SELECT p.context_snapshot_json, p.context_snapshot_blob
+          // `turn`: a message's own run, not a background stage or subagent it started.
+          const newestRun = (turn: boolean) =>
+            sql<{
+              spawned_by_rollout_id: string | null
+              context_snapshot_json: string | null
+              context_snapshot_blob: Uint8Array | null
+              sent_context_json: string | null
+              sent_context_blob: Uint8Array | null
+            }>`
+            SELECT r.spawned_by_rollout_id, p.context_snapshot_json, p.context_snapshot_blob,
+              p.sent_context_json, p.sent_context_blob
             FROM rollouts r JOIN rollout_payloads p ON p.rollout_id = r.id
             WHERE r.chat_id = ${job.chatId} AND r.kind = ${rolloutKind} AND r.status NOT IN ('created', 'running')
-            ORDER BY r.started_at DESC, r.id DESC LIMIT 1`
-          const prevSnap = latestRollout
-            ? yield* hydratePayloadValue<{
-                readonly agentAssembly?: ContextSnapshot["agentAssembly"]
-                readonly request?: {
-                  readonly agent?: { readonly instructions?: string; readonly facts?: WorkshopFacts }
-                }
-                readonly agent?: {
-                  readonly tools?: ReadonlyArray<FrozenTool>
-                  readonly javaScript?: { readonly wire?: FrozenJavaScript | null }
-                }
-              }>(sql, latestRollout.context_snapshot_json, latestRollout.context_snapshot_blob).pipe(
-                Effect.orElseSucceed(() => null)
-              )
-            : null
-          // The definitions the run was sent: its cached prefix starts with them.
-          const wire = prevSnap?.agent?.javaScript?.wire ?? null
-          const sentTools = offeredTools(prevSnap?.agent?.tools ?? [], [], wire, wire?.tool)
-          const ranWith = prevSnap?.agentAssembly?.javaScript
-          if (ranWith?.guidance !== undefined) liveJavaScript = ranWith
+              ${turn ? sql`AND r.spawned_by_rollout_id IS NULL` : sql``}
+            ORDER BY r.started_at DESC, r.id DESC LIMIT 1`.pipe(Effect.map((rows) => rows[0]))
+          const snapshotOf = (run: Effect.Success<ReturnType<typeof newestRun>>) =>
+            run
+              ? hydratePayloadValue<
+                  ToldSnapshot & {
+                    readonly request?: {
+                      readonly agent?: { readonly instructions?: string; readonly facts?: WorkshopFacts }
+                    }
+                    readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool> }
+                  }
+                >(sql, run.context_snapshot_json, run.context_snapshot_blob).pipe(Effect.orElseSucceed(() => null))
+              : Effect.succeed(null)
+          const latestRollout = yield* newestRun(false)
+          const prevSnap = yield* snapshotOf(latestRollout)
           if (liveWorkshopPrefix) {
+            // The definitions the run was sent: its cached prefix starts with them.
+            const wire = prevSnap?.agent?.javaScript?.wire ?? null
+            const ranWith = prevSnap?.agentAssembly?.javaScript
+            if (ranWith?.guidance !== undefined) liveJavaScript = ranWith
             const saved = prevSnap?.agentAssembly ?? prevSnap?.request?.agent
             liveWorkshopAgent = {
               instructions: saved?.instructions ?? "",
               ...(saved?.facts ? { facts: saved.facts } : {}),
-              tools: sentTools
+              tools: offeredTools(prevSnap?.agent?.tools ?? [], [], wire, wire?.tool)
             }
           } else {
-            liveReplyTools = sentTools
+            // Only a Reply's record says how the story's prefix was sent, whatever its turn started
+            // after it. The snapshot of a turn of several stages has all of their tools, so the Reply's
+            // own offer is in its plan (`offered`). Without a plan the tools are the snapshot's.
+            const spawned = latestRollout !== undefined && latestRollout.spawned_by_rollout_id !== null
+            const turn = spawned ? yield* newestRun(true) : latestRollout
+            const turnSnap = spawned ? yield* snapshotOf(turn) : prevSnap
+            const record = yield* sentReplyJavaScript(
+              turnSnap,
+              hydratePayloadValue<SentRecords>(sql, turn?.sent_context_json, turn?.sent_context_blob),
+              turnSnap?.agent?.stageId
+            )
+            const wire = record?.wire ?? null
+            liveReplyTools = wire
+              ? offeredTools(record?.offered ?? turnSnap?.agent?.tools ?? [], [], wire, wire.tool)
+              : (prevSnap?.agent?.tools ?? [])
+            const told = javaScriptAssembly(record).javaScript
+            if (told?.guidance !== undefined) liveJavaScript = told
           }
         }
         const transcript =

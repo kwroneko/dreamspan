@@ -43,7 +43,14 @@ import type { ReplySections } from "@dreamspan/shared/replySections.ts"
 import { BUILTIN_PRESET_LABEL } from "@dreamspan/shared/generation.ts"
 import type { EffectivePreset } from "@dreamspan/shared/inspectorApi.ts"
 import { wireContext } from "../assembler/wire.ts"
-import { lastBreakpoint, prefixChange, speakerPrefixChange, tokensBetween } from "../assembler/warmth.ts"
+import {
+  lastBreakpoint,
+  prefixChange,
+  speakerPrefixChange,
+  tokensBetween,
+  withSentGuidance
+} from "../assembler/warmth.ts"
+import { javaScriptGuidance } from "../assembler/javaScriptPrompt.ts"
 import { bestEffortCache, documentedCacheMinimum } from "../providers/cachePolicy.ts"
 import { nextImages, estimateImage } from "../assembler/imageTokens.ts"
 import { budgetOrigins } from "../assembler/budget.ts"
@@ -71,7 +78,16 @@ import { previousStartIn, selectedStageRun } from "./historyStart.ts"
 import { historyGap, sentSummaryNotes } from "./historyGap.ts"
 import { displayThrough } from "./displayPath.ts"
 import { readDefaults, readGlobalRegex } from "./generationSettings.ts"
-import { type LastRequest, nextJavaScript, shownLeaf, toldAssembly, type ToldRun } from "./nextJavaScript.ts"
+import {
+  type LastRequest,
+  nextJavaScript,
+  shownLeaf,
+  toldAssembly,
+  type ToldRun,
+  type SentRecords,
+  sentReplyJavaScript,
+  type ToldSnapshot
+} from "./nextJavaScript.ts"
 import { readWorkflowThinkingInfo } from "./workflowReads.ts"
 import { readCardPromptUse, readLorebookPresets } from "./lorebookSettings.ts"
 import { makeDisplayPrefsReadHandlers } from "./displayPrefs.ts"
@@ -272,16 +288,21 @@ const nextRunOf = (
   models: NextRun["models"]
 ): NextRun => ({ speaker, cards, model, models, told })
 
+/** Its sent context as stored, which may hold no request (`sentWire`). Decoded when first asked for, once. */
+const lastSentOf = (sql: SqlClient.SqlClient, last: Effect.Success<ReturnType<typeof lastRequestOf>>) =>
+  Effect.cached(hydratePayloadValue<WireContext & SentRecords>(sql, last?.sent_context_json, last?.sent_context_blob))
 const toldRequest = (
   last: Effect.Success<ReturnType<typeof lastRequestOf>>,
-  snapshot: ContextSnapshot | null
+  snapshot: ContextSnapshot | null,
+  sent: LastRequest["sent"]
 ): LastRequest | null =>
   last
     ? {
         rolloutId: last.rollout_id,
         leafSlotId: last.leaf_slot_id,
         startedAt: last.started_at,
-        snapshot
+        snapshot,
+        sent
       }
     : null
 
@@ -599,6 +620,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           ...(warmWorkflowInfo ? { workflowKey: warmWorkflowInfo.workflowKey } : {})
         })
         const saved = last ? yield* hydratePayloadValue<ContextSnapshot>(sql, last.snapshot, last.snapshot_blob) : null
+        const lastSent = yield* lastSentOf(sql, last)
         const { told, only } = planned
           ? { told: planned, only: false }
           : yield* nextJavaScript(sql, {
@@ -609,7 +631,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
               available: javaScriptAvailable === true,
               account: warmDefaults.javaScript,
               reply: warmWorkflowInfo,
-              last: toldRequest(last, saved)
+              last: toldRequest(last, saved, lastSent)
             })
         const next = yield* assembler
           .assemble({
@@ -815,13 +837,15 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           return { ...boundary, warmth: null }
         }
         // One whose capture was lost can still hold how its stages call their tools: no request.
-        const savedWire = sentWire(
-          yield* hydratePayloadValue<WireContext>(sql, last.sent_context_json, last.sent_context_blob)
-        )
-        const previous: ContextSnapshot = {
+        const savedWire = sentWire(yield* lastSent)
+        const captured: ContextSnapshot = {
           ...saved,
           ...(savedWire ? { wire: savedWire } : {})
         }
+        const guidance = javaScriptGuidance(
+          yield* sentReplyJavaScript(saved, lastSent, (saved as ToldSnapshot).agent?.stageId)
+        )
+        const previous = guidance === null ? captured : withSentGuidance(captured, guidance)
         const end = lastBreakpoint(previous)
         const sameModel =
           next.inputs.model.modelId === previous.inputs.model?.modelId &&
@@ -1052,7 +1076,8 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             reply: nextWorkflowInfo,
             last: toldRequest(
               last,
-              last ? yield* hydratePayloadValue<ContextSnapshot>(sql, last.snapshot, last.snapshot_blob) : null
+              last ? yield* hydratePayloadValue<ContextSnapshot>(sql, last.snapshot, last.snapshot_blob) : null,
+              yield* lastSentOf(sql, last)
             )
           })).told
         const next = yield* assembler
