@@ -1,11 +1,11 @@
 // The compendium and guard example of spec/JAVASCRIPT.md §§2, 8 and 10 with the GM in Mixed and in
 // JavaScript only, on the story of support/acceptanceStory.ts. The compendium's text is always its
 // unhelpful label, so everything a script finds it finds in the structured data. The Off baseline
-// is javascriptAcceptance.test.ts. Nothing here looks at guidance or prompts beyond what must never
-// be in them.
+// is javascriptAcceptance.test.ts.
 import { afterAll, assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { RUN_JS } from "../src/agent/javascript/catalog.ts"
+import type { RunJavaScript } from "../src/agent/javaScript.ts"
 import { FINISH_STAGE } from "../src/agent/workflowEngine.ts"
 import {
   type AcceptanceTurn,
@@ -18,11 +18,12 @@ import {
   type GmStrategy,
   harborGuard,
   runStory,
+  textIn,
   turnMetrics
 } from "./support/acceptanceStory.ts"
 import { acceptanceWires, chatCompletions, pairedResults } from "./support/acceptanceWires.ts"
-import { serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished } from "./support/generation.ts"
+import { account, savedStages } from "./support/javaScriptPlanner.ts"
 import { resume } from "./support/subagentFlow.ts"
 import { unquoteToolData } from "./support/toolData.ts"
 
@@ -77,6 +78,8 @@ const guardCalls = (names: Names): ReadonlyArray<Call> => [
   ["roll_dice", ATTACK, "completed"],
   ["roll_dice", DAMAGE, "completed"]
 ]
+/** The wires that say of a result that it is an error; the other two have only its text. */
+const MARKS_FAILURE = new Set(["Anthropic", "Gemini"])
 /** The provider's own id of a call: on Responses the app keeps it as "<call id>|<item id>". */
 const providerId = (id: string) => id.split("|")[0]!
 const total = (roll: string) => Number(/ = (\d+)/.exec(roll)![1])
@@ -88,19 +91,64 @@ const sentTools = (mode: Mode | "off", names: Names) => [
   FINISH_STAGE,
   ...(mode === "off" ? [] : [RUN_JS])
 ]
-/** Every GM request offers exactly the mode's tools, by the same definitions each time. */
-const assertOffer = ({ names }: Story, turn: AcceptanceTurn, mode: Mode | "off", wire = chatCompletions) => {
-  const gm = turn.requests.filter((r) => r.from === "gm")
-  for (const request of gm) {
-    assert.sameMembers([...request.tools], sentTools(mode, names))
-    assert.deepStrictEqual(wire.definitions(request.recorded.body!), wire.definitions(gm[0]!.recorded.body!))
+const gmRequests = (turn: AcceptanceTurn) => turn.requests.filter((r) => r.from === "gm")
+const times = (text: string, part: string) => text.split(part).length - 1
+
+/** How Only's guidance begins, and what its refusal of a direct call says too. */
+const ONLY_START = "Do all work through run_js."
+/** What else is in Only's guidance alone: how its index begins and ends. */
+const ONLY_INDEX = ["Results have .text; → shows .data.", "For more, return catalog.groups()"]
+/**
+ * Every GM request offers exactly the mode's tools, by the same definitions each time, and only
+ * Only's have the guidance frozen with the stage: whole, and once.
+ */
+const assertOffer = ({ api, names }: Story, turn: AcceptanceTurn, mode: Mode | "off", wire = chatCompletions) =>
+  Effect.gen(function* () {
+    const plan = (yield* savedStages(api, turn.versionId))!["gm"] as RunJavaScript
+    assert.strictEqual(plan.mode, mode)
+    const guidance = plan.wire?.guidance ?? null
+    assert.strictEqual(guidance !== null, mode === "only")
+    if (guidance !== null) {
+      assert.isTrue(guidance.startsWith(`${ONLY_START} Call ${FINISH_STAGE} directly, never from JS.\n`))
+      for (const part of [...ONLY_INDEX, ...directTools(names).slice(0, 3)]) assert.include(guidance, part)
+    }
+    const gm = gmRequests(turn)
+    for (const { recorded, tools } of gm) {
+      const body = recorded.body!
+      assert.sameMembers([...tools], sentTools(mode, names))
+      assert.deepStrictEqual(wire.definitions(body), wire.definitions(gm[0]!.recorded.body!))
+      const text = textIn(body)
+      const refusals = pairedResults(wire, body).filter((r) => r.text.includes(ONLY_START)).length
+      assert.strictEqual(times(text, ONLY_START), refusals + (guidance === null ? 0 : 1))
+      for (const part of ONLY_INDEX) assert.strictEqual(times(text, part), guidance === null ? 0 : 1, part)
+      if (guidance !== null) assert.strictEqual(times(text, guidance), 1, "the guidance, word for word")
+      if (mode !== "only") assert.strictEqual(refusals, 0)
+    }
+  })
+
+/**
+ * Each GM request has every call before it with that call's own result, and results never change once
+ * sent. `after` is the turn before, where the stage is persistent: its calls come first, as they were.
+ */
+const assertPairing = (turn: AcceptanceTurn, wire: StoryOptions["wire"], after?: AcceptanceTurn) => {
+  let sent = after ? pairedResults(wire, gmRequests(after).at(-1)!.recorded.body!) : []
+  const earlier = [...sent, ...(after ? [after.calls.at(-1)!] : [])]
+  for (const [i, { recorded }] of gmRequests(turn).entries()) {
+    const results = pairedResults(wire, recorded.body!)
+    assert.deepStrictEqual(
+      results.map(({ id, name }) => [id, name]),
+      [...earlier, ...turn.calls.slice(0, i)].map(({ id, name }) => [id, name])
+    )
+    assert.deepStrictEqual(results.slice(0, sent.length), sent)
+    sent = results
   }
 }
 
 /**
  * What every turn with scripts keeps to: one GM request for each of its model turns, the mode's
- * tools in all of them, one plain Writer request, the scripts' calls as `scripts` lists them and no
- * others, nothing asked, no compendium text outside a script and no code outside the GM's stage.
+ * tools and guidance in all of them, each call with its own result, one plain Writer request, the
+ * scripts' calls as `scripts` lists them and no others, a failure shown as one in Steps and to the
+ * model, nothing asked, no compendium text outside a script and no code outside the GM's stage.
  * Answers each roll as it was recorded, in order.
  */
 const checkTurn = (
@@ -109,24 +157,39 @@ const checkTurn = (
   options: {
     readonly mode: Mode
     readonly wire?: StoryOptions["wire"]
+    /** The turn before, for a persistent GM. */
+    readonly after?: AcceptanceTurn
     readonly scripts: ReadonlyArray<{ readonly status?: "completed" | "failed"; readonly calls: ReadonlyArray<Call> }>
   }
 ) =>
   Effect.gen(function* () {
     const { api, events, names, records } = told
-    const { mode, scripts, wire = chatCompletions } = options
+    const { after, mode, scripts, wire = chatCompletions } = options
     // The scripted GM makes one call in each of its turns.
     assert.deepStrictEqual(
       turn.requests.map((r) => r.from),
       [...turn.calls.map(() => "gm"), "writer"]
     )
-    assertOffer(told, turn, mode, wire)
+    yield* assertOffer(told, turn, mode, wire)
+    assertPairing(turn, wire, after)
 
-    // Steps: the GM's own calls alone, each script's under its own.
+    // Steps: the GM's own calls alone, each script's under its own. In Only, any other work call failed.
+    const ends = scripts.map(({ status }) => (status === "failed" ? "error" : "done")).values()
+    const expected = turn.calls.map(({ name }) =>
+      name === RUN_JS ? ends.next().value : name === FINISH_STAGE ? "done" : "error"
+    )
     const steps = (yield* api.GetRolloutSteps({ versionId: turn.versionId })).filter((s) => s.kind === "tool")
     assert.deepStrictEqual(
-      steps.map((s) => [s.tool, providerId(s.id)]),
-      turn.calls.map((call) => [call.name, call.id])
+      steps.map((s) => [s.tool, providerId(s.id), s.status]),
+      turn.calls.map((call, i) => [call.name, call.id, expected[i]])
+    )
+    // The same to the model, on the wires with a mark for it.
+    const marks = MARKS_FAILURE.has(wire.label)
+    assert.deepStrictEqual(
+      pairedResults(wire, gmRequests(turn).at(-1)!.recorded.body!)
+        .filter((r) => turn.calls.some((call) => call.id === r.id))
+        .map((r) => r.failed),
+      expected.slice(0, -1).map((status) => (marks ? status === "error" : undefined))
     )
     const live = events.flatMap((e) => (e._tag === "Steps" && e.versionId === turn.versionId ? e.steps : []))
     assert.isEmpty(live.filter((s) => s.kind === "tool" && (s.status === "waiting" || s.approval)))
@@ -183,7 +246,7 @@ const checkTurn = (
     const lines = rolls.map((roll) => `- ${roll.trim().replace(/\s*\n\s*/g, " · ")}`)
     assertPlainWriter(turn, records, lines.length ? `Dice rolls:\n${lines.join("\n")}\n\nBrief:\n${brief}` : brief)
     const writer = turn.requests.at(-1)!.recorded.raw!
-    assert.notMatch(writer, /run_js|dsjs_|await tools|catalog\.(?:help|groups)/)
+    assert.notMatch(writer, /run_js|dsjs_|await tools|catalog\.(?:help|groups)|through run_js/)
     for (const line of outer.flatMap((call) => String(call.args.code).split("\n")))
       if (line.trim().length > 12)
         assert.notInclude(writer, JSON.stringify(line.trim()).slice(1, -1), "a script's source reached the Writer")
@@ -196,6 +259,10 @@ const shownResult = (turn: AcceptanceTurn, n: number, wire = chatCompletions) =>
   const { text } = pairedResults(wire, last.recorded.body!).find((r) => r.id === turn.calls[n]!.id)!
   return { text, value: unquoteToolData(text) }
 }
+
+/** A failure says what is wrong in the script and nothing of the host: no path, no stack. */
+const assertNoHost = (text: string) =>
+  assert.notMatch(text, /file:|node:|\/home\/|\/tmp\/|\/packages\/|\.[cm]?[jt]s\b|\n\s*at /)
 
 const costs: Array<Json> = []
 afterAll(() => console.table(costs))
@@ -264,82 +331,98 @@ for (const mode of MODES)
       )
     )
 
-    it.live("the offer stays the same after a lookup and after failed scripts, and a correction works", () =>
-      runStory(
-        Effect.gen(function* () {
-          const told = yield* story(mode, {
-            gm: (view) => {
-              const { names, results } = view
-              const lookup = `return (await tools.${names.search}(${JSON.stringify(SEARCH)})).data.matches.length`
-              const scripts = [
-                lookup,
-                "const guard = {{",
-                `const found = await tools.${names.search}(${JSON.stringify(SEARCH)})
-                 return found.data.records[0].id`,
-                guardScript(names)
+    for (const wire of acceptanceWires)
+      it.live(`a persistent GM is told on ${wire.label} what failed and what stands, on this turn and the next`, () =>
+        runStory(
+          Effect.gen(function* () {
+            const told = yield* story(mode, {
+              wire,
+              stage: { javaScript: mode, continuity: "persistent" },
+              gm: ({ names, results }) => {
+                const lookup = `await tools.${names.search}(${JSON.stringify(SEARCH)})`
+                const scripts = [
+                  `return (${lookup}).data.matches.length`,
+                  "const guard = {{",
+                  `const found = ${lookup}\nreturn found.data.records[0].id`,
+                  guardScript(names)
+                ]
+                const next = scripts[results.length]
+                return next ? [runJs(next)] : [finishStage(guardBrief(JSON.parse(results.at(-1)!.text) as Json))]
+              }
+            })
+            const { names, first } = told
+            const [search, get, attack] = guardCalls(names)
+            const rolls = yield* checkTurn(told, first, {
+              mode,
+              wire,
+              scripts: [
+                { calls: [search!] },
+                { status: "failed", calls: [] },
+                { status: "failed", calls: [search!] },
+                { calls: guardCalls(names) }
               ]
-              const next = scripts[results.length]
-              return next ? [runJs(next)] : [finishStage(guardBrief(JSON.parse(results.at(-1)!.text) as Json))]
-            }
-          })
-          const [search] = guardCalls(told.names)
-          const rolls = yield* checkTurn(told, told.first, {
-            mode,
-            scripts: [
-              { calls: [search!] },
-              { status: "failed", calls: [] },
-              { status: "failed", calls: [search!] },
-              { calls: guardCalls(told.names) }
-            ]
-          })
-          assert.lengthOf(rolls, 2)
-          assert.strictEqual(shownResult(told.first, 0).value, "2")
-          assert.deepInclude(told.first.calls.at(-1), finishStage(`The guard hits for ${total(rolls[1]!)}.`))
-        }),
-        withJavaScript
-      )
-    )
+            })
+            assert.lengthOf(rolls, 2)
+            assert.deepInclude(first.calls.at(-1), finishStage(`The guard hits for ${total(rolls[1]!)}.`))
 
-    it.live("a tool turned off while a script runs is refused unsent and unasked, and the roll before it stands", () =>
-      runStory(
-        Effect.gen(function* () {
-          const told = yield* story(mode)
-          const turn = yield* told.play(told.first.slotId, "The guard swings again.", (view) => {
-            const { api, compendium, connection, names, results } = view
-            if (results.length) return [finishStage("The compendium went dark.")]
-            const answer = compendium.state.call!
-            compendium.state.call = async (name, args, signal, progress) => {
-              const found = await answer(name, args, signal, progress)
-              await Effect.runPromise(
-                api.SetMcpUse({
-                  connectionId: connection.id,
-                  tools: {
-                    choices: { compendium_get: { on: false } },
-                    reviewedRevision: connection.use.reviewedRevision
-                  }
-                })
-              )
-              return found
-            }
-            return [
-              runJs(`
-const roll = await tools.roll_dice(${JSON.stringify(ATTACK)})
+            // A second turn on the first's calls: a tool is turned off while its script runs.
+            const second = yield* told.play(first.slotId, "The guard swings again.", (view) => {
+              const { api, compendium, connection, results } = view
+              if (results.length) return [finishStage("The compendium went dark.")]
+              const answer = compendium.state.call!
+              compendium.state.call = async (...call) => {
+                const found = await answer(...call)
+                await Effect.runPromise(
+                  api.SetMcpUse({
+                    connectionId: connection.id,
+                    tools: {
+                      choices: { compendium_get: { on: false } },
+                      reviewedRevision: connection.use.reviewedRevision
+                    }
+                  })
+                )
+                return found
+              }
+              return [
+                runJs(`const roll = await tools.roll_dice(${JSON.stringify(ATTACK)})
 const hits = await tools.${names.search}(${JSON.stringify(SEARCH)})
 const guard = hits.data.matches.find(m => m.room === "chapel")
 return (await tools.${names.get}({ id: guard.id })).data`)
-            ]
-          })
-          const [search, get, attack] = guardCalls(told.names)
-          const rolls = yield* checkTurn(told, turn, {
-            mode,
-            scripts: [{ status: "failed", calls: [attack!, search!, [get![0], get![1], "refused"]] }]
-          })
-          assert.lengthOf(rolls, 1)
-          assert.include(shownResult(turn, 0).text, `1d20+4 = ${total(rolls[0]!)}`)
-        }),
-        withJavaScript
+              ]
+            })
+            // Refused unsent and unasked, and the roll before it stands.
+            const [stands, ...more] = yield* checkTurn(told, second, {
+              mode,
+              wire,
+              after: first,
+              scripts: [{ status: "failed", calls: [attack!, search!, [get![0], get![1], "refused"]] }]
+            })
+            assert.isEmpty(more)
+
+            const [lookup, syntax, type] = [0, 1, 2].map((n) => shownResult(first, n, wire))
+            const revoked = shownResult(second, 0, wire)
+            assert.strictEqual(lookup!.value, "2")
+            assert.match(syntax!.value, /^SyntaxError: .+ \(line 1, column \d+\)$/)
+            // It called nothing, so nothing is said to stand.
+            assert.notMatch(syntax!.text, /already done|still in effect|Rolled|Not done/)
+            assert.match(type!.value, /^TypeError: cannot read property of undefined \(line 2, column \d+\)$/)
+            // As a tool that was never there.
+            assert.match(
+              revoked.value,
+              new RegExp(`^ToolError: Tool ${names.get} not found \\(line 4, column \\d+\\)$`)
+            )
+            const searched = `Done, and still in effect: ${names.search} (dsjs_`
+            for (const { text } of [type!, revoked]) {
+              assert.include(text, "The script failed, but what it had already done stays. Don't repeat it.")
+              assert.include(text, searched)
+            }
+            assert.include(revoked.text, `Rolled: 1d20+4 = ${total(stands!)} (dsjs_`)
+            assert.include(revoked.text, `Not done: ${names.get} (dsjs_`)
+            for (const { text } of [syntax!, type!, revoked]) assertNoHost(text)
+          }),
+          withJavaScript
+        )
       )
-    )
 
     it.live("a large structured answer is filtered in the script, and none of it reaches a request", () =>
       runStory(
@@ -352,12 +435,18 @@ return (await tools.${names.get}({ id: guard.id })).data`)
             summary: `Shelf ${i}: ${i % 600 === 30 ? "it hums when the tide turns" : "dust and a faded tag"}. ${"Catalogued. ".repeat(20)}`,
             secret: `Relic secret ${i}.`
           }))
-          const payload = JSON.stringify(relics).length
-          assert.isAbove(payload, 500_000)
+          /** The structured data of each answer, as the server really sent it. */
+          const answered: Array<number> = []
           const told = yield* story(mode, {
             records: relics,
-            gm: ({ names, results }) => {
-              if (!results.length)
+            gm: ({ compendium, names, results }) => {
+              if (!results.length) {
+                const answer = compendium.state.call!
+                compendium.state.call = async (...call) => {
+                  const found = await answer(...call)
+                  answered.push(JSON.stringify((found as { structuredContent: unknown }).structuredContent).length)
+                  return found
+                }
                 return [
                   runJs(`
 const { matches } = (await tools.${names.search}({ query: "relic" })).data
@@ -366,6 +455,7 @@ const loudest = (await tools.${names.get}({ id: humming.at(-1).id })).data
 console.log(loudest.secret)
 return { all: matches.length, humming: humming.length, loudest: loudest.name }`)
                 ]
+              }
               const found = JSON.parse(results[0]!.text) as Json
               return [finishStage(`Of ${String(found.humming)} humming relics, ${String(found.loudest)} is loudest.`)]
             }
@@ -387,10 +477,15 @@ return { all: matches.length, humming: humming.length, loudest: loudest.name }`)
             humming: 3,
             loudest: "Relic 1230"
           })
-          for (const { recorded } of told.first.requests) assert.isBelow(recorded.raw!.length, payload / 4)
+          assert.lengthOf(answered, 2)
+          const [searched, fetched] = answered
+          assert.isAbove(searched!, 500_000)
+          for (const { recorded } of told.first.requests) assert.isBelow(recorded.raw!.length, searched! / 20)
           costs.push({
             case: "one of 1,500 records",
             mode,
+            searched,
+            fetched,
             wire: chatCompletions.label,
             ...(yield* turnMetrics(chatCompletions, told.first))
           })
@@ -399,43 +494,54 @@ return { all: matches.length, humming: humming.length, loudest: loudest.name }`)
       )
     )
 
-    it.live("a Resume after the script keeps its offer and result, and runs nothing again", () =>
-      Effect.gen(function* () {
-        const told = yield* story(mode, { gm: () => [finishStage("The bell is quiet.")] })
-        let stop = true
-        const turn = yield* told.play(
-          told.first.slotId,
-          "The guard swings.",
-          async (view) => {
-            if (view.results.length && stop) {
-              stop = false
-              const reply = told.events.findLast((e) => e._tag === "Steps")!
-              await Effect.runPromise(view.api.StopGeneration({ versionId: reply.versionId }))
-            }
-            return guardAttack(view)
-          },
-          "stopped"
+    for (const wire of acceptanceWires)
+      it.live(`a Resume on ${wire.label} repeats the stopped request to the byte, whatever the setting is now`, () =>
+        runStory(
+          Effect.gen(function* () {
+            // The stage follows the account, so the setting changed while it's stopped is its own.
+            const told = yield* story(mode, { wire, stage: {}, gm: () => [finishStage("The bell is quiet.")] })
+            yield* account(told.api, mode)
+            let stop = true
+            const turn = yield* told.play(
+              told.first.slotId,
+              "The guard swings.",
+              async (view) => {
+                if (view.results.length && stop) {
+                  stop = false
+                  const reply = told.events.findLast((e) => e._tag === "Steps")!
+                  await Effect.runPromise(view.api.StopGeneration({ versionId: reply.versionId }))
+                }
+                return guardAttack(view)
+              },
+              "stopped"
+            )
+            assert.lengthOf(turn.calls, 1, "the app never got the call after the stop")
+            const other = mode === "mixed" ? "only" : "mixed"
+            yield* account(told.api, other)
+            const versionId = yield* resume(told.api, told.chat, turn.versionId)
+            yield* eventually(() => finished(told.events, versionId) !== undefined)
+            assert.strictEqual(finished(told.events, versionId)!.status, "complete")
+            // The turn's own lists go on filling: the request that was stopped is one more of the GM's.
+            assert.deepStrictEqual(
+              turn.requests.map((r) => r.from),
+              ["gm", "gm", "gm", "writer"]
+            )
+            const [stopped, resumed] = turn.requests.slice(1).map((r) => r.recorded)
+            assert.deepStrictEqual(resumed!.body, stopped!.body)
+            assert.strictEqual(resumed!.raw, stopped!.raw)
+            const rolls = yield* checkTurn(
+              told,
+              { ...turn, versionId, requests: turn.requests.filter((_, i) => i !== 1) },
+              { mode, wire, scripts: [{ calls: guardCalls(told.names) }] }
+            )
+            assert.lengthOf(rolls, 2)
+            // The change was real: the next turn has it.
+            const next = yield* told.play(turn.slotId, "And again.", guardAttack)
+            yield* checkTurn(told, next, { mode: other, wire, scripts: [{ calls: guardCalls(told.names) }] })
+          }),
+          withJavaScript
         )
-        assert.lengthOf(turn.calls, 1, "the app never got the call after the stop")
-        const before = shownResult(turn, 0).text
-        const versionId = yield* resume(told.api, told.chat, turn.versionId)
-        yield* eventually(() => finished(told.events, versionId) !== undefined)
-        assert.strictEqual(finished(told.events, versionId)!.status, "complete")
-        // The turn's own lists go on filling: the request that was stopped is one more of the GM's.
-        assert.deepStrictEqual(
-          turn.requests.map((r) => r.from),
-          ["gm", "gm", "gm", "writer"]
-        )
-        assertOffer(told, turn, mode)
-        assert.strictEqual(shownResult(turn, 0).text, before)
-        const rolls = yield* checkTurn(
-          told,
-          { ...turn, versionId, requests: turn.requests.filter((_, i) => i !== 1) },
-          { mode, scripts: [{ calls: guardCalls(told.names) }] }
-        )
-        assert.lengthOf(rolls, 2)
-      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(withJavaScript))))
-    )
+      )
   })
 
 describe("the compendium story around a JavaScript GM", () => {
@@ -460,13 +566,8 @@ describe("the compendium story around a JavaScript GM", () => {
           scripts: [{ calls: guardCalls(told.names) }]
         })
         assert.lengthOf(rolls, 2)
-        const steps = (yield* told.api.GetRolloutSteps({ versionId: told.first.versionId })).filter(
-          (s) => s.kind === "tool"
-        )
-        assert.deepStrictEqual(
-          steps.map((s) => s.status),
-          ["error", "error", "error", "done", "done"]
-        )
+        for (const [n, name] of [told.names.get, "roll_dice", "call_tool"].entries())
+          assert.strictEqual(shownResult(told.first, n).text, `Tool ${name} not found. ${ONLY_START}`)
       }),
       withJavaScript
     )
@@ -491,7 +592,7 @@ describe("the compendium story around a JavaScript GM", () => {
         }
         yield* told.api.ChangeGenerationDefaults({ change: { javaScript: "off" } })
         const last = yield* told.play(slotId, "And now?", handOff)
-        assertOffer(told, last, "off")
+        yield* assertOffer(told, last, "off")
         assertPlainWriter(last, told.records, "The bell is quiet.")
       }),
       withJavaScript

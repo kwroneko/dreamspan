@@ -5687,6 +5687,39 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
 
 - **Tests**: `packages/server/test/javascriptAcceptance.test.ts` covers a hit on two turns, a miss, no guard, the label alone, a connection deleted between lookup and fetch, and the same offer with `javaScriptTools` on. Except for the label and the deleted connection, every case checks the order of requests, calls and server lookups, that nothing asked for approval, and that the Writer got exactly the roll summaries and the brief. With `--reporter=verbose` it prints the table and wall times. `javascriptAcceptanceStory.test.ts` tests the support itself: parallel results with an error on each wire, requests broken in each way above, scripts that throw or reject, a stopped turn and leaks to the Writer.
 
+### JavaScript acceptance story in Mixed and Only (`spec/JAVASCRIPT.md` §§2, 3, 8, 10, 2026-12-22)
+
+`packages/server/test/javascriptModesAcceptance.test.ts` plays the story above with a GM that writes scripts, in each mode. The compendium's text is only its label, so scripts work from the structured data.
+
+- **Every turn** is checked for the following.
+  - The order and number of requests, and the exact tools of each GM request (Only: `run_js` and `finish_stage`; Mixed: those and today's direct tools) with unchanged definitions.
+  - The guidance. In Only each GM request has the text frozen in the stage's plan, word for word and once. In Mixed and Off none of it is there.
+  - Pairing. Each GM request has every call before it, in order, with that call's own result, and a result never changes once sent. A persistent GM's next turn starts with all of the last turn's calls and results, `finish_stage` included; a per-turn GM's has none of them.
+  - Failures. A failed script, or a direct call refused in Only, is an error in its step's status as well as in the script journal, and marked as one to the model on Anthropic and Gemini. The other two wires have no mark.
+  - The scripts' calls, in order, as `GetStepScript` gives them and as the server got them, with no approval question. No request may hold a record's secret or summary, or the server's label. The Writer gets one request without tools, with each roll once and the brief, and no line of a script or of the guidance.
+- **On all four wires:**
+  - The §2 hit over two turns: one script, two GM requests, one Writer request.
+  - A persistent GM over two turns. The first has a lookup, a syntax error, a `TypeError` and then a correct script. In the second a tool is turned off while the script runs. What the model reads is checked: the error with its line and column and nothing of the host, what stands (the search, the roll with its number) and what wasn't done. The revoked tool reads as one that doesn't exist.
+  - Stop after the script, the account's mode changed, then Resume. The resumed request is the stopped one byte for byte, nothing runs again, and the next turn has the new mode.
+- **On Chat Completions alone:** a miss, no guard, one pick from 1,500 records, direct calls forged in Only, and an account default switched between turns.
+- **Measured, 2026-12-22**, as in the table above and with the same limits: synthetic data, a local scripted provider and local token counts. Compare the §2 hit with Off's 5 + 1 requests and 5,612 to 6,163 tokens.
+
+| Case and wire (tokenizer) | Mode | GM + Writer requests | All requests | Definitions | Arguments | Results |
+|---|---|---|---|---|---|---|
+| §2 hit, OpenAI-compatible (`o200k_base`) | Mixed | 2 + 1 | 2,419 | 583 | 170 | 194 |
+| §2 hit, Responses (`o200k_base`) | Mixed | 2 + 1 | 2,416 | 565 | 170 | 199 |
+| §2 hit, Anthropic (`o200k_base`) | Mixed | 2 + 1 | 2,573 | 622 | 170 | 200 |
+| §2 hit, Gemini (`gemma2`) | Mixed | 2 + 1 | 2,512 | 567 | 198 | 267 |
+| One of 1,500 records, OpenAI-compatible (`o200k_base`) | Mixed | 2 + 1 | 2,242 | 583 | 121 | 136 |
+| §2 hit, OpenAI-compatible (`o200k_base`) | Only | 2 + 1 | 2,446 | 281 | 170 | 204 |
+| §2 hit, Responses (`o200k_base`) | Only | 2 + 1 | 2,422 | 275 | 170 | 190 |
+| §2 hit, Anthropic (`o200k_base`) | Only | 2 + 1 | 2,592 | 324 | 170 | 191 |
+| §2 hit, Gemini (`gemma2`) | Only | 2 + 1 | 2,623 | 280 | 198 | 262 |
+| One of 1,500 records, OpenAI-compatible (`o200k_base`) | Only | 2 + 1 | 2,248 | 281 | 121 | 137 |
+
+  Only's guidance is in "All requests", not in "Definitions". With four tools, what it saves in definitions its guidance costs again, so the two modes come out alike. In the case of 1,500 records the search answered with 509,704 characters of structured data and the fetch with 409, and no request had a twentieth as many.
+- **Not covered here:** stored functions, scratch, images, hidden rolls, parallel stages, preserved reasoning, cache reads, a tool turned off while a turn is stopped, a setting changed in the workflow rather than the account, and stopping inside a script. A scripted provider says nothing of whether a model would write such scripts.
+
 ### Scratch and logs of `run_js` (`spec/JAVASCRIPT.md` §§4, 7, 8, 2026-12-22)
 
 `javaScriptTool(host)` (`packages/server/src/agent/javascript/runTool.ts`) uses the run's scratch when `host.scratch` is its `ScratchActor`, and records each script's console output and scratch report with its result. **No session gives it an actor yet.**
@@ -5698,14 +5731,6 @@ A tool or skill that a script loads is a load point at the outer `run_js` result
 - **For the session:** acquire one actor per run or stage in its own scope, with `scope` the same as the host's and `onReset: journal.scratchReset`; pass it as `scratch` with `scrub`; and build the catalog with `scratch: true` exactly then. Its `gate` must answer `{ revoked: true }`, not a text, whenever the run's authorization or its access to JavaScript is gone, and a text for budgets and quotas.
 - **Limitations.** A reset or dropped change after a run's last script is in the journal but isn't told to the model. A script the gate refused at its start has no scratch report, so the next script's result tells of that reset. One long line past the limit is dropped whole. If `scratchSettled` fails twice, the report stays `pending`.
 - **Tests:** `runJavaScriptScratch.test.ts` (real runtime, executor, journal, storage and access changes).
-
-### JavaScript acceptance story in Mixed and Only (`spec/JAVASCRIPT.md` §§2, 8, 10, 2026-12-22)
-
-`packages/server/test/javascriptModesAcceptance.test.ts` plays the story above with a GM that writes scripts, in each mode. The compendium's text is only its label, so scripts work from the structured data.
-
-- **Every turn** is checked for the order and number of requests, the exact tools of each GM request (Only: `run_js` and `finish_stage`; Mixed: those and today's direct tools) with unchanged definitions, the scripts' calls in order as `GetStepScript` gives them and as the server got them, and no approval question. No request may hold a record's secret or summary, or the server's label. The Writer gets one request without tools, with each roll once and the brief, and no line of a script.
-- **Cases:** the §2 hit on all four wires over two turns (one script, two GM requests, one Writer request), a miss, no guard, a lookup and two failed scripts before a correct one, a tool turned off while the script runs, one pick from 1,500 records (over 500,000 characters), Stop and Resume after the script, direct calls forged in Only, and an account default switched between turns.
-- **Not covered:** the wording of guidance, stored functions, scratch, images, hidden rolls and parallel stages. The test prints request and token counts beside the cases, but they aren't recorded here while Only's guidance isn't sent yet. A scripted provider says nothing of whether a model would write such scripts.
 
 ### Live scratch owners and revoked access (`spec/JAVASCRIPT.md` §8, 2026-12-22)
 
