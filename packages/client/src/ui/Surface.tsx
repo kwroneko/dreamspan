@@ -192,7 +192,7 @@ export function Disclosure({
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
-        className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
+        className="shrink-0 transition-transform [details[open]>summary>&]:rotate-90 motion-reduce:transition-none"
       >
         <path d="m9 18 6-6-6-6" />
       </svg>

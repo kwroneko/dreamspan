@@ -18,6 +18,8 @@ export interface FunctionTestProps {
     | { readonly kind: "library"; readonly functionId: FunctionId | null }
   /** The agent the panel was opened for, or an attachment's own; null: every agent. */
   readonly agent: string | null
+  /** An attachment's own name here, which `fn` calls it by, and its library function. */
+  readonly attachment?: { readonly alias: string; readonly functionId: FunctionId }
 }
 
 export const functionTests = defineSlot<FunctionTestProps>("functions.test")

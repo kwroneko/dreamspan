@@ -129,6 +129,11 @@ const SITES: Readonly<Record<string, ReadonlyArray<Site>>> = {
     { durable: "useDurableForm", what: "a function's code and schemas (one shared CodeEditor)" },
     { durable: "useDurableForm", what: "a function's description" }
   ],
+  "features/functions/FunctionFixtures.tsx": [
+    { durable: "useDurableForm", what: "a function test's input" },
+    { durable: "useDurableForm", what: "a function test's tool result: text" },
+    { durable: "useDurableForm", what: "a function test's tool result: data" }
+  ],
   "features/workshop/CardSkills.tsx": [
     { durable: "useDurableForm", what: "card skill dialog's description" },
     { durable: "useDurableForm", what: "card skill dialog's instructions" }
@@ -352,6 +357,10 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
   "features/functions/DefinitionEditor.tsx": times(
     5,
     kept("useDurableForm", "a function: name, group, tools, functions, what changed")
+  ),
+  "features/functions/FunctionFixtures.tsx": times(
+    3,
+    kept("useDurableForm", "a function's test: a tool's name, an error's message and code")
   ),
   "features/functions/FunctionList.tsx": [search("find a function")],
   "features/functions/forms.tsx": [kept("useDurableText", "Duplicate, Publish and Attach: name")],

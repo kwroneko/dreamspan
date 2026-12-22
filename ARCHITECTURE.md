@@ -5144,7 +5144,7 @@ The client's manager for stored functions (`packages/client/src/features/functio
 
 Everything is read again after each write, made or refused, after a chat event that can change the branch, and when the library changes (`useFunctionChanges`). The views say that a chat's functions and attachments hold from that point of that branch on, that exports and merges leave them out, that deleting a library function stops it in every chat that attached it, and that an attachment's stage is no longer in the workflow.
 
-**Fixture tests** plug into `functionTests` (`testing.ts`), a slot rendered under the editor and under read-only definitions. It receives the definition as typed (null while invalid), the saved revision, whether they differ, the branch or library function, and the agent. It is outside the editor's form, so its buttons don't save.
+**Fixture tests** plug into `functionTests` (`testing.ts`), a slot rendered under the editor and under read-only definitions. It receives the definition as typed (null while invalid), the saved revision, whether they differ, the branch or library function, the agent, and for an attachment its alias and library function. It is outside the editor's form, so its buttons don't save. "Fixture tests of stored functions" below has what plugs in.
 
 Call sites:
 
@@ -5157,10 +5157,42 @@ Call sites:
 <FunctionsButton session={null} />
 // The library's card in Settings → Assistant tools.
 assistantToolsSections.register({ id: "function-library", order: 40, component: FunctionLibrarySection })
-// The fixture runner.
-functionTests.register({ id: "functions.fixture", order: 10, component: FunctionFixtures })
+// The fixture runner, once the server has the test RPC.
+registerFunctionFixtures((client, request) => client("RunFunctionTest", request))
 ```
 
 One button per agent and page: two for the same agent would share the URL value and open together.
 
 Tests: `packages/client/test/functionModel.test.ts` and `functionsPanel.test.ts`.
+
+#### Fixture tests of stored functions
+
+The Test section of the function editor, and the contract it calls (`shared/functionTestApi.ts`). **It isn't registered and the server has no handler yet**, so nobody sees it and nothing runs.
+
+**The contract.** `FunctionTestApi` is an RPC group of its own with one call, `RunFunctionTest`, for the user only.
+
+- A request holds the definition as it is in the boxes, the saved revision it started from (null for a new function), the branch or library whose other functions `fn` reaches, the agent, an attachment's alias and library function, the input, and each tool's results in order. A result returns `text` and optional JSON `data`, or fails with a `code` and `message`. `repeatLast` gives the last result to every further call.
+- The outcome is `Returned`, `Failed` (`syntax`, `input`, `result`, `limit` or `error`, with a line and column and the function they are in) or `MissingResult` (the tool and which call of it).
+- `calls` lists tool and function calls in the order they were made, each with its parent function call, status, arguments, result or error, and for a function the exact revision that ran.
+- A function that fails is a result. An error (`NotFound`, `FunctionTestRefused`, `ServerError`) means that nothing was tested.
+
+**Limits:** 64 tools, 256 results over all tools, 256 KiB of input and results together, 64 levels of JSON. An answer lists the first 256 calls with 2 KiB of each one's arguments and result, 64 KiB of the returned value and 8 KiB of console. Every cut text says so and gives its whole size, and `callCount` counts all calls.
+
+**What a handler must do.** The schemas can't enforce these:
+
+- Answer `tools.x` only from the request, never from a real tool, and write nothing.
+- End the test at a call with no result left, so that code catching errors can't hide it (`JavaScriptCallError` with `fatal`).
+- Offer under `tools` the request's tools and the names that the tested function and the functions it reaches use (`functionUses`), so that a tool without results is a `MissingResult` and not a `TypeError`.
+- Put the tested definition in place of `fn.<attachment.alias>`, or else of `fn.<definition.name>`, under the function id of `revisionId`, so that calls back to it are cycles (`functionCallProblem`).
+- Load the other functions from the branch's table for `agent`, or for the library target from the user's active library functions by name, at their newest revision. Check that chat, branch, revision and library function are the user's.
+- Check the input and the result against the definition's schemas, share one script's budget between nested functions, and stop when the request is interrupted.
+
+**The section** (`FunctionFixtures.tsx`, `FixtureResult.tsx`, `fixtures.ts`) is closed at first. Opening, typing and browsing send no test; only **Run test** does. It then sends the boxes as they are, unsaved changes included. Stop and leaving the function interrupt it. A result stays only while it is shown and says when the function or the test changed since.
+
+- The input and results are one durable draft per function (§3.10), `Function test` under a `function-test:` key: by branch and name, by branch and library function for an attachment, or by library function. Nothing is written before something is typed. A function just created takes the new function's test along, in the same tab.
+- Tools the code names (`functionUses`) are offered to add, and a missing result has a button that adds it.
+- Ten results of a tool and 50 calls are mounted at first, more on request.
+
+**To mount it:** merge `FunctionTestApi.middleware(Authentication)` into `AppApi`, add its handler layer in `server.ts`, and call `registerFunctionFixtures` (`registerFixtures.tsx`) as above where the features register. The section's code loads when a function is first opened.
+
+Tests: `packages/shared/test/functionTestApi.test.ts` and `packages/client/test/functionFixtures.test.ts`.
