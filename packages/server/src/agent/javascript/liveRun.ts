@@ -148,20 +148,21 @@ const ranScript = (messages: ReadonlyArray<AgentMessage>): boolean =>
  * Why a run's scratch starts empty though its transcript has scripts that may have kept something, or
  * undefined where it has none. `own`: where its own work starts, after what a fork was given of its
  * parent's. `receiptStart`: where this run's does, after what a follow-up carries on from.
+ * `restarted`: the server had stopped under the run it carries on, which a follow-up may do too.
  */
 export const scratchAfter = (
   transcript: ReadonlyArray<AgentMessage>,
   at: { readonly own: number; readonly receiptStart: number; readonly restarted: boolean }
 ): "resumed" | "restarted" | "ended" | "forked" | undefined =>
-  ranScript(transcript.slice(at.receiptStart))
+  ranScript(transcript.slice(at.own))
     ? at.restarted
       ? "restarted"
-      : "resumed"
-    : ranScript(transcript.slice(at.own))
-      ? "ended"
-      : ranScript(transcript)
-        ? "forked"
-        : undefined
+      : ranScript(transcript.slice(at.receiptStart))
+        ? "resumed"
+        : "ended"
+    : ranScript(transcript)
+      ? "forked"
+      : undefined
 
 /** A call's arguments as they are recorded: `scrub` run on every key, string and number in them. */
 export const scrubbedArgs = (args: unknown, scrub: (text: string) => string): unknown => {

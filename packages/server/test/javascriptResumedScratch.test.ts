@@ -31,7 +31,11 @@ describe("scratch from before a run", () => {
     assert.strictEqual(after([script, plain, script], 1, 1), "resumed")
     assert.strictEqual(after([script, plain, script], 1, 1, true), "restarted")
     assert.strictEqual(after([script, script, plain], 1, 2), "ended")
+    // A follow-up to a run the server stopped under: that run's scripts are before its own start.
+    assert.strictEqual(after([script, script, plain], 1, 2, true), "restarted")
     assert.strictEqual(after([script, plain, plain], 1, 1), "forked")
+    // What a fork was given is its parent's, whatever happened to the fork.
+    assert.strictEqual(after([script, plain, plain], 1, 2, true), "forked")
   })
 
   for (const fork of [false, true])
