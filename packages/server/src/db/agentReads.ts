@@ -999,6 +999,21 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           sql,
           sidecarRows.map((sc) => ({ json: sc.sent_context, blob: sc.sent_context_blob }))
         )
+        // One a Resume may carry on gives its whole record, whose plan only its snapshot has.
+        const plans = new Map<string, string>()
+        for (const sc of sidecarRows) {
+          if (sc.status === "completed" || sc.java_script === null) continue
+          if ((JSON.parse(sc.java_script) as { readonly mode?: unknown }).mode === "off") continue
+          const [payload] = yield* sql<{ readonly json: string | null; readonly blob: Uint8Array | null }>`
+            SELECT context_snapshot_json AS json, context_snapshot_blob AS blob
+            FROM rollout_payloads WHERE rollout_id = ${sc.id}`
+          const saved = yield* hydratePayloadValue<{ readonly agent?: { readonly javaScript?: unknown } }>(
+            sql,
+            payload?.json,
+            payload?.blob
+          )
+          if (saved?.agent?.javaScript) plans.set(sc.id, JSON.stringify(saved.agent.javaScript))
+        }
         const listed = sidecarRows.map((sc, idx) => {
           let workflowKey: string | undefined
           let stageId = sc.agent_handle || "sidecar"
@@ -1021,7 +1036,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             rolloutId: sc.id,
             ...(workflowKey ? { workflowKey } : {}),
             // One resumed and stopped again before it started has no snapshot of its own yet.
-            ...(sc.sidecar_meta === null ? {} : { javaScript: sc.java_script }),
+            ...(sc.sidecar_meta === null ? {} : { javaScript: plans.get(sc.id) ?? sc.java_script }),
             stageId,
             stageName,
             status: sc.status,

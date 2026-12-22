@@ -44,14 +44,18 @@ import {
   freezeJavaScript,
   javaScriptAvailable,
   type JavaScriptPlan,
+  mainScriptAccess,
   offersWork,
   planStageJavaScript,
   planWorkshopJavaScript,
   refusedStageChoice,
   resumedJavaScript,
+  resumedScriptTools,
   type RunJavaScript,
+  type RunOffer,
   usesJavaScript
 } from "../agent/javaScript.ts"
+import { mcpOutputs } from "../agent/javascript/toolDocs.ts"
 import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
 import {
@@ -122,6 +126,14 @@ const javaScriptRefused = (refused: Extract<JavaScriptPlan, { readonly _tag: "Re
     class: refused.reason === "unread" ? "server" : "unavailable",
     message: stage === undefined ? refused.message : `Stage “${stage}”: ${refused.message}`
   })
+
+/** Freezes a run's JavaScript plan (agent/javaScript.ts), or fails the run where it can't have one. */
+const freezeRun = (input: Parameters<typeof freezeJavaScript>[0], stage?: string) =>
+  freezeJavaScript(input).pipe(
+    Effect.flatMap((frozen) =>
+      frozen._tag === "Refused" ? Effect.fail(javaScriptRefused(frozen, stage)) : Effect.succeed(frozen)
+    )
+  )
 
 /** Whether a stage runs in this turn, rather than on demand or as its kept run. */
 const runsInTurn = (
@@ -326,6 +338,21 @@ export const layer = Layer.effect(
             (t.name === readResultTool.id ? (readResultTool as unknown as RolloutTool<never>) : undefined)
           return tool && admitsEffect(profile, tool.effect) ? [tool] : []
         })
+        const scriptRun = yield* resumedScriptTools({
+          actor: {
+            execution,
+            reader,
+            userId: request.userId,
+            chatId: request.chatId,
+            forkId: request.forkId ?? null,
+            slotId: request.slotId,
+            versionId: request.versionId,
+            noteAgent: generation.noteAgent
+          },
+          javaScript: javaScript?.javaScript,
+          direct: frozen.tools,
+          access: mainScriptAccess(profile.allowsOutside === true)
+        })
         const resumeDefaults = yield* reader
           .GetGenerationDefaults({ userId: request.userId })
           .pipe(Effect.orElseSucceed(() => null))
@@ -400,6 +427,7 @@ export const layer = Layer.effect(
             mode: frozen.mode,
             // As it was frozen, never planned again for the offer as it is now.
             ...(javaScript ? { javaScript: javaScript.javaScript } : {}),
+            ...scriptRun,
             ...(snapshot.sendNudge === undefined ? {} : { sendNudge: snapshot.sendNudge }),
             ...(frozen.workingBudget !== undefined ? { workingBudget: frozen.workingBudget } : {}),
             ...(frozen.subagentModelPicks ? { subagentModelPicks: frozen.subagentModelPicks } : {}),
@@ -533,7 +561,10 @@ export const layer = Layer.effect(
               const { stage } = planned
               if (!runsInTurn(plan, split, manual, planned)) continue
               const frozen = split?.mode === "resume" ? split.workflow?.javaScript?.[stage.id] : null
-              const own = frozen === null ? refusedStageChoice(stage, scripts) : resumedJavaScript(frozen, scripts)
+              const own =
+                frozen === null
+                  ? refusedStageChoice(stage, scripts)
+                  : resumedJavaScript(frozen, scripts, { started: (split?.unfinished?.[stage.id]?.length ?? 0) > 0 })
               if (own?._tag === "Refused") return javaScriptRefused(own, stage.name)
             }
             return undefined
@@ -614,6 +645,7 @@ export const layer = Layer.effect(
           // Null only when they couldn't be read: never what an account that chose nothing gives.
           const accountDefaults = yield* reader.GetGenerationDefaults({ userId }).pipe(Effect.orElseSucceed(() => null))
           const javaScriptFrom = { ...scripts, chat: state, defaults: accountDefaults }
+          const scriptActor = { execution, reader, userId, chatId, forkId: forkId ?? null, slotId, versionId }
           const assemblyNow = Date.now()
           const agentCallbacks = {
             onChanged: (target: typeof chatId) => {
@@ -1235,17 +1267,23 @@ export const layer = Layer.effect(
                 ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                 : [])
             ]
-            const javaScript = freezeJavaScript({
-              javaScript: javaScriptPlan?.javaScript,
-              tools: offer.tools,
-              offered: frozenTools
-            })
             const { model } = generation
             if (model === null)
               return yield* new GenerationFailed({
                 class: "no_model",
                 message: "No model is chosen: bind one to this chat, or choose a default model."
               })
+            const { run: scriptRun } = yield* freezeRun({
+              actor: { ...scriptActor, noteAgent: generation.noteAgent },
+              javaScript: javaScriptPlan?.javaScript,
+              offered: frozenTools,
+              tools: offer.tools,
+              cardSkills,
+              loadingWire: loadingWireFor(execution, model),
+              access: mainScriptAccess(profile.allowsOutside === true),
+              outputs: mcpOutputs(mcpServers.map((entry) => entry.connection)),
+              images: model.vision !== false
+            })
             if (agentic && plan.assembly?.workshop) {
               const turnEvents = notes.flatMap((note, i) =>
                 snapshot.pieces.some((piece) => piece.id === `workshop:turn-note:${i}` && piece.messages.length)
@@ -1284,7 +1322,7 @@ export const layer = Layer.effect(
                     turnCap: plan.turnCap,
                     inspection: generation.inspection,
                     tools: frozenTools,
-                    ...javaScript,
+                    ...(scriptRun.javaScript ? { javaScript: scriptRun.javaScript } : {}),
                     ...(cardSkills.length ? { cardSkills } : {}),
                     ...(storyMcp && Object.keys(mcpChoices).length ? { mcpChoices } : {})
                   }
@@ -1322,7 +1360,7 @@ export const layer = Layer.effect(
                       plan,
                       ...(snapshotSendNudge === undefined ? {} : { sendNudge: snapshotSendNudge }),
                       mode: planned.mode,
-                      ...javaScript,
+                      ...scriptRun,
                       recentPrefix: snapshotRecentPrefix,
                       detachedScope,
                       allowsOutside: profile.allowsOutside,
@@ -1481,7 +1519,12 @@ export const layer = Layer.effect(
             resolved: ReturnType<typeof resolveToolsForStage>
           ): Effect.Effect<JavaScriptPlan | undefined> =>
             resuming && savedJavaScript?.[stage.id] !== null
-              ? Effect.succeed(resumedJavaScript(savedJavaScript?.[stage.id], scripts))
+              ? Effect.succeed(
+                  resumedJavaScript(savedJavaScript?.[stage.id], scripts, {
+                    // One that did something froze its plan first; one that didn't may still have to.
+                    started: (request.splitSwipe?.unfinished?.[stage.id]?.length ?? 0) > 0
+                  })
+                )
               : offersWork(resolved.tools, {
                   reader,
                   userId,
@@ -1645,7 +1688,7 @@ export const layer = Layer.effect(
             const checkpoint = request.splitSwipe?.backgrounds?.find((b) => b.stageId === stage.id)
             const javaScript =
               checkpoint && checkpoint.javaScript !== null
-                ? resumedJavaScript(checkpoint.javaScript, scripts)
+                ? resumedJavaScript(checkpoint.javaScript, scripts, { started: checkpoint.transcript.length > 0 })
                 : planned === plan.reply
                   ? replyJavaScript
                   : yield* stageJavaScript(
@@ -1917,10 +1960,16 @@ export const layer = Layer.effect(
                 ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                 : [])
             ]
-            const javaScript = freezeJavaScript({
+            const { run: scriptRun } = yield* freezeRun({
+              actor: { ...scriptActor, noteAgent: generation.noteAgent },
               javaScript: runningJavaScript.get(replyStage.id),
+              offered: frozenTools,
               tools: offer.tools,
-              offered: frozenTools
+              cardSkills,
+              loadingWire: loadingWireFor(execution, model),
+              access: mainScriptAccess(false),
+              outputs: mcpOutputs(replyToolsResolved.mcpServers.map((entry) => entry.connection)),
+              images: model.vision !== false
             })
             const prepared = yield* prepareToolSnapshots(runTools, {
               userId,
@@ -1955,7 +2004,7 @@ export const layer = Layer.effect(
               turnCap: replyTurnCap,
               inspection: generation.inspection,
               tools: frozenTools,
-              ...javaScript,
+              ...(scriptRun.javaScript ? { javaScript: scriptRun.javaScript } : {}),
               ...(cardSkills.length ? { cardSkills } : {}),
               ...(Object.keys(mcpChoices).length ? { mcpChoices } : {}),
               ...(effectiveDoc.working_budget !== undefined ? { workingBudget: effectiveDoc.working_budget } : {}),
@@ -2002,7 +2051,7 @@ export const layer = Layer.effect(
                 },
                 ...(snapshotSendNudge === undefined ? {} : { sendNudge: snapshotSendNudge }),
                 mode: "default",
-                ...javaScript,
+                ...scriptRun,
                 recentPrefix: snapshotRecentPrefix,
                 ...persistentStageOf(replyStage),
                 ...(replyAssembly ? { assembly: replyAssembly } : {}),
@@ -2305,6 +2354,42 @@ export const layer = Layer.effect(
             return transcript?.length ? { resume: { transcript } } : {}
           }
 
+          /**
+           * A blocking stage's plan, frozen once its offer is final and saved before it sends anything, so
+           * that a Resume carries it on as it ran. One that has a plan (a resumed stage's) goes on with it.
+           */
+          const freezeStage = (
+            stage: WorkflowStage,
+            at: RunOffer & {
+              readonly model: NonNullable<Generation["model"]>
+              readonly noteAgent: string | undefined
+              readonly mcpServers: ReturnType<typeof resolveToolsForStage>["mcpServers"]
+            }
+          ) =>
+            Effect.gen(function* () {
+              const { model, noteAgent, mcpServers, ...offer } = at
+              const planned = runningJavaScript.get(stage.id)
+              const frozen = yield* freezeRun(
+                {
+                  ...offer,
+                  actor: { ...scriptActor, noteAgent },
+                  javaScript: planned,
+                  loadingWire: loadingWireFor(execution, model),
+                  access: mainScriptAccess(false),
+                  outputs: mcpOutputs(mcpServers.map((entry) => entry.connection)),
+                  images: model.vision !== false,
+                  stage: { mcp }
+                },
+                stage.name
+              )
+              const { javaScript } = frozen.run
+              if (javaScript && javaScript !== planned)
+                yield* writer
+                  .FreezeStageJavaScript({ userId, rolloutId, stages: JSON.stringify({ [stage.id]: javaScript }) })
+                  .pipe(Effect.catch(serverFailure("FreezeStageJavaScript")))
+              return frozen
+            })
+
           const cancelBeforeReplyBackgrounds = (): Effect.Effect<void> =>
             Effect.gen(function* () {
               aborted = true
@@ -2556,7 +2641,7 @@ export const layer = Layer.effect(
                 }
               )
               const finishDef = finishStageDefinition(plannedStage, allowPass)
-              const stageFrozen: ReadonlyArray<FrozenTool> = [
+              const stageDirect: ReadonlyArray<FrozenTool> = [
                 ...frozenOffer(stageLoading.offer.tools, stageLoading.offer.deferred, frozenTool),
                 finishDef,
                 ...(stageLoading.offer.deferred.size && loadingWireFor(execution, stageModel)?.dispatcher
@@ -2581,6 +2666,14 @@ export const layer = Layer.effect(
                 writer: toolWriter(writer)
               }).pipe(Effect.catchCause((cause) => serverFailure("PrepareToolSnapshots")(cause)))
               if (Object.keys(prepared.state).length > 0) stageGen = { ...stageGen, agentToolState: prepared.state }
+              const { run: stageScripts, offer: stageOffer } = yield* freezeStage(stage, {
+                offered: stageDirect,
+                tools: stageLoading.offer.tools,
+                cardSkills: stageLoading.cardSkills,
+                model: stageModel,
+                noteAgent: stageGen.noteAgent,
+                mcpServers: stageTools.mcpServers
+              })
 
               let donePayload:
                 | {
@@ -2616,20 +2709,14 @@ export const layer = Layer.effect(
                     turnCap
                   },
                   mode: "default",
-                  ...freezeJavaScript({
-                    javaScript: runningJavaScript.get(stage.id),
-                    tools: stageLoading.offer.tools,
-                    offered: stageFrozen
-                  }),
+                  ...stageScripts,
                   recentPrefix: stageSnapshot.lcm?.measure?.recentNow,
                   ...persistentStageOf(stage),
                   assembly: stageAssembly,
                   ...carriedOn(stage.id),
                   allowsOutside: false,
-                  tools: stageLoading.offer.tools,
-                  offered: stageFrozen,
+                  ...stageOffer,
                   kind: chat.kind,
-                  cardSkills: stageLoading.cardSkills,
                   ...(loadingWireFor(execution, stageModel)
                     ? { loadingWire: loadingWireFor(execution, stageModel)! }
                     : {}),
@@ -2685,7 +2772,7 @@ export const layer = Layer.effect(
                 includeAutoSummary: stage.includeAutoSummary !== false,
                 handoff: donePayload?.handoff ?? { briefs: {} },
                 messages: donePayload?.messages ?? [],
-                tools: stageFrozen,
+                tools: stageOffer.offered,
                 steps: donePayload?.steps ?? [],
                 outboundHandoffs: plannedStage.outboundHandoffs
               })
@@ -3066,13 +3153,21 @@ export const layer = Layer.effect(
                       cards: []
                     }
                   )
-                  const writeFrozen: ReadonlyArray<FrozenTool> = [
+                  const writeDirect: ReadonlyArray<FrozenTool> = [
                     ...frozenOffer(writeLoading.offer.tools, writeLoading.offer.deferred, frozenTool),
                     ...replyContractTools,
                     ...(writeLoading.offer.deferred.size && loadingWireFor(execution, writerModel)?.dispatcher
                       ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                       : [])
                   ]
+                  const { run: writeScripts, offer: writeOffer } = yield* freezeStage(replyStage, {
+                    offered: writeDirect,
+                    tools: writeLoading.offer.tools,
+                    cardSkills: writeLoading.cardSkills,
+                    model: writerModel,
+                    noteAgent: writerGen.noteAgent,
+                    mcpServers: replyToolsResolved.mcpServers
+                  })
                   const writerOutput = outputStrategy.create({
                     prefix: null,
                     request,
@@ -3107,20 +3202,14 @@ export const layer = Layer.effect(
                       },
                       ...(writerSendNudge === undefined ? {} : { sendNudge: writerSendNudge }),
                       mode: "default",
-                      ...freezeJavaScript({
-                        javaScript: runningJavaScript.get(replyStage.id),
-                        tools: writeLoading.offer.tools,
-                        offered: writeFrozen
-                      }),
+                      ...writeScripts,
                       recentPrefix: writerRecentPrefix,
                       ...persistentStageOf(replyStage),
                       assembly: writerAssembly,
                       ...carriedOn(replyStage.id),
                       allowsOutside: false,
-                      tools: writeLoading.offer.tools,
-                      offered: writeFrozen,
+                      ...writeOffer,
                       kind: chat.kind,
-                      cardSkills: writeLoading.cardSkills,
                       ...(loadingWireFor(execution, writerModel)
                         ? { loadingWire: loadingWireFor(execution, writerModel)! }
                         : {}),
