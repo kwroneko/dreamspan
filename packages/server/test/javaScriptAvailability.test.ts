@@ -8,19 +8,25 @@ import type { JavaScriptReadiness } from "../src/agent/javascript/runtime.ts"
 import { AppConfig, javaScriptSwitch } from "../src/config.ts"
 import { testConfig } from "./support/config.ts"
 
-const readiness = vi.hoisted(() => ({ checks: [] as Array<unknown>, answer: undefined as unknown }))
+const readiness = vi.hoisted(() => ({
+  checks: [] as Array<unknown>,
+  stopped: [] as Array<unknown>,
+  answer: undefined as unknown
+}))
 vi.mock("../src/agent/javascript/runtime.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/agent/javascript/runtime.ts")>()),
   javaScriptReadiness: async (config: unknown) => {
     readiness.checks.push(config)
     return readiness.answer
-  }
+  },
+  stopJavaScriptReadiness: (config: unknown) => void readiness.stopped.push(config)
 }))
 const answers = (ready: JavaScriptReadiness) => void (readiness.answer = ready)
 const missing = "JavaScript isn't available on this server: its process couldn't start"
 
 beforeEach(() => {
   readiness.checks = []
+  readiness.stopped = []
   answers({ available: true, protection: "node-permissions" })
 })
 
@@ -68,7 +74,7 @@ describe("availability", () => {
       const off = { available: false, reason: "JavaScript tool calls are turned off on this server" } as const
       for (const config of [testConfig(), testConfig({ javaScriptTools: true, javaScriptDisabled: true })]) {
         assert.deepStrictEqual(yield* javaScriptAvailability(config), off)
-        yield* checkJavaScriptAtStartup(config)
+        yield* Effect.scoped(checkJavaScriptAtStartup(config))
       }
       assert.lengthOf(readiness.checks, 0)
 
@@ -88,12 +94,25 @@ describe("availability", () => {
     })
   )
 
+  it.effect("ends the runtime's checks with the server", () =>
+    Effect.gen(function* () {
+      const on = testConfig({ javaScriptTools: true })
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* checkJavaScriptAtStartup(on)
+          assert.lengthOf(readiness.stopped, 0)
+        })
+      )
+      assert.deepStrictEqual(readiness.stopped, [on.javaScript])
+    })
+  )
+
   it.effect("logs at startup why scripts can't run, and says nothing while they can", () =>
     Effect.gen(function* () {
       const lines: Array<string> = []
       const logger = Logger.make(({ logLevel, message }) => void lines.push(`${logLevel} ${String(message)}`))
       const check = (config: Parameters<typeof checkJavaScriptAtStartup>[0]) =>
-        checkJavaScriptAtStartup(config).pipe(Effect.provide(Logger.layer([logger])))
+        Effect.scoped(checkJavaScriptAtStartup(config)).pipe(Effect.provide(Logger.layer([logger])))
       yield* check(testConfig({ javaScriptTools: true }))
       yield* check(testConfig())
       assert.lengthOf(lines, 0)

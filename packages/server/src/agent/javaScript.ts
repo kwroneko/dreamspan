@@ -13,6 +13,7 @@ import {
 } from "@dreamspan/shared/javaScriptMode.ts"
 import { Effect, Schema } from "effect"
 import type { AppConfigShape } from "../config.ts"
+import { javaScriptAvailability } from "./javascript/availability.ts"
 import { offerableTools } from "./loadingPlan.ts"
 import { type FrozenTool, type OfferContext, offeredFor, type RolloutTool } from "./tools.ts"
 
@@ -42,21 +43,26 @@ export type JavaScriptPlan =
       readonly javaScript?: RunJavaScript
     }
 
-/** Whether scripts can run on this server now. The runtime's own readiness check goes here (§5). */
-export const javaScriptAvailable = (config: Pick<AppConfigShape, "javaScriptTools">): boolean => config.javaScriptTools
+/** Whether scripts can run on this server now, as the resolver takes it: `unavailable` is why not. */
+type JavaScriptNow = Pick<JavaScriptInputs, "available" | "unavailable">
 
-interface JavaScriptPlanInput {
-  readonly available: boolean
+/** Ask once for each run, and plan all of it by that answer: another run's can differ (§5). */
+export const javaScriptAvailable = (config: AppConfigShape): Effect.Effect<JavaScriptNow> =>
+  Effect.map(javaScriptAvailability(config), (now) =>
+    now.available ? { available: true } : { available: false, unavailable: now.reason }
+  )
+
+interface JavaScriptPlanInput extends JavaScriptNow {
   readonly chat: JavaScriptChatChoice
   /** The account's defaults; null when they couldn't be read, which is no choice of the account's. */
   readonly defaults: Pick<GenerationDefaults, "javaScript"> | null
 }
 
 const plan = (
-  { available, chat, defaults }: JavaScriptPlanInput,
+  { available, unavailable, chat, defaults }: JavaScriptPlanInput,
   resolve: (input: JavaScriptInputs) => JavaScriptResolution
 ): JavaScriptPlan => {
-  const resolved = resolve({ available, chat, account: defaults?.javaScript })
+  const resolved = resolve({ available, unavailable, chat, account: defaults?.javaScript })
   if (resolved._tag === "Unavailable")
     return {
       _tag: "Refused",
@@ -113,10 +119,10 @@ export const planStageJavaScript = (
  */
 export const refusedStageChoice = (
   stage: { readonly javaScript?: JavaScriptMode | undefined },
-  available: boolean
+  now: JavaScriptNow
 ): Extract<JavaScriptPlan, { readonly _tag: "Refused" }> | undefined => {
   if (stage.javaScript === undefined) return undefined
-  const planned = planStageJavaScript({ available, chat: {}, defaults: null, stage, hasTools: true })
+  const planned = planStageJavaScript({ ...now, chat: {}, defaults: null, stage, hasTools: true })
   return planned._tag === "Refused" ? planned : undefined
 }
 
@@ -130,7 +136,10 @@ const isMode = Schema.is(JavaScriptMode)
  * A resumed run's, from its snapshot. Undefined when it froze none: it goes on as it always did.
  * What it was frozen with is never exchanged for the settings as they are now.
  */
-export const resumedJavaScript = (frozen: unknown, available: boolean): JavaScriptPlan | undefined => {
+export const resumedJavaScript = (
+  frozen: unknown,
+  { available, unavailable }: JavaScriptNow
+): JavaScriptPlan | undefined => {
   if (frozen === undefined || frozen === null) return undefined
   const { mode, apiVersion } = frozen as { readonly mode?: unknown; readonly apiVersion?: unknown }
   if (!isMode(mode))
@@ -153,8 +162,7 @@ export const resumedJavaScript = (frozen: unknown, available: boolean): JavaScri
     return {
       _tag: "Refused",
       reason: "unavailable",
-      message:
-        "This reply started with JavaScript tool calls, which aren't available on this server now. Regenerate it, or ask an administrator to turn them on.",
+      message: `${unavailable ?? "JavaScript tool calls aren't available on this server now"}. This reply started with JavaScript, so it can't go on without it. Regenerate it, or ask an administrator to make JavaScript available.`,
       javaScript
     }
   return { _tag: "Run", javaScript }
@@ -203,7 +211,7 @@ export const priorChildJavaScript = (input: {
     return javaScript && { _tag: "Run", javaScript }
   }
   const parentUses = usesJavaScript(input.parent)
-  const own = resumedJavaScript(input.frozen, true)
+  const own = resumedJavaScript(input.frozen, { available: true })
   if (own?._tag !== "Run" || parentUses || !usesJavaScript(own.javaScript)) return own
   return {
     _tag: "Refused",

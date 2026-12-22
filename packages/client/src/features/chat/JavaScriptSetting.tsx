@@ -1,6 +1,7 @@
 // How agents call their tools (spec/JAVASCRIPT.md §3): the account default, and under This chat →
 // Model access a chat's choice to follow it, with a workshop's own mode. A story's stages choose
-// theirs in the workflow editor. Hidden until the server turns the settings on.
+// theirs in the workflow editor. Hidden until the server turns the settings on, but for a mode that
+// was chosen before and can't run now.
 import type { Cast, CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import type { WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
 import {
@@ -18,11 +19,13 @@ import { Select } from "../../ui/Select.tsx"
 import { Alert, Card, CardHeader } from "../../ui/Surface.tsx"
 import {
   accountModes,
+  asksForJavaScript,
   inheritedHelp,
   inheritedHere,
   inheritedModes,
   inheritedSource,
   TOOL_CALLS_ABOUT,
+  useJavaScriptControl,
   useJavaScriptSettings
 } from "../pickers/javaScript.ts"
 import { ChatSettingRow } from "./ChatSettingRow.tsx"
@@ -94,53 +97,42 @@ export interface StageOverride {
   readonly mode: JavaScriptMode
 }
 
-/** The chat's section under Model access, or with `openDetail` a workshop's row that opens it. */
-export function JavaScriptSetting(props: ChatSettingProps) {
+/** What a chat's tool calls are shown from; null until it's all read. */
+function useToolCalls(session: ChatSettingProps["session"]) {
   const { enabled, account, unavailable } = useJavaScriptSettings()
-  return enabled && account !== undefined ? (
-    <ChatJavaScript {...props} account={account} unavailable={unavailable} />
-  ) : null
-}
-
-function ChatJavaScript({
-  session,
-  openDetail,
-  account,
-  unavailable
-}: ChatSettingProps & { account: JavaScriptMode | null; unavailable: string | undefined }) {
   const { chat, cast } = useSyncExternalStore(session.subscribe, session.snapshot)
   const { doc } = useWorkflowSelection(session)
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  if (cast === null || chat === null) return null
+  if (cast === null || chat === null || account === undefined) return null
   const workshop = chat.kind === "workshop"
   const stages = workshop ? [] : stageOverrides(doc)
-  if (openDetail)
-    return (
-      <ChatSettingRow
-        detail="access"
-        open={openDetail}
-        {...toolCallsSummary({ cast, account, unavailable, workshop, stages })}
-      />
-    )
+  /** A mode of the workshop's own, or of a stage's, can't run now. */
+  const refused =
+    unavailable !== undefined &&
+    (workshop ? asksForJavaScript(cast.javaScript) : stages.some(({ mode }) => asksForJavaScript(mode)))
+  return { enabled, account, unavailable, cast, workshop, stages, refused }
+}
+
+/** For the Model access row: what can't run in this chat because JavaScript can't, or undefined. */
+export function useToolCallsWarning(session: ChatSettingProps["session"]): string | undefined {
+  const calls = useToolCalls(session)
+  return calls?.refused ? toolCallsSummary(calls).warning : undefined
+}
+
+/** The chat's section under Model access, or with `openDetail` a workshop's row that opens it. */
+export function JavaScriptSetting({ session, openDetail }: ChatSettingProps) {
+  const calls = useToolCalls(session)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const shows = useJavaScriptControl(calls?.enabled ?? false, calls?.refused ?? false, session.id)
+  if (calls === null || !shows) return null
+  if (openDetail) return <ChatSettingRow detail="access" open={openDetail} {...toolCallsSummary(calls)} />
   const change = async (next: CastChange) => {
     setPending(true)
     const outcome = await session.changeCast(next)
     setPending(false)
     setError(outcome.ok ? null : `The setting wasn’t changed: ${outcome.error.message}`)
   }
-  return (
-    <JavaScriptControls
-      cast={cast}
-      account={account}
-      workshop={workshop}
-      stages={stages}
-      unavailable={unavailable}
-      pending={pending}
-      error={error}
-      change={(next) => void change(next)}
-    />
-  )
+  return <JavaScriptControls {...calls} pending={pending} error={error} change={(next) => void change(next)} />
 }
 
 /** The stages that run with a mode of their own. */
@@ -204,6 +196,7 @@ export const toolCallsSummary = ({
 }
 
 export function JavaScriptControls({
+  enabled,
   cast,
   account,
   workshop,
@@ -213,6 +206,8 @@ export function JavaScriptControls({
   error,
   change
 }: {
+  /** Whether this server has the settings. Without them only a choice that can't run shows, to reset it. */
+  enabled: boolean
   cast: ChatChoice
   account: JavaScriptMode | null
   workshop: boolean
@@ -252,29 +247,31 @@ export function JavaScriptControls({
           </Button>
         </div>
       )}
-      <Switch
-        trailing
-        about={
-          workshop
-            ? "Used when Tool calls is set to Inherit. Workshops from before this setting stay off until you turn it on."
-            : `${TOOL_CALLS_ABOUT} Chats from before this setting stay off until you turn it on. A workflow stage can set its own.`
-        }
-        checked={follows}
-        disabled={pending}
-        onCheckedChange={(follow) => change({ _tag: "JavaScriptDefault", follow })}
-        description={
-          // Only what Inherit gives: a mode set on the workshop or a stage is said apart, below.
-          `${workshop ? "Inherit uses" : "Stages with tools inherit"} ${label}${
-            inherited.withheld !== undefined
-              ? ` instead of ${JAVASCRIPT_MODE_LABELS[inherited.withheld]}, ${inheritedSource(inherited.source)}. ${unavailable}`
-              : follows
-                ? ` (${inheritedSource(inherited.source)})`
-                : ""
-          }.`
-        }
-      >
-        Follow account default for JavaScript
-      </Switch>
+      {enabled && (
+        <Switch
+          trailing
+          about={
+            workshop
+              ? "Used when Tool calls is set to Inherit. Workshops from before this setting stay off until you turn it on."
+              : `${TOOL_CALLS_ABOUT} Chats from before this setting stay off until you turn it on. A workflow stage can set its own.`
+          }
+          checked={follows}
+          disabled={pending}
+          onCheckedChange={(follow) => change({ _tag: "JavaScriptDefault", follow })}
+          description={
+            // Only what Inherit gives: a mode set on the workshop or a stage is said apart, below.
+            `${workshop ? "Inherit uses" : "Stages with tools inherit"} ${label}${
+              inherited.withheld !== undefined
+                ? ` instead of ${JAVASCRIPT_MODE_LABELS[inherited.withheld]}, ${inheritedSource(inherited.source)}. ${unavailable}`
+                : follows
+                  ? ` (${inheritedSource(inherited.source)})`
+                  : ""
+            }.`
+          }
+        >
+          Follow account default for JavaScript
+        </Switch>
+      )}
       {workshop && cast.javaScript !== undefined && (
         <p className="text-sm text-muted">
           This workshop doesn’t inherit: Tool calls is set to {JAVASCRIPT_MODE_LABELS[cast.javaScript]}.

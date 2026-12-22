@@ -105,11 +105,10 @@ export const makeWorkflowHandlers = Effect.gen(function* () {
       }).pipe(internal("DuplicateBuiltinPreset")),
 
     GetJavaScriptSettings: () =>
-      config.javaScriptTools
-        ? Effect.map(javaScriptAvailability(config), (now) =>
-            now.available ? { enabled: true } : { enabled: true, unavailable: now.reason }
-          )
-        : Effect.succeed({ enabled: false }),
+      Effect.map(javaScriptAvailability(config), (now) => ({
+        enabled: config.javaScriptTools,
+        ...(now.available ? {} : { unavailable: now.reason })
+      })),
 
     GetSlotBindings: () =>
       Effect.flatMap(userId, (id) => reader.GetSlotBindings({ userId: id })).pipe(internal("GetSlotBindings")),

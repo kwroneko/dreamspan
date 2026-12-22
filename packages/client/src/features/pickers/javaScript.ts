@@ -14,26 +14,81 @@ import {
 import type { WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import type { ResolvedWorkflowSlots } from "@dreamspan/shared/workflowResolution.ts"
 import { useAtomValue } from "@effect/atom-react"
-import { AsyncResult } from "effect/reactivity"
+import { Option } from "effect"
+import { AsyncResult, Atom } from "effect/reactivity"
+import { useState } from "react"
 import { AppClient } from "../../rpc.ts"
 import type { SelectItem } from "../../ui/Select.tsx"
 import { defaultsAtom } from "./defaults.ts"
 import { referenceTools } from "./workflowSelection.ts"
 
-const settingsAtom = AppClient.query("GetJavaScriptSettings", {}, { timeToLive: "5 minutes" })
+const settingsQuery = AppClient.query("GetJavaScriptSettings", {}, { timeToLive: "5 minutes" })
+
+/** While scripts can't run, how often a page that shows it asks whether they can again. */
+const RECHECK_MS = 15_000
+
+/** Moves whenever the server's answer may be another: see `settingsAtom`. */
+const mayHaveChanged = Atom.readable<number>((get) => {
+  let moves = 0
+  const move = () => get.setSelf(++moves)
+  const visible = () => {
+    if (document.visibilityState === "visible") move()
+  }
+  const recheck = () => {
+    const now = Option.getOrUndefined(AsyncResult.value(get.once(settingsQuery)))
+    if (now?.enabled && now.unavailable !== undefined) visible()
+  }
+  const timer = setInterval(recheck, RECHECK_MS)
+  window.addEventListener("rp:connected", move)
+  window.addEventListener("focus", visible)
+  document.addEventListener("visibilitychange", visible)
+  get.addFinalizer(() => {
+    clearInterval(timer)
+    window.removeEventListener("rp:connected", move)
+    window.removeEventListener("focus", visible)
+    document.removeEventListener("visibilitychange", visible)
+  })
+  return moves
+})
+
+/**
+ * The server's answer, read once for everything that shows it. It's asked again when the
+ * connection comes back (the server may have restarted with other settings), when the user comes
+ * back to the page or opens such a view again, and from time to time while scripts can't run.
+ */
+const settingsAtom = Atom.swr(settingsQuery, {
+  staleTime: "15 seconds",
+  revalidateOnFocus: "always",
+  focusSignal: mayHaveChanged
+})
 
 /**
  * Whether the JavaScript settings show, why scripts can't run on this server (undefined when they
  * can), and the account default; `account` is undefined until it's read.
  */
 export function useJavaScriptSettings() {
-  const settings = useAtomValue(settingsAtom)
+  // The last answer stays while it's read again, also when that fails.
+  const settings = Option.getOrUndefined(AsyncResult.value(useAtomValue(settingsAtom)))
   const defaults = useAtomValue(defaultsAtom)
   return {
-    enabled: AsyncResult.isSuccess(settings) && settings.value.enabled,
-    unavailable: AsyncResult.isSuccess(settings) ? settings.value.unavailable : undefined,
+    enabled: settings?.enabled ?? false,
+    unavailable: settings?.unavailable,
     account: AsyncResult.isSuccess(defaults) ? (defaults.value.javaScript ?? null) : undefined
   }
+}
+
+/** A choice of its own that needs scripts: refused where they can't run. */
+export const asksForJavaScript = (mode: JavaScriptMode | undefined): boolean => mode !== undefined && mode !== "off"
+
+/**
+ * Whether a control shows: with the settings, and without them where `asks` says a choice made
+ * while they were there can't run, so it can be reset. It then stays until it's closed,
+ * rather than go with the reset. `of` names what the choice belongs to.
+ */
+export function useJavaScriptControl(enabled: boolean, asks: boolean, of: string): boolean {
+  const [kept, keep] = useState<string | null>(null)
+  if (asks && kept !== of) keep(of)
+  return enabled || asks || kept === of
 }
 
 export const TOOL_CALLS_ABOUT =

@@ -169,7 +169,6 @@ export const layer = Layer.effect(
     const writer = yield* Writer
     const providers = yield* Providers
     const config = yield* AppConfig
-    const scripts = javaScriptAvailable(config)
     const hub = yield* ChatHub
     const notices = yield* Notices
     const decisions = yield* Effect.serviceOption(DecisionEngine)
@@ -306,7 +305,7 @@ export const layer = Layer.effect(
           return yield* new GenerationFailed({ class: "unavailable", message: "This reply can't be resumed." })
         const { rolloutId } = resume
         yield* Effect.addFinalizer(finishing(request, rolloutId))
-        const javaScript = resumedJavaScript(frozen.javaScript, scripts)
+        const javaScript = resumedJavaScript(frozen.javaScript, yield* javaScriptAvailable(config))
         if (javaScript?._tag === "Refused") return yield* javaScriptRefused(javaScript)
         const outputStrategy = execution.replies.get("reply")
         const strategy = execution.replyStrategies.get("agent")
@@ -491,9 +490,10 @@ export const layer = Layer.effect(
      */
     const certainRefusal = (
       request: GenerationRequest,
+      scripts: Effect.Success<ReturnType<typeof javaScriptAvailable>>,
       at: { readonly parent: SlotId | null; readonly speaker: string | null }
     ): Effect.Effect<GenerationFailed | undefined> =>
-      scripts
+      scripts.available
         ? Effect.succeed(undefined)
         : Effect.gen(function* () {
             const { userId, chatId, splitSwipe: split } = request
@@ -506,7 +506,7 @@ export const layer = Layer.effect(
             if (profile.allowsOutside) {
               const planned = planTurn(execution.orchestrationModes, state, chat.kind, profile.planner, null)
               if ("unavailable" in planned || planned.plan.strategy === "reply") return undefined
-              const own = planWorkshopJavaScript({ available: scripts, chat: state, defaults: null })
+              const own = planWorkshopJavaScript({ ...scripts, chat: state, defaults: null })
               return own._tag === "Refused" ? javaScriptRefused(own) : undefined
             }
             const binding = state.workflowBinding
@@ -553,7 +553,12 @@ export const layer = Layer.effect(
             .GetSlot({ userId, slotId, forkId })
             .pipe(Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("GetSlot")))
           const parent = slot.entry.parentSlotId
-          const refused = yield* certainRefusal(request, { parent, speaker: slot.entry.version.speakerEntityId })
+          // One answer for the whole turn, so what the check below lets through isn't refused after it paid.
+          const scripts = yield* javaScriptAvailable(config)
+          const refused = yield* certainRefusal(request, scripts, {
+            parent,
+            speaker: slot.entry.version.speakerEntityId
+          })
           // In a workflow with persistent stages this waits for nothing: each stage waits for the history
           // it reads (`stagePartialBatch`).
           const partialBatch =
@@ -608,7 +613,7 @@ export const layer = Layer.effect(
 
           // Null only when they couldn't be read: never what an account that chose nothing gives.
           const accountDefaults = yield* reader.GetGenerationDefaults({ userId }).pipe(Effect.orElseSucceed(() => null))
-          const javaScriptFrom = { available: scripts, chat: state, defaults: accountDefaults }
+          const javaScriptFrom = { ...scripts, chat: state, defaults: accountDefaults }
           const assemblyNow = Date.now()
           const agentCallbacks = {
             onChanged: (target: typeof chatId) => {

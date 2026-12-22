@@ -58,7 +58,7 @@ describe("JavaScript tool-call settings", () => {
     return Effect.gen(function* () {
       const old = yield* Effect.gen(function* () {
         const api = yield* client()
-        assert.deepStrictEqual(yield* api.GetJavaScriptSettings({}), { enabled: false })
+        assert.isFalse((yield* api.GetJavaScriptSettings({})).enabled)
         const story = yield* api.CreateChat({ title: "Older story" })
         const workshop = yield* api.CreateWorkshop({ title: "Older workshop" })
         for (const chat of [story, workshop])
@@ -130,9 +130,10 @@ describe("JavaScript tool-call settings", () => {
         unavailable: "JavaScript isn't available on this server: its memory limit has no room for one script",
         follows: true
       })
-      // Without the settings nothing is said, whatever the runtime can do.
+      // Without the settings the runtime isn't asked: a mode chosen before is refused for this reason.
       assert.deepStrictEqual(yield* seen({ javaScriptTools: false, javaScript: cramped }), {
         enabled: false,
+        unavailable: "JavaScript tool calls are turned off on this server",
         follows: false
       })
     })

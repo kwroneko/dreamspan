@@ -18,6 +18,7 @@ import {
   planStageJavaScript,
   planWorkshopJavaScript,
   priorChildJavaScript,
+  refusedStageChoice,
   resumedJavaScript,
   type RunJavaScript,
   savedStageJavaScript,
@@ -219,6 +220,8 @@ const record = (mode: JavaScriptMode, source: RunJavaScript["source"], withheld?
 const account = (api: Api, javaScript: JavaScriptMode | null) =>
   api.ChangeGenerationDefaults({ change: { javaScript } })
 const DICE = { builtinTools: ["roll_dice"] }
+/** Why a server without the feature refuses (agent/javascript/availability.ts). */
+const TURNED_OFF = "JavaScript tool calls are turned off on this server"
 
 /** Account defaults that can't be read, as a failing database gives them, until `restore`. */
 const failDefaults = Effect.gen(function* () {
@@ -495,7 +498,7 @@ describe("a story turn's JavaScript mode", () => {
         const { version } = yield* story(stages)
         assert.strictEqual(version.status, "failed")
         const named = stages.find((s) => s.javaScript)!.name
-        assert.include(JSON.stringify(version.error), `Stage “${named}”: JavaScript tool calls aren't available`)
+        assert.include(JSON.stringify(version.error), `Stage “${named}”: ${TURNED_OFF}. Set Tool calls`)
       }
       assert.isEmpty(requests())
       assert.isEmpty(runs)
@@ -711,7 +714,7 @@ describe("a turn of several stages", () => {
       assert.strictEqual(version.status, "complete")
       yield* sidecarEnded(events, version.id, "ledger")
       assert.strictEqual(sidecar(events, version.id, "ledger")!.status, "failed")
-      assert.include(JSON.stringify(sidecar(events, version.id, "ledger")), "aren't available")
+      assert.include(JSON.stringify(sidecar(events, version.id, "ledger")), TURNED_OFF)
       assert.isFalse(requests().some((r) => JSON.stringify(r.body).includes("STAGE_ledger")))
       assert.deepStrictEqual(
         runs.map((r) => [r.stage, r.javaScript]),
@@ -775,7 +778,7 @@ describe("Resume and JavaScript", () => {
           const before = yield* at(api)
           const refused = yield* Effect.flip(api.ResumeVersion(before))
           assert.strictEqual(refused._tag, "NotResumable")
-          assert.include(JSON.stringify(refused), "aren't available on this server now")
+          assert.include(JSON.stringify(refused), `${TURNED_OFF}. This reply started with JavaScript`)
           assert.deepStrictEqual(yield* at(api), before)
           assert.isEmpty(requests())
           assert.isEmpty(runs)
@@ -904,6 +907,63 @@ describe("Resume and JavaScript", () => {
   })
 })
 
+describe("a choice of JavaScript made before the server turned it off", () => {
+  it.live("is refused with the reason until it's reset, while what inherits it calls tools directly", () => {
+    const dataDir = tempDir("javascript-planner")
+    return Effect.gen(function* () {
+      const on = yield* Effect.gen(function* () {
+        const { api, story } = yield* setup
+        const { version, chat } = yield* story([stage({ id: "reply", ...DICE, javaScript: "only" })])
+        assert.strictEqual(version.status, "complete")
+        assert.deepStrictEqual(yield* api.GetJavaScriptSettings({}), { enabled: true })
+        const room = yield* api.CreateWorkshop({ title: "Synthetic" })
+        yield* api.ChangeCast({ chatId: room.id, slotId: null, change: { _tag: "JavaScriptMode", mode: "only" } })
+        return { version, chat, room }
+      }).pipe(Effect.scoped, Effect.provide(server(dataDir)))
+
+      yield* Effect.gen(function* () {
+        const { api, requests } = yield* setup
+        // The settings are gone, and the reason is there for the choices that still count.
+        assert.deepStrictEqual(yield* api.GetJavaScriptSettings({}), { enabled: false, unavailable: TURNED_OFF })
+        const { chat } = on
+        const events: Array<ChatEvent> = []
+        yield* api.SubscribeChat({ chatId: chat.id }).pipe(
+          Stream.runForEach((batch) => Effect.sync(() => events.push(...batch))),
+          Effect.forkScoped
+        )
+        yield* eventually(() => events.length > 0)
+        const again = () =>
+          Effect.gen(function* () {
+            const { version } = yield* api.Regenerate({
+              slotId: on.version.slotId,
+              expectedRowVersion: yield* rowVersion(api, on.version)
+            })
+            return yield* ended(events, version.id)
+          })
+        const refused = yield* again()
+        assert.strictEqual(refused.status, "failed")
+        assert.include(JSON.stringify(refused.error), `${TURNED_OFF}. Set Tool calls to Off or Inherit`)
+        assert.isEmpty(requests())
+
+        const cast = yield* api.GetCast({ chatId: on.room.id, forkId: null, slotId: null })
+        assert.strictEqual(cast.javaScript, "only")
+        const own = { available: false, unavailable: TURNED_OFF, defaults: {} }
+        assert.strictEqual(planWorkshopJavaScript({ ...own, chat: cast })._tag, "Refused")
+        const reset = yield* api.ChangeCast({
+          chatId: on.room.id,
+          slotId: null,
+          change: { _tag: "JavaScriptMode", mode: null }
+        })
+        assert.notProperty(reset, "javaScript")
+        assert.deepStrictEqual(planWorkshopJavaScript({ ...own, chat: reset }), {
+          _tag: "Run",
+          javaScript: record("off", "release", "mixed")
+        })
+      }).pipe(Effect.scoped, Effect.provide(server(dataDir, false)))
+    })
+  })
+})
+
 describe("a rerun that ends before its stages are planned", () => {
   const TWO = [stage({ id: "scout", ...DICE }), stage({ id: "reply", after: ["scout"] })]
   const unresolved = { scout: null, reply: null }
@@ -919,12 +979,12 @@ describe("a rerun that ends before its stages are planned", () => {
       runs.length = 0
       const again = yield* ended(events, (yield* startAgain(api, version, "scout")).id)
       assert.strictEqual(again.status, "failed")
-      assert.include(JSON.stringify(again.error), "aren't available")
+      assert.include(JSON.stringify(again.error), TURNED_OFF)
       assert.deepStrictEqual(yield* stagesOf(api, again.id), unresolved)
 
       const refused = yield* Effect.flip(resumeTurn(api, again))
       assert.strictEqual(refused._tag, "NotResumable")
-      assert.include(JSON.stringify(refused), "Stage “scout”: JavaScript tool calls aren't available")
+      assert.include(JSON.stringify(refused), `Stage “scout”: ${TURNED_OFF}`)
       assert.lengthOf(requests(), sent)
       assert.isEmpty(runs)
 
@@ -1167,18 +1227,34 @@ describe("a frozen JavaScript record", () => {
   const mixed = record("mixed", "account")
   const refusal = (plan: ReturnType<typeof resumedJavaScript>) => (plan?._tag === "Refused" ? plan.message : undefined)
 
+  const inheritsNothing = { chat: {}, defaults: {}, hasTools: true }
+
   it("goes on only as it was, and says why it can't", () => {
-    assert.isUndefined(resumedJavaScript(undefined, true))
-    assert.isUndefined(resumedJavaScript(null, false))
+    assert.isUndefined(resumedJavaScript(undefined, { available: true }))
+    assert.isUndefined(resumedJavaScript(null, { available: false }))
     // What a later step adds comes back whole.
     const wired = { ...mixed, catalog: ["roll_dice"] }
-    assert.deepStrictEqual(resumedJavaScript(wired, true), { _tag: "Run", javaScript: wired } as never)
-    assert.strictEqual(resumedJavaScript(record("off", "chat"), false)?._tag, "Run")
-    assert.include(refusal(resumedJavaScript(mixed, false)), "aren't available on this server now")
-    assert.include(refusal(resumedJavaScript({ ...mixed, apiVersion: 2 }, true)), "another version")
-    assert.include(refusal(resumedJavaScript({ ...mixed, apiVersion: undefined }, true)), "another version")
+    assert.deepStrictEqual(resumedJavaScript(wired, { available: true }), { _tag: "Run", javaScript: wired } as never)
+    assert.strictEqual(resumedJavaScript(record("off", "chat"), { available: false })?._tag, "Run")
+    assert.include(refusal(resumedJavaScript(mixed, { available: false })), "aren't available on this server now")
+    const why = { available: false, unavailable: "Synthetic reason" }
+    assert.match(refusal(resumedJavaScript(mixed, why))!, /^Synthetic reason\. This reply started with JavaScript/)
+    assert.include(
+      refusal(planStageJavaScript({ ...why, ...inheritsNothing, stage: { javaScript: "only" } })),
+      why.unavailable
+    )
+    assert.include(
+      refusal(planWorkshopJavaScript({ ...why, chat: { javaScript: "only" }, defaults: {} })),
+      why.unavailable
+    )
+    assert.include(refusal(refusedStageChoice({ javaScript: "mixed" }, why)), why.unavailable)
+    assert.include(refusal(resumedJavaScript({ ...mixed, apiVersion: 2 }, { available: true })), "another version")
+    assert.include(
+      refusal(resumedJavaScript({ ...mixed, apiVersion: undefined }, { available: true })),
+      "another version"
+    )
     for (const damaged of [{}, { mode: "sometimes" }, "mixed"])
-      assert.include(refusal(resumedJavaScript(damaged, true)), "couldn't be read")
+      assert.include(refusal(resumedJavaScript(damaged, { available: true })), "couldn't be read")
   })
 
   it("passes a child its parent's mode, never the parent's own offer", () => {

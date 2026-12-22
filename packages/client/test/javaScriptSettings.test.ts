@@ -57,9 +57,10 @@ describe("JavaScript tool-call settings", () => {
   })
 
   it("shows an imported mode as a suggestion, read-only or to accept", () => {
-    const field = (stage: WorkflowStage, disabled: boolean) =>
+    const field = (stage: WorkflowStage, disabled: boolean, enabled = true) =>
       render(
         createElement(StageJavaScriptField, {
+          enabled,
           stage,
           tools: some,
           disabled,
@@ -74,6 +75,7 @@ describe("JavaScript tool-call settings", () => {
     expect(field(suggested, false)).toContain("asked for JavaScript only")
     expect(field(suggested, false)).toContain("Use it")
     expect(field(suggested, true)).not.toContain("Use it")
+    expect(field({ ...suggested, javaScript: "only" }, false, false)).not.toContain("asked for")
   })
 
   it("counts a stage's tools from what its slots hold, not from the slots", () => {
@@ -153,6 +155,7 @@ describe("JavaScript tool-call settings", () => {
   ) =>
     render(
       createElement(JavaScriptControls, {
+        enabled: true,
         workshop,
         cast,
         stages,

@@ -107,7 +107,8 @@ export class WorkflowApi extends RpcGroup.make(
   }),
   /**
    * Whether this server has the JavaScript tool-call settings (spec/JAVASCRIPT.md §3), and why
-   * scripts can't run on it now: a sentence without its period, absent while they can.
+   * scripts can't run on it now: a sentence without its period, absent while they can. Without the
+   * settings it's there too: a mode chosen while they were there is still refused, and says so.
    */
   Rpc.make("GetJavaScriptSettings", {
     payload: {},
