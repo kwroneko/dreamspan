@@ -184,6 +184,7 @@ export const runCommandShortcut = (event: CommandKeyEvent, context: ChatCommandC
   // The chat composer's editor takes an arrow in its empty text as a caret move (to where it already
   // is) and prevents its default; there the key is still the empty composer's shortcut, as it was
   // in the composer's textarea.
+  if (keyTarget(event)?.closest("[data-inline-map]")) return false
   const caretMove = event.key.startsWith("Arrow") && emptyComposerTarget(event)
   if ((event.defaultPrevented && !caretMove) || event.isComposing || event.repeat || event.shiftKey) return false
   if (popupOpen()) return false

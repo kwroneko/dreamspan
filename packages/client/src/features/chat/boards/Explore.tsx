@@ -9,9 +9,13 @@ import { atCell, piecePoint, piecesAt, sameCell } from "./scene.ts"
 export function Explore({
   scene,
   insert,
+  branch,
+  adding,
   inline
 }: {
   inline: boolean
+  branch: string | undefined
+  adding: boolean
   scene: Board
   insert: (reference: string) => void
 }) {
@@ -85,7 +89,7 @@ export function Explore({
       : ""
   return (
     <div
-      className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-b-[inherit] ${inline ? "@min-[38rem]/maps:flex-row" : ""}`}
+      className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-b-[inherit] ${inline ? "min-h-48! @min-[38rem]/maps:min-h-36! @min-[38rem]/maps:flex-row" : ""}`}
     >
       <MapSurface
         board={board}
@@ -162,8 +166,12 @@ export function Explore({
           {point && (
             <Button
               variant="secondary"
-              disabled={!!target && !result}
-              hint="Add this reference to your draft without sending"
+              disabled={adding || (!!target && !result)}
+              hint={
+                branch
+                  ? "Add to the draft for “" + branch + "” without sending"
+                  : "Add this reference to your draft without sending"
+              }
               onClick={() => insert("[" + board.name + " · " + location + route + "]")}
             >
               <Icon name="write" size={15} />

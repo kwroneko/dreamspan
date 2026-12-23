@@ -39,6 +39,12 @@ export const makeComposerHandlers = Effect.gen(function* () {
         return yield* writer.OpenComposer({ userId: id, chatId, forkId, copyFrom: copyFrom ?? null })
       }).pipe(internal("OpenComposer")),
 
+    AppendComposer: (payload) =>
+      Effect.flatMap(userId, (id) => writer.AppendComposer({ userId: id, ...payload })).pipe(
+        Effect.catchTag("DraftTooLarge", ({ length, max }) => Effect.fail(new TextTooLong({ length, max }))),
+        internal("AppendComposer")
+      ),
+
     SaveComposer: (payload) =>
       Effect.flatMap(userId, (id) => writer.SaveComposer({ userId: id, ...payload })).pipe(
         Effect.catchTag("DraftTooLarge", ({ length, max }) => Effect.fail(new TextTooLong({ length, max }))),

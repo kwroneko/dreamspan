@@ -158,6 +158,9 @@ export function MapSurface({
   }
   useEffect(() => {
     const el = svg.current!
+    // The surface can arrive after the panel while the board loads. Only
+    // take over focus if the panel still owns it.
+    if (el.closest("[data-inline-map]") === document.activeElement) el.focus({ preventScroll: true })
     const wheel = (e: WheelEvent) => {
       e.preventDefault()
       const matrix = el.getScreenCTM()

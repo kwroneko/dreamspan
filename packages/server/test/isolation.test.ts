@@ -5191,6 +5191,22 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         )
       })
   },
+  AppendComposer: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        for (const chatId of [owner.chat.chatId, actor.chat.chatId]) {
+          yield* refused(
+            actor.api.AppendComposer({
+              chatId,
+              forkId: owner.chat.forkId,
+              text: "reference",
+              operationId: crypto.randomUUID()
+            }),
+            "NotFound"
+          )
+        }
+      })
+  },
   SaveComposer: {
     probe: (actor, owner) =>
       Effect.gen(function* () {

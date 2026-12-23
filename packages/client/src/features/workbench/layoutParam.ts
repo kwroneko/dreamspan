@@ -6,7 +6,7 @@
 // A frame is `[active index, ...tabs]`; a split is `["r" | "c", [shares], ...children]` (`r`
 // side by side, `c` above each other). A tab is its URL, with `~` before it for a preview tab
 // and `^` for a pinned one; the focused tab is `=` (with the same marks): the browser's own URL,
-// so the focused tab's navigation never changes the param. Ids are made afresh on reading.
+// so the focused tab's navigation never changes the param. Only tab ids referenced by chatTab need to survive a reload.
 import { allTabs, focusedTab, type Layout, MAX_SAVED_TABS, newId, type Node } from "./model.ts"
 import { compactHref } from "./kinds.ts"
 
@@ -28,6 +28,14 @@ export const encodeLayout = (
   const tabs = allTabs(layout)
   const focused = focusedTab(layout)
   if (!focused || (tabs.length === 1 && mark(focused) === "~") || persist(focused.href) === null) return null
+  // Only keep the identities that connect another tab to a specific chat pane.
+  // An ordinary tab still costs only its URL.
+  const origins = new Set<string>()
+  for (const tab of tabs) {
+    if (!tab.href.includes("chatTab=")) continue
+    const origin = new URLSearchParams(tab.href.split("?")[1]?.split("#")[0]).get("chatTab")
+    if (origin) origins.add(origin)
+  }
   const hidden = new Map<string, string>()
   for (const tab of tabs) {
     if (tab.id === focused.id) continue
@@ -62,7 +70,7 @@ export const encodeLayout = (
       0,
       tabs.findIndex((t) => t.id === n.active)
     )
-    return [active, ...tabs.map((t) => t.text)]
+    return [active, ...tabs.map((t) => (origins.has(t.id) ? [t.text, t.id] : t.text))]
   }
   let json = text()
   if (encodedLength(json) <= limit) return json
@@ -125,6 +133,7 @@ export const decodeLayout = (text: string | null, href: string): unknown => {
   } catch {
     return null
   }
+  const restored = new Set<string>()
   let focused: { frame: string; tab: string } | null = null
   const node = (value: unknown, depth: number): unknown => {
     if (!Array.isArray(value) || depth > 8) return null
@@ -141,13 +150,17 @@ export const decodeLayout = (text: string | null, href: string): unknown => {
     }
     if (typeof head !== "number") return null
     const id = newId("f")
-    const tabs = rest.flatMap((t) => {
+    const tabs = rest.flatMap((entry) => {
+      const [t, origin] = Array.isArray(entry) ? entry : [entry]
       if (typeof t !== "string") return []
       const sticky = t.startsWith("=^") || t.startsWith("^")
       const preview = t.startsWith("=~") || t.startsWith("~")
       const own = t.startsWith("=")
       const tabHref = own ? href : t.slice(sticky || preview ? 1 : 0)
-      const tab = { id: newId("t"), href: tabHref, preview, ...(sticky ? { sticky } : {}) }
+      const tabId =
+        typeof origin === "string" && /^t[a-z0-9]{1,48}$/.test(origin) && !restored.has(origin) ? origin : newId("t")
+      restored.add(tabId)
+      const tab = { id: tabId, href: tabHref, preview, ...(sticky ? { sticky } : {}) }
       if (own && focused === null) focused = { frame: id, tab: tab.id }
       return [tab]
     })

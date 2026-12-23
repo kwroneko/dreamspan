@@ -1232,3 +1232,14 @@ it("a model settings commit reaches the server while browser backup writes are s
   }
   await until(() => memory.size === 0)
 })
+
+it("the first story map write already holds the edit when a reload interrupts saving", async () => {
+  const { store, handlers, saves } = harness(draft(""), "Story map", "map:chat:branch:new:draft")
+  handlers.GetUserDraft = async () => null
+  store.open()
+  await until(() => store.snapshot().ready)
+  const edited = JSON.stringify({ board: { name: "Old chapel" } })
+  store.type(edited, JSON.stringify({ board: { name: "Ruined chapel" } }))
+  await store.settled()
+  expect(saves.map((save) => save.content)).toEqual([edited])
+})

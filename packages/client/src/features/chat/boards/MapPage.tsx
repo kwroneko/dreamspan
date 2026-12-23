@@ -1,7 +1,7 @@
 import { RegistryContext } from "@effect/atom-react"
 import type { ChatId, ForkId } from "@dreamspan/shared/chat.ts"
 import { useSearch } from "@tanstack/react-router"
-import { useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react"
+import { useContext, useLayoutEffect, useState, useSyncExternalStore } from "react"
 import { useSession } from "../../../session.ts"
 import { showToast } from "../../../ui/Toast.tsx"
 import { useOpenChoice } from "../../editor/durable.tsx"
@@ -9,8 +9,8 @@ import { useTitle } from "../../shell.tsx"
 import { useWorkbenchTab } from "../../workbench/tab.tsx"
 import { useBlindChat } from "../blindChats.tsx"
 import { chatDisplayName } from "../chatTitle.ts"
-import { composerWorkspace } from "../composerWorkspace.ts"
-import { ChatSession } from "../session.ts"
+import { branchLabel, useChatForks } from "../forks.ts"
+import { ChatSession, type ChatView } from "../session.ts"
 import BoardWorkspace from "./BoardWorkspace.tsx"
 import { useMapSession } from "./place.ts"
 
@@ -23,6 +23,9 @@ export default function MapPage() {
   if (!chat || blind) return <p className="p-4 text-muted">Maps are unavailable for this chat.</p>
   return <MapTab key={JSON.stringify([chat, fork])} chat={chat} fork={fork} origin={origin} />
 }
+
+const noSession = () => null
+const noSubscription = () => () => {}
 
 function MapTab({ chat, fork, origin }: { chat: ChatId; fork: ForkId | null; origin: string | null }) {
   const registry = useContext(RegistryContext)
@@ -50,39 +53,49 @@ function MapTab({ chat, fork, origin }: { chat: ChatId; fork: ForkId | null; ori
     }
   }, [chat, fork, registry, user, source])
   const session = source ?? own
-  return session ? (
-    <MapView session={session} user={user} fork={fork} detached={!source} />
-  ) : (
-    <p className="p-4 text-muted">Opening maps…</p>
-  )
+  const view = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.snapshot ?? noSession)
+  // The chat pane may go away before the independent subscription is ready.
+  // Keep the editor mounted with its last matching snapshot, inert during handoff.
+  const [last, remember] = useState<{ session: ChatSession; view: ChatView } | null>(null)
+  const waiting = !session || !view || view.loading
+  if (view?.deleted) return <p className="p-4 text-muted">This chat no longer exists.</p>
+  if (
+    !waiting &&
+    (view.chat?.kind !== "rp" || view.chat.status === "pending" || (fork !== null && view.forkId !== fork))
+  ) {
+    return <p className="p-4 text-muted">{view.error ?? "This story branch is unavailable."}</p>
+  }
+  if (!waiting && (session !== last?.session || view !== last.view)) remember({ session, view })
+  if (!last) return <p className="p-4 text-muted">Opening maps…</p>
+  return <MapView {...last} user={user} fork={fork} detached={!source} waiting={waiting} />
 }
 
 function MapView({
   session,
+  view,
   user,
   fork,
-  detached
+  detached,
+  waiting
 }: {
   session: ChatSession
+  view: ChatView
   user: string
   fork: ForkId | null
   detached: boolean
+  waiting: boolean
 }) {
-  const view = useSyncExternalStore(session.subscribe, session.snapshot)
   const tab = useWorkbenchTab()
   const [place, choose] = useOpenChoice(`maps:${session.id}:${fork ?? ""}:`)
-  const available =
-    view.chat?.kind === "rp" && view.chat.status !== "pending" && (fork === null || view.forkId === fork)
-  useTitle(available ? (view.cast?.boards?.name ?? "Maps") + " · " + chatDisplayName(view) : "Story maps")
-  useEffect(() => {
-    if (detached && available) composerWorkspace(session, user).syncFork()
-  }, [session, user, detached, available, view.forkId, view.leafSlotId, view.loading, view.opened])
-  if (view.loading) return <p className="p-4 text-muted">Opening maps…</p>
-  if (!available) return <p className="p-4 text-muted">{view.error ?? "This story branch is unavailable."}</p>
+  const { shown, forks } = useChatForks(session, view)
+  const branch = shown && (detached || (forks?.length ?? 0) > 1) ? branchLabel(shown) : undefined
+  useTitle([view.cast?.boards?.name ?? "Maps", chatDisplayName(view), branch].filter(Boolean).join(" · "))
   return (
     <aside
       aria-label="Story maps"
       data-map-tab=""
+      inert={waiting}
+      aria-busy={waiting}
       className="@container/maps flex min-h-0 min-w-0 flex-1 flex-col bg-surface"
     >
       <BoardWorkspace
@@ -95,6 +108,7 @@ function MapView({
           else choose(next === "play" ? null : next)
         }}
         detached={detached}
+        branch={branch}
       />
     </aside>
   )

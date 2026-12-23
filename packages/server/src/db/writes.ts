@@ -472,6 +472,26 @@ export const makeWriteHandlers = (bin: Bin) =>
           return yield* drafts.openComposer(userId, key, from)
         }).pipe(transaction("OpenComposer")),
 
+      AppendComposer: ({ userId, chatId, forkId, text, operationId }) =>
+        Effect.gen(function* () {
+          const fork = yield* ownedFork(userId, chatId, forkId)
+          const draft = yield* drafts.openComposer(userId, composerKey(chatId, fork.id), null)
+          const content = draft.status === "active" && draft.content ? draft.content + " " + text : text
+          const saved = yield* drafts.saveComposer(
+            userId,
+            chatId,
+            {
+              draftId: draft.id,
+              rowVersion: draft.rowVersion,
+              session: draft.session,
+              next: false,
+              operationId
+            },
+            content
+          )
+          return saved.accepted
+        }).pipe(transaction("AppendComposer")),
+
       SetComposerImage: ({ userId, chatId, draftId, id, mediaId, altText, kind, name, path }) =>
         composerImages(sql)
           .set(userId, chatId, draftId, id, mediaId, altText, {

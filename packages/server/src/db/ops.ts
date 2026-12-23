@@ -2115,6 +2115,18 @@ const WriteOpsChatOwn = RpcGroup.make(
     success: Draft,
     error: Schema.Union([NotFound, StorageError])
   }),
+  /** Append to the latest draft in one transaction when there is no live composer in this window. */
+  Rpc.make("AppendComposer", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
+      text: Schema.String,
+      operationId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
+    },
+    success: Schema.Boolean,
+    error: Schema.Union([NotFound, DraftTooLarge, StorageError])
+  }),
   /**
    * Changes a composer draft's speaker or reply choice (null clears one, a missing field
    * stays). Each card named must be one of the user's live cards.

@@ -627,7 +627,11 @@ export class UserDraftStore {
     this.queue = this.queue.then(async () => {
       try {
         if (pending.edit <= this.acknowledgedEdit) return
-        if (this.draft === null || this.draft.status !== "active") {
+        // The map editor keeps its own undo stack. Its first write must already
+        // contain the edit. Otherwise a reload between seed and acknowledgement
+        // replays the edit against an unrecognised active form and refuses it.
+        const map = this.field === "Story map" && this.targetId.startsWith("map:")
+        if (!map && (this.draft === null || this.draft.status !== "active")) {
           // A starting snapshot refused (another tab's form is there now): the typed edit is
           // still sent on the old base, so it is refused too, filed to history and offered back.
           if (!(await this.persist(pending.initial, true, pending.initial, pending.edit)) && !this.lastPersistRefused)

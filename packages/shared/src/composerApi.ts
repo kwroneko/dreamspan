@@ -150,6 +150,17 @@ export class ComposerApi extends RpcGroup.make(
     success: Draft,
     error: Schema.Union([...Errors])
   }),
+  /** Append to the latest draft in one transaction when there is no live composer in this window. */
+  Rpc.make("AppendComposer", {
+    payload: {
+      chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
+      text: Schema.String,
+      operationId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
+    },
+    success: Schema.Boolean,
+    error: Schema.Union([...Errors, TextTooLong])
+  }),
   /**
    * Saves what's typed (debounced by the client) onto the draft it was typed into. Another
    * tab's newer text stays one step back in the history. If that draft's text was sent or

@@ -438,3 +438,25 @@ it.live("the writer reports displacement facts, including a repeated composer re
     assert.isNull(same.draft?.displaced)
   }).pipe(Effect.scoped, withServer(testConfig()))
 )
+
+it.live("a detached map appends to the latest branch draft exactly once", () =>
+  Effect.gen(function* () {
+    const api = yield* client()
+    const chat = yield* api.CreateChat({ title: "Detached map" })
+    const sent = yield* posted(
+      api.SendMessage({ chatId: chat.id, parentSlotId: null, branch: false, content: "At the door", reply: false })
+    )
+    const at = { chatId: chat.id, forkId: sent.chat.currentForkId }
+    const append = { ...at, operationId: crypto.randomUUID(), text: "[Chapel · G12]" }
+    yield* api.OpenComposer(at)
+    yield* typeInto(api, chat.id, at.forkId, "Go towards")
+    assert.isTrue(yield* api.AppendComposer(append))
+    assert.isTrue(yield* api.AppendComposer(append))
+    const after = yield* api.OpenComposer(at)
+    assert.equal(after.content, "Go towards [Chapel · G12]")
+    assert.isNull(after.displaced)
+    const other = yield* api.CreateChat({ title: "Another chat" })
+    const invalid = yield* Effect.exit(api.AppendComposer({ ...append, chatId: other.id }))
+    assert.isTrue(Exit.isFailure(invalid))
+  }).pipe(Effect.scoped, withServer(testConfig()))
+)

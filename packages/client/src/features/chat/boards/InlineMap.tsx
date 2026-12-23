@@ -1,5 +1,8 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react"
+import { lazy, Suspense, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import { usePlaceValue } from "../../../usePlaceParam.ts"
+import { whenDragEnds } from "../../../tabLayoutParams.ts"
+import { useTabFocused } from "../../workbench/tab.tsx"
 import { Button } from "../../../ui/Button.tsx"
 import { ResizeHandle } from "../../../ui/ResizeHandle.tsx"
 import type { ChatSession, ChatView } from "../session.ts"
@@ -13,11 +16,20 @@ interface Props {
   place: string
   choose: (next: string | null) => void
   editorHost: HTMLElement | null
-  height: number | null
-  resize: (next: number | null) => void
 }
 
-export function InlineMap({ session, view, userId, place, choose, editorHost, height, resize }: Props) {
+export function InlineMap({ session, view, userId, place, choose, editorHost }: Props) {
+  const focused = useTabFocused()
+  const [saved, save] = usePlaceValue("mapHeight")
+  const [drag, setDrag] = useState<number | null>(null)
+  const height = drag ?? (typeof saved === "number" && Number.isFinite(saved) ? saved : null)
+  const resize = (next: number | null) => {
+    setDrag(next)
+    whenDragEnds("mapHeight", () => {
+      save(() => next ?? undefined)
+      setDrag(null)
+    })
+  }
   const panel = useRef<HTMLElement>(null)
   const [room, setRoom] = useState(0)
   const editing = place.startsWith("edit:")
@@ -29,9 +41,15 @@ export function InlineMap({ session, view, userId, place, choose, editorHost, he
     measure()
     return () => observer.disconnect()
   }, [])
-  useLayoutEffect(() => {
-    const target = editorHost ?? panel.current
+  // Only an open or a change of place may move focus. Clicking a composer
+  // in a previously inactive frame must leave the caret where it was put.
+  const focusPlace = useEffectEvent(() => {
+    if (!focused) return
+    const target = editorHost ?? panel.current?.querySelector<SVGSVGElement>('svg[role="application"]') ?? panel.current
     target?.focus({ preventScroll: true })
+  })
+  useLayoutEffect(() => {
+    focusPlace()
   }, [place, editorHost])
   // Share the space left after the header, HUD and composer. Keep room for
   // messages even in a short frame or when the software keyboard opens.
@@ -46,6 +64,7 @@ export function InlineMap({ session, view, userId, place, choose, editorHost, he
   return (
     <aside
       ref={panel}
+      data-inline-map=""
       tabIndex={-1}
       aria-label="Story maps"
       onKeyDown={(e) => {
@@ -73,17 +92,19 @@ export function InlineMap({ session, view, userId, place, choose, editorHost, he
           />
         </div>
       )}
-      <Suspense fallback={editorHost ? createPortal(close, editorHost) : close}>
-        <BoardWorkspace
-          session={session}
-          view={view}
-          userId={userId}
-          place={place}
-          choose={choose}
-          editorHost={editorHost}
-          inline
-        />
-      </Suspense>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto rounded-[inherit]">
+        <Suspense fallback={editorHost ? createPortal(close, editorHost) : close}>
+          <BoardWorkspace
+            session={session}
+            view={view}
+            userId={userId}
+            place={place}
+            choose={choose}
+            editorHost={editorHost}
+            inline
+          />
+        </Suspense>
+      </div>
     </aside>
   )
 }

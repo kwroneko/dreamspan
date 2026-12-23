@@ -5,6 +5,7 @@ import { publicBoard } from "@dreamspan/shared/boardEngine.ts"
 import { useDurableForm } from "../../editor/durable.tsx"
 import { useWorkbenchTab } from "../../workbench/tab.tsx"
 import { useCanOpenBeside } from "../../workbench/OpenBeside.tsx"
+import { itemKey } from "../../workbench/kinds.ts"
 import { mapHref } from "./place.ts"
 import { useAction } from "../../../actions.tsx"
 import { Button } from "../../../ui/Button.tsx"
@@ -26,6 +27,7 @@ interface Props {
   editorHost?: HTMLElement | null
   inline?: boolean
   detached?: boolean
+  branch?: string | undefined
 }
 
 const templates: Template[] = ["blank", "chapel", "crossing"]
@@ -45,6 +47,7 @@ export default function BoardWorkspace({
   choose,
   editorHost,
   inline = false,
+  branch,
   detached = false
 }: Props) {
   const tab = useWorkbenchTab()
@@ -54,8 +57,15 @@ export default function BoardWorkspace({
     const { store, tabId } = tab
     const frame = store.frameOf(tabId)
     if (!frame) return
-    const href = mapHref(session, tabId)
-    if (split) store.openNextTo(frame, href)
+    const href = mapHref(session, tabId, place)
+    // Focus an existing map without navigating its editor back to play.
+    const existing = store
+      .frames()
+      .filter((f) => (split ? f.id !== frame : f.id === frame))
+      .flatMap((f) => f.tabs)
+      .find((t) => itemKey(t.href) === itemKey(href))
+    if (existing) store.focusTab(existing.id)
+    else if (split) store.openNextTo(frame, href)
     else store.dropOpen(href, frame, "center")
     choose(null)
   }
@@ -128,7 +138,24 @@ export default function BoardWorkspace({
     initial && mode === "copy"
       ? { ...initial, id, name: (initial.name + " copy").slice(0, 100) }
       : (initial ?? newScene(templates.find((t) => t === mode) ?? "blank", id))
-  const insert = (reference: string) => {
+  const append = useAction()
+  const insert = async (reference: string) => {
+    const title = branch ? "Map reference added to the draft for “" + branch + "”" : "Map reference added to your draft"
+    if (detached) {
+      if (append.pending) return
+      const result = await append.run((api) =>
+        api("AppendComposer", {
+          chatId: session.id,
+          forkId: view.forkId,
+          text: reference,
+          operationId: freshId()
+        })
+      )
+      showToast({
+        title: !result.ok ? result.error.message : result.value ? title : "Could not add the map reference."
+      })
+      return
+    }
     const composer = composerWorkspace(session, userId)
     const { ready, text, conflict } = composer.draft.snapshot()
     if (!ready || conflict || composer.snapshot().busy) {
@@ -136,8 +163,7 @@ export default function BoardWorkspace({
       return
     }
     composer.draft.type([text, reference].filter(Boolean).join(" "))
-    if (detached) void composer.draft.flush()
-    showToast({ title: "Map reference added to your draft" })
+    showToast({ title })
   }
   const back = () => choose(active ? "play" : "library")
   const contents = (
@@ -153,7 +179,14 @@ export default function BoardWorkspace({
           ) : (
             <MapButton icon="layers" label="Map library" run={() => choose("library")} />
           )}
-          <h2 className="min-w-0 flex-1 truncate px-1 font-semibold">{library ? "Story maps" : active.name}</h2>
+          <h2 className="min-w-0 flex-1 truncate px-1 font-semibold">
+            {library ? "Story maps" : active.name}
+            {branch && (
+              <span className="block truncate text-xs font-normal text-muted" title={branch}>
+                {branch}
+              </span>
+            )}
+          </h2>
           {undo && undo.revision === set?.revision && (
             <MapButton
               icon="undo"
@@ -214,7 +247,9 @@ export default function BoardWorkspace({
           inline={inline}
           key={[active.id, active.width, active.height].join(":")}
           scene={active}
-          insert={insert}
+          branch={branch}
+          adding={append.pending}
+          insert={(reference) => void insert(reference)}
         />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto bg-canvas">

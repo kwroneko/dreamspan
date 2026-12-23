@@ -409,3 +409,21 @@ it("a resize grip holds URL writes only for the keys it acts on", () => {
   expect(actsOn("End", true)).toBe(true)
   expect(actsOn("a", false)).toBe(false)
 })
+
+it("a map remembers which of two copies of a chat it was opened from after reload", () => {
+  const key = (href: string) => href.split("?")[0]!
+  let layout = initialLayout("/chats/a")
+  layout = splitFrame(layout, layout.focused, "row")
+  const origin = focusedTab(layout)!.id
+  const href = "/maps?chat=a&chatTab=" + origin
+  layout = openTab(layout, href, key, { preview: false })
+  const restored = restoreLayout(
+    decodeLayout(
+      encodeLayout(layout, (href) => href),
+      href
+    )
+  )!
+  const chats = allTabs(restored).filter((t) => t.href === "/chats/a")
+  expect(chats).toHaveLength(2)
+  expect(chats[1]!.id).toBe(origin)
+})

@@ -5,9 +5,11 @@ import { useWorkbenchTab } from "../../workbench/tab.tsx"
 export const OpenMaps = createContext<(() => void) | null>(null)
 export const MAP_PATH = "/maps"
 
-export const mapHref = (session: ChatSession, chatTab: string) => {
+export const mapHref = (session: ChatSession, chatTab: string, place: string) => {
   const fork = session.snapshot().forkId
-  return MAP_PATH + "?" + new URLSearchParams({ chat: session.id, chatTab, ...(fork ? { chatFork: fork } : {}) })
+  const search = new URLSearchParams({ chat: session.id, chatTab, ...(fork ? { chatFork: fork } : {}) })
+  if (place === "library") search.set("open", JSON.stringify([`maps:${session.id}:${fork ?? ""}:library`]))
+  return MAP_PATH + "?" + search
 }
 
 // Keep the originating pane's live draft (even unsaved typing) and its selected reply.

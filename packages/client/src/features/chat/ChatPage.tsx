@@ -1453,7 +1453,6 @@ function ChatSurface({
   const panelOpen = panel !== null && place.show
   const [mapPlace, setMapPlace] = useOpenChoice(`maps:${session.id}:${view.forkId ?? ""}:`)
   const [mapEditor, setMapEditor] = useState<HTMLElement | null>(null)
-  const [mapHeight, resizeMap] = useState<number | null>(null)
   const maps = started && view.chat?.kind === "rp" && !blind.state
   useMapSource(session, maps, view.forkId)
   const open = maps && mapPlace !== null
@@ -1591,8 +1590,6 @@ function ChatSurface({
                         place={mapPlace}
                         choose={setMapPlace}
                         editorHost={editingMap ? mapEditor : null}
-                        height={mapHeight}
-                        resize={resizeMap}
                       />
                     )}
                   </div>

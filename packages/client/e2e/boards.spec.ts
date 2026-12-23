@@ -1,3 +1,4 @@
+import type { ChatId } from "@dreamspan/shared/chat.ts"
 import { join } from "node:path"
 import { expect, test, type Page } from "@playwright/test"
 import { openPanel } from "./support/panel.ts"
@@ -240,10 +241,15 @@ test("a pinned map stays with its own branch when the chat changes branch", asyn
   await button(page, "Open map beside chat").click()
   await page.getByRole("tab", { name: /^Ruined chapel/ }).click({ button: "right" })
   await page.getByRole("menuitem", { name: "Pin tab", exact: true }).click()
+  await button(page, "Zoom in").click()
+  await map(page).getByRole("button", { name: /Bram/ }).click()
   await button(page, "Next branch").click()
   await expect(page.getByTestId("messages")).toContainText("Take the right path.")
   await expect(surface(page)).toHaveAccessibleName(/Map of Ruined chapel/)
   await expect(button(page, "Ruined chapel")).toHaveCount(0)
+  await expect(button(page, "Fit map")).toHaveText("145%")
+  await expect(button(page, "Add to chat")).toBeVisible()
+  await expect(map(page).locator("h2 span")).toHaveText(/.+/)
   await button(page, "Edit map and see hidden pieces").click()
   await page.getByRole("textbox", { name: "Map name", exact: true }).fill("Left chapel")
   await button(page, "Save").click()
@@ -251,4 +257,105 @@ test("a pinned map stays with its own branch when the chat changes branch", asyn
   await expect(button(page, "Left chapel")).toHaveCount(0)
   await button(page, "Previous branch").click()
   await expect(button(page, "Left chapel")).toBeVisible()
+})
+
+async function chapel(page: Page) {
+  const url = await start(page, 1600)
+  await button(page, "Ruined chapel").click()
+  await button(page, "Save").click()
+  await expect(button(page, "Measure route")).toBeVisible()
+  return url
+}
+
+test("inline maps keep keyboard input, their size and the active frame on reload", async ({ page }) => {
+  let regenerations = 0
+  page.on("websocket", (socket) =>
+    socket.on("framesent", ({ payload }) => {
+      if (payload.toString().includes("Regenerate")) regenerations++
+    })
+  )
+  await chapel(page)
+  await button(page, "Close maps").click()
+  await button(page, "Ruined chapel").click()
+  await expect(surface(page)).toBeFocused()
+  await page.keyboard.press("ArrowRight")
+  await expect(map(page).getByText("B1", { exact: true })).toBeVisible()
+  await map(page).focus()
+  await page.keyboard.press("ArrowRight")
+  const grip = page.getByRole("separator", { name: "Resize map" })
+  await grip.press("End")
+  await expect(page).toHaveURL(/mapHeight=/)
+  const size = await grip.getAttribute("aria-valuenow")
+  await page.reload()
+  await expect(grip).toHaveAttribute("aria-valuenow", size!)
+  expect(regenerations).toBe(0)
+  for (const [width, height] of [
+    [390, 400],
+    [844, 390]
+  ] as const) {
+    await page.setViewportSize({ width, height })
+    await expect(surface(page)).toBeInViewport()
+    await expect.poll(async () => (await surface(page).boundingBox())!.height).toBeGreaterThan(50)
+  }
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await button(page, "Split right").click()
+  const right = page.locator("[data-frame]").nth(1)
+  await right.getByRole("button", { name: "Close maps" }).click()
+  await right.getByRole("textbox", { name: "Message", exact: true }).focus()
+  await expect(page).not.toHaveURL(/[?&]open=/)
+  await page.reload()
+  await expect(surface(page)).toBeVisible()
+  await expect(page).not.toHaveURL(/[?&]open=/)
+  await expect(right).toHaveAttribute("data-focused", "")
+  await expect(map(page)).not.toBeFocused()
+  await expect(surface(page)).not.toBeFocused()
+})
+
+test("a detached map keeps selection, appends to another window's draft and closes on deletion", async ({
+  page,
+  context
+}) => {
+  const url = await chapel(page)
+  const chatId = url.split("/").at(-1)! as ChatId
+  await button(page, "Open map beside chat").click()
+  await button(page, "Zoom in").click()
+  await map(page).getByRole("button", { name: /Bram/ }).click()
+  await button(page, "Close The old road").click()
+  await expect(page.locator("[data-chat-main]")).toHaveCount(0)
+  const other = await context.newPage()
+  await other.goto(url)
+  const composer = other.getByRole("textbox", { name: "Message", exact: true })
+  await composer.fill("Go to")
+  const cookie = await loginCookie(server(), ADMIN.handle, ADMIN.password)
+  const read = () =>
+    withCookie(server(), cookie, (api) => api.OpenComposer({ chatId, forkId: null })).then((d) => d.content)
+  await expect.poll(read).toBe("Go to")
+  await expect(button(page, "Fit map")).toHaveText("145%")
+  await button(page, "Add to chat").click()
+  await expect.poll(read).toBe("Go to [Ruined chapel · Bram · G12]")
+  await other.close()
+  await withCookie(server(), cookie, (api) => api.DeleteChat({ chatId }))
+  await expect(map(page)).toHaveCount(0)
+  await expect(page.getByText("This chat no longer exists.")).toBeVisible()
+})
+
+test("opening the library in a tab and revisiting an editor preserve the chosen place", async ({ page }) => {
+  await chapel(page)
+  await button(page, "Map library").click()
+  await button(page, "Open map in new tab").click()
+  await expect(button(page, "Back to map")).toBeVisible()
+  await button(page, "Back to map").click()
+  await button(page, "Edit map and see hidden pieces").click()
+  const name = page.getByRole("textbox", { name: "Map name" })
+  await name.fill("Draft chapel")
+  await expect(button(page, "Undo map edit")).toBeEnabled()
+  await page.getByRole("tab", { name: "The old road", exact: true }).click()
+  await button(page, "Ruined chapel").click()
+  await button(page, "Open map in new tab").click()
+  await expect(name).toHaveValue("Draft chapel")
+  await expect(button(page, "Undo map edit")).toBeEnabled()
+  await button(page, "Close The old road").click()
+  await expect(button(page, "Undo map edit")).toBeEnabled()
+  await button(page, "Undo map edit").click()
+  await expect(name).not.toHaveValue("Draft chapel")
 })

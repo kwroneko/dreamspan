@@ -12,6 +12,8 @@ RpcServer.layer(FormatOps, { concurrency: 1, disableFatalDefects: true }).pipe(
     FormatOps.toLayer(
       Effect.map(Importers.Importers, (registry) =>
         FormatOps.of({
+          RenderBoard: () => Effect.die("not used by this test"),
+          QueryBoard: () => Effect.die("not used by this test"),
           ValidateImage: () => Effect.never,
           ReadCardFile: () => Effect.die("not used by this test"),
           EditCardFile: () => Effect.die("not used by this test"),
