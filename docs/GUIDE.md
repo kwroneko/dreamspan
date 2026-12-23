@@ -47,7 +47,13 @@ The cover image and **External media** setting apply across branches. Allowing e
 
 ## Play on a map
 
-After the first message in a roleplay chat, open **Chat actions → Maps**. Try **Ruined chapel** and choose **Save**. The map name now appears above the message box. Tap the name to open or close it. A wide window lets you play alongside the conversation or expand the map. A phone uses the whole chat area.
+After the first message in a roleplay chat, open **Chat actions → Maps**. Try **Ruined chapel** and choose **Save**. The map opens between the messages and the composer, including on a phone. You can scroll the story and write a reply while measuring a route.
+
+- Drag the top edge of the map to resize it, or focus the grip and use the up and down arrows. Double-click the grip to reset. **Close maps** folds it down to the map name. Tap the name to reopen it.
+- Choose **Open map in new tab** to give the map the whole frame. On desktop, **Open map beside chat** puts the map in a neighbouring frame when there is room. You can pin the tab, drag it between frames or resize the split. The regular chat panel works in either layout.
+- The map tab stays with the branch you opened it from, even if you switch the chat to another branch or close its tab. Edits to the active scene appear in every view of that branch. When editing from inside the chat, the editor temporarily fills that frame.
+
+### Try the chapel encounter
 
 1. Choose **Bram** or tap his piece at G12. Tap again to select something underneath. Drag to pan, pinch or scroll to zoom, and press the percentage to fit the map. With the map focused, use the arrows and Enter to choose a cell, + and − to zoom and 0 to fit.
 2. Choose **Measure route** and tap H10, just inside the chapel. The closed door blocks the way. Switch between four directions and diagonals to compare routes. The ruler starts with four directions, the same default the GM uses. The map reports direct distance, walking distance and line of sight. It leaves movement allowances, rolls and initiative to the GM.

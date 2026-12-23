@@ -1,5 +1,6 @@
 import { useOpenChoice } from "../editor/durable.tsx"
-import { OpenMaps } from "./boards/place.ts"
+import { InlineMap } from "./boards/InlineMap.tsx"
+import { OpenMaps, useMapSource } from "./boards/place.ts"
 import { Icon } from "../../ui/Icon.tsx"
 import { TurnWorkMarker } from "./AgentHistory.tsx"
 import { WorkflowTurnProvider } from "./workflowTurn.tsx"
@@ -33,8 +34,6 @@ import type { ChatId, ForkId, PathEntry, SlotId } from "@dreamspan/shared/chat.t
 import { type RouterHistory, useLocation, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { elementScroll, observeElementOffset, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual"
 import {
-  lazy,
-  Suspense,
   type RefObject,
   useCallback,
   useContext,
@@ -109,7 +108,6 @@ export interface ReadingPosition {
    */
   line?: boolean | undefined
 }
-const BoardWorkspace = lazy(() => import("./boards/BoardWorkspace.tsx"))
 
 const readingAt = (reading: ReadingPosition | undefined, userId: string, chatId: ChatId, fork: ForkId | null) =>
   fork !== null &&
@@ -1454,40 +1452,23 @@ function ChatSurface({
   const place = useSidePanelPlace(wide)
   const panelOpen = panel !== null && place.show
   const [mapPlace, setMapPlace] = useOpenChoice(`maps:${session.id}:${view.forkId ?? ""}:`)
-  const [expanded, setExpanded] = useState(false)
+  const [mapEditor, setMapEditor] = useState<HTMLElement | null>(null)
+  const [mapHeight, resizeMap] = useState<number | null>(null)
   const maps = started && view.chat?.kind === "rp" && !blind.state
-  const open = maps && mapPlace !== null && !panelOpen
-  const full = expanded || !!mapPlace?.startsWith("edit:")
-  const openMap = () => {
-    if (panelOpen) show(null)
-    setMapPlace("play")
-  }
-  const [narrow, setNarrow] = useState(false)
-  useChatCommandKeys(
-    { session, view, onHistory: () => show("history"), onJump: jump },
-    focused && !(open && (full || narrow))
-  )
-  const space = useRef<HTMLDivElement>(null)
-  const mapPanel = useRef<HTMLElement>(null)
+  useMapSource(session, maps, view.forkId)
+  const open = maps && mapPlace !== null
+  const editingMap = open && mapPlace.startsWith("edit:")
+  const openMap = () => setMapPlace("play")
+  useChatCommandKeys({ session, view, onHistory: () => show("history"), onJump: jump }, focused && !editingMap)
   const hadMap = useRef(false)
   useLayoutEffect(() => {
-    if (open && focused) mapPanel.current?.focus({ preventScroll: true })
-    else if (hadMap.current && !panelOpen && focused) {
+    if (hadMap.current && !open && focused) {
       const chat = chatMain.current
       const returnTo = chat?.querySelector<HTMLElement>("[data-map-toggle]") ?? chat
       returnTo?.focus({ preventScroll: true })
     }
     hadMap.current = open
-  }, [open, focused, panelOpen, chatMain, mapPlace])
-  useLayoutEffect(() => {
-    if (!open || !space.current) return
-    const node = space.current
-    const measure = () => setNarrow(node.clientWidth < 920)
-    const resize = new ResizeObserver(measure)
-    measure()
-    resize.observe(node)
-    return () => resize.disconnect()
-  }, [open])
+  }, [open, focused, chatMain])
   const pictured = useChatPicture(view)
   const tabCharacters = blind.state?.hideIdentity
     ? castCharacters(view).filter((c) => c.entityId !== blind.state?.entityId)
@@ -1517,10 +1498,10 @@ function ChatSurface({
               }
             >
               <SlotOutlet slot={chatColumns} props={{ wide }} />
-              <div ref={space} className="relative flex min-w-0 flex-1">
+              <div className="relative flex min-w-0 flex-1">
                 <div
                   ref={chatMain}
-                  inert={open && (full || narrow)}
+                  inert={editingMap}
                   data-chat-main
                   tabIndex={-1}
                   className="relative flex min-w-0 flex-1 flex-col"
@@ -1579,35 +1560,50 @@ function ChatSurface({
                   {!view.loading && view.chat?.status === "pending" && view.entries.length === 0 && (
                     <PendingIntro view={view} />
                   )}
-                  {view.loading ? (
-                    // Takes the messages' place, so the composer is where it will stay.
-                    <SkeletonMessages onRetry={() => void session.open(slot ?? null)} />
-                  ) : (
-                    <MessageList
-                      // A replacement layer has different row coordinates. Give it fresh
-                      // virtualizer measurements rather than inheriting the old pixel anchor.
-                      key={summariesInChat ? `summaries:${view.lcmShown}` : "originals"}
-                      session={session}
-                      view={view}
-                      anchor={reading ? readingAnchorOf(reading) : slot}
-                      jump={reading ? null : slot}
-                      flashes={flashes}
-                      restore={reading}
-                      beforeComposerSubmit={beforeComposerSubmit}
-                      rail={rail}
-                      onBranch={switchBranch}
-                      onOpenSummaries={openSummaries}
-                      onSwitch={switchView}
-                    />
-                  )}
-                  {maps && view.cast?.boards?.name && (
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    {view.loading ? (
+                      // Takes the messages' place, so the composer is where it will stay.
+                      <SkeletonMessages onRetry={() => void session.open(slot ?? null)} />
+                    ) : (
+                      <MessageList
+                        // A replacement layer has different row coordinates. Give it fresh
+                        // virtualizer measurements rather than inheriting the old pixel anchor.
+                        key={summariesInChat ? `summaries:${view.lcmShown}` : "originals"}
+                        session={session}
+                        view={view}
+                        anchor={reading ? readingAnchorOf(reading) : slot}
+                        jump={reading ? null : slot}
+                        flashes={flashes}
+                        restore={reading}
+                        beforeComposerSubmit={beforeComposerSubmit}
+                        rail={rail}
+                        onBranch={switchBranch}
+                        onOpenSummaries={openSummaries}
+                        onSwitch={switchView}
+                      />
+                    )}
+                    {open && (
+                      <InlineMap
+                        key={view.forkId}
+                        view={view}
+                        session={session}
+                        userId={userId}
+                        place={mapPlace}
+                        choose={setMapPlace}
+                        editorHost={editingMap ? mapEditor : null}
+                        height={mapHeight}
+                        resize={resizeMap}
+                      />
+                    )}
+                  </div>
+                  {maps && !open && view.cast?.boards?.name && (
                     <Button
                       variant="secondary"
                       data-map-toggle=""
-                      hint="Show or hide the current map"
-                      aria-pressed={open}
+                      hint="Show the current map"
+                      aria-expanded={false}
                       className="relative mx-auto mb-1 max-w-[90%] rounded-full!"
-                      onClick={() => (open ? setMapPlace(null) : openMap())}
+                      onClick={openMap}
                     >
                       <Icon name="map" size={16} />
                       <span className="truncate">{view.cast.boards.name}</span>
@@ -1618,40 +1614,13 @@ function ChatSurface({
                   <SlotOutlet slot={chatComposer} props={{ session, view, onSettings: show, onBeforeSubmit }} />
                   <SlotOutlet slot={chatOverlays} props={{ session, view }} />
                 </div>
-                {open && (
+                {editingMap && (
                   <aside
-                    ref={mapPanel}
-                    tabIndex={-1}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape" && !e.defaultPrevented && !mapPlace.startsWith("edit:")) {
-                        e.preventDefault()
-                        e.stopPropagation()
-                        setMapPlace(null)
-                      }
-                    }}
                     aria-label="Story maps"
-                    className={`@container/maps flex min-h-0 min-w-0 flex-col border-l border-border bg-surface outline-none ${full || narrow ? "absolute inset-0 z-20" : "w-[48%]"}`}
-                  >
-                    <Suspense
-                      fallback={
-                        <Button hint="Return to the story" onClick={() => setMapPlace(null)}>
-                          Close maps
-                        </Button>
-                      }
-                    >
-                      <BoardWorkspace
-                        key={view.forkId}
-                        view={view}
-                        session={session}
-                        userId={userId}
-                        place={mapPlace}
-                        choose={setMapPlace}
-                        wide={!narrow}
-                        expanded={expanded}
-                        expand={() => setExpanded(!expanded)}
-                      />
-                    </Suspense>
-                  </aside>
+                    ref={setMapEditor}
+                    tabIndex={-1}
+                    className="@container/maps absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col bg-surface outline-none"
+                  />
                 )}
               </div>
               {/* Mounted only while open: the surface re-renders with every page of history. */}

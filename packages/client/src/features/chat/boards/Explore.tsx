@@ -6,7 +6,15 @@ import { Icon } from "../../../ui/Icon.tsx"
 import { MapButton, MapSurface } from "./MapSurface.tsx"
 import { atCell, piecePoint, piecesAt, sameCell } from "./scene.ts"
 
-export function Explore({ scene, insert }: { scene: Board; insert: (reference: string) => void }) {
+export function Explore({
+  scene,
+  insert,
+  inline
+}: {
+  inline: boolean
+  scene: Board
+  insert: (reference: string) => void
+}) {
   const board = useMemo(() => publicBoard(scene), [scene])
   const [grid, setGrid] = useState(board.grid)
   const [labels, setLabels] = useState(true)
@@ -76,7 +84,9 @@ export function Explore({ scene, insert }: { scene: Board; insert: (reference: s
         sight
       : ""
   return (
-    <>
+    <div
+      className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-b-[inherit] ${inline ? "@min-[38rem]/maps:flex-row" : ""}`}
+    >
       <MapSurface
         board={board}
         grid={grid}
@@ -101,9 +111,11 @@ export function Explore({ scene, insert }: { scene: Board; insert: (reference: s
           </>
         }
       />
-      <div className="flex max-h-[34%] shrink-0 flex-col gap-2 overflow-auto border-t border-border p-3 text-sm">
+      <div
+        className={`flex shrink-0 flex-col overflow-auto border-t border-border text-sm ${inline ? "max-h-[36%] gap-1 px-2 py-1 @min-[38rem]/maps:max-h-none @min-[38rem]/maps:w-64 @min-[38rem]/maps:gap-3 @min-[38rem]/maps:border-t-0 @min-[38rem]/maps:border-l @min-[38rem]/maps:p-3" : "max-h-[34%] gap-2 p-3"}`}
+      >
         {tokens.length > 0 && (
-          <div className="flex shrink-0 gap-1 overflow-x-auto pb-0.5">
+          <div className={`flex shrink-0 gap-1 overflow-x-auto pb-0.5 ${inline ? "@min-[38rem]/maps:flex-wrap" : ""}`}>
             {tokens.map((t) => (
               <Button
                 key={t.id}
@@ -121,7 +133,9 @@ export function Explore({ scene, insert }: { scene: Board; insert: (reference: s
             ))}
           </div>
         )}
-        <div className="flex items-center justify-between gap-2">
+        <div
+          className={`flex shrink-0 items-center justify-between gap-2 ${inline ? "@min-[38rem]/maps:flex-col @min-[38rem]/maps:items-stretch" : ""}`}
+        >
           <div aria-live="polite" className="min-w-0 wrap-anywhere">
             <div className="font-medium">
               {point
@@ -158,7 +172,7 @@ export function Explore({ scene, insert }: { scene: Board; insert: (reference: s
           )}
         </div>
         {measure && (
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex shrink-0 items-center justify-between gap-1">
             <Button
               variant="ghost"
               aria-pressed={diagonal}
@@ -180,6 +194,6 @@ export function Explore({ scene, insert }: { scene: Board; insert: (reference: s
           </div>
         )}
       </div>
-    </>
+    </div>
   )
 }

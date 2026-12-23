@@ -33,6 +33,7 @@ import { Loading, reloadPage } from "../../ui/Spinner.tsx"
 import { ChatDefaultsPage } from "./ChatDefaults.tsx"
 import { chatStartSections, ChatsPage, EmptyChatCard } from "./ChatsPage.tsx"
 import { ChatSkeleton } from "./SkeletonMessages.tsx"
+import { MAP_PATH } from "./boards/place.ts"
 import { PICTURE_PATH, PicturePage } from "./PicturePage.tsx"
 import { sidebarSearch } from "../characters/sidebarSearch.ts"
 import { layoutParams, viewParams } from "../../tabLayoutParams.ts"
@@ -46,6 +47,15 @@ const summaryRequestKey = (url: URL) => {
   if (path === undefined) return null
   const revision = url.searchParams.get("revision")
   return revision ? `${path}@${revision}` : path
+}
+
+const MapPage = lazy(() => import("./boards/MapPage.tsx"))
+function LazyMapPage() {
+  return (
+    <Suspense fallback={<Loading label="Opening maps…" onRetry={reloadPage} />}>
+      <MapPage />
+    </Suspense>
+  )
 }
 
 const ChatPage = lazy(loadChatPage)
@@ -244,6 +254,25 @@ export const register = () => {
     title: () => "New chat",
     icon: "chat",
     document: true
+  })
+  tabKinds.register({
+    id: "story-map",
+    order: 100,
+    match: (url) =>
+      url.pathname === MAP_PATH
+        ? JSON.stringify([url.searchParams.get("chat"), url.searchParams.get("chatFork")])
+        : null,
+    title: () => "Story maps",
+    icon: "map",
+    document: true
+  })
+  routes.register({
+    id: "story-map",
+    parent: "app",
+    path: MAP_PATH,
+    component: LazyMapPage,
+    fill: true,
+    retainSearch: sidebarSearch
   })
   // A picture opened as a tab (dragged from the portrait column): one tab per image and cutout.
   tabKinds.register({

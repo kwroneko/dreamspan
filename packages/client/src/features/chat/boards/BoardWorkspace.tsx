@@ -1,7 +1,11 @@
+import { createPortal } from "react-dom"
 import { useEffect, useEffectEvent, useState } from "react"
 import type { Board, BoardChange, BoardSet } from "@dreamspan/shared/board.ts"
 import { publicBoard } from "@dreamspan/shared/boardEngine.ts"
 import { useDurableForm } from "../../editor/durable.tsx"
+import { useWorkbenchTab } from "../../workbench/tab.tsx"
+import { useCanOpenBeside } from "../../workbench/OpenBeside.tsx"
+import { mapHref } from "./place.ts"
 import { useAction } from "../../../actions.tsx"
 import { Button } from "../../../ui/Button.tsx"
 import { Icon } from "../../../ui/Icon.tsx"
@@ -19,9 +23,9 @@ interface Props {
   userId: string
   place: string
   choose: (next: string | null) => void
-  wide: boolean
-  expanded: boolean
-  expand: () => void
+  editorHost?: HTMLElement | null
+  inline?: boolean
+  detached?: boolean
 }
 
 const templates: Template[] = ["blank", "chapel", "crossing"]
@@ -33,7 +37,28 @@ function print(board: Board) {
   )
 }
 
-export default function BoardWorkspace({ session, view, userId, place, choose, wide, expanded, expand }: Props) {
+export default function BoardWorkspace({
+  session,
+  view,
+  userId,
+  place,
+  choose,
+  editorHost,
+  inline = false,
+  detached = false
+}: Props) {
+  const tab = useWorkbenchTab()
+  const beside = useCanOpenBeside()
+  const openTab = (split: boolean) => {
+    if (!tab) return
+    const { store, tabId } = tab
+    const frame = store.frameOf(tabId)
+    if (!frame) return
+    const href = mapHref(session, tabId)
+    if (split) store.openNextTo(frame, href)
+    else store.dropOpen(href, frame, "center")
+    choose(null)
+  }
   const [set, show] = useState<BoardSet | null>(null)
   // One unfinished creation per branch. Its address survives losing the URL, even for a copy.
   const newTarget = ["map", session.id, view.forkId, "new", "draft"].join(":")
@@ -111,14 +136,14 @@ export default function BoardWorkspace({ session, view, userId, place, choose, w
       return
     }
     composer.draft.type([text, reference].filter(Boolean).join(" "))
-    if (!wide || expanded) choose(null)
+    if (detached) void composer.draft.flush()
     showToast({ title: "Map reference added to your draft" })
   }
   const back = () => choose(active ? "play" : "library")
-  return (
+  const contents = (
     <>
       {(!edit || !set) && (
-        <div className="flex h-shell-header shrink-0 items-center gap-1 border-b border-border px-2">
+        <div className="flex h-11 shrink-0 items-center gap-0.5 border-b border-border px-1.5">
           {library ? (
             active ? (
               <MapButton label="Back to map" icon="left" run={back} />
@@ -144,12 +169,11 @@ export default function BoardWorkspace({ session, view, userId, place, choose, w
               run={() => choose("edit:existing:" + active.id)}
             />
           )}
-          {wide && (
-            <MapButton
-              icon={expanded ? "fitMap" : "expand"}
-              label={expanded ? "Dock beside chat" : "Expand map"}
-              run={expand}
-            />
+          {inline && tab && (
+            <>
+              <MapButton icon="external" label="Open map in new tab" run={() => openTab(false)} />
+              {beside && <MapButton icon="split-right" label="Open map beside chat" run={() => openTab(true)} />}
+            </>
           )}
           <MapButton label="Close maps" icon="close" run={() => choose(null)} />
         </div>
@@ -186,7 +210,12 @@ export default function BoardWorkspace({ session, view, userId, place, choose, w
           cancel={back}
         />
       ) : !library ? (
-        <Explore key={[active.id, active.width, active.height].join(":")} scene={active} insert={insert} />
+        <Explore
+          inline={inline}
+          key={[active.id, active.width, active.height].join(":")}
+          scene={active}
+          insert={insert}
+        />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto bg-canvas">
           <div className="mx-auto flex max-w-3xl flex-col gap-5 p-4">
@@ -302,4 +331,8 @@ export default function BoardWorkspace({ session, view, userId, place, choose, w
       )}
     </>
   )
+  // Editing fills only this frame. Keep the workspace (revision, undo and draft)
+  // mounted while the conversation behind it is inert.
+  if (inline && place.startsWith("edit:")) return editorHost ? createPortal(contents, editorHost) : null
+  return contents
 }

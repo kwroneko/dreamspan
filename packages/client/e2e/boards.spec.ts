@@ -1,5 +1,6 @@
 import { join } from "node:path"
 import { expect, test, type Page } from "@playwright/test"
+import { openPanel } from "./support/panel.ts"
 import { loginCookie, withCookie } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -14,6 +15,15 @@ async function start(page: Page, width: number) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
   const cookie = await loginCookie(server(), ADMIN.handle, ADMIN.password)
   const chat = await withCookie(server(), cookie, (api) => api.CreateChat({ title: "The old road" }))
+  await withCookie(server(), cookie, (api) =>
+    api.SendMessage({
+      chatId: chat.id,
+      parentSlotId: null,
+      branch: false,
+      content: "Bram checks the chapel door while Elena keeps watch.",
+      reply: false
+    })
+  )
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   const url = server().url + "/chats/" + chat.id
   await page.goto(url)
@@ -22,7 +32,24 @@ async function start(page: Page, width: number) {
   await expect(button(page, "Ruined chapel")).toBeVisible()
   return url
 }
-test("a map opens beside the story, measures an encounter and follows another tab", async ({ page, context }) => {
+async function checkInline(page: Page) {
+  const messages = page.getByTestId("messages")
+  const composer = page.getByRole("textbox", { name: "Message", exact: true })
+  await expect(messages.getByText("Bram checks", { exact: false })).toBeInViewport()
+  await expect(composer).toBeEditable()
+  const chatBounds = await messages.boundingBox()
+  const boardBounds = await map(page).boundingBox()
+  const input = await composer.boundingBox()
+  expect(chatBounds!.y + chatBounds!.height).toBeLessThanOrEqual(boardBounds!.y + 1)
+  expect(boardBounds!.y + boardBounds!.height).toBeLessThanOrEqual(input!.y)
+  const handle = page.getByRole("separator", { name: "Resize map" })
+  await handle.press("ArrowUp")
+  await expect.poll(async () => (await map(page).boundingBox())!.height).toBeGreaterThan(boardBounds!.height)
+  await handle.dblclick()
+  await expect.poll(async () => (await map(page).boundingBox())!.height).toBeCloseTo(boardBounds!.height, 0)
+}
+
+test("a map opens above the composer, measures an encounter and follows another tab", async ({ page, context }) => {
   test.setTimeout(110_000)
   const url = await start(page, 1500)
   await shot(page, "library")
@@ -40,6 +67,7 @@ test("a map opens beside the story, measures an encounter and follows another ta
   await button(page, "Save").click()
   await expect(button(page, "Measure route")).toBeVisible()
   await expect(map(page)).not.toContainText("Guard")
+  await checkInline(page)
   const composer = page.getByRole("textbox", { name: "Message", exact: true })
   await composer.fill("Go to")
   await map(page).getByRole("button", { name: /Bram/ }).click()
@@ -105,6 +133,7 @@ test("phone imports, aligns and saves a background and draws a token", async ({ 
   await button(page, "New map").click()
   await expect(surface(page).locator("image")).toHaveCount(1)
   await expect(map(page).getByRole("button", { name: /Mira/ })).toBeVisible()
+  await checkInline(page)
   await shot(page, "mobile-play")
   await button(page, "Edit map and see hidden pieces").click()
   await expect(page.getByRole("spinbutton", { name: "Left", exact: true })).toHaveValue("1")
@@ -118,4 +147,108 @@ test("phone imports, aligns and saves a background and draws a token", async ({ 
   await expect(surface(page)).toHaveAccessibleName(/Map of New map/)
   await button(page, "Close maps").click()
   await expect(map(page)).toHaveCount(0)
+})
+
+test("map tabs keep the story branch, the live composer and the regular chat panel", async ({ page }) => {
+  test.setTimeout(95_000)
+  await start(page, 1600)
+  await button(page, "Ruined chapel").click()
+  await button(page, "Save").click()
+  await expect(surface(page)).toBeVisible()
+  const panel = await openPanel(page, "This chat")
+  await expect(panel).toBeVisible()
+  await expect(surface(page)).toBeVisible()
+  await checkInline(page)
+  await shot(page, "inline-panel")
+  await button(page, "Open map beside chat").click()
+  const frames = page.locator("[data-frame]")
+  await expect(frames).toHaveCount(2)
+  await expect(page.locator("[data-map-tab]")).toBeVisible()
+  await expect(page.locator("[data-chat-main]")).toHaveCount(1)
+  await expect(map(page)).toHaveCount(1)
+  await expect(panel).toBeVisible()
+  const composer = page.getByRole("textbox", { name: "Message", exact: true })
+  await composer.fill("Go to")
+  await map(page).getByRole("button", { name: /Bram/ }).click()
+  await button(page, "Add to chat").click()
+  await expect
+    .poll(() => composer.evaluate((el) => (el instanceof HTMLTextAreaElement ? el.value : el.textContent)))
+    .toContain("Go to [Ruined chapel · Bram · G12")
+  await shot(page, "beside")
+  await page.reload()
+  await expect(surface(page)).toBeVisible()
+  await expect(frames).toHaveCount(2)
+  await expect(map(page)).toHaveCount(1)
+  await button(page, "Edit map and see hidden pieces").click()
+  await page.getByRole("textbox", { name: "Map name", exact: true }).fill("Vault")
+  await button(page, "Save").click()
+  await expect(button(page, "Vault")).toBeVisible()
+  await button(page, "Close maps").click()
+  await expect(frames).toHaveCount(1)
+  await button(page, "Vault").click()
+  await button(page, "Open map in new tab").click()
+  const chatTab = page.getByRole("tab", { name: "The old road", exact: true })
+  const mapTab = page.getByRole("tab", { name: /^Vault/ })
+  await expect(mapTab).toBeVisible()
+  await expect(frames).toHaveCount(1)
+  await chatTab.click()
+  await expect(button(page, "Vault")).toBeVisible()
+  await mapTab.click()
+  await button(page, "Close The old road").click()
+  await expect(chatTab).toHaveCount(0)
+  await page.reload()
+  await expect(surface(page)).toHaveAccessibleName(/Map of Vault/)
+  await expect(page.locator("[data-chat-main]")).toHaveCount(0)
+  await button(page, "Edit map and see hidden pieces").click()
+  await expect(page.getByRole("textbox", { name: "Map name", exact: true })).toHaveValue("Vault")
+})
+
+test("a pinned map stays with its own branch when the chat changes branch", async ({ page }) => {
+  await page.setViewportSize({ width: 1550, height: 900 })
+  const cookie = await loginCookie(server(), ADMIN.handle, ADMIN.password)
+  const chat = await withCookie(server(), cookie, (api) => api.CreateChat({ title: "Two roads" }))
+  const chatId = chat.id
+  const root = await withCookie(server(), cookie, (api) =>
+    api.SendMessage({ chatId, parentSlotId: null, branch: false, content: "At the crossroads.", reply: false })
+  )
+  if (root._tag !== "Posted") throw new Error("Expected first message")
+  const left = await withCookie(server(), cookie, (api) =>
+    api.SendMessage({
+      chatId,
+      parentSlotId: root.entry.slotId,
+      branch: false,
+      content: "Take the left path.",
+      reply: false
+    })
+  )
+  if (left._tag !== "Posted") throw new Error("Expected left branch")
+  await withCookie(server(), cookie, (api) =>
+    api.SendMessage({
+      chatId,
+      parentSlotId: root.entry.slotId,
+      branch: true,
+      content: "Take the right path.",
+      reply: false
+    })
+  )
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(server().url + "/chats/" + chatId + "?fork=" + left.chat.currentForkId)
+  await button(page, "Chat actions").click()
+  await page.getByRole("menuitem", { name: /^Maps/ }).click()
+  await button(page, "Ruined chapel").click()
+  await button(page, "Save").click()
+  await button(page, "Open map beside chat").click()
+  await page.getByRole("tab", { name: /^Ruined chapel/ }).click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Pin tab", exact: true }).click()
+  await button(page, "Next branch").click()
+  await expect(page.getByTestId("messages")).toContainText("Take the right path.")
+  await expect(surface(page)).toHaveAccessibleName(/Map of Ruined chapel/)
+  await expect(button(page, "Ruined chapel")).toHaveCount(0)
+  await button(page, "Edit map and see hidden pieces").click()
+  await page.getByRole("textbox", { name: "Map name", exact: true }).fill("Left chapel")
+  await button(page, "Save").click()
+  await expect(surface(page)).toHaveAccessibleName(/Map of Left chapel/)
+  await expect(button(page, "Left chapel")).toHaveCount(0)
+  await button(page, "Previous branch").click()
+  await expect(button(page, "Left chapel")).toBeVisible()
 })
