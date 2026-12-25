@@ -115,6 +115,23 @@ const mockWith = (handler: Parameters<typeof startMockProvider>[0]) =>
   )
 
 describe("generation at the edges", () => {
+  it.live("UnoRouter: Opus 4.5 on Auto sends only temperature with default settings", () =>
+    Effect.gen(function* () {
+      const mock = yield* mockWith(completion)
+      const api = yield* client()
+      const { chat, parent } = yield* setup(api, {
+        connection: { kind: "unorouter", baseUrl: `${mock.url}/v1`, apiKey: "synthetic-key-0000" },
+        key: "claude-opus-4.5"
+      })
+      yield* api.Generate({ chatId: chat.id, parentSlotId: parent, branch: false })
+      const completionBody = () => mock.requests().find((r) => r.path === "/v1/chat/completions")?.body
+      yield* waitFor(() => !!completionBody())
+      const body = completionBody()!
+      assert.strictEqual(body.temperature, 1)
+      assert.notProperty(body, "top_p")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
   it.live("Google: the model's top_p and top_k reach generationConfig", () => {
     const config = testConfig()
     return Effect.gen(function* () {

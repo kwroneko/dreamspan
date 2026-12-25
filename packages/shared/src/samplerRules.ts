@@ -5,6 +5,16 @@ const drop = (fields: Record<string, unknown>, ...keys: ReadonlyArray<string>) =
   for (const key of keys) delete fields[key]
 }
 
+// These Claude versions accept one sampler even through a router's OpenAI-compatible API.
+// Match both 4-5 and 4.5 in routed IDs, without treating a date or 4-10 as 4-1.
+const limitedClaude = /(?:^|[./:~-])claude-(?:opus-4[.-][156]|sonnet-4[.-][56]|haiku-4[.-]5)\b/i
+
+const selectClaudeSampler = (fields: Record<string, unknown>, key: string) => {
+  if (limitedClaude.test(key) && typeof fields.top_p === "number") {
+    drop(fields, fields.top_p < 1 ? "temperature" : "top_p")
+  }
+}
+
 /**
  * ST's rules for models that refuse some samplers: OpenAI's o-series, GPT-5 and GPT-6
  * Astra take `max_completion_tokens` and fewer samplers; Claude's newest models take none.
@@ -37,17 +47,13 @@ export const modelRules = (fields: Record<string, unknown>, kind: string, key: s
   if (/claude-(fable|opus-5|sonnet-5)/.test(key)) {
     drop(fields, "temperature", "top_p", "top_k", "frequency_penalty", "presence_penalty")
   }
+  selectClaudeSampler(fields, key)
   return fields
 }
 
-/**
- * ST's Claude samplers: the limited models take temperature or top_p (top_p when it's below 1),
- * the newest none. `topP` is the request's.
- */
-export const claudeRules = (fields: Record<string, unknown>, key: string, topP: number) => {
-  if (/^claude-(opus-4-1|sonnet-4-5|haiku-4-5|opus-4-6|opus-4-5|sonnet-4-6)/.test(key)) {
-    drop(fields, topP < 1 ? "temperature" : "top_p")
-  }
+/** ST's Claude samplers on Messages. */
+export const claudeRules = (fields: Record<string, unknown>, key: string) => {
+  selectClaudeSampler(fields, key)
   if (/^claude-(opus-4-7|opus-4-8)/.test(key) || /claude-(fable|opus-5|sonnet-5)/.test(key)) {
     drop(fields, "temperature", "top_p", "top_k")
   }
@@ -85,7 +91,7 @@ export const samplersSent = ({
 }): ReadonlyArray<SamplerKey> => {
   const fields: Record<string, unknown> =
     api === "anthropic-messages"
-      ? claudeRules({ temperature: 1, top_p: 1, top_k: 1 }, key, 0.5)
+      ? claudeRules({ temperature: 1, top_p: 1, top_k: 1 }, key)
       : api === "google-generative-ai"
         ? { temperature: 1, top_p: 1, top_k: 1 }
         : api === "openai-responses"
@@ -104,11 +110,8 @@ export const samplersSent = ({
                 key
               )
             : { temperature: 1, top_p: 1 }
-  // The limited Claude models take one of the two, whichever the user sets.
-  if (api === "anthropic-messages" && "top_p" in fields !== "temperature" in fields) {
-    fields.temperature = 1
-    fields.top_p = 1
-  }
+  // The default above selects temperature, but the user can choose Top P instead.
+  if (limitedClaude.test(key) && "temperature" in fields) fields.top_p = 1
   return SAMPLER_KEYS.filter((sampler) => sampler in fields)
 }
 

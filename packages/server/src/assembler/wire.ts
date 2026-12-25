@@ -73,8 +73,7 @@ const claudeSamplers = (request: AssembledRequest, key: string) => {
       top_p: s.top_p,
       ...(s.top_k > 0 ? { top_k: s.top_k } : {})
     },
-    key,
-    s.top_p
+    key
   )
 }
 
