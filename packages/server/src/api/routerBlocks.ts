@@ -11,6 +11,8 @@ import {
 import type { Connection, Model, ModelEndpoint } from "@dreamspan/shared/providers.ts"
 import {
   isUnoRouterTarget,
+  unoRouterBuiltInRule,
+  unoRouterBuiltInStatus,
   mergeUnoRouterRouting,
   shortUnoRouterGroup,
   unoRouterSupplierKey
@@ -228,6 +230,13 @@ export const inspectRouterBlockState = (input: {
     modelEntry,
     connectionEntry,
     hasModel: model !== null,
+    builtInStatus:
+      router === "unorouter"
+        ? unoRouterBuiltInStatus(
+            unoRouterBuiltInRule(modelKey, rawRoute),
+            mergeUnoRouterRouting(connection.providerSettings.unorouter, model?.overrides.settings?.unorouter).effective
+          )
+        : null,
     blockedOnModel: hasIgnoreEntry(modIgnore, modelEntry),
     blockedOnConnection: hasIgnoreEntry(connIgnore, connectionEntry),
     modelReplacesIgnore,

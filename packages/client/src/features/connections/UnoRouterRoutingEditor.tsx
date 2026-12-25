@@ -12,6 +12,7 @@ import {
   mergeUnoRouterRouting,
   shortUnoRouterGroup,
   unoRouterSupplierKey,
+  unoRouterBlockReason,
   type ModelUnoRouterRouting,
   type UnoRouterRouting,
   type UnoRouterRoutingMode
@@ -30,6 +31,12 @@ import { Select } from "../../ui/Select.tsx"
 import { Alert, Badge, Card, CardHeader, Disclosure } from "../../ui/Surface.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { formatCost, formatRate } from "../chat/versionMetrics.tsx"
+import {
+  BuiltInStatusButton,
+  UnoRouterExceptionDialog,
+  UnoRouterBlocklistSettings,
+  type ExceptionIntent
+} from "./UnoRouterBlocklist.tsx"
 import { modelsAtom } from "./data.ts"
 import type { ConnectionSectionProps } from "./connectionSections.ts"
 import {
@@ -327,6 +334,7 @@ function SupplierGroupsTable({
   }
 }) {
   const action = useAction()
+  const [review, setReview] = useState<{ row: UnoRouterGroupStatus; intent: ExceptionIntent } | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
   const runVerify = async (group: string, mode: "obedience" | "full") => {
@@ -416,6 +424,28 @@ function SupplierGroupsTable({
 
   return (
     <div className="flex flex-col gap-2">
+      {review?.row.builtInStatus && (
+        <UnoRouterExceptionDialog
+          connectionId={connectionId}
+          modelKey={health.modelKey}
+          group={review.row.info.group}
+          status={review.row.builtInStatus}
+          intent={review.intent}
+          otherReasons={review.row.reasons.filter(
+            (r) => r !== unoRouterBlockReason && !(review.intent === "pin" && r === "Not in allowlist")
+          )}
+          close={() => setReview(null)}
+          changed={(intent) => {
+            if (intent === "pin") modelActions?.onPin(review.row.info.group)
+            if (intent === "prefer") modelActions?.onPrefer(review.row.info.group)
+            void action
+              .run((client) => client("GetUnoRouterModelHealth", { connectionId, modelKey: health.modelKey }))
+              .then((res) => {
+                if (res.ok) onHealthUpdated(res.value)
+              })
+          }}
+        />
+      )}
       <ErrorAlert error={action.error} title="Action failed" />
       <div className="overflow-x-auto rounded-md border border-border">
         <table className="w-full border-collapse text-left text-xs">
@@ -437,8 +467,10 @@ function SupplierGroupsTable({
                 row.info.supplierKey ?? unoRouterSupplierKey(row.info.group, health.modelKey) ?? row.info.group
               const isPinned = modelActions?.pinnedGroup === row.info.group
               const isPreferred = modelActions?.preferredGroups.includes(row.info.group) ?? false
-              const blockedReason = row.reasons.find((r) => r.startsWith('Blocked by "'))
-              const blockedMatch = blockedReason ? (/^Blocked by "(.+)"$/.exec(blockedReason)?.[1] ?? null) : null
+              const builtInBlocked = row.builtInStatus === "blocked"
+              const explain = () => setReview({ row, intent: "allow" })
+              const reasons = row.reasons.filter((r) => r !== unoRouterBlockReason)
+              const blockedMatch = row.ignoredBy
               return (
                 <tr key={row.info.group} className={row.eligible ? "" : "opacity-70"}>
                   <td className="px-2.5 py-2 align-top">
@@ -464,10 +496,22 @@ function SupplierGroupsTable({
                           cooldown
                         </Badge>
                       )}
-                      {!row.eligible && (
-                        <Badge tone="danger" size="sm">
-                          excluded
-                        </Badge>
+                      {builtInBlocked ? (
+                        <button
+                          type="button"
+                          aria-label={"Excluded by Dreamspan · " + row.info.group}
+                          onClick={explain}
+                        >
+                          <Badge tone="danger" size="sm">
+                            excluded <Icon name="info" size={12} />
+                          </Badge>
+                        </button>
+                      ) : (
+                        !row.eligible && (
+                          <Badge tone="danger" size="sm">
+                            excluded
+                          </Badge>
+                        )
                       )}
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted">
@@ -539,9 +583,8 @@ function SupplierGroupsTable({
                       </VerdictBadges>
                     </div>
                     {guard?.reason && <p className="mt-1 text-[11px] text-muted">{guard.reason}</p>}
-                    {row.reasons.length > 0 && (
-                      <p className="mt-0.5 text-[11px] text-warning">{row.reasons.join(" · ")}</p>
-                    )}
+                    {row.builtInStatus && <BuiltInStatusButton status={row.builtInStatus} onClick={explain} />}
+                    {reasons.length > 0 && <p className="mt-0.5 text-[11px] text-warning">{reasons.join(" · ")}</p>}
                     {passive && (passive.totalRequests > 0 || passive.warmExpected > 0) && (
                       <p className="mt-0.5 text-[11px] text-muted tabular-nums">
                         Traffic: {passive.totalRequests} req
@@ -574,7 +617,11 @@ function SupplierGroupsTable({
                             size="chip"
                             variant={isPinned ? "primary" : "ghost"}
                             hint={isPinned ? "Unpin this group." : "Pin this model exclusively to this supplier group."}
-                            onClick={() => modelActions.onPin(isPinned ? null : row.info.group)}
+                            onClick={() =>
+                              builtInBlocked && !isPinned
+                                ? setReview({ row, intent: "pin" })
+                                : modelActions.onPin(isPinned ? null : row.info.group)
+                            }
                           >
                             {isPinned ? "Pinned" : "Pin"}
                           </Button>
@@ -583,12 +630,21 @@ function SupplierGroupsTable({
                               size="chip"
                               variant={isPreferred ? "secondary" : "ghost"}
                               hint="Put this group first in preferred order."
-                              onClick={() => modelActions.onPrefer(row.info.group)}
+                              onClick={() =>
+                                builtInBlocked
+                                  ? setReview({ row, intent: "prefer" })
+                                  : modelActions.onPrefer(row.info.group)
+                              }
                             >
                               {isPreferred ? "Preferred" : "Prefer"}
                             </Button>
                           )}
                         </>
+                      )}
+                      {builtInBlocked && (
+                        <Button size="chip" hint="Review Dreamspan’s block and choose an exception." onClick={explain}>
+                          Allow…
+                        </Button>
                       )}
                       <ProbeActionButtons
                         checkHint="Runs a tiny ~150t system-prompt obedience check (~$0.0002)."
@@ -688,7 +744,7 @@ export function UnoRouterHealthPanel({ connection }: ConnectionSectionProps) {
         client("GetUnoRouterOverview", {
           connectionId: connection.id,
           refresh: false,
-          extraModels: []
+          extraModels: [...extraModels]
         })
       )
       .then((res) => {
@@ -698,7 +754,7 @@ export function UnoRouterHealthPanel({ connection }: ConnectionSectionProps) {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connection.id, connection.hasKey])
+  }, [connection.id, connection.hasKey, connection.rowVersion])
 
   const inspectModel = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -1015,6 +1071,7 @@ export function UnoRouterConnectionRouting({
           </Field>
         </div>
 
+        <UnoRouterBlocklistSettings routing={current} update={update} />
         <div className="flex flex-wrap gap-6">
           <Switch
             checked={current.allowNoCacheFallback !== false}
@@ -1090,8 +1147,12 @@ export function UnoRouterModelRouting({
     setData: setHealth,
     load: loadHealth,
     action
-  } = useRouterHealth(!many && model && connectionId ? `${connectionId}:${model.key}` : null, (client, refresh) =>
-    client("GetUnoRouterModelHealth", { connectionId: connectionId!, modelKey: model!.key, refresh })
+  } = useRouterHealth(
+    !many && model && connectionId
+      ? `${connectionId}:${model.key}:${model.rowVersion}:${JSON.stringify(connectionRouting)}`
+      : null,
+    (client, refresh) =>
+      client("GetUnoRouterModelHealth", { connectionId: connectionId!, modelKey: model!.key, refresh })
   )
 
   const update = (patch: Partial<Record<keyof ModelUnoRouterRouting, unknown>>) => {

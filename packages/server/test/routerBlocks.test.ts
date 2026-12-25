@@ -59,6 +59,19 @@ const makeModel = (overrides: Partial<Model> = {}): Model =>
   })
 
 describe("routerBlocks pure logic", () => {
+  it("keeps Dreamspan blocks separate from the personal scope radios", () => {
+    const key = "gemini-4-neon"
+    const state = inspectRouterBlockState({
+      router: "unorouter",
+      connection: makeConnection(),
+      model: makeModel({ key }),
+      modelKey: key,
+      route: "zhen1-gemini-4-neon"
+    })
+    assert.strictEqual(state.builtInStatus, "blocked")
+    assert.isFalse(state.blockedOnModel)
+    assert.isFalse(state.blockedOnConnection)
+  })
   it("inspects UnoRouter groups cleanly (short label, group vs supplier scope, conflicts & replace mode)", () => {
     const conn = makeConnection({
       providerSettings: {

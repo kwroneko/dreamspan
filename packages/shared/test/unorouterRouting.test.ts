@@ -7,6 +7,8 @@ import {
   isUnoRouterTarget,
   mergeUnoRouterRouting,
   unoRouterApiOrigin,
+  unoRouterBuiltInBlocks,
+  type UnoRouterRouting,
   unoRouterCatalogName,
   unoRouterSupplierKey,
   type UnoRouterGroupInfo
@@ -117,6 +119,7 @@ describe("UnoRouter routing merge & evaluation", () => {
     }
 
     const res = evaluateUnoRouterGroups({
+      modelKey: "example",
       groups: [gCheapBad, gGood, gExpensive],
       routing: mergeUnoRouterRouting({ maxPriceFactor: 2.0 }, undefined).effective,
       guards: new Map([
@@ -167,6 +170,7 @@ describe("UnoRouter routing merge & evaluation", () => {
       updatedAt: NOW
     }
     const res = evaluateUnoRouterGroups({
+      modelKey: "example",
       groups: [gA, gB],
       routing: mergeUnoRouterRouting(undefined, undefined).effective,
       guards: new Map([
@@ -193,6 +197,7 @@ describe("UnoRouter routing merge & evaluation", () => {
       price: { input: 1.7, output: 8.5, cacheRead: 0.17, cacheWrite: 2.125, cacheWriteLong: 3.4 }
     })
     const res = evaluateUnoRouterGroups({
+      modelKey: "example",
       groups: [gA, gB],
       routing: mergeUnoRouterRouting(undefined, undefined).effective,
       guards: new Map(),
@@ -203,5 +208,74 @@ describe("UnoRouter routing merge & evaluation", () => {
       res.orderedCandidates.map((c) => c.info.group),
       ["beta"]
     )
+  })
+})
+
+describe("UnoRouter built-in blocklist", () => {
+  const modelKey = "uno.gemini-4-neon[1m]"
+  const group = "a7-supplier-id-2687-7904-gemini-4-neon"
+  const supplierKey = "a7-supplier-id-2687-7904"
+  const input = {
+    modelKey,
+    groups: [makeGroup({ group, supplierKey, ratio: 0.1 }), makeGroup()],
+    stickyGroup: group,
+    guards: new Map<string, RouteGuardEntry>(),
+    now: NOW
+  }
+  const evaluate = (settings: UnoRouterRouting = {}) =>
+    evaluateUnoRouterGroups({ ...input, routing: mergeUnoRouterRouting(settings, undefined).effective })
+  it("applies only the exact Neon groups, before pricing, stickiness, pins and failover", () => {
+    assert.strictEqual(new Set(unoRouterBuiltInBlocks.map((r) => r.group)).size, 13)
+    const routing = mergeUnoRouterRouting(
+      { protection: "off", ignore: ["vertex-global"] },
+      { ignoreMode: "replace" }
+    ).effective
+    const result = evaluateUnoRouterGroups({
+      ...input,
+      routing,
+      groups: [
+        ...unoRouterBuiltInBlocks.map((r) => makeGroup({ group: r.group, supplierKey: r.supplier, ratio: 0.1 })),
+        makeGroup()
+      ]
+    })
+    assert.deepEqual(
+      result.orderedCandidates.map((r) => r.info.group),
+      ["vertex-global"]
+    )
+    assert.isEmpty(result.issues)
+    assert.isEmpty(routing.ignore)
+    assert.strictEqual(evaluate({ only: [group] }).serving, null)
+    assert.isTrue(evaluate({ order: [group] }).issues.some((i) => i.text.includes("preferred")))
+    for (const changes of [
+      { modelKey: "gemini-4-argon" },
+      { groups: [makeGroup({ group: group + "-other", supplierKey })] }
+    ]) {
+      assert.isNull(evaluateUnoRouterGroups({ ...input, ...changes, routing }).groups[0]!.builtInStatus)
+    }
+  })
+  it("preserves user rules and quarantine when exceptions lift the default", () => {
+    assert.strictEqual(evaluate().groups[0]!.builtInStatus, "blocked")
+    assert.strictEqual(evaluate({ builtInExceptions: [group] }).serving?.builtInStatus, "model")
+    assert.strictEqual(evaluate({ builtInExceptions: [supplierKey] }).serving?.builtInStatus, "connection")
+    assert.strictEqual(evaluate({ disableBuiltInBlocks: true }).serving?.builtInStatus, "disabled")
+    assert.strictEqual(evaluate({ routingMode: "auto" }).serving?.builtInStatus, "auto")
+    assert.isFalse(evaluate({ builtInExceptions: [group], ignore: [supplierKey] }).groups[0]!.eligible)
+    const guard: RouteGuardEntry = {
+      modelKey,
+      routeId: group,
+      supplierKey,
+      verdict: "ignores_system",
+      reason: null,
+      obedience: null,
+      cacheProbe: null,
+      passive: emptyPassiveStats(),
+      updatedAt: NOW
+    }
+    const result = evaluateUnoRouterGroups({
+      ...input,
+      guards: new Map([[group, guard]]),
+      routing: mergeUnoRouterRouting({ builtInExceptions: [group] }, undefined).effective
+    })
+    assert.deepEqual(result.groups[0]!.reasons, ["Quarantined: ignores system prompt"])
   })
 })

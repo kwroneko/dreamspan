@@ -43,6 +43,9 @@ export const UnoRouterRouting = Schema.Struct({
   order: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Blocklist of group names or supplier prefixes (matches across all models when a supplier prefix). */
   ignore: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Exceptions use exact catalog group IDs (one model) or exact supplier IDs (this connection). */
+  builtInExceptions: Schema.optionalKey(Schema.Array(Schema.String)),
+  disableBuiltInBlocks: Schema.optionalKey(Schema.Boolean),
   /** Exclude groups hosted in these ISO country codes (e.g. `CN`, `ID`). */
   excludeCountries: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Refuse/skip groups discounted less than this % below vendor list price. 0 or unset disables. */
@@ -110,6 +113,8 @@ export interface EffectiveUnoRouterRouting {
   readonly only: ReadonlyArray<string>
   readonly order: ReadonlyArray<string>
   readonly ignore: ReadonlyArray<string>
+  readonly builtInExceptions: ReadonlyArray<string>
+  readonly disableBuiltInBlocks: boolean
   readonly ignoreMode: IgnoreMode
   readonly excludeCountries: ReadonlyArray<string>
   readonly minDiscountPct: number
@@ -185,6 +190,53 @@ export const unoRouterCatalogName = (modelKey: string): string => {
   const noPrefix = modelKey.replace(/^uno\./i, "")
   return noPrefix.endsWith("[1m]") ? noPrefix.slice(0, -4) : noPrefix
 }
+
+/** Maintainer recommendations are specific to a catalog model and its exact group IDs.
+ * Never use prefix matching here, or copy these into either user ignore list. */
+export const unoRouterBuiltInBlocks = [
+  "a7-supplier-id-2687-7904",
+  "a7-supplier-id-2688-7903",
+  "Gemini-AG-7-ddt1",
+  "gemini-rapi1",
+  "gemini-anti-pol",
+  "Gemini-pol",
+  "GeminiUltra-cent",
+  "zhen1",
+  "a7-supplier-id-1251-5971",
+  "Gemini-Vertex-4-ddt1",
+  "a7-supplier-id-2220-7472",
+  "a7-supplier-id-1844-7303",
+  "a7-supplier-id-1176-5496"
+].map((supplier) => ({ model: "gemini-4-neon", supplier, group: supplier + "-gemini-4-neon" }))
+
+export const UnoRouterBuiltInStatus = Schema.Literals(["blocked", "model", "connection", "auto", "disabled"])
+export type UnoRouterBuiltInStatus = typeof UnoRouterBuiltInStatus.Type
+
+export const unoRouterBuiltInRule = (modelKey: string, group: string) => {
+  const model = unoRouterCatalogName(modelKey).toLowerCase()
+  const id = group.toLowerCase()
+  return unoRouterBuiltInBlocks.find((rule) => rule.model === model && rule.group.toLowerCase() === id)
+}
+
+export const unoRouterBuiltInStatus = (
+  rule: (typeof unoRouterBuiltInBlocks)[number] | undefined,
+  routing: Pick<EffectiveUnoRouterRouting, "routingMode" | "builtInExceptions" | "disableBuiltInBlocks">
+): UnoRouterBuiltInStatus | null => {
+  if (!rule) return null
+  if (routing.disableBuiltInBlocks) return "disabled"
+  if (routing.routingMode === "auto") return "auto"
+  if (routing.builtInExceptions.includes(rule.supplier)) return "connection"
+  if (routing.builtInExceptions.includes(rule.group)) return "model"
+  return "blocked"
+}
+
+export const hasUnoRouterBuiltInBlocks = (modelKey: string, routing: EffectiveUnoRouterRouting) =>
+  unoRouterBuiltInBlocks.some(
+    (rule) =>
+      rule.model === unoRouterCatalogName(modelKey).toLowerCase() && unoRouterBuiltInStatus(rule, routing) === "blocked"
+  )
+
+export const unoRouterBlockReason = "Blocked by Dreamspan"
 
 /**
  * Extract the supplier prefix from a UnoRouter group name:
@@ -324,6 +376,8 @@ export const mergeUnoRouterRouting = (
       only: only.value,
       order: order.value,
       ignore: effectiveIgnore,
+      builtInExceptions: connection?.builtInExceptions ?? [],
+      disableBuiltInBlocks: connection?.disableBuiltInBlocks ?? false,
       ignoreMode,
       excludeCountries: excludeCountries.value,
       minDiscountPct: minDiscountPct.value,
@@ -432,6 +486,8 @@ export interface EvaluatedUnoRouterGroup {
   readonly unconfirmedObedienceFailure: boolean
   readonly elevatedRefusals: boolean
   readonly supplierWarned: string | null
+  readonly builtInStatus: UnoRouterBuiltInStatus | null
+  readonly ignoredBy: string | null
   readonly eligible: boolean
   readonly reasons: ReadonlyArray<string>
   readonly serving: boolean
@@ -449,6 +505,7 @@ export interface UnoRouterModelEvaluation {
 }
 
 export const evaluateUnoRouterGroups = (input: {
+  readonly modelKey: string
   readonly groups: ReadonlyArray<UnoRouterGroupInfo>
   readonly routing: EffectiveUnoRouterRouting
   readonly guards: ReadonlyMap<string, RouteGuardEntry>
@@ -500,6 +557,8 @@ export const evaluateUnoRouterGroups = (input: {
     ) {
       reasons.push("Not in allowlist")
     }
+    const builtInStatus = unoRouterBuiltInStatus(unoRouterBuiltInRule(input.modelKey, info.group), routing)
+    if (builtInStatus === "blocked") reasons.push(unoRouterBlockReason)
     const ignoredBy = routing.ignore.find((entry) => matchesUnoRouterEntry(entry, info.group, info.supplierKey))
     if (ignoredBy) reasons.push(`Blocked by "${ignoredBy}"`)
     if (
@@ -544,6 +603,8 @@ export const evaluateUnoRouterGroups = (input: {
       unconfirmedObedienceFailure,
       elevatedRefusals,
       supplierWarned,
+      builtInStatus,
+      ignoredBy: ignoredBy ?? null,
       reasons,
       pinnedOnKey: keyPinSet.has(info.group),
       sticky: stickyGroup === info.group,
@@ -648,6 +709,8 @@ export const evaluateUnoRouterGroups = (input: {
       unconfirmedObedienceFailure: item.unconfirmedObedienceFailure,
       elevatedRefusals: item.elevatedRefusals,
       supplierWarned: item.supplierWarned,
+      builtInStatus: item.builtInStatus,
+      ignoredBy: item.ignoredBy,
       eligible: item.reasons.length === 0,
       reasons: item.reasons,
       serving: item.info.group === servingGroupName,
@@ -670,6 +733,30 @@ export const evaluateUnoRouterGroups = (input: {
       level: "error",
       text: "No supplier group matches the current routing/protection rules; requests will fail until adjusted or a group recovers."
     })
+  }
+
+  if (evaluated.some((row) => row.builtInStatus === "auto")) {
+    issues.push({
+      level: "warning",
+      text: "UnoRouter chooses suppliers in Auto mode. Switch to Managed to enforce Dreamspan’s built-in blocklist."
+    })
+  }
+  for (const row of evaluated) {
+    if (
+      row.builtInStatus === "blocked" &&
+      (row.pinnedOnKey ||
+        [...routing.only, ...routing.order].some((entry) =>
+          matchesUnoRouterEntry(entry, row.info.group, row.info.supplierKey)
+        ))
+    ) {
+      issues.push({
+        level: "warning",
+        text:
+          "Dreamspan’s built-in blocklist excludes pinned or preferred group " +
+          shortUnoRouterGroup(row.info.group) +
+          ". Review the group to allow it."
+      })
+    }
   }
 
   const cheapestOffered = evaluated[0]

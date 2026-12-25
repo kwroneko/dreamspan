@@ -12,7 +12,7 @@ import {
 import type { RecomputeTarget } from "@dreamspan/shared/costFormulas.ts"
 import { Forbidden, NotFound, ServerError } from "@dreamspan/shared/errors.ts"
 import type { Connection, ConnectionId, Model, ModelId } from "@dreamspan/shared/providers.ts"
-import { unoRouterSupplierKey } from "@dreamspan/shared/unorouterRouting.ts"
+import { unoRouterSupplierKey, unoRouterBuiltInRule } from "@dreamspan/shared/unorouterRouting.ts"
 import { Effect } from "effect"
 import { CacheWarmth } from "../chat/CacheWarmth.ts"
 import { Reader, Writer } from "../db/Database.ts"
@@ -226,6 +226,39 @@ export const makeDiscountRouterHandlers = Effect.gen(function* () {
         yield* providers
           .resetRouteGuard(user.id, connectionId, modelKey, routeId ?? null)
           .pipe(Effect.catchTag("ProviderError", (err) => Effect.fail(new ServerError({ message: err.message }))))
+      }),
+    SetUnoRouterException: ({
+      connectionId,
+      modelKey,
+      group,
+      scope,
+      allow
+    }: {
+      connectionId: ConnectionId
+      modelKey: string
+      group: string
+      scope: "model" | "connection"
+      allow: boolean
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        const connection = yield* requireConnection(user.id, connectionId)
+        const rule = unoRouterBuiltInRule(modelKey, group)
+        if (!rule || routerOfConnection(connection) !== "unorouter")
+          return yield* new NotFound({ entity: "UnoRouter group", id: group })
+        const entry = scope === "model" ? rule.group : rule.supplier
+        const current = connection.providerSettings.unorouter ?? {}
+        const { builtInExceptions = [], ...rest } = current
+        if (builtInExceptions.includes(entry) === allow) return false
+        const next = allow ? [...builtInExceptions, entry] : builtInExceptions.filter((v) => v !== entry)
+        yield* updateConnectionProviderSettings(
+          user.id,
+          connection,
+          { ...connection.providerSettings, unorouter: next.length ? { ...rest, builtInExceptions: next } : rest },
+          "SetUnoRouterException"
+        )
+        yield* warmth.refreshUser(user.id, true)
+        return true
       }),
     BlockUnoRouterRoute: ({
       connectionId,

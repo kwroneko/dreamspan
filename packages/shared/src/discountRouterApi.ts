@@ -7,7 +7,7 @@ import { InferHubUpstreamStatus } from "./inferhubRouting.ts"
 import { NagaRoutingStrategy } from "./nagaRouting.ts"
 import { Connection, ConnectionId, ModelId } from "./providers.ts"
 import { RouteGuardEntry, RouteGuardSpend, RouteVerdict } from "./routeGuard.ts"
-import { UnoRouterGroupInfo, UnoRouterGroupPrice, UnoRouterIssue } from "./unorouterRouting.ts"
+import { UnoRouterBuiltInStatus, UnoRouterGroupInfo, UnoRouterGroupPrice, UnoRouterIssue } from "./unorouterRouting.ts"
 
 /** UnoRouter balance & daily probe spend summary (works with API key alone). */
 export const UnoRouterBalance = Schema.Struct({
@@ -31,6 +31,8 @@ export const UnoRouterGroupStatus = Schema.Struct({
   unconfirmedObedienceFailure: Schema.Boolean,
   elevatedRefusals: Schema.Boolean,
   supplierWarned: Schema.NullOr(Schema.String),
+  builtInStatus: Schema.NullOr(UnoRouterBuiltInStatus),
+  ignoredBy: Schema.NullOr(Schema.String),
   eligible: Schema.Boolean,
   reasons: Schema.Array(Schema.String),
   serving: Schema.Boolean,
@@ -150,6 +152,7 @@ export const RouterBlockState = Schema.Struct({
   hasModel: Schema.Boolean,
   /** Whether `modelEntry` is already present in the model's own blocklist. */
   blockedOnModel: Schema.Boolean,
+  builtInStatus: Schema.NullOr(UnoRouterBuiltInStatus),
   /** Whether `connectionEntry` is already present in the connection's blocklist. */
   blockedOnConnection: Schema.Boolean,
   /** Whether the model replaces (rather than extends) the connection blocklist. */
@@ -220,6 +223,17 @@ export class DiscountRouterApi extends RpcGroup.make(
     },
     success: Schema.Void,
     error: Schema.Union([NotFound, ServerError])
+  }),
+  Rpc.make("SetUnoRouterException", {
+    payload: {
+      connectionId: ConnectionId,
+      modelKey: Schema.String,
+      group: Schema.String,
+      scope: Schema.Literals(["model", "connection"]),
+      allow: Schema.Boolean
+    },
+    success: Schema.Boolean,
+    error: Schema.Union([NotFound, StaleWrite, ServerError])
   }),
   /** 1-click block of a UnoRouter group (on this model) or supplier prefix (across the connection). */
   Rpc.make("BlockUnoRouterRoute", {

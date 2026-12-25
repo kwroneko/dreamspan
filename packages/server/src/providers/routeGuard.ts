@@ -53,6 +53,7 @@ import {
 } from "@dreamspan/shared/routeGuard.ts"
 import {
   evaluateUnoRouterGroups,
+  hasUnoRouterBuiltInBlocks,
   mergeUnoRouterRouting,
   unoRouterApiOrigin,
   unoRouterCatalogName,
@@ -1180,6 +1181,8 @@ export const makeRouteGuardService = (deps: {
     unconfirmedObedienceFailure: e.unconfirmedObedienceFailure,
     elevatedRefusals: e.elevatedRefusals,
     supplierWarned: e.supplierWarned,
+    builtInStatus: e.builtInStatus,
+    ignoredBy: e.ignoredBy,
     eligible: e.eligible,
     reasons: [...e.reasons],
     serving: e.serving,
@@ -1234,6 +1237,7 @@ export const makeRouteGuardService = (deps: {
       const supplierWarnings = buildSupplierWarnings(allEntries, modelKey)
       const keyPins = keyPinsMap.get(modelKey) ?? keyPinsMap.get(snapshot.modelName) ?? []
       const evalResult = evaluateUnoRouterGroups({
+        modelKey,
         groups: snapshot.groups,
         routing: merged.effective,
         guards: modelEntries,
@@ -1340,7 +1344,18 @@ export const makeRouteGuardService = (deps: {
     Effect.gen(function* () {
       const snapshotRes = yield* getModelGroups(ctx, modelKey, false).pipe(Effect.result)
       if (snapshotRes._tag === "Failure") {
-        // Catalog unavailable: fall back gracefully to UnoRouter auto routing (never hard-block on catalog hiccup).
+        // An unpinned request could silently bypass a managed built-in block.
+        if (hasUnoRouterBuiltInBlocks(modelKey, routing)) {
+          return {
+            snapshot: null,
+            candidates: [],
+            serving: null,
+            error:
+              "Could not load UnoRouter suppliers for " +
+              modelKey +
+              ". Retry when the catalog is available so Dreamspan can enforce its built-in blocklist."
+          }
+        }
         return { snapshot: null, candidates: [], serving: null, error: null }
       }
       const snapshot = snapshotRes.success
@@ -1368,6 +1383,7 @@ export const makeRouteGuardService = (deps: {
 
       const evalNow = () =>
         evaluateUnoRouterGroups({
+          modelKey,
           groups: snapshot.groups,
           routing,
           guards: modelEntries,
@@ -1460,7 +1476,10 @@ export const makeRouteGuardService = (deps: {
           snapshot.groups.length === 0
             ? `UnoRouter currently has no live supplier groups for ${modelKey}.`
             : `No UnoRouter supplier group for ${modelKey} matches your routing/protection settings.${consentHint}`
-        return { snapshot, candidates: [], serving: null, error: reason }
+        const advice = evaluated.groups.some((g) => g.builtInStatus === "blocked")
+          ? " Review Dreamspan’s built-in blocklist under Connections → Routing or allow a group under Suppliers."
+          : ""
+        return { snapshot, candidates: [], serving: null, error: reason + advice }
       }
 
       const best = evaluated.orderedCandidates[0]!

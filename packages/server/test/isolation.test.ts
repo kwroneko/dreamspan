@@ -1415,6 +1415,19 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         "NotFound"
       )
   },
+  SetUnoRouterException: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.SetUnoRouterException({
+          connectionId: owner.connectionId,
+          modelKey: "gemini-4-neon",
+          group: "zhen1-gemini-4-neon",
+          scope: "connection",
+          allow: true
+        }),
+        "NotFound"
+      )
+  },
   BlockUnoRouterRoute: {
     probe: (actor, owner) =>
       refused(

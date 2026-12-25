@@ -34,6 +34,14 @@ To adjust a model, open its connection, select **Models**, then **Edit**. **Gene
 
 Your model provider receives the context needed to answer, which may include messages, card details, lore and summaries. Your provider bills the account associated with the key.
 
+### UnoRouter supplier blocks
+
+In **Managed** mode, Dreamspan skips certain supplier groups by default. Its maintainers suspect these suppliers may have served a different model, added their own instructions, or engaged in other dishonest behavior. The list applies to specific models. In **Auto** mode, UnoRouter picks the supplier and Dreamspan cannot enforce the list.
+
+Open **Suppliers**, expand a model and select **Dreamspan block** or the **excluded** badge to see why. Choose **Allow supplier** for that model or for all models on this connection. The exception takes effect immediately. Select the exception to remove it. Personal blocks, RouteGuard quarantines and price limits still apply.
+
+Under **Routing**, select **View list** to review the built-in blocks and your exceptions. You can remove exceptions there or turn off **Use Dreamspan’s built-in blocklist** for the connection. Select **Save** to apply changes made on this tab.
+
 ## Import from SillyTavern
 
 - **On a computer**, open **Import → Import a SillyTavern folder → Choose the folder**. Select your SillyTavern profile folder and review the import. This brings over supported characters, personas, chats, groups, lorebooks and chat-completion presets. Set up the provider key separately.

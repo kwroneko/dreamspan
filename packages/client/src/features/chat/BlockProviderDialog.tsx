@@ -14,6 +14,7 @@ import { Checkbox, RadioGroup } from "../../ui/Choice.tsx"
 import { Dialog, DialogActions } from "../../ui/Dialog.tsx"
 import { Alert } from "../../ui/Surface.tsx"
 import { showToast } from "../../ui/Toast.tsx"
+import { BuiltInStatusButton, UnoRouterExceptionDialog } from "../connections/UnoRouterBlocklist.tsx"
 import type { MessageActionProps } from "./messageActions.tsx"
 import type { ChatSession, Outcome } from "./session.ts"
 
@@ -86,6 +87,8 @@ export function BlockProviderDialog({
   const scopeHeadingId = useId()
   const [state, setState] = useState<RouterBlockState | null>(null)
   const [scope, setScope] = useState<BlockScope>("model")
+  const [review, setReview] = useState(false)
+  const [revision, setRevision] = useState(0)
   const [regenerate, setRegenerate] = useState(true)
 
   useEffect(() => {
@@ -112,7 +115,7 @@ export function BlockProviderDialog({
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload whenever selected model target changes
-  }, [target.connectionId, target.modelId, target.modelKey, target.route])
+  }, [target.connectionId, target.modelId, target.modelKey, target.route, revision])
 
   const displayName = state?.displayName ?? servedRouteLabel(target)
   const showRawGroup = target.router === "unorouter" && displayName !== target.route
@@ -139,7 +142,7 @@ export function BlockProviderDialog({
     closeDialog()
     const where = scope === "model" ? `for ${state.modelKey}` : `on ${state.connectionName}`
     if (action === "unblock") {
-      showToast({ title: `Unblocked ${displayName} ${where}` })
+      showToast({ title: `Removed your block on ${displayName} ${where}` })
       return
     }
     const addedEntry = res.value.entry
@@ -170,7 +173,7 @@ export function BlockProviderDialog({
                         return
                       }
                       invalidateKeys(registry, ["connections", "models"])
-                      showToast({ title: `Unblocked ${displayName} ${where}` })
+                      showToast({ title: `Removed your block on ${displayName} ${where}` })
                     })
                 }
               }
@@ -238,6 +241,26 @@ export function BlockProviderDialog({
         )
       ) : (
         <>
+          {state.builtInStatus && (
+            <div>
+              <BuiltInStatusButton status={state.builtInStatus} onClick={() => setReview(true)} />
+              {state.builtInStatus === "blocked" && (
+                <p className="text-xs text-muted">
+                  Your personal blocks below are separate. Removing one keeps Dreamspan’s block in place.
+                </p>
+              )}
+              {review && (
+                <UnoRouterExceptionDialog
+                  connectionId={state.connectionId}
+                  modelKey={state.modelKey}
+                  group={state.route}
+                  status={state.builtInStatus}
+                  close={() => setReview(false)}
+                  changed={() => setRevision((n) => n + 1)}
+                />
+              )}
+            </div>
+          )}
           <div className="flex flex-col gap-2">
             <p id={scopeHeadingId} className="text-sm font-medium text-text">
               Where should it be blocked?

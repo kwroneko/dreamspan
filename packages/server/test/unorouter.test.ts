@@ -385,6 +385,37 @@ describe("UnoRouter listing, balance, and RouteGuard runtime", () => {
     })
   )
 
+  it.effect("fails closed on a missing supplier catalog for managed models with built-in blocks", () =>
+    Effect.gen(function* () {
+      const db = makeStubDb()
+      const guard = makeRouteGuardService({ reader: db.reader, writer: db.writer, now: () => NOW })
+      const ctx: UnoRouterConnectionContext = {
+        userId: USER_ID,
+        connectionId: CONN_ID,
+        baseUrl: "https://api.unorouter.com/v1",
+        apiKey: "synthetic",
+        accessToken: null,
+        headers: {},
+        fetch: async () => new Response("{}", { status: 404 }),
+        scrub: (s) => s
+      }
+      const request = {
+        ctx,
+        modelKey: "gemini-4-neon",
+        routing: mergeUnoRouterRouting(undefined, undefined).effective,
+        chatId: null,
+        sessionId: null,
+        promptTokensEstimate: 300,
+        isReasoning: false
+      }
+      assert.include((yield* guard.selectCandidates(request)).error!, "built-in blocklist")
+      assert.isNull((yield* guard.selectCandidates({ ...request, modelKey: "other" })).error)
+      assert.isNull(
+        (yield* guard.selectCandidates({ ...request, routing: { ...request.routing, disableBuiltInBlocks: true } }))
+          .error
+      )
+    })
+  )
   it.effect("runs JIT obedience with reasoning max_tokens=1024 and promotes passively after 2 warm hits", () =>
     Effect.gen(function* () {
       const db = makeStubDb()

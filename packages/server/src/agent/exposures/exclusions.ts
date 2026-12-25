@@ -20,6 +20,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   GetUnoRouterOverview: "User-only provider account, credentials and routing controls.",
   VerifyUnoRouterGroup: "User-only provider account, credentials and routing controls.",
   ResetRouteGuard: "User-only provider account, credentials and routing controls.",
+  SetUnoRouterException: "User-only provider account, credentials and routing controls.",
   BlockUnoRouterRoute: "User-only provider account, credentials and routing controls.",
   GetProviderRouteBlockState: "User-only provider account, credentials and routing controls.",
   SetProviderRouteBlock: "User-only provider account, credentials and routing controls.",

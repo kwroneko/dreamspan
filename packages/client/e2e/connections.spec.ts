@@ -12,6 +12,13 @@ let other: FakeProvider
 test.beforeAll(async () => {
   provider = await startProvider({
     unoRouterGroups: {
+      "gemini-4-neon": {
+        model_name: "gemini-4-neon",
+        model_ratio: 1,
+        completion_ratio: 2,
+        enable_groups: ["zhen1-gemini-4-neon", "other-gemini-4-neon"],
+        group_ratio: { "zhen1-gemini-4-neon": 0.5, "other-gemini-4-neon": 0.7 }
+      },
       "saved-model": {
         model_name: "saved-model",
         model_ratio: 1,
@@ -404,4 +411,60 @@ test("UnoRouter supplier inspection has an aligned, separate tab that keeps its 
   await expect(issues).toHaveAttribute("aria-pressed", "true")
   await expect(page.getByRole("button", { name: /synthetic-model/ })).toHaveAttribute("aria-expanded", "true")
   await expect(summary).toHaveAttribute("aria-expanded", "false")
+})
+
+test("UnoRouter built-in blocks have independent, reversible exceptions", async ({ page }) => {
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  const connection = await unoConnection("Built-in blocks")
+  const key = "gemini-4-neon"
+  await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+    api.AddUserModel({
+      connectionId: connection.id,
+      key,
+      overrides: { settings: { unorouter: { ignoreMode: "replace" } } }
+    })
+  )
+  await page.goto(`${server().url}/settings/connections/${connection.id}?section=suppliers`)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByLabel("Model ID", { exact: true }).fill(key)
+  await page.getByRole("button", { name: "Inspect", exact: true }).click()
+  const row = page.getByRole("row").filter({ hasText: "zhen1" })
+  await expect(row.getByRole("button", { name: "Unblock" })).toHaveCount(0)
+  await row.getByRole("button", { name: /Excluded by Dreamspan/ }).click()
+  const dialog = page.getByRole("dialog", { name: "Allow blocked supplier" })
+  await expect(dialog).toContainText("other dishonest behavior")
+  await dialog.getByRole("button", { name: "Allow supplier" }).click()
+  await expect(row).toContainText("Model exception")
+  await expect(row).toContainText("serving")
+  await page.getByRole("button", { name: "Undo", exact: true }).click()
+  await expect(row).toContainText("Dreamspan block")
+  await page.setViewportSize({ width: 1366, height: 900 })
+  await row.getByRole("button", { name: "Allow…" }).click()
+  await dialog.getByText("All models on this connection").click()
+  await dialog.getByRole("button", { name: "Allow supplier" }).click()
+  await expect(row).toContainText("Connection exception")
+  await page.getByRole("tab", { name: "Routing" }).click()
+  await expect(page.getByPlaceholder(/a7-supplier-id/)).toHaveValue("")
+  await page.getByRole("button", { name: /View list \(\d+\)/ }).click()
+  await page.getByRole("button", { name: "Remove", exact: true }).click()
+  await page.getByRole("button", { name: "Done", exact: true }).click()
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await page.getByRole("tab", { name: "Suppliers" }).click()
+  await expect(row).toContainText("Dreamspan block")
+  for (const enabled of [false, true]) {
+    await page.getByRole("tab", { name: "Routing" }).click()
+    await page.getByText("Use Dreamspan’s built-in blocklist", { exact: true }).click()
+    await page.getByRole("button", { name: "Save", exact: true }).click()
+    await page.getByRole("tab", { name: "Suppliers" }).click()
+    await expect(row).toContainText(enabled ? "Dreamspan block" : "Blocklist off")
+  }
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
+  await page.getByRole("button", { name: "Edit " + key }).click()
+  const editor = page.getByRole("dialog", { name: "Edit " + key })
+  await editor.getByText("Routing", { exact: true }).click()
+  await editor.getByRole("row").filter({ hasText: "zhen1" }).getByRole("button", { name: "Pin", exact: true }).click()
+  await dialog.getByRole("button", { name: "Allow and pin" }).click()
+  await expect(editor.getByRole("button", { name: "Pinned", exact: true })).toBeVisible()
+  await expect(editor.getByText("Model exception")).toBeVisible()
+  await expect(editor.getByText("Saved.", { exact: true })).toBeVisible()
 })
