@@ -12,9 +12,9 @@ An agentic roleplay harness and web app to replace SillyTavern. Read `README.md`
 
 ## Generating a swipe
 
-A new swipe is generated now. The reply’s position limits **message history** to the messages before it. Use the branch’s **current settings**. Every change the user makes to those settings before requesting the swipe precedes that generation, even if its marker appears at or below the reply. Keep effects of the replaced swipe out of a fresh generation.
-
-For example, enable an always-on note after a reply and regenerate it. The new request must include the note and exclude the replaced reply and any later messages. Selecting an existing swipe keeps its original request. See `spec/DESIGN.md` §§3.1 and 3.4 and the captured requests in `packages/server/test/stateMarksRequests.test.ts`.
+- **Every swipe** uses the latest generation settings. Message history stops before the target in the branch’s display order. A fresh swipe excludes effects produced by the version it replaces.
+- **Last message** uses all current user changes on the branch. Enable an always-on note after that reply and swipe it. The new request must include the note.
+- **Earlier messages** have an open design question about story state, including later edits to notes, cast and scene maps. The implementation currently includes later user edits. Keep that behavior pending a decision. See `spec/DESIGN.md` §§3.1 and 3.4 and `packages/server/test/stateMarksRequests.test.ts`.
 
 ## Code conventions
 
