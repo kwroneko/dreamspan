@@ -302,6 +302,20 @@ describe("the workshop's task list", () => {
     120_000
   )
 
+  it.live("a later user task stays out of an earlier swipe and reaches a new last reply", () =>
+    Effect.gen(function* () {
+      const s = yield* setup
+      const first = yield* s.turn([])
+      const last = yield* s.turn([])
+      yield* s.change({ _tag: "WorkshopTaskAdd", kind: "task", text: "Later task" })
+      for (const { slotId } of [first, last]) {
+        const swipe = yield* s.api.Regenerate({ slotId, expectedRowVersion: yield* s.rowVersion(slotId) })
+        assert.strictEqual((yield* s.ends(swipe.version.id)).status, "complete")
+        assert.strictEqual(JSON.stringify(s.requests.at(-1)).includes("Later task"), slotId === last.slotId)
+      }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
   it.live(
     "takes the user's changes, tells the next turn of them once, and refuses what isn't there",
     () =>

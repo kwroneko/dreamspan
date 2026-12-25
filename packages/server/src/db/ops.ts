@@ -6847,8 +6847,8 @@ const ReadOpsOwn = RpcGroup.make(
     error: Schema.Union([NotFound, StorageError])
   }),
   /**
-   * The display position before the reply and the events for planning it. A swipe also
-   * receives current user changes on its branch, independently of that history position.
+   * The display position before the reply and the events for planning it. Swipes use
+   * current settings everywhere and all current user changes at the display end (DESIGN §3.4).
    */
   Rpc.make("StateBeforeSlot", {
     payload: {

@@ -235,6 +235,12 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
       const late = yield* refusal(t.user(chat.chatId, one.slotId).from(then.revision, { active: null }))
       assert.deepInclude(late, { reason: "stale", currentRevision: now.revision })
       assert.strictEqual(yield* outcome(t.user(chat.chatId, uuidv7() as SlotId).read), "NotFound")
+      const old = yield* chat.swipe(one.slotId)
+      const earlier = yield* t.run(chat, one.slotId, old.id)
+      assert.deepStrictEqual(yield* earlier.read, start)
+      const fresh = yield* chat.swipe(two.slotId)
+      const latest = yield* t.run(chat, two.slotId, fresh.id)
+      assert.deepStrictEqual(yield* latest.read, now)
     })
   )
 
@@ -267,6 +273,14 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
         chat.chatId
       )
       assert.deepStrictEqual(places, [row!])
+      // Only the inserted message is last, even though the fork points at one.
+      const boardEvents = (slotId: SlotId) =>
+        Effect.map(
+          t.reader.StateBeforeSlot({ userId, chatId: chat.chatId, forkId: chat.main, slotId, swipe: true }),
+          ({ events }) => events.map((e) => e.data.key).filter((key) => key.startsWith("board."))
+        )
+      assert.deepStrictEqual(yield* boardEvents(one.slotId), [])
+      assert.deepStrictEqual(yield* boardEvents(row!["id"] as SlotId), ["board.put", "board.active"])
     })
   )
 

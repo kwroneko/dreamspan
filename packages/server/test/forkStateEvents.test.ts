@@ -94,6 +94,32 @@ const setup = Effect.gen(function* () {
 })
 
 layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" })("fork-scoped state", (it) => {
+  it.effect("a shared slot uses current user state only where it ends the branch, and settings everywhere", () =>
+    Effect.gen(function* () {
+      const { main, a, b, parent, add, fork, reader, userId, chatId } = yield* setup
+      const scene = (value: string): StateEventData => ({ key: "var.set", value: { name: "scene", value } })
+      yield* add(main, null, scene("start"))
+      yield* add(main, a.slotId, scene("after A"))
+      yield* add(main, a.slotId, { key: "away.set", value: { entity: parent.entityId, away: true } })
+      const short = yield* fork(main, a.slotId)
+      yield* add(main, b.slotId, scene("after B"))
+      yield* add(main, b.slotId, { key: "cards.rotation", value: { on: true } })
+      yield* add(main, b.slotId, scene("from B's tool"), b.version.id)
+      const swipe = (forkId: ForkId, slotId: SlotId) =>
+        Effect.map(reader.StateBeforeSlot({ userId, chatId, forkId, slotId, swipe: true }), (r) => foldState(r.events))
+      const earlier = yield* swipe(main, a.slotId)
+      assert.strictEqual(earlier.vars["scene"], "start")
+      assert.notInclude(earlier.away, parent.entityId)
+      assert.isTrue(earlier.cardsRotation)
+      const last = yield* swipe(short, a.slotId)
+      assert.strictEqual(last.vars["scene"], "after A")
+      assert.include(last.away, parent.entityId)
+      assert.strictEqual((yield* swipe(main, b.slotId)).vars["scene"], "after B")
+      const own = yield* reader.StateEventsAt({ userId, chatId, forkId: main, slotId: b.slotId, reply: b.version.id })
+      assert.strictEqual(foldState(own).vars["scene"], "from B's tool")
+    })
+  )
+
   it.effect("away and narrator changes address the original identity through card replacements", () =>
     Effect.gen(function* () {
       const t = yield* setup

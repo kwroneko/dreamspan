@@ -5,7 +5,7 @@
 import type { SqlClient } from "effect/sql"
 import { Effect } from "effect"
 import { effectiveOverrideSql, shownIn, shownInSql, slotDeletedIn, versionDeletedIn, withFork } from "./forkState.ts"
-import { onDisplayPath, pathPieces, slotPlace, rearranges } from "./displayPath.ts"
+import { onDisplayPath, pathPieces, slotPlace, rearranges, type PathPiece } from "./displayPath.ts"
 import { pathSegments } from "./pathSegments.ts"
 import type { ForkRow } from "./rows.ts"
 
@@ -27,11 +27,12 @@ export const forkColumns = (f: string) => `${f}.*,
 export const lastShown = (
   sql: SqlClient.SqlClient,
   chatId: string,
-  fork: { readonly id: string; readonly tip_slot_id: string | null }
+  fork: { readonly id: string; readonly tip_slot_id: string | null },
+  displayPath?: ReadonlyArray<PathPiece>
 ) =>
   Effect.gen(function* () {
-    if (!(yield* rearranges(sql, chatId, fork.id))) return fork.tip_slot_id
-    const pieces = yield* pathPieces(sql, chatId, fork.id, fork.tip_slot_id)
+    if (!displayPath && !(yield* rearranges(sql, chatId, fork.id))) return fork.tip_slot_id
+    const pieces = displayPath ?? (yield* pathPieces(sql, chatId, fork.id, fork.tip_slot_id))
     for (let i = pieces.length - 1; i >= 0; i--) {
       const piece = pieces[i]!
       // A run a move cut short ends before the moved slot.

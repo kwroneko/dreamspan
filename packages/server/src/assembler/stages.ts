@@ -229,8 +229,8 @@ const stateStage: AssemblerStage = {
   run: (assembly) =>
     Effect.gen(function* () {
       const sources = yield* AssemblySources
-      // The leaf limits message history. For a new swipe, sources.events also includes
-      // current user changes on this branch, even those marked below the target (DESIGN §3.4).
+      // The leaf limits message history. sources.events also supplies current settings
+      // and, at the last message, all current user changes (DESIGN §3.4).
       const events = yield* sources.events(historyLeafOf(need(assembly, "target")))
       assembly.events = events
       const state = { ...foldState(events.map((e) => e.event)), ...assembly.request.stageSummaryState }

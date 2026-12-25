@@ -214,7 +214,7 @@ describe("agent note tools", () => {
         state: [{ key: "agent.enabled", value: { on: true } }]
       })
       const locked = yield* chatNote(api, chat.id, "Locked", "Mira owes Tobin.", false)
-      yield* chatNote(api, chat.id, "Private", "Tobin owes Mira.", false)
+      const privateNote = yield* chatNote(api, chat.id, "Private", "Tobin owes Mira.", false)
       const me = yield* api.Whoami()
       const writer = yield* Writer
       // The chat lets the agent change "Locked", though the note itself doesn't.
@@ -277,10 +277,45 @@ describe("agent note tools", () => {
         Private: ["Tobin owes Mira.", false]
       })
 
+      // User switches survive a regeneration. Neither the note the old reply
+      // created nor the revision it wrote belongs in the replacement request.
+      for (const note of [locked, privateNote])
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          slotId: version.slotId,
+          change: { _tag: "Note", entityId: note.entityId, active: true }
+        })
+      assert.deepStrictEqual((yield* notesAt)["Locked"], ["Mira and Tobin are even.", true])
+      model.run([])
+      const latest = yield* reader.GetSlot({ userId: me.id, slotId: version.slotId })
+      const prior = mock.requests().length
+      const fresh = yield* api.Regenerate({ slotId: version.slotId, expectedRowVersion: latest.entry.rowVersion })
+      yield* eventually(() => finished(events, fresh.version.id) !== undefined)
+      assert.strictEqual(finished(events, fresh.version.id)!.status, "complete")
+      const run = yield* api.GetRunContext({ versionId: fresh.version.id })
+      for (const text of [
+        JSON.stringify(mock.requests()[prior]!.body!.messages),
+        JSON.stringify(run.messages.map((m) => m.content))
+      ]) {
+        assert.include(text, "Mira owes Tobin.")
+        assert.include(text, "Tobin owes Mira.")
+        assert.notInclude(text, "Mira and Tobin are even.")
+        assert.notInclude(text, "bandaged")
+      }
+      assert.notProperty(yield* notesAt, "Injury")
+      yield* api.SelectVersion({
+        slotId: version.slotId,
+        versionId: swipe.version.id,
+        expectedVersionId: fresh.version.id
+      })
+      const restored = yield* notesAt
+      assert.deepStrictEqual(restored["Injury"], ["Mira's right hand is bandaged.", true])
+      assert.deepStrictEqual(restored["Locked"], ["Mira and Tobin are even.", true])
+
       // The first version shown again: the edit undone, and the agent's note not there at all.
       yield* api.SelectVersion({ slotId: version.slotId, versionId: version.id, expectedVersionId: swipe.version.id })
       const back = yield* notesAt
-      assert.deepStrictEqual(back["Locked"], ["Mira owes Tobin.", false])
+      assert.deepStrictEqual(back["Locked"], ["Mira owes Tobin.", true])
       assert.notProperty(back, "Injury")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })

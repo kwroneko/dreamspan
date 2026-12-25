@@ -268,6 +268,26 @@ layer(storageOnly, { excludeTestServices: true, timeout: "120 seconds" })("store
     })
   )
 
+  it.effect("a later user function is visible when swiping the last message only", () =>
+    Effect.gen(function* () {
+      const t = yield* setup
+      const chat = yield* t.newChat()
+      const here = t.branch(chat.chatId)
+      yield* here.change(save("base"))
+      const first = yield* chat.append(null)
+      const last = yield* chat.append(first.slotId)
+      yield* here.change(save("later"))
+      const names = (slotId: SlotId) =>
+        Effect.gen(function* () {
+          const version = yield* chat.swipe(slotId)
+          const run = yield* t.rollout(chat, { slotId, versionId: version.id })
+          return (yield* run.as("read").table()).map((row) => row.name)
+        })
+      assert.deepStrictEqual(yield* names(first.slotId), ["base"])
+      assert.deepStrictEqual(yield* names(last.slotId), ["base", "later"])
+    })
+  )
+
   it.effect("forks go their own ways from the functions they share", () =>
     Effect.gen(function* () {
       const t = yield* setup

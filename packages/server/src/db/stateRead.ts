@@ -9,6 +9,7 @@ import {
   type StateEventData
 } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
+import { lastShown } from "./forks.ts"
 import { pathEvents } from "./pathSegments.ts"
 import { displayEvents, displayThrough, pathPieces, positionOf, slotPlace, type PathPiece } from "./displayPath.ts"
 import { attachedApplies, eventApplies, eventOrder, slotDeletedIn } from "./forkState.ts"
@@ -94,11 +95,39 @@ export const positionedStateRows = (
     as
   )
 
+const functionKeys = [
+  "function.bind",
+  "function.remove",
+  "function.archive",
+  "function.attach",
+  "function.detach"
+] as const
+const boardKeys = ["board.put", "board.remove", "board.active"] as const
+const taskKeys = ["workshop.task", "workshop.task_edit", "workshop.task_remove"] as const
+
+// These events describe state at a point in the conversation. User note edits
+// still follow current settings pending the historical note decision (DESIGN §3.4).
+const timelineKeys: ReadonlySet<string> = new Set<StateEventData["key"]>([
+  "participant.join",
+  "participant.leave",
+  "presence.set",
+  "away.set",
+  "cast.role",
+  "played_by_me.set",
+  ...boardKeys,
+  ...functionKeys,
+  ...taskKeys,
+  "var.set",
+  "chat.background",
+  "chat.asset",
+  "chat.asset_remove"
+])
+
 /**
- * The transcript stops before the reply. User changes apply even when made at that
- * reply or later on this branch. Imported history and effects of other versions
- * stay at their own positions. A running stage can also see its own writes, even
- * after another swipe was selected. Keep the original fold order and depths.
+ * Start with the state before the reply. Keep current generation settings for
+ * every swipe, and all current user changes for the last message shown on this
+ * branch. A running stage also sees its own writes, even after another swipe
+ * was selected. Preserve the original fold order and depths.
  */
 export const replyStateRows = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -118,12 +147,15 @@ export const replyStateRows = Effect.fnUntraced(function* (
   // Never project another path's settings onto an off-path position.
   const path = depth === null ? yield* pathPieces(sql, chatId, branch.id, slotId) : pieces
   const cut = depth ?? positionOf(path, slot)
+  const last = depth !== null && (yield* lastShown(sql, chatId, branch, pieces)) === slotId
   const rows = yield* positionedStateRows(sql, chatId, branch.tip_slot_id, branch.id, path, as, keys)
   return rows.filter(
     (row) =>
       row.depth === null ||
       (cut !== null && row.depth < cut) ||
-      (row.version_id === null && (row.origin === "user" || row.origin === "changeset")) ||
+      (row.version_id === null &&
+        (row.origin === "user" || row.origin === "changeset") &&
+        (last || !timelineKeys.has(row.key))) ||
       (as !== null && row.slot_id === slotId && row.version_id === as)
   )
 })
@@ -186,15 +218,9 @@ const eventsAsReply =
           )
         )
 /** The stored-function events. */
-export const functionEventsThrough = eventsAsReply([
-  "function.bind",
-  "function.remove",
-  "function.archive",
-  "function.attach",
-  "function.detach"
-])
+export const functionEventsThrough = eventsAsReply(functionKeys)
 /** The map events. */
-export const boardEventsThrough = eventsAsReply(["board.put", "board.remove", "board.active"])
+export const boardEventsThrough = eventsAsReply(boardKeys)
 
 /** The same branch projection as StateEventsAt, rechecked inside the writer transaction. */
 export const tasksStillMatch = (
@@ -206,10 +232,9 @@ export const tasksStillMatch = (
   versionId?: string
 ) =>
   Effect.gen(function* () {
-    const keys = ["workshop.task", "workshop.task_edit", "workshop.task_remove"]
     const rows =
       versionId && slotId
-        ? yield* replyStateRows(sql, chatId, slotId, fork, versionId, keys)
+        ? yield* replyStateRows(sql, chatId, slotId, fork, versionId, taskKeys)
         : yield* eventsOnPath<StateEventRow>(
             sql,
             chatId,
@@ -217,7 +242,7 @@ export const tasksStillMatch = (
             fork,
             "ev.key, ev.scope, ev.value_json",
             yield* displayIn(sql, chatId, slotId, fork),
-            keys
+            taskKeys
           )
     let list: ReadonlyArray<TaskEntry> = []
     for (const row of rows)

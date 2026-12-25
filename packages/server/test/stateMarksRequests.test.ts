@@ -19,7 +19,7 @@ import { completionChunks, sse, startMockProvider } from "./support/mockProvider
 
 for (const kind of ["cast", "mute", "notes", "model", "preset", "lorebooks", "settings"] as const) {
   it.live(
-    `a change to ${kind} applies to swipes of the message it follows and the next one`,
+    `swipes before and after a ${kind} change use the expected request inputs`,
     () => {
       const config = testConfig()
       return Effect.gen(function* () {
@@ -139,6 +139,9 @@ for (const kind of ["cast", "mute", "notes", "model", "preset", "lorebooks", "se
         if (kind === "model") {
           assert.strictEqual(JSON.parse(afterN!).model, "marker-model")
           assert.deepStrictEqual(JSON.parse(afterN!).messages, JSON.parse(beforeN!).messages)
+        } else if (kind === "cast") {
+          assert.include(afterNext, "CAST-SENTINEL")
+          assert.strictEqual(afterN, beforeN)
         } else if (kind === "mute") assert.strictEqual(afterN, beforeN)
         else {
           assert.notStrictEqual(afterN, beforeN)

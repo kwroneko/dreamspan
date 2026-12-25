@@ -7,7 +7,7 @@ import { Generator } from "../src/chat/Generator.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
 import { cardDoc } from "./support/docs.ts"
-import { eventually, generateReply } from "./support/generation.ts"
+import { eventually, finished, generateReply } from "./support/generation.ts"
 import { completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
 
 const setup = Effect.gen(function* () {
@@ -358,43 +358,49 @@ describe("cast participation", () => {
     )
   )
 
-  it.live("a generated swipe of an earlier message uses and records a later cast join", () =>
-    Effect.gen(function* () {
-      const mock = yield* Effect.acquireRelease(
-        Effect.promise(() =>
-          startMockProvider((_request, res) =>
-            sse(res, completionChunks(["A response."], { prompt_tokens: 10, completion_tokens: 2 }))
+  for (const latest of [true, false])
+    it.live(
+      `a swipe of ${latest ? "the last" : "an earlier"} message ${latest ? "records" : "excludes"} a join at the tip`,
+      () =>
+        Effect.gen(function* () {
+          const mock = yield* Effect.acquireRelease(
+            Effect.promise(() =>
+              startMockProvider((_request, res) =>
+                sse(res, completionChunks(["A response."], { prompt_tokens: 10, completion_tokens: 2 }))
+              )
+            ),
+            (m) => Effect.promise(() => m.close())
           )
-        ),
-        (m) => Effect.promise(() => m.close())
-      )
-      const api = yield* client()
-      const { chat, version } = yield* generateReply(api, {
-        connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
-        model: {}
-      })
-      const guest = yield* api.CreateCard({ label: "Visitor", name: "Visitor" })
-      yield* api.ChangeCast({
-        chatId: chat.id,
-        slotId: version.slotId,
-        change: { _tag: "Join", entityId: guest.entityId }
-      })
-      const path = yield* api.ReadPath({
-        chatId: chat.id,
-        leafSlotId: version.slotId,
-        limit: 20,
-        range: { _tag: "Bottom" }
-      })
-      const target = path.entries[0]!
-      yield* api.Regenerate({ slotId: target.slotId, expectedRowVersion: target.rowVersion })
-      yield* eventually(() => mock.requests().length >= 2)
-      assert.include(JSON.stringify(mock.requests().at(-1)!.body), "Visitor")
-      yield* api.ChangeCast({
-        chatId: chat.id,
-        slotId: version.slotId,
-        change: { _tag: "Leave", entityId: guest.entityId }
-      })
-      assert.strictEqual((yield* api.ListCardUsage()).find((c) => c.entityId === guest.entityId)!.chats, 1)
-    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
-  )
+          const api = yield* client()
+          const { chat, version, events } = yield* generateReply(api, {
+            connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+            model: {}
+          })
+          const guest = yield* api.CreateCard({ label: "Visitor", name: "Visitor" })
+          yield* api.ChangeCast({
+            chatId: chat.id,
+            slotId: version.slotId,
+            change: { _tag: "Join", entityId: guest.entityId }
+          })
+          const path = yield* api.ReadPath({
+            chatId: chat.id,
+            leafSlotId: version.slotId,
+            limit: 20,
+            range: { _tag: "Bottom" }
+          })
+          const target = path.entries.at(latest ? -1 : 0)!
+          const reply = yield* api.Regenerate({ slotId: target.slotId, expectedRowVersion: target.rowVersion })
+          yield* eventually(() => finished(events, reply.version.id)?.status === "complete")
+          assert.strictEqual(JSON.stringify(mock.requests().at(-1)!.body).includes("Visitor"), latest)
+          yield* api.ChangeCast({
+            chatId: chat.id,
+            slotId: version.slotId,
+            change: { _tag: "Leave", entityId: guest.entityId }
+          })
+          assert.strictEqual(
+            (yield* api.ListCardUsage()).find((c) => c.entityId === guest.entityId)!.chats,
+            latest ? 1 : 0
+          )
+        }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+    )
 })
