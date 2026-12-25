@@ -231,7 +231,7 @@ export interface OpenOptions {
   readonly preview?: boolean
   /** The frame to open in; the focused one by default. */
   readonly frame?: string
-  /** Opens without focusing (a chat restored behind its editor). */
+  /** Opens a kept tab without focusing or taking over a preview tab. */
   readonly background?: boolean
   /** The new tab's id, when the caller needs to know it. */
   readonly id?: string
@@ -316,7 +316,7 @@ export const openTabAt = (
   keyOf: KeyOf,
   options: OpenOptions = {}
 ): { layout: Layout; tabId: string } => {
-  const preview = options.preview ?? true
+  const preview = options.background ? false : (options.preview ?? true)
   const key = keyOf(href)
   // An item of a kind with an affinity opens where its kind is shown (the request inspector
   // beside a chat), not in the opener's frame.
@@ -333,15 +333,15 @@ export const openTabAt = (
     return { layout: options.background ? next : focusTab(next, existing.id), tabId: existing.id }
   }
   // The preview tab takes the item in place (the same tab, as navigating did before tabs).
-  const reused = target.tabs.find((t) => t.preview)
+  const previewAt = options.background ? -1 : target.tabs.findIndex((t) => t.preview)
+  const reused = target.tabs[previewAt]
   const tab: Tab = { id: reused?.id ?? options.id ?? newId("t"), href, preview }
   const next = updateFrames(layout, (f) => {
     if (f.id !== target.id) return f
-    const previewAt = f.tabs.findIndex((t) => t.preview)
     if (previewAt >= 0) {
       const tabs = [...f.tabs]
       tabs[previewAt] = tab
-      return { ...f, tabs, active: options.background && f.active !== tab.id ? f.active : tab.id }
+      return { ...f, tabs, active: tab.id }
     }
     // After the shown tab, and after the pinned ones.
     let lastSticky = -1
@@ -358,8 +358,7 @@ export const openTabAt = (
     const tabs = [...f.tabs.slice(0, at + 1), tab, ...f.tabs.slice(at + 1)]
     return { ...f, tabs, active: options.background && f.active ? f.active : tab.id }
   })
-  if (options.background)
-    return { layout: reused ? next : { ...next, recent: [...next.recent, tab.id] }, tabId: tab.id }
+  if (options.background) return { layout: { ...next, recent: [...next.recent, tab.id] }, tabId: tab.id }
   return { layout: focusTab(next, tab.id), tabId: tab.id }
 }
 

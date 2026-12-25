@@ -9,6 +9,26 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it("middle-click keeps a background tab without replacing a preview or adding a browser Back step", () => {
+  vi.useFakeTimers()
+  const browser = createMemoryHistory({ initialEntries: ["/chats/a?fork=first"] })
+  const store = new WorkbenchStore("user", browser, null, () => {})
+  const opener = focusedTab(store.layout)!
+  expect(store.openInBackground(undefined, "/chats/b?fork=second#here")).toBe(true)
+  expect(store.openInBackground(undefined, "/chats/b?fork=second#here")).toBe(true)
+  expect(allTabs(store.layout)).toEqual([
+    opener,
+    expect.objectContaining({ href: "/chats/b?fork=second#here", preview: false })
+  ])
+  expect(focusedTab(store.layout)).toEqual(opener)
+  expect(store.openInBackground(undefined, "/chats/a?fork=other")).toBe(false)
+  expect(browser.location.href).toBe(opener.href)
+  expect(browser.length).toBe(1)
+  store.open("/chats/c")
+  expect(allTabs(store.layout).map((tab) => tab.href)).toEqual(["/chats/c", "/chats/b?fork=second#here"])
+  vi.runAllTimers()
+})
+
 it("opens a side preview without adding a browser Back step", () => {
   vi.useFakeTimers()
   vi.stubGlobal("window", new EventTarget())

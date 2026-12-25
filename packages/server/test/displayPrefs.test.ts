@@ -90,18 +90,20 @@ it("accepts only hex colour values or a reset, keeping CSS out of saved preferen
   assert.strictEqual(decode({ quoteTextColor: null })._tag, "Some")
 })
 
-it.live("Enter sends patches persist per account and do not reset unrelated display choices", () =>
+it.live("input preferences persist per account and do not reset unrelated display choices", () =>
   Effect.gen(function* () {
     const alice = yield* client({ "Remote-User": "alice" })
     const bob = yield* client({ "Remote-User": "bob" })
     assert.strictEqual((yield* alice.GetDisplayPrefs({})).enterSends, "automatic")
-    yield* alice.SetDisplayPrefs({ prefs: { enterSends: "never", coverageRail: true } })
+    yield* alice.SetDisplayPrefs({ prefs: { enterSends: "never", coverageRail: true, middleClickInApp: true } })
     yield* alice.SetDisplayPrefs({ prefs: { reasoning: "collapsed" } })
     assert.strictEqual((yield* bob.GetDisplayPrefs({})).enterSends, "automatic")
     yield* bob.SetDisplayPrefs({ prefs: { enterSends: "always" } })
     const reconnect = yield* client({ "Remote-User": "alice" })
     const prefs = yield* reconnect.GetDisplayPrefs({})
     assert.strictEqual(prefs.enterSends, "never")
+    assert.strictEqual(prefs.middleClickInApp, true)
+    assert.strictEqual((yield* bob.GetDisplayPrefs({})).middleClickInApp, false)
     assert.strictEqual(prefs.coverageRail, true)
     assert.strictEqual(prefs.reasoning, "collapsed")
     assert.strictEqual((yield* bob.GetDisplayPrefs({})).enterSends, "always")

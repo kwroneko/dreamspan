@@ -24,6 +24,7 @@ import { createPortal } from "react-dom"
 import { buildRouter } from "../../routes.tsx"
 import { useSession } from "../../session.ts"
 import { Away } from "../../ui/away.ts"
+import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { Icon, type IconName } from "../../ui/Icon.tsx"
 import { ContextMenu, Menu, MenuItem, MenuSeparator } from "../../ui/Menu.tsx"
 import { ResizeHandle } from "../../ui/ResizeHandle.tsx"
@@ -214,21 +215,29 @@ const appPath = (anchor: HTMLAnchorElement) => {
 }
 
 function useLinkGestures(store: WorkbenchStore) {
+  const { middleClickInApp } = useViewPrefs().prefs
   useEffect(() => {
     const click = (event: MouseEvent) => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey) return
+      const middle = event.type === "auxclick"
+      if (middle ? event.button !== 1 || event.altKey : event.button !== 0) return
       const target = event.target instanceof Element ? event.target : null
       const anchor = target?.closest("a[href]")
       if (!(anchor instanceof HTMLAnchorElement)) return
       const href = appPath(anchor)
       if (href === null) return
+      const frame = anchor.closest<HTMLElement>("[data-frame]")?.dataset["frame"]
+      if (middle) {
+        if (store.openInBackground(frame, href)) event.preventDefault()
+        return
+      }
       event.preventDefault()
       // Alt-click: VS Code's Open to the Side, where frames fit side by side.
       if (event.altKey && matchMedia(WIDE).matches) store.openBeside(href)
       // A link inside a frame opens in that frame; outside (the sidebar), wherever it's open.
       else {
         const near = nearOf(anchor)
-        store.openIn(anchor.closest<HTMLElement>("[data-frame]")?.dataset["frame"], href, {
+        store.openIn(frame, href, {
           whole: true,
           ...(near ? { near } : {})
         })
@@ -249,13 +258,15 @@ function useLinkGestures(store: WorkbenchStore) {
       if (href !== null) store.pinItem(href)
     }
     document.addEventListener("click", click)
+    if (middleClickInApp) document.addEventListener("auxclick", click)
     document.addEventListener("dblclick", dblclick)
     return () => {
       window.removeEventListener(OPEN_BESIDE, beside)
       document.removeEventListener("click", click)
+      document.removeEventListener("auxclick", click)
       document.removeEventListener("dblclick", dblclick)
     }
-  }, [store])
+  }, [store, middleClickInApp])
 }
 
 // --- A tab: its own router, in its own element.

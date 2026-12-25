@@ -179,6 +179,7 @@ const displayFields = {
    */
   panelDepth: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 }))),
   enterSends: Schema.Literals(["automatic", "always", "never"]),
+  middleClickInApp: Schema.Boolean,
   chatWidth: Schema.Int.check(Schema.isBetween({ minimum: CHAT_WIDTH.min, maximum: CHAT_WIDTH.max })),
   chatBackground: ChatBackground,
   workshopBackground: WorkshopBackground,
@@ -258,6 +259,7 @@ export const DisplayPrefsChange = Schema.Struct({
   htmlFormatting: Schema.optionalKey(displayFields.htmlFormatting),
   panelDepth: Schema.optionalKey(displayFields.panelDepth),
   enterSends: Schema.optionalKey(displayFields.enterSends),
+  middleClickInApp: Schema.optionalKey(displayFields.middleClickInApp),
   chatWidth: Schema.optionalKey(displayFields.chatWidth),
   chatBackground: Schema.optionalKey(ChatBackgroundChange),
   workshopBackground: Schema.optionalKey(WorkshopBackground),
@@ -321,6 +323,7 @@ export const DEFAULT_DISPLAY_PREFS: DisplayPrefs = {
   htmlFormatting: true,
   panelDepth: null,
   enterSends: "automatic",
+  middleClickInApp: false,
   chatWidth: CHAT_WIDTH.default,
   chatBackground: DEFAULT_CHAT_BACKGROUND,
   workshopBackground: "inherit",

@@ -16,6 +16,12 @@ Open the address your host gave you and sign in with your handle and password. I
 
 Home walks you through connecting a model, bringing in a character, and starting a chat. Open a character from the library to start. You can also create a card or browse a card source.
 
+## Open links in Dreamspan tabs
+
+By default, your browser handles middle-clicks. To open internal links in the background, turn on **Middle-click to open links in Dreamspan tabs** under **Settings → Interface → Layout & input**. The setting follows your account. Middle-click a Dreamspan tab to close it.
+
+Ctrl-click or Cmd-click still opens a browser tab. Dreamspan keeps one tab per item in each pane, so middle-clicking another branch of the chat you’re viewing also opens a browser tab.
+
 ## Connect a model
 
 1. In **Settings → Connections → New connection**, pick your provider. For a hosted model, create a key in the provider's dashboard. For example, use **API keys** in the OpenAI Platform, **API Keys** in the Anthropic Console, **API Keys** in Google AI Studio, or **Keys** in OpenRouter settings.

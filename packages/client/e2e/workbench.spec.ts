@@ -188,6 +188,44 @@ test("old editor links and modified opener clicks keep their browser navigation"
   }
 })
 
+test("middle-click can open a kept Dreamspan tab in the background", async ({ page, context }) => {
+  await fresh(page, 1440)
+  await page.goto(`${server().url}/settings/interface`)
+  const toggle = page.getByRole("switch", { name: "Middle-click to open links in Dreamspan tabs" })
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  try {
+    await expect(toggle).toBeChecked()
+    await expect(toggle).toBeEnabled()
+    await page.reload()
+    await expect(toggle).toBeChecked()
+    const chat = sidebarChat(page, "Lighthouse night")
+    await chat.click({ button: "middle" })
+    const opened = strip(page).getByRole("tab", { name: "Lighthouse night" })
+    await expect(opened).toHaveAttribute("aria-selected", "false")
+    await expect(toggle).toBeVisible()
+    await expect(tabs(page)).toHaveCount(2)
+    expect(context.pages()).toHaveLength(1)
+    const url = await urlOpenedInNewTab(page, () => chat.click({ modifiers: ["Control"] }))
+    expect(new URL(url).pathname).toBe(`/chats/${fixtures.chatB}`)
+    await toggle.click()
+    await expect(toggle).not.toBeChecked()
+    const native = await urlOpenedInNewTab(page, () => sidebarChat(page, "Harbour walk").click({ button: "middle" }))
+    expect(new URL(native).pathname).toBe(`/chats/${fixtures.chatA}`)
+    await toggle.click()
+    await expect(toggle).toBeChecked()
+    await sidebarChat(page, "Harbour walk").click()
+    await expect(said(page, "The tide is out")).toBeVisible()
+    await opened.click()
+    await expect(said(page, "The lamp turns")).toBeVisible()
+    await opened.click({ button: "middle" })
+    await expect(said(page, "The tide is out")).toBeVisible()
+    await expect(strip(page)).toHaveCount(0)
+  } finally {
+    await admin((api) => api.SetDisplayPrefs({ prefs: { middleClickInApp: false } }))
+  }
+})
+
 test("stale layouts keep deleted items closable and unknown versions start fresh", async ({ page }) => {
   test.setTimeout(120_000)
   await fresh(page, 1440)

@@ -318,7 +318,11 @@ export function DisplaySettings({
             </div>
             <MessageColorSettings />
           </DisplaySection>
-          <DisplaySection title="Layout & input" icon="sliders" summary="Chat width, spacing, portraits and Enter key">
+          <DisplaySection
+            title="Layout & input"
+            icon="sliders"
+            summary="Chat width, spacing, portraits, Enter and middle-click"
+          >
             <div className="grid gap-4 @lg:grid-cols-2 @lg:gap-x-6">
               <ChatWidthSetting />
               <ChatDensitySetting />
@@ -361,6 +365,15 @@ export function DisplaySettings({
                 </p>
               </Fieldset>
             </div>
+            <Switch
+              trailing
+              checked={viewer.prefs.middleClickInApp}
+              disabled={!viewer.ready || viewer.pending}
+              onCheckedChange={(middleClickInApp) => void viewer.change({ middleClickInApp })}
+              description="Open internal links in the background. Ctrl-click or Cmd-click still opens a browser tab."
+            >
+              Middle-click to open links in Dreamspan tabs
+            </Switch>
           </DisplaySection>
           <DisplaySection title="Backgrounds" icon="image" summary="Chat and workshop defaults, fit, blur and opacity">
             <ChatBackgroundSettings />

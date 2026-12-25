@@ -1,5 +1,5 @@
 // Openers are links (owner, 2026-11-05: so they can be opened in new browser tabs). A plain
-// click runs the opener's own logic; a middle click, or one with a modifier, is the browser's.
+// click runs the opener's own logic. The workbench handles opted-in middle clicks separately.
 const plainClick = (event: {
   button: number
   metaKey: boolean

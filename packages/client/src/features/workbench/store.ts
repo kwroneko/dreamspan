@@ -798,6 +798,16 @@ export class WorkbenchStore {
       this.shellChange = null
     }
   }
+  /** A middle-click keeps the destination behind the current tab, even when reading a preview. */
+  openInBackground(frameId: string | undefined, href: string) {
+    const frame = this.frames().find((f) => f.id === frameId) ?? focusedFrame(this.layout)
+    const shown = frame.tabs.find((t) => t.id === frame.active)
+    // A frame has one tab per item. Leave a second view of the shown item (e.g. another
+    // branch of this chat) to the browser so we never navigate the reader away.
+    if (shown && itemKey(shown.href) === itemKey(href)) return false
+    this.open(href, { frame: frame.id, background: true, affinity: false, mirror: "REPLACE" })
+    return true
+  }
   /** The frame a tab is in. */
   frameOf(tabId: string) {
     return frameOfTab(this.layout, tabId)?.id
