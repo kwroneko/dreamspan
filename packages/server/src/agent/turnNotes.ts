@@ -12,7 +12,7 @@ interface TurnNoteInput {
   readonly forkId?: string | null
   readonly leafSlotId?: string | null
   readonly kind: string
-  /** The branch's state before the reply (causal order). */
+  /** Settings for this generation, including current branch changes on a swipe. */
   readonly state: ChatState
   /** The tools this turn offers. */
   readonly offered: ReadonlyArray<string>

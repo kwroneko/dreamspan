@@ -204,7 +204,7 @@ It's a client feature, `features/chat/insertMessage/`, registered as a message-s
   - "Before the model's history start: the next reply won't see it", when the anchor is before the stepped start.
   - "Inside summarized history: the summary is rewritten on the next reply", when an LCM summary covers the anchor (§3.4).
 - **At the end of the chat** (the anchor is the display end and the tip), Insert and Generate go to the composer's paths, `SendOrQueue` and Generate X, so a running reply queues them as it queues a send. (Added in unit 9: that send commits the insertion editor's draft, as it commits the composer's, so the text isn't left behind as an open draft.)
-- **Generating at the insertion point.** It's assembled like a mid-history regenerate: the fork's display path up to the anchor, then X's turn for the chosen speaker. The version streams in place, with its own stop button (DESIGN §3.1 [D]). The model is never shown what comes after (§9 Q1, owner: messages are in causal order). If it fails, it's a failed version (U08) with Retry and Retry with…, as anywhere.
+- **Generating at the insertion point.** Its message history ends at the anchor on the fork’s display path, followed by X’s turn for the chosen speaker. The version streams in place, with its own stop button (DESIGN §3.1 [D]). The model is never shown what comes after (§9 Q1, owner: messages are in causal order). If it fails, it's a failed version (U08) with Retry and Retry with…, as anywhere.
 
 ### 4.3 After the insertion
 
@@ -337,7 +337,7 @@ Units 1–3 are the foundation and must go in order. 4, 5, 7 and 8 depend on 3 a
 
 ## 9. Open questions for the owner
 
-**Q1. When the model generates an inserted message, does it see what comes after?** *Answered by the owner, 2026-10-30: (a), never* (DESIGN §3.1 **[D]**, "Messages are inherently in causal order"). A generated inserted message is assembled exactly like a mid-history regenerate, from the fork's display path up to the anchor, and the model never sees anything after it. There is no option, checkbox or stage for it, so `history.following` (§6) isn't built. The recommendation below was declined; the question is kept as it was asked.
+**Q1. When the model generates an inserted message, does it see what comes after?** *Answered by the owner, 2026-10-30: (a), never* (DESIGN §3.1 **[D]**, "Messages are inherently in causal order"). A generated insertion and a mid-history swipe both exclude later messages. A swipe uses the branch’s current user settings (DESIGN §3.4). There is no option, checkbox or stage for it, so `history.following` (§6) isn't built. The recommendation below was declined; the question is kept as it was asked.
 - *Situation:* an inserted message sits between two that already exist. A generation that sees only what comes before (as a mid-history regenerate does today) often writes something the next message contradicts. DESIGN §3.1 already proposes, unconfirmed, an option for regenerating mid-history: "write a replacement consistent with what comes after".
 - *Options:* (a) never, like a regenerate today; (b) a checkbox in the insertion editor, "Show the model what comes after", off by default; (c) the same checkbox, on by default for insertions.
 - *Consequences:* (a) is the simplest, and the cache prefix up to the anchor is reused. (b) and (c) send the following messages, up to a budget, after an instruction to write the message that goes between. That's a new registered assembler stage, and the request shares no cached prefix beyond the anchor.

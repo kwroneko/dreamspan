@@ -94,7 +94,7 @@ export interface DecisionPoint<I, V> {
 
 /** A reply being written, as a point says whether it would have been asked about it. */
 interface SkippedTurn {
-  /** The chat's state at the reply's parent. */
+  /** The state used to plan this generation, including current user settings for a swipe. */
   readonly state: ChatState
   /** Lorebook entries were waiting for the decision model's answer. */
   readonly loreAsked: boolean

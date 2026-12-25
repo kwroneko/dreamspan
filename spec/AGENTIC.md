@@ -122,14 +122,14 @@ interface RolloutTool<A> {
 }
 interface ToolContext {
   readonly userId; chatId; forkId; slotId; versionId; rolloutId; toolCallId
-  readonly position: { leafSlotId: SlotId | null }  // the generating slot's parent: nothing at or after it is visible
+  readonly position: { leafSlotId: SlotId | null }  // history ends before the generating slot
   readonly reader: Reader["Service"]
   readonly effects: EffectSink        // chat_state only; §4.3
   readonly noteTargets: NoteTargets   // §4.6
 }
 ```
 
-- Tools run on the main thread and reach storage only through reader and writer operations (CLAUDE.md: no SQLite on the main thread). Every read is owner-scoped and **causal**: nothing at or after the generating slot (owner rule: a generated message sees only what precedes it).
+- Tools run on the main thread and reach storage only through reader and writer operations (CLAUDE.md: no SQLite on the main thread). Every read is owner-scoped. Message history ends before the generating slot. User settings changed before a swipe apply to that swipe, including changes recorded later in the timeline (DESIGN §§3.1, 3.4).
 - **Effect classes (§7.3 [P]).** `read` tools are freely re-run. `chat_state` tools write version-attached state events. `external` tools (library edits, settings, plugins) are never offered in RP turns: the mode resolver filters them out, and `beforeToolCall` blocks one that slips through anyway. In Phase 6 they get approval prompts and a warning before regenerating.
 - **Toolset.** A mode lists tool ids. The user narrows the list per chat (`agent.tools` state key, §9). The snapshot freezes the definitions actually offered.
 - **Results.** Text only, budgeted: 4,000 tokens a result and 12,000 a turn by default, each with a marker telling the model how to narrow the call. A thrown or `isError` result is a tool error the model can correct. It never ends the rollout.
@@ -377,7 +377,7 @@ Each case was reproduced against a scripted provider (`test/resumeAudit.test.ts`
 
 ### 12.3 Resume on the model chosen now
 
-- **[P]** Resume, Continue and a new version use the model the composer shows with the reply last: a model chosen while the stopped reply is the last message applies to it. Resume reads the chat's binding at the reply (`StateEventsAt` with `displayEnd`), because a generation's own assembly reads the state before the reply. "Retry with…" (a named model) still wins.
+- **[P]** Resume, Continue and a new version use the model the composer shows with the reply last: a model chosen while the stopped reply is the last message applies to it. The current branch choice applies even when regenerating an earlier reply (DESIGN §3.4). "Retry with…" (a named model) still wins.
 - **[P]** With the same model, the frozen request is sent byte for byte, so the provider's cache still holds. The same model is the same connection (unedited) and model; settings edited on it since the run, a provider route included, don't make it another (merge-batch9, so a run's tool loading keeps its route). With another model, the run keeps its messages and transcript, and takes the new model's settings: samplers, context budget and cache layout. The old request's cache checkpoints are dropped, since they index the old model's wire.
 - **[P]** Thinking another model wrote, and its signatures (Anthropic's signed thinking, Gemini's thought signatures, OpenRouter's reasoning details), are left out of the new model's request. Text, tool calls and tool results are converted into the new API's own form. The transcript records which model wrote each turn.
 - **[P]** DeepSeek in thinking mode refuses a replayed assistant turn with tool calls but no `reasoning_content` (400, "must be passed back"). When the target is DeepSeek, such a turn (another model's, whose thinking was left out) is sent with `reasoning_content: ""`. Tried against the live API on 2026-11-12: missing gives 400, empty gives 200; with thinking off, all forms give 200.

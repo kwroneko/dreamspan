@@ -52,8 +52,8 @@ export const mcpHostOf = (connection: Pick<McpConnection, "url">) => {
 }
 
 /**
- * Whether a story branch uses a server (spec/MCP.md §5.1): the branch's own choice at the
- * reply's parent (`agent.mcp`), else the account's Stories switch.
+ * A story reply uses the branch's current server choice (`agent.mcp`), falling back
+ * to the account's Stories switch (spec/MCP.md §5.1).
  */
 export const mcpStoryOn = (connection: McpConnection, choices: Readonly<Record<string, boolean>> | undefined) =>
   choices?.[connection.id] ?? connection.use.stories

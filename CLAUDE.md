@@ -10,6 +10,12 @@ An agentic roleplay harness and web app to replace SillyTavern. Read `README.md`
 - Once code exists, `ARCHITECTURE.md` will document only what is implemented. A spec's content moves there in the same commit as the code that implements it. Implemented specs are marked obsolete in their status header, never deleted. Only the maintainer deletes specs.
 - `spec/DESIGN.md` marks each item **Decided** (the owner stated or confirmed it), **Proposed** (suggested, not yet confirmed) or **Open**. Never promote a Proposed item to Decided without the owner's confirmation.
 
+## Generating a swipe
+
+A new swipe is generated now. The reply’s position limits **message history** to the messages before it. Use the branch’s **current settings**. Every change the user makes to those settings before requesting the swipe precedes that generation, even if its marker appears at or below the reply. Keep effects of the replaced swipe out of a fresh generation.
+
+For example, enable an always-on note after a reply and regenerate it. The new request must include the note and exclude the replaced reply and any later messages. Selecting an existing swipe keeps its original request. See `spec/DESIGN.md` §§3.1 and 3.4 and the captured requests in `packages/server/test/stateMarksRequests.test.ts`.
+
 ## Code conventions
 
 - Read `ARCHITECTURE.md` before changing code. It documents what's implemented.

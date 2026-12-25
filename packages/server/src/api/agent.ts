@@ -155,7 +155,7 @@ const agentVersionResumer = Effect.gen(function* () {
   /**
    * The tools the chat offers now (spec/AGENTIC.md §12.4), or undefined when that's what the run
    * froze. Only a change of the chat's settings since the run counts: the planner sees the state
-   * before the reply (as the run did) and the state now, and what it adds or removes between the
+   * at the parent slot and the state at the stopped reply, and what it adds or removes between the
    * two is added to or removed from the frozen offer. A planner or tool replaced since then
    * (code, not the user's settings) leaves the run's offer as it was. A tool kept keeps its frozen
    * definition; the output contract's tool stays.
@@ -690,8 +690,7 @@ const agentVersionResumer = Effect.gen(function* () {
       } else {
         // The chat's settings as they are now decide the model and the tools: the model "Retry
         // with…" names, or the one the composer shows under this reply, which takes a choice
-        // made after it stopped (spec/AGENTIC.md §12.3). The assembly alone reads the state
-        // before the reply.
+        // made after it stopped (spec/AGENTIC.md §12.3). Resume keeps the original transcript.
         const events = yield* reader.StateEventsAt({ userId, chatId, slotId: source.slotId, forkId, displayEnd: true })
         const state = foldState(events)
         const shown = options?.model ?? (yield* shownModel(reader, { userId, chatId, slotId: source.slotId, forkId }))

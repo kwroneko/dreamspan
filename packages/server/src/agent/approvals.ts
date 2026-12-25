@@ -178,7 +178,7 @@ export interface PermitDeps {
   readonly chatId: string
   readonly rolloutId: string
   /**
-   * A story reply (spec/MCP.md §5.1): the branch's own server choices at the reply's parent
+   * A story reply (spec/MCP.md §5.1): the branch's server choices when generation starts
    * (`agent.mcp`), frozen with the run, decide over the account's Stories switch. Absent: a workshop.
    */
   readonly story?: {
