@@ -50,7 +50,7 @@ import { schemaPrefillBudget } from "./prefill.ts"
 import { lcmStage, summaryBlock } from "./lcm.ts"
 import { isOtherSpeakerEntry, knowledgeStage, speakerIsolatesThinking, withoutUnknown } from "./knowledge.ts"
 import { imageTokensStage, limitImageEstimates } from "./imageTokens.ts"
-import { configurationOf, previousStart } from "./cutState.ts"
+import { configurationOf, previousCut, previousStart } from "./cutState.ts"
 import { assemblyBudget, contextBudget, contextLimit, loreAllowance, loreBudget } from "./budget.ts"
 // The built-in assembler stages, in registration order (ARCHITECTURE §15 lists them).
 import type { ChatMessage } from "@dreamspan/shared/macros/context.ts"
@@ -2706,7 +2706,7 @@ const composeStage = sync("compose", (assembly) => {
     if (index >= 0) collection[index] = { ...collection[index]!, barrier: true }
   }
 
-  const previous = previousStart(assembly)
+  const previous = previousCut(assembly)
   const configuration = configurationOf(assembly)
   const identity = JSON.stringify([need(assembly, "preset").ref, assembly.model?.connectionId, assembly.model?.modelId])
   const prior = previous?.state
@@ -3334,7 +3334,7 @@ const composeStage = sync("compose", (assembly) => {
     assembly.historyMove = exceeded ? "maximum" : "budget"
     start = Math.max(previous ? start : 0, earliestFit(projected.length))
     budget = target
-  } else assembly.historyMove = previous ? "unchanged" : "initial"
+  } else assembly.historyMove = previous ? "unchanged" : previousStart(assembly) ? "restore" : "initial"
   // The recent pair cuts only messages that can be summarized: fresh failed leaf ranges beyond the
   // cursor remain raw while the window fits (§16), the earliest first. A start at a range's first
   // message keeps that range and every later one raw, and turns no other range into a marker.
@@ -3433,6 +3433,7 @@ const composeStage = sync("compose", (assembly) => {
     slotId: first?.slotId ?? null,
     depth: startDepth,
     state: {
+      ...(assembly.request.legacyHistoryStart ? {} : { lcm: assembly.lcm !== undefined }),
       configuration,
       identity,
       maximum: budgetInfo.maxInput,

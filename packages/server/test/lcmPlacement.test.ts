@@ -7,16 +7,16 @@ import { assembleFixture, type AssemblyFixture } from "./support/assemblySources
 import { cardDoc } from "./support/docs.ts"
 import { wireContext } from "../src/assembler/wire.ts"
 
-const summary = (i: number) =>
+const summary = (i: number, last = i) =>
   Schema.decodeUnknownSync(Summary)({
     id: `summary-${i}`,
     chatId: "chat-1",
     level: 1,
     firstSlotId: `slot-${i}`,
-    lastSlotId: `slot-${i}`,
+    lastSlotId: `slot-${last}`,
     from: i + 1,
-    to: i + 1,
-    slotCount: 1,
+    to: last + 1,
+    slotCount: last - i + 1,
     revisionNumber: 1,
     revisionId: `revision-${i}`,
     content: `LAYER CONTENT ${i}`,
@@ -64,6 +64,85 @@ const fixture = (placement: NoteDoc["placement"], presetFields: Record<string, u
 
 /** The old fractions of a 512-token window (layer 15%/25%), for the examples' reservation tests. */
 const smallWindow = { enabled: true, recentTarget: 100, recentMax: 200, layerTarget: 77, layerMax: 128 }
+
+it.effect("turning summaries off restores all 59 messages without changing Reply length", () =>
+  Effect.gen(function* () {
+    const input = fixture({ mode: "none" })
+    const model = {
+      connectionId: "c",
+      connectionRevision: 0,
+      modelId: "m",
+      kind: "openai-chat",
+      api: "openai-completions",
+      key: "mock",
+      prefill: "none",
+      cacheBreakpoints: "auto",
+      context: 1_048_576,
+      maxOutput: 65_536,
+      presetOverride: null,
+      settings: { samplers: { openai_max_tokens: 65_536 } }
+    } as const
+    const chat = {
+      ...input,
+      model,
+      messages: Array.from({ length: 59 }, (_, i) => ({ side: "user" as const, content: `Turn ${i}.` })),
+      summaries: [summary(0, 49)]
+    }
+    const on = yield* assembleFixture(chat)
+    assert.strictEqual(on.historyStart!.depth, 50)
+    const off: AssemblyFixture = {
+      ...chat,
+      events: [
+        ...input.events!,
+        { depth: null, event: { scope: null, data: { key: "lcm.settings", value: { enabled: false } } } }
+      ],
+      historyStart: on.historyStart!
+    }
+    const shorter = yield* assembleFixture({
+      ...off,
+      model: { ...model, settings: { samplers: { openai_max_tokens: 32_768 } } }
+    })
+    assert.strictEqual(shorter.historyStart!.depth, 0)
+    const restored = yield* assembleFixture(off)
+    assert.strictEqual(restored.historyStart!.depth, 0)
+    assert.strictEqual(restored.request.samplers.max_tokens, 65_536)
+    assert.deepStrictEqual(restored.request.messages, shorter.request.messages)
+    assert.isFalse(restored.request.messages.some((m) => m.content.includes("LAYER CONTENT")))
+    assert.lengthOf(
+      restored.pieces.filter((p) => p.source.kind === "message" && p.messages.length),
+      59
+    )
+    // Older runs had no summary-mode marker, even after another reply inherited the stale start.
+    const { lcm: _mode, ...legacy } = on.historyStart!.state!
+    const old = yield* assembleFixture({ ...off, historyStart: { ...on.historyStart!, state: legacy } })
+    assert.deepStrictEqual(old.request.messages, restored.request.messages)
+    const next = yield* assembleFixture({ ...off, historyStart: restored.historyStart! })
+    assert.strictEqual(next.historyMove, "unchanged")
+    // A real overflow still trims. Subsequent requests hold the new cut even if there's room
+    // above the trim target, and a hidden message stays out on a full refit.
+    for (const context of [300, 1_000]) {
+      const limited = {
+        ...off,
+        messages: chat.messages.map((m, i) => ({ ...m, inContext: i !== 2 })),
+        model: {
+          ...model,
+          settings: {
+            ...model.settings,
+            samplers: { ...model.settings.samplers, openai_max_context: context },
+            context_target: 200
+          }
+        }
+      }
+      const fresh = yield* assembleFixture({ ...limited, historyStart: null })
+      const refit = yield* assembleFixture(limited)
+      assert.deepStrictEqual(refit.request.messages, fresh.request.messages)
+      assert.strictEqual(refit.historyStart!.depth > 0, context === 300)
+      assert.isFalse(refit.request.messages.some((m) => m.content.includes("Turn 2.")))
+      const held = yield* assembleFixture({ ...limited, historyStart: refit.historyStart! })
+      assert.strictEqual(held.historyMove, "unchanged")
+    }
+  })
+)
 
 for (const depth of [1, 2])
   it.effect(`ST depth-${depth} layer stays ahead of raw history even when older raw is omitted`, () =>

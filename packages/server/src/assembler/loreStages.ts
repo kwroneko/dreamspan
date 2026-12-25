@@ -12,7 +12,7 @@ import { estimateTokens } from "./st.ts"
 import { cardFields } from "./macros.ts"
 import { projectedScript, withLibraryText, AssemblySources, type AssemblerStage, need } from "./pipeline.ts"
 import { characterNoteText, historyLeafOf, type LorebookInput, type LoreRecord, noteCard } from "./types.ts"
-import { configurationOf, loreAudienceOf, previousStart } from "./cutState.ts"
+import { configurationOf, loreAudienceOf, previousCut } from "./cutState.ts"
 import { applyScripts, PLACEMENT } from "./regex.ts"
 import type { LorebookEntry } from "@dreamspan/shared/docs/lorebook.ts"
 
@@ -418,7 +418,7 @@ export const loreActivationStage: AssemblerStage = {
       // Entries pinned above the history stay while its start holds (DESIGN §1.3), matched or
       // not; composition lets them go if the start moves this turn. A changed configuration
       // (a book switched or edited, the preset, the setting) re-evaluates everything.
-      const prior = previousStart(assembly)?.state
+      const prior = previousCut(assembly)?.state
       const pins =
         !need(assembly, "mode").loreBelowHistory && prior?.configuration === configurationOf(assembly)
           ? (prior.pinnedLore ?? [])

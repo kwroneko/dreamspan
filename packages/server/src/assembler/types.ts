@@ -339,6 +339,8 @@ interface HistoryCheckpoint {
 
 export interface HistoryStart {
   readonly state?: {
+    /** Whether the summary cursor and recent-message limit governed this start. Older runs didn't record it. */
+    readonly lcm?: boolean
     readonly configuration: string
     readonly identity: string
     readonly maximum: number

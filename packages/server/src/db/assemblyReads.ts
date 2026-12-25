@@ -501,6 +501,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             now: inputs.now,
             timeZone: inputs.timeZone,
             frozen: taken.frozen,
+            ...(taken.historyStart?.state?.lcm === undefined ? { legacyHistoryStart: true } : {}),
             random: Math.random,
             ...(taken.agentAssembly ? { agent: taken.agentAssembly } : {}),
             ...(taken.javaScriptAssembly ? { javaScript: taken.javaScriptAssembly } : {}),

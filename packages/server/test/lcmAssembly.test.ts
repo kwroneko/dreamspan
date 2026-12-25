@@ -200,6 +200,33 @@ for (const [mode, anthropic] of [
             .flatMap((m) => m.sources)
             .some((s) => s.summary?.changed)
         )
+        if (mode === "st" && !anthropic) {
+          yield* api.ChangeLcmSettings({ chatId: chat.id, forkId: chat.currentForkId, change: { enabled: false } })
+          const preview = yield* reader.CacheWarmth({ userId: user.id, chatId: chat.id })
+          assert.isNull(preview.summarizedThrough)
+          assert.strictEqual(preview.historyStart!.slotId, first.slotId)
+          assert.deepStrictEqual(preview.size!.messages, { sent: 5, total: 5 })
+          const next = yield* posted(api.Generate({ chatId: chat.id, parentSlotId: reply.entry.slotId, branch: false }))
+          yield* eventually(() => finished(events, next.entry.version.id) !== undefined)
+          const payload = JSON.stringify(mock.requests().at(-1)!.body)
+          assert.include(payload, "Late again, Tobin.")
+          assert.include(payload, "The road flooded.")
+          assert.notInclude(payload, "The summary was replaced.")
+          const restored = readVersionSnapshot(config.dataDir, next.entry.version.id)!
+          const replay = yield* reader.RebuildContext({ userId: user.id, snapshot: restored })
+          assert.ok(replay._tag === "Rebuilt")
+          assert.deepStrictEqual(JSON.parse(replay.snapshot), JSON.parse(restored))
+          // Replaying a pre-fix request must still show what was sent with the old cutoff.
+          const legacy = JSON.parse(restored)
+          delete legacy.historyStart.state.lcm
+          delete legacy.sources.historyStart.state.lcm
+          const original = yield* reader.RebuildContext({ userId: user.id, snapshot: JSON.stringify(legacy) })
+          assert.ok(original._tag === "Rebuilt")
+          const old = JSON.parse(original.snapshot) as ContextSnapshot
+          assert.strictEqual(old.historyStart!.depth, snapshot.historyStart!.depth)
+          assert.isUndefined(old.historyStart!.state!.lcm)
+          assert.isFalse(old.request.messages.some((m) => m.content.includes("The road flooded.")))
+        }
         const bin = yield* writer.DeleteMessage({ userId: user.id, slotId: first.slotId })
         yield* writer.PurgeBinItem({ userId: user.id, itemId: bin.id })
         const rebuilt = yield* reader.RebuildContext({ userId: user.id, snapshot: json })

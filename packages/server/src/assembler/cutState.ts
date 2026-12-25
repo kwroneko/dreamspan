@@ -1,5 +1,6 @@
 // What the history's cut state is valid for, read by lore activation and composition alike.
 import { createHash } from "node:crypto"
+import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import { type Assembly, need } from "./pipeline.ts"
 
 // Timers outlive their trigger (including a note switched off since). Keep their namespace
@@ -47,3 +48,22 @@ export const previousStart = (assembly: Assembly) =>
   assembly.previousHistoryStart && assembly.previousHistoryStart.depth <= need(assembly, "target").depth
     ? assembly.previousHistoryStart
     : null
+
+/** A start chosen with summaries says nothing about how much of the original chat fits.
+ * Refit from scratch on switch-off, including examples and lore pins. For an unmarked start,
+ * check the branch's settings history once, even if it already had replies with summaries off. */
+export const previousCut = (assembly: Assembly) => {
+  const start = previousStart(assembly)
+  if (!start || assembly.lcm || assembly.request.legacyHistoryStart) return start
+  const wasSummarized =
+    start.state?.lcm ??
+    (start.depth > 0 &&
+      need(assembly, "events").some(({ event: { data } }) =>
+        data.key === "lcm.settings"
+          ? data.value.enabled
+          : data.key === "lcm.stage_settings" &&
+            data.value.enabled &&
+            stageToken(data.value.workflow, data.value.stageId) === assembly.agentScope
+      ))
+  return wasSummarized ? null : start
+}

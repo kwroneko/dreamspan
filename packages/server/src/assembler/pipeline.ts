@@ -232,6 +232,8 @@ export class AssemblySources extends Context.Service<
 
 /** What a caller asks for, beyond what the sources say. */
 export interface AssemblyRequest {
+  /** Rebuild a snapshot from before history starts recorded the summary mode, including its original cut. */
+  readonly legacyHistoryStart?: true
   /**
    * The workflow stage it's for (spec/NOTE-AUDIENCES.md; `noteAgentId`). Left out (a summary the
    * whole story shares), notes for chosen agents stay out.
