@@ -8,12 +8,14 @@ import {
   hasWorkshopSections,
   WORKSHOP_PIECE_IDS,
   WORKSHOP_PURPOSE,
+  WORKSHOP_PURPOSE_CARDLESS,
   WORKSHOP_TURN,
+  workshopDefaults,
   workshopSectionsAt,
   workshopSectionsFor
 } from "../src/workshopPreset.ts"
 
-const SECTIONS = ["workshopPurpose", "workshopAutonomy", "workshopTools", "workshopDelegation", "workshopCommunication"]
+const SECTIONS = ["workshopPurpose"]
 
 const prompt = (identifier: string, content = "", marker = false): PresetPrompt => ({
   identifier,
@@ -104,10 +106,10 @@ describe("workshop preset conversion", () => {
   it("a section the user deleted doesn't come back when the preset is converted again", () => {
     const once = convertToWorkshop(story, [])
     const without = {
-      prompts: once.prompts.filter((p) => p.identifier !== "workshopDelegation"),
-      order: once.order.filter((e) => e.identifier !== "workshopDelegation")
+      prompts: once.prompts.filter((p) => p.identifier !== "workshopPurpose"),
+      order: once.order.filter((e) => e.identifier !== "workshopPurpose")
     }
-    expect(convertToWorkshop(without, []).prompts.map((p) => p.identifier)).not.toContain("workshopDelegation")
+    expect(convertToWorkshop(without, []).prompts.map((p) => p.identifier)).not.toContain("workshopPurpose")
   })
 
   it("a kept Workshop turn prompt goes on alone: the sections are added off, and dropped it leaves them on", () => {
@@ -135,14 +137,21 @@ describe("workshop preset conversion", () => {
   it("only skips copying the purpose when Main already sends it, and respects pending deletions", () => {
     const prompts = [{ ...prompt("main", WORKSHOP_PURPOSE), forbid_overrides: true }]
     const ids = (enabled: boolean) =>
-      workshopSectionsFor(prompts, [{ identifier: "main", enabled }], ["workshopTools"]).map((s) => s.prompt.identifier)
-    expect(ids(true)).not.toContain("workshopPurpose")
-    expect(ids(false)).toContain("workshopPurpose")
-    expect(ids(true)).toContain("workshopTools-2")
+      workshopSectionsFor(prompts, [{ identifier: "main", enabled }], ["workshopPurpose", "workshopFacts"]).map(
+        (s) => s.prompt.identifier
+      )
+    expect(ids(true)).toEqual(["workshopFacts-2"])
+    expect(ids(false)).toEqual(["workshopPurpose-2", "workshopFacts-2"])
+  })
+
+  it("uses the cardless fallback only when no character card is active", () => {
+    expect(workshopDefaults(false, true).map((p) => p.prompt.content)).toEqual([WORKSHOP_PURPOSE])
+    expect(workshopDefaults(false, false).map((p) => p.prompt.content)).toEqual([WORKSHOP_PURPOSE_CARDLESS])
+    expect(workshopDefaults(true, false)).toEqual([])
   })
 
   it("keeps ordinary names and switches when adding sections or converting", () => {
-    const ids = ["workshopTools", "workshopTools-2", "workshopFacts"]
+    const ids = ["workshopPurpose", "workshopPurpose-2", "workshopFacts"]
     const old = {
       prompts: ids.map((id) => prompt(id, "User text")),
       order: ids.map((identifier) => ({ identifier, enabled: false }))
@@ -150,7 +159,7 @@ describe("workshop preset conversion", () => {
     expect(hasWorkshopSections(old.prompts)).toBe(false)
     expect(conversionItems(old).map((i) => i.identifier)).toEqual(ids)
     const added = workshopSectionsFor(old.prompts)
-    expect(added.map((s) => s.prompt.identifier)).toContain("workshopTools-3")
+    expect(added.map((s) => s.prompt.identifier)).toContain("workshopPurpose-3")
     expect(added.at(-1)?.prompt).toMatchObject({ identifier: "workshopFacts-2", dreamspan_workshop: "facts-v1" })
     const converted = convertToWorkshop(old, [])
     expect(converted.order.slice(-3)).toEqual(old.order)

@@ -19,7 +19,7 @@ import { Schema } from "effect"
  * Bump whenever identical inputs would assemble differently. Missing means version 0. New optional
  * inputs, such as an agent's `javaScript`, don't: what was saved without them still rebuilds as sent.
  */
-export const ASSEMBLER_VERSION = 99
+export const ASSEMBLER_VERSION = 100
 
 export type Role = "system" | "user" | "assistant"
 

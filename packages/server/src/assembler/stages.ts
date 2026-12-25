@@ -2949,7 +2949,7 @@ const composeStage = sync("compose", (assembly) => {
       if (override || (!sections && instructions)) {
         at = insert(at, "workshop:instructions", "Workshop instructions", override?.content ?? instructions)
       } else if (facts && !sections) {
-        for (const { prompt } of workshopDefaults(purposeInMain, javaScript?.mode === "only")) {
+        for (const { prompt } of workshopDefaults(purposeInMain, names.char.trim() !== "")) {
           at = insert(
             at,
             `workshop:inherited:${prompt.identifier}`,

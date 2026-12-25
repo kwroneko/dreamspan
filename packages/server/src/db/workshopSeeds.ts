@@ -80,7 +80,7 @@ export const workshopSeeds = makeRegistry<WorkshopSeed>([
     kind: "preset",
     order: 10,
     label: "Workshop",
-    originRef: "builtin:workshop-preset@4",
+    originRef: "builtin:workshop-preset@5",
     default: true,
     doc: workshopPreset
   }

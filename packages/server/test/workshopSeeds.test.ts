@@ -110,7 +110,7 @@ describe("workshop seed lifecycle", () => {
           Effect.promise(() =>
             startMockProvider((request, res) => {
               const messages = request.body?.messages as Array<{ role: string; content: string }>
-              const workshop = JSON.stringify(messages).includes("workshop assistant")
+              const workshop = JSON.stringify(messages).includes("Dreamspan workshop")
               if (!workshop || messages.at(-1)?.role === "tool") return sse(res, completionChunks(["Ready."], {}))
               const ref = messages.find((m) => m.role === "tool")?.content.match(/call "(result:[^"]+)"/)?.[1]
               sse(res, [

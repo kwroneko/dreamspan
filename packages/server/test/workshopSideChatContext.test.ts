@@ -314,8 +314,8 @@ describe("side chat request", () => {
             .map(textOf)
             .join("\n")
           // The workshop's own preset and card.
-          assert.include(outside, "You are the workshop assistant in a roleplay app.")
-          assert.include(outside, "You're beside one of")
+          assert.include(outside, "You are Assistant in a Dreamspan workshop,")
+          assert.include(outside, "This chat is beside one of")
           for (const sentinel of [...STORY_ONLY, ...STORY_MESSAGES]) assert.notInclude(outside, sentinel, sentinel)
           assert.notInclude(JSON.stringify(body.tools), "STORY_TOOL_DEFINITION")
           // Nothing from the story's setup in the tool results either: they hold its messages only.

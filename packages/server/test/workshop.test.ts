@@ -272,16 +272,17 @@ describe("workshop", () => {
         const first = bodies[0]!
         const messages = first.messages as Array<{ role: string; content: string }>
         const text = messages.map((m) => m.content).join("\n")
-        const main = text.indexOf("You are the workshop assistant")
+        const main = text.indexOf("You are Assistant in a Dreamspan workshop,")
         const definition = text.indexOf("Practical and brief.")
         const greeting = text.indexOf("What would you like to work on")
         const user = text.indexOf("Read the Assistant card.")
-        const instructions = text.indexOf("Use the tools to look things up")
+        const instructions = text.indexOf("can undo most changes made with the app's own tools")
         assert.isTrue(
           0 <= main && main < definition && definition < instructions && instructions < greeting && greeting < user,
           text
         )
         assert.notInclude(text, "{{user}}")
+        assert.notInclude(text, "{{char}}")
         const names = (first.tools as Array<{ function: { name: string } }>).map((t) => t.function.name)
         assert.deepStrictEqual(names, [
           "list_library",
@@ -409,8 +410,9 @@ describe("workshop", () => {
         const customSnapshot = JSON.parse(customMaterial.snapshot) as ContextSnapshot
         const customText = customSnapshot.request.messages.map((m) => m.content).join("\n")
         assert.strictEqual(customText.split("Custom workshop instructions for").length - 1, 1)
-        assert.notInclude(customText, "Use the tools to look things up")
+        assert.strictEqual(customText.split("You are Assistant in a Dreamspan workshop,").length - 1, 1)
         // An older override replaces everything, the app's facts included, as it always did.
+        assert.notInclude(customText, "can undo most changes made with the app's own tools")
         assert.notInclude(customText, "Turned off in this workshop")
         assert.notInclude(customText, "{{user}}")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))

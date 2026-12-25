@@ -249,7 +249,7 @@ it.live(
         assert.include(data, "Keep card ids and unresolved approvals.")
         assert.notInclude(data, "OTHER CHAT MUST NEVER")
         assert.notInclude(data, "UNAPPROVED-SKILL-BODY")
-        assert.notInclude(data, "You are the workshop assistant in a roleplay app")
+        assert.notInclude(data, "in a Dreamspan workshop")
       }
       const snapshot = JSON.parse(material.snapshot) as ContextSnapshot
       // merge-batch10: the history tools' private-view hook (threads6) freezes only its constant

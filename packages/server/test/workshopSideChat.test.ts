@@ -859,7 +859,7 @@ describe("side chat", () => {
         "open_story_summary",
         "search_story_summaries"
       ])
-      assert.include(text(bodies[0]!).join("\n"), "You're beside one of")
+      assert.include(text(bodies[0]!).join("\n"), "This chat is beside one of")
       // No story message is in the side chat's own history: only in tool results.
       assert.notInclude(text(bodies[0]!).join("\n"), "Late again")
       const [readResult, searchResult] = results(bodies[2]!)

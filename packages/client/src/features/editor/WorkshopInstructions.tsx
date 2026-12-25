@@ -35,6 +35,7 @@ export function WorkshopInstructions({
   const custom = hasWorkshopSections(prompts)
   // Deleted prompts still exist until Save. Reusing an id would resurrect its old text.
   const sections = custom ? [] : workshopSectionsFor(current, order, store.held()?.deleted)
+  const previewable = sections.filter(({ prompt }) => !prompt.marker)
   const customize = () => {
     const next = [...order]
     const history = next.findIndex((e) => e.identifier === "chatHistory")
@@ -59,18 +60,16 @@ export function WorkshopInstructions({
               : "This preset inherits the default Workshop instructions. They have no effect in story chats."}
         </p>
       </div>
-      {!custom && !override && (
+      {!custom && !override && previewable.length > 0 && (
         <div className="divide-y divide-border">
-          {sections.map(({ prompt }) =>
-            prompt.marker ? null : (
-              <details key={prompt.identifier} className="py-1">
-                <summary className="cursor-pointer py-1">{prompt.name}</summary>
-                <p className="pb-2 text-sm leading-6 whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">
-                  {prompt.content}
-                </p>
-              </details>
-            )
-          )}
+          {previewable.map(({ prompt }) => (
+            <details key={prompt.identifier} className="py-1">
+              <summary className="cursor-pointer py-1">{prompt.name}</summary>
+              <p className="pb-2 text-sm leading-6 whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">
+                {prompt.content}
+              </p>
+            </details>
+          ))}
         </div>
       )}
       <div className="flex flex-wrap gap-2">
