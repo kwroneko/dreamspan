@@ -85,6 +85,7 @@ export const presencePoint: DecisionPoint<PresenceInput, ReadonlyArray<PresenceC
         userId: reply.userId,
         chatId: reply.chatId,
         slotId: reply.slotId,
+        reply: reply.versionId,
         forkId: reply.forkId
       })
       const state = foldState(events)

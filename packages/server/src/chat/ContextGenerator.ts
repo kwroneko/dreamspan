@@ -273,14 +273,14 @@ export const layer = Layer.effect(
         })
         .reduce((stream, { parse, fresh }) => throughParse(stream, parse, fresh), reply)
 
-    const projectInstructions = (request: GenerationRequest, generation: Generation, kind: string) =>
+    const projectInstructions = (request: GenerationRequest, kind: string) =>
       workshopFiles && kind === "workshop"
         ? {
             projectInstructions: workshopFiles.projectInstructions.prompt({
               userId: request.userId,
               chatId: request.chatId,
               forkId: request.forkId ?? null,
-              slotId: generation.leafSlotId as import("@dreamspan/shared/chat.ts").SlotId | null
+              slotId: request.slotId
             })
           }
         : {}
@@ -291,6 +291,7 @@ export const layer = Layer.effect(
           userId: request.userId,
           chatId: request.chatId,
           slotId: request.slotId,
+          reply: true,
           forkId: request.forkId ?? null
         })
         return foldState(events).agentMcp ?? {}
@@ -468,7 +469,7 @@ export const layer = Layer.effect(
             allowsOutside: profile.allowsOutside,
             tools,
             offered: frozen.tools,
-            ...projectInstructions(request, generation, chat.kind),
+            ...projectInstructions(request, chat.kind),
             kind: chat.kind,
             cardSkills: frozen.cardSkills ?? [],
             ...(loadingWireFor(execution, model) ? { loadingWire: loadingWireFor(execution, model)! } : {}),
@@ -539,14 +540,15 @@ export const layer = Layer.effect(
     const certainRefusal = (
       request: GenerationRequest,
       scripts: Effect.Success<ReturnType<typeof javaScriptAvailable>>,
-      speaker: string | null
+      speaker: string | null,
+      swipe: boolean
     ): Effect.Effect<GenerationFailed | undefined> =>
       scripts.available
         ? Effect.succeed(undefined)
         : Effect.gen(function* () {
             const { userId, chatId, slotId, splitSwipe: split } = request
             const forkId = request.forkId ?? null
-            const state = foldState((yield* reader.StateBeforeSlot({ userId, chatId, slotId, forkId })).events)
+            const state = foldState((yield* reader.StateBeforeSlot({ userId, chatId, slotId, forkId, swipe })).events)
             const chat = yield* reader.GetChat({ userId, chatId })
             const profile = execution.chatKinds.get(chat.kind)
             const played = speaker !== null && (state.playedByMe as ReadonlyArray<string>).includes(speaker)
@@ -609,7 +611,15 @@ export const layer = Layer.effect(
           const parent = slot.entry.parentSlotId
           // One answer for the whole turn, so what the check below lets through isn't refused after it paid.
           const scripts = yield* javaScriptAvailable(config)
-          const refused = yield* certainRefusal(request, scripts, slot.entry.version.speakerEntityId)
+          // A concurrent swipe can already be shown. Plan for the version we're actually writing.
+          const writing =
+            slot.entry.version.id === versionId
+              ? slot.entry.version
+              : yield* reader
+                  .GetVersion({ userId, versionId })
+                  .pipe(Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("GetVersion")))
+          const swipe = writing.ordinal > 0
+          const refused = yield* certainRefusal(request, scripts, writing.speakerEntityId, swipe)
           // In a workflow with persistent stages this waits for nothing: each stage waits for the history
           // it reads (`stagePartialBatch`).
           const partialBatch =
@@ -621,10 +631,9 @@ export const layer = Layer.effect(
                   ...(forkId === null ? {} : { forkId })
                 })
               : false
-          // The state and the tools' position are those the messages are read at: the message shown before
-          // the reply, which can be one inserted below its parent.
+          // The history ends before this reply even when its settings come from later changes.
           const { events, slotId: shownBefore } = yield* reader
-            .StateBeforeSlot({ userId, chatId, slotId, forkId })
+            .StateBeforeSlot({ userId, chatId, slotId, forkId, swipe })
             .pipe(Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("StateBeforeSlot")))
           const changed =
             !request.replyOnly && !refused && Option.isSome(decisions)
@@ -635,12 +644,12 @@ export const layer = Layer.effect(
                   versionId,
                   forkId,
                   parentSlotId: parent,
-                  version: slot.entry.version,
+                  version: writing,
                   events
                 })
               : false
           const settled =
-            slot.entry.version.speakerPick?.by === "auto"
+            writing.speakerPick?.by === "auto"
               ? yield* writer
                   .SettleSpeaker({ userId, versionId })
                   .pipe(
@@ -654,6 +663,8 @@ export const layer = Layer.effect(
               Effect.tap(({ entry }) => Effect.sync(() => hub.publish(chatId, { _tag: "Slot", entry }))),
               Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("GetSlot"))
             )
+          const writingSpeaker =
+            slot.entry.version.id === versionId ? slot.entry.version.speakerEntityId : writing.speakerEntityId
           // Its speaker is settled first, as for any reply that fails.
           if (refused) return yield* refused
           const state = foldState(events)
@@ -753,6 +764,7 @@ export const layer = Layer.effect(
                     forkId,
                     slotId,
                     versionId,
+                    swipe,
                     leafSlotId: generation.leafSlotId as SlotId | null,
                     message: assembled.message,
                     used: assembled.used
@@ -908,8 +920,7 @@ export const layer = Layer.effect(
               restoring.key !== storyWorkflowData.workflowKey ||
               !matchesStageGraph(restoring.stages, storyWorkflowData.doc) ||
               (isCustomStoryPlanner && !storyWorkflowData.explicit) ||
-              (slot.entry.version.speakerEntityId !== null &&
-                state.playedByMe.includes(slot.entry.version.speakerEntityId)))
+              (writingSpeaker !== null && state.playedByMe.includes(writingSpeaker)))
           )
             return yield* new GenerationFailed({
               class: "unavailable",
@@ -924,9 +935,7 @@ export const layer = Layer.effect(
                 message: plannerGone(planned.unavailable)
               })
             const plainTurn =
-              request.initial !== undefined ||
-              (slot.entry.version.speakerEntityId !== null &&
-                state.playedByMe.includes(slot.entry.version.speakerEntityId))
+              request.initial !== undefined || (writingSpeaker !== null && state.playedByMe.includes(writingSpeaker))
             const passedHere =
               !plainTurn && planned.plan.noReply === true && slot.entry.versionCount > 1
                 ? (yield* reader
@@ -987,6 +996,7 @@ export const layer = Layer.effect(
                     ...javaScriptFrom,
                     stage: {},
                     hasTools: yield* offersWork(tools, {
+                      replySlotId: slotId,
                       reader,
                       userId,
                       chatId,
@@ -1195,6 +1205,7 @@ export const layer = Layer.effect(
             let snapshot: ContinuousSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
             const runTools = agentic
               ? yield* offeredFor(tools, {
+                  replySlotId: slotId,
                   reader,
                   userId,
                   chatId,
@@ -1387,7 +1398,7 @@ export const layer = Layer.effect(
                       allowsOutside: profile.allowsOutside,
                       tools: offer.tools,
                       offered: frozenTools,
-                      ...projectInstructions(request, generation, chat.kind),
+                      ...projectInstructions(request, chat.kind),
                       kind: chat.kind,
                       cardSkills,
                       ...(loadingWireFor(execution, model) ? { loadingWire: loadingWireFor(execution, model)! } : {}),
@@ -1431,8 +1442,7 @@ export const layer = Layer.effect(
           const wfData = storyWorkflowData!
           const plainTurn =
             (request.initial !== undefined && !request.splitSwipe) ||
-            (slot.entry.version.speakerEntityId !== null &&
-              state.playedByMe.includes(slot.entry.version.speakerEntityId))
+            (writingSpeaker !== null && state.playedByMe.includes(writingSpeaker))
 
           const isLegacyBranchAgent = !plainTurn && !wfData.explicit && state.agentEnabled === true
           const effectiveDoc: WorkflowDoc = plainTurn
@@ -1503,6 +1513,7 @@ export const layer = Layer.effect(
                   })
                 )
               : offersWork(resolved.tools, {
+                  replySlotId: slotId,
                   reader,
                   userId,
                   chatId,
@@ -1574,7 +1585,7 @@ export const layer = Layer.effect(
               ? {
                   workflowKey: wfData.workflowRef,
                   stageId: stage.kind === "reply" ? "" : stage.id,
-                  speaker: replySpeaker(state, slot.entry.version.speakerEntityId)
+                  speaker: replySpeaker(state, writingSpeaker)
                 }
               : "story"
           const waitForSummaries = (stage: StageAgent | "story") =>
@@ -1892,6 +1903,7 @@ export const layer = Layer.effect(
             }
 
             const runTools = yield* offeredFor(replyToolsResolved.tools, {
+              replySlotId: slotId,
               reader,
               userId,
               chatId,
@@ -2522,6 +2534,7 @@ export const layer = Layer.effect(
                 : ""
               const stageImageModels = stageTools.availableImageModels ?? []
               const offeredTools = yield* offeredFor(stageTools.tools, {
+                replySlotId: slotId,
                 reader,
                 userId,
                 chatId,
@@ -3012,6 +3025,7 @@ export const layer = Layer.effect(
                 const replyImageModels = replyToolsResolved.availableImageModels ?? []
                 const replyOfferedTools = replyHasTools
                   ? yield* offeredFor(replyToolsResolved.tools, {
+                      replySlotId: slotId,
                       reader,
                       userId,
                       chatId,

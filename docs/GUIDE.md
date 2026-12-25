@@ -43,6 +43,8 @@ Your model provider receives the context needed to answer, which may include mes
 
 Open **This chat** in the side panel to switch personas, choose the next reply or turn summaries on or off. Select a row to change its settings, then use **← This chat** to return.
 
+When you generate a new swipe or use **Continue**, Dreamspan uses your current settings on that branch, including any notes you’ve just enabled or edited. You can swipe an earlier reply without sending the messages that came after it. Selecting an existing swipe keeps its original request in the inspector.
+
 - **Who sees what** controls whether characters share the whole conversation or only see scenes they were in. Merged chats also have a layout choice here.
 - **Thinking across turns** controls how much prior reasoning goes back to the model. Open it to review any warnings.
 - **Model access** appears for workflows with applicable tools. Check what the model can edit, restore individual permissions with **Reset**, or choose a read-only reference folder when supported. It also has the chat's setting for [JavaScript](#javascript-for-tool-calls).

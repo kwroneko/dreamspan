@@ -56,9 +56,9 @@ import { threadStretches } from "./threadStretches.ts"
 import { stageLcmState } from "@dreamspan/shared/stageLcm.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { readBackgroundHolds } from "./backgroundMedia.ts"
-import { stateEventRowsThrough } from "./stateRead.ts"
+import { replyStateRows, stateEventRowsThrough } from "./stateRead.ts"
 import { withoutPurged } from "./stateRefs.ts"
-import { eventApplies, imageExcludedIn, originalSql } from "./forkState.ts"
+import { imageExcludedIn, originalSql } from "./forkState.ts"
 import type { CardDoc } from "@dreamspan/shared/docs/card.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
@@ -1529,25 +1529,16 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           readonly tip_slot_id: string | null
           readonly split_chat: number
         }>`SELECT id, tip_slot_id, split_chat FROM forks WHERE id = ${effectiveFork} AND chat_id = ${chatId}`
-        const targetLeaf = (leafSlotId ?? forkRow?.tip_slot_id ?? null) as SlotId | null
-        const rawEvents = yield* stateEventRowsThrough(sql, chatId, targetLeaf, forkRow?.id ?? null)
-        const versionEvents = versionId
-          ? yield* sql<{
-              readonly id: string
-              readonly key: string
-              readonly scope: string | null
-              readonly value_json: string
-            }>`
-              SELECT e.id, e.key, e.scope, e.value_json
-              FROM state_events e
-              JOIN versions v ON v.id = e.version_id AND v.deleted_at IS NULL
-              JOIN slots s ON s.id = v.slot_id AND s.chat_id = ${chatId}
-              WHERE e.chat_id = ${chatId} AND e.version_id = ${versionId}
-                AND ${forkRow ? eventApplies(sql, forkRow.id, "e") : sql`e.superseded_by_changeset IS NULL`}
-              ORDER BY e.seq`
+        const targetLeaf = (leafSlotId ?? (versionId ? null : forkRow?.tip_slot_id) ?? null) as SlotId | null
+        const [reply] = versionId
+          ? yield* sql<{ slot_id: string }>`
+          SELECT v.slot_id FROM versions v JOIN slots s ON s.id = v.slot_id
+          WHERE v.id = ${versionId} AND v.deleted_at IS NULL AND s.chat_id = ${chatId}`
           : []
-        const seenEventIds = new Set(rawEvents.map((e) => e.id))
-        const mergedEvents = [...rawEvents, ...versionEvents.filter((e) => !seenEventIds.has(e.id))]
+        const mergedEvents =
+          reply && versionId
+            ? yield* replyStateRows(sql, chatId, reply.slot_id, effectiveFork, versionId)
+            : yield* stateEventRowsThrough(sql, chatId, targetLeaf, forkRow?.id ?? null)
         const filtered = yield* withoutPurged(
           sql,
           mergedEvents.map((e) => ({

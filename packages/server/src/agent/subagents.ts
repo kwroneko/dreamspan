@@ -670,20 +670,26 @@ const parametersFor = (
 
 /** The chat's subagent models at a position, as `SubagentModelsAt` resolves them (or stage `subagentModelPicks`). */
 const modelsAt = (
-  context: Pick<OfferContext, "reader" | "userId" | "chatId" | "forkId" | "leafSlotId" | "subagentModelPicks">
-): Effect.Effect<SubagentModelsAt | null> =>
-  context.reader
+  context: Pick<
+    OfferContext,
+    "reader" | "userId" | "chatId" | "forkId" | "leafSlotId" | "replySlotId" | "subagentModelPicks"
+  > & { readonly slotId?: SlotId }
+): Effect.Effect<SubagentModelsAt | null> => {
+  const replySlotId = context.replySlotId ?? context.slotId
+  return context.reader
     .SubagentModelsAt({
       userId: context.userId,
       chatId: context.chatId,
       forkId: context.forkId,
       leafSlotId: context.leafSlotId,
+      ...(replySlotId ? { replySlotId } : {}),
       ...(context.subagentModelPicks ? { picksOverride: [...context.subagentModelPicks] } : {})
     })
     .pipe(
       Effect.map((json) => JSON.parse(json) as SubagentModelsAt),
       Effect.catchCause((cause) => Effect.logWarning("reading subagent models failed", cause).pipe(Effect.as(null)))
     )
+}
 
 const childModels = (ctx: ToolContext, host: Host) =>
   modelsAt({
@@ -692,6 +698,7 @@ const childModels = (ctx: ToolContext, host: Host) =>
     chatId: ctx.chatId,
     forkId: ctx.forkId,
     leafSlotId: ctx.leafSlotId,
+    replySlotId: ctx.slotId,
     ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
   })
 
@@ -1075,7 +1082,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
           : yield* Effect.gen(function* () {
               const st = foldState(
                 yield* reader
-                  .StateEventsAt({ userId, chatId: ctx.chatId, forkId: ctx.forkId, slotId: ctx.slotId })
+                  .StateEventsAt({ userId, chatId: ctx.chatId, forkId: ctx.forkId, slotId: ctx.slotId, reply: true })
                   .pipe(Effect.orElseSucceed(() => []))
               )
               return st.agentMcpHelper ?? {}
@@ -1858,6 +1865,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
               userId,
               chatId: chatId as ChatId,
               slotId: ctx.slotId as SlotId,
+              reply: true,
               ...(input.request.forkId ? { forkId: input.request.forkId } : {})
             })
             return foldState(events).agentMcp ?? {}

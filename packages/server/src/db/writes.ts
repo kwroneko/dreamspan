@@ -553,7 +553,7 @@ export const makeWriteHandlers = (bin: Bin) =>
           const [next] = yield* sql<{
             n: number
           }>`SELECT coalesce(max(ordinal), -1) + 1 AS n FROM versions WHERE slot_id = ${slotId}`
-          const cast = yield* presenceBefore(sql, slot.chat_id, slotId, fork.id)
+          const cast = yield* presenceBefore(sql, slot.chat_id, slotId, fork.id, version.origin === "generated")
           const row = yield* insertVersion(slotId, next!.n, version, at, fork.id, undefined, cast)
           yield* recordStoryAt(sql, slot.chat_id, slotId, [row.id], fork.id)
           if (select) {
@@ -695,7 +695,7 @@ export const makeWriteHandlers = (bin: Bin) =>
           const [next] = yield* sql<{
             n: number
           }>`SELECT coalesce(max(ordinal), -1) + 1 AS n FROM versions WHERE slot_id = ${slotId}`
-          const cast = yield* presenceBefore(sql, slot.chat_id, slotId, fork.id)
+          const cast = yield* presenceBefore(sql, slot.chat_id, slotId, fork.id, version.origin === "generated")
           const now = Date.now()
           const inserted = yield* insertVersion(slotId, next!.n, version, now, fork.id, undefined, cast)
           // A workshop reply's version records where the story stands: its run reads there (§2.2).

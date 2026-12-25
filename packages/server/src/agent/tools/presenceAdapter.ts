@@ -16,7 +16,8 @@ export const presenceContext = (context: ToolContext, enabled: () => boolean = (
       yield* context.reader.StateEventsAt({
         userId: context.userId,
         chatId: context.chatId,
-        slotId: context.leafSlotId,
+        slotId: context.slotId,
+        reply: context.versionId,
         forkId: context.forkId
       })
     )

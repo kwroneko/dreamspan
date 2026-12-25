@@ -112,13 +112,19 @@ export const makeSubagentSettingReadHandlers = Effect.gen(function* () {
   return {
     SubagentSettings: ({ userId }) => stored(sql, userId).pipe(query("SubagentSettings")),
 
-    SubagentModelsAt: ({ userId, chatId, forkId, leafSlotId, picksOverride, sameBinding }) =>
+    SubagentModelsAt: ({ userId, chatId, forkId, leafSlotId, replySlotId, picksOverride, sameBinding }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ id: string }>`
           SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
         const { models, limits, types } = yield* stored(sql, userId)
-        const sources = sqlSources(sql, { userId, chatId, next: true, leafSlotId })
+        const sources = sqlSources(sql, {
+          userId,
+          chatId,
+          next: true,
+          leafSlotId,
+          ...(replySlotId ? { replySlotId } : {})
+        })
         const base = yield* Effect.map(AssemblySources, (s) => s).pipe(Effect.provide(sources.layer))
         const state = foldState((yield* base.events(leafSlotId)).map((e) => e.event))
         // Workflow stage subagentModelSlot override, else chat lock, else account picks.

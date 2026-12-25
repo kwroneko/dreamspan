@@ -969,6 +969,7 @@ export const readWorkflowStageMcpBindings = (input: {
       userId: input.userId,
       chatId: input.chatId,
       slotId: input.slotId,
+      reply: true,
       forkId: input.forkId
     })
     const state = foldState(events as unknown as ReadonlyArray<FoldableEvent>)
@@ -1025,6 +1026,7 @@ export const makeLiveStageMcpPolicy = (input: {
         userId: input.userId,
         chatId: input.chatId,
         slotId: input.slotId,
+        reply: true,
         forkId: input.forkId
       })
       return foldState(events as unknown as ReadonlyArray<FoldableEvent>).agentMcp ?? {}

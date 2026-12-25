@@ -55,6 +55,7 @@ const noteEditable = (state: ChatState, entity: string, doc: Doc) =>
 export type NotesPosition = Pick<ToolContext, "userId" | "chatId" | "forkId" | "reader"> & {
   readonly slotId: ToolContext["slotId"] | null
   readonly displayEnd?: boolean
+  readonly versionId?: ToolContext["versionId"]
   readonly viewers?: ToolContext["viewers"]
   readonly speaker?: ToolContext["speaker"]
   readonly noteAgent?: ToolContext["noteAgent"]
@@ -73,7 +74,7 @@ export const notesAt = (context: NotesPosition) =>
     // During a rollout, stay at the reply being written, including its own effects so far.
     const { events, slotId, forkId } = displayEnd
       ? yield* reader.StateAtDisplayPosition(position)
-      : { ...position, events: yield* reader.StateEventsAt(position) }
+      : { ...position, events: yield* reader.StateEventsAt({ ...position, reply: context.versionId ?? true }) }
     const state = foldState(events)
     const cards = [...state.participants, ...state.playedByMe.filter((e) => !state.participants.includes(e))]
     const switches = noteSwitches(events)
@@ -82,6 +83,7 @@ export const notesAt = (context: NotesPosition) =>
       chatId,
       forkId,
       slotId,
+      ...(context.versionId ? { replyVersionId: context.versionId } : {}),
       cards: cards as Array<EntityId>
     })
     const names = cards.length

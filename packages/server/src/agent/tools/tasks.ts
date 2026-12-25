@@ -116,7 +116,8 @@ export const updateTasks: RolloutTool<{
               userId: context.userId,
               chatId: context.chatId,
               forkId: context.forkId,
-              slotId: context.slotId
+              slotId: context.slotId,
+              reply: context.versionId
             })
           ).workshopTasks ?? []
         const refuse = (why: string) => ({

@@ -9,7 +9,7 @@ import { previewFork } from "./forkNotes.ts"
 import { BinLimitDefaults, readBinLimits } from "./binLimits.ts"
 import { composerImages } from "./composerImages.ts"
 import { composerLibrary } from "./composerLibrary.ts"
-import { stateEventsThrough } from "./stateRead.ts"
+import { replyStateRows, stateEventsThrough } from "./stateRead.ts"
 export { stateEventsOnPath } from "./stateRead.ts"
 import { chatCast, chatStateAt, previewNamesOf } from "./cards.ts"
 import { previewText } from "./previewText.ts"
@@ -538,9 +538,18 @@ export const makeReadHandlers = Effect.gen(function* () {
       }
     })
 
-  const decodedState = (chatId: ChatId, slotId: SlotId | null, fork: string | null, operation: string) =>
+  const decodedState = (
+    chatId: ChatId,
+    slotId: SlotId | null,
+    fork: string | null,
+    operation: string,
+    reply?: true | string
+  ) =>
     Effect.gen(function* () {
-      const rows = yield* stateEventsThrough(sql, chatId, slotId, fork)
+      const rows =
+        reply && slotId
+          ? yield* replyStateRows(sql, chatId, slotId, fork, reply === true ? null : reply)
+          : yield* stateEventsThrough(sql, chatId, slotId, fork)
       const events = yield* Effect.forEach(rows, (row) =>
         decodeStateEvent({ scope: row.scope, data: { key: row.key, value: JSON.parse(row.value_json) } }).pipe(
           Effect.mapError((error) => new StorageError({ reason: "corrupt", operation, message: error.message }))
@@ -644,14 +653,20 @@ export const makeReadHandlers = Effect.gen(function* () {
     StateEventsAt: (input) =>
       Effect.gen(function* () {
         const { slotId, forkId } = yield* statePosition(input)
-        return yield* decodedState(input.chatId, slotId, forkId, "StateEventsAt")
+        return yield* decodedState(input.chatId, slotId, forkId, "StateEventsAt", input.reply)
       }).pipe(query("StateEventsAt")),
 
-    StateBeforeSlot: ({ userId, chatId, slotId, forkId }) =>
+    StateBeforeSlot: ({ userId, chatId, slotId, forkId, swipe }) =>
       Effect.gen(function* () {
         const { forkId: fork } = yield* statePosition({ userId, chatId, slotId, forkId })
         const before = (yield* slotBefore(sql, chatId, fork, slotId)) as SlotId | null
-        const events = yield* decodedState(chatId, before, fork, "StateBeforeSlot")
+        const events = yield* decodedState(
+          chatId,
+          swipe ? slotId : before,
+          fork,
+          "StateBeforeSlot",
+          swipe ? true : undefined
+        )
         return { slotId: before, forkId: fork, events }
       }).pipe(query("StateBeforeSlot")),
 

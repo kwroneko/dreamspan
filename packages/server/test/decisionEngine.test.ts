@@ -47,6 +47,7 @@ const harness = (options: {
   const finished: Array<{ status: string; error: string | null; result: Record<string, unknown> }> = []
   let sent = 0
   const reader = Layer.succeed(Reader, {
+    ListConnections: () => Effect.succeed([{ id: "connection_1", name: "Test", disabled: false }]),
     GetDecisionSettings: () =>
       Effect.succeed([
         {

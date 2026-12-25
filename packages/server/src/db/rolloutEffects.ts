@@ -30,7 +30,7 @@ import { checkAgentWrites } from "./noteAudiences.ts"
 import { NotFound, StorageError, type WriteOps } from "./ops.ts"
 import { presenceJson } from "./participation.ts"
 import { putUserSetting } from "./settings.ts"
-import { stateEventsThrough, tasksStillMatch } from "./stateRead.ts"
+import { replyStateRows, tasksStillMatch } from "./stateRead.ts"
 import { withoutPurged } from "./stateRefs.ts"
 import { transaction } from "./tx.ts"
 
@@ -144,7 +144,8 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
             rollout.chat_id as ChatId,
             rollout.slot_id as SlotId,
             rollout.fork_id,
-            expectedTasks
+            expectedTasks,
+            rollout.version_id
           ))
         )
           return yield* new StorageError({
@@ -315,16 +316,11 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
         const cast = rollout.cast_json === null ? [] : (JSON.parse(rollout.cast_json) as ReadonlyArray<string>)
         const stranger = present.find((id) => !cast.includes(id))
         if (stranger !== undefined) return yield* new NotFound({ entity: "cast member", id: stranger })
-        // The state the message was assembled from (its parent), in its fork.
+        // Include the user changes that applied to this swipe before folding its own calls.
         const state = foldState(
           yield* withoutPurged(
             sql,
-            (yield* stateEventsThrough(
-              sql,
-              rollout.chat_id as ChatId,
-              rollout.leaf_slot_id as SlotId | null,
-              rollout.fork_id
-            )).map((e) => ({
+            (yield* replyStateRows(sql, rollout.chat_id as ChatId, rollout.slot_id, rollout.fork_id)).map((e) => ({
               scope: e.scope,
               data: { key: e.key, value: JSON.parse(e.value_json) }
             })) as Array<FoldableEvent>

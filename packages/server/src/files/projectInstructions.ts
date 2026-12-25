@@ -105,7 +105,9 @@ export const makeProjectInstructions = (
         return { revision, reason, sources }
       }
       if (!allowed) return result("Set “Change your files” to Allowed to use project instructions.")
-      const state = foldState(yield* reader.StateEventsAt({ ...position, displayEnd: review }))
+      const state = foldState(
+        yield* reader.StateEventsAt({ ...position, displayEnd: review, ...(!review ? { reply: true as const } : {}) })
+      )
       const stored = state.workshopFolder
       const folder = stored ? yield* locate(position.userId, stored, admin) : FILES_MOUNT
       if (

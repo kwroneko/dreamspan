@@ -48,7 +48,7 @@ interface StartingReply {
   readonly parentSlotId: SlotId | null
   /** The version as its generation read it when it started. */
   readonly version: Version
-  /** The chat's state events at the reply's parent. */
+  /** The events used to plan this reply, including current changes for a swipe. */
   readonly events: ReadonlyArray<FoldableEvent>
 }
 
@@ -204,6 +204,7 @@ export class DecisionEngine extends Context.Service<DecisionEngine, DecisionEngi
                 userId: context.userId,
                 chatId: context.chatId,
                 slotId: context.slotId,
+                reply: true,
                 forkId: context.forkId
               })
             ).decisionsOff

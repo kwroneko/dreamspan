@@ -152,7 +152,8 @@ export const makeChatHandlers = Effect.gen(function* () {
         yield* reader.StateEventsAt({
           userId: user,
           chatId,
-          slotId: entry.parentSlotId,
+          slotId: entry.slotId,
+          reply: true,
           forkId: entry.shownForkId ?? null
         })
       )
@@ -161,7 +162,13 @@ export const makeChatHandlers = Effect.gen(function* () {
 
   const speakerNow = (user: UserId, chatId: ChatId, entry: PathEntry, speaker: EntityId | null) =>
     Effect.map(
-      reader.StateEventsAt({ userId: user, chatId, slotId: entry.parentSlotId, forkId: entry.shownForkId ?? null }),
+      reader.StateEventsAt({
+        userId: user,
+        chatId,
+        slotId: entry.slotId,
+        reply: true,
+        forkId: entry.shownForkId ?? null
+      }),
       (events) => swappedCard(events, speaker) as EntityId | null
     )
 
@@ -1285,7 +1292,13 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
     })
   const speakerNow = (user: UserId, chatId: ChatId, entry: PathEntry, speaker: EntityId | null) =>
     Effect.map(
-      reader.StateEventsAt({ userId: user, chatId, slotId: entry.parentSlotId, forkId: entry.shownForkId ?? null }),
+      reader.StateEventsAt({
+        userId: user,
+        chatId,
+        slotId: entry.slotId,
+        reply: true,
+        forkId: entry.shownForkId ?? null
+      }),
       (events) => swappedCard(events, speaker) as EntityId | null
     )
   return {
@@ -1424,7 +1437,13 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
         }
         if (action !== "delete_stage" && (usesStageBoundaries || saved || sidecarList.length)) {
           const binding = foldState(
-            yield* reader.StateEventsAt({ userId: id, chatId, slotId: before.parentSlotId, forkId: forkId ?? null })
+            yield* reader.StateEventsAt({
+              userId: id,
+              chatId,
+              slotId: before.slotId,
+              reply: true,
+              forkId: forkId ?? null
+            })
           ).workflowBinding
           const current = yield* reader.ReadStoryWorkflow({
             userId: id,
@@ -1457,7 +1476,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           }
         } else {
           const evs = yield* reader
-            .StateEventsAt({ userId: id, chatId, slotId: before.parentSlotId, forkId: forkId ?? null })
+            .StateEventsAt({ userId: id, chatId, slotId: before.slotId, reply: true, forkId: forkId ?? null })
             .pipe(Effect.orElseSucceed(() => []))
           const st = foldState(evs)
           const mainPreset = st.presetBindings[""]

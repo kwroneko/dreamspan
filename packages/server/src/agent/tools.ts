@@ -217,6 +217,8 @@ export interface ToolContext {
 
 /** Where a new run starts, for a tool's `offerFor`: reads at the run's position only. */
 export interface OfferContext {
+  /** A real reply uses current settings even when its history ends earlier. Absent for previews. */
+  readonly replySlotId?: SlotId
   readonly reader: Reader["Service"]
   readonly userId: UserId
   readonly chatId: ChatId

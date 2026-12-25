@@ -371,7 +371,9 @@ const namer = (context: ToolContext, speakerIds: ReadonlyArray<string>) =>
       yield* context.reader.StateEventsAt({
         userId: context.userId,
         chatId: context.chatId,
-        slotId: context.leafSlotId,
+        ...(context.chatId === context.storyAt?.chatId
+          ? { slotId: context.leafSlotId }
+          : { slotId: context.slotId, reply: context.versionId }),
         forkId: context.forkId
       })
     )
@@ -759,7 +761,8 @@ export const storyContext = (context: ToolContext) =>
         context.reader.StateEventsAt({
           userId: context.userId,
           chatId: context.chatId,
-          slotId: context.leafSlotId,
+          slotId: context.slotId,
+          reply: context.versionId,
           forkId: context.forkId
         }),
         (events) => foldState(events).workshopAttached ?? null

@@ -4920,7 +4920,9 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       versionId: Schema.NullOr(VersionId),
       /** A summary request: the messages it covers, by number (`slotId` is the last). */
       summary: Schema.optionalKey(Schema.Struct({ from: Schema.Int, to: Schema.Int })),
-      /** The message the reply's history ends at, where a chat's note is edited from. */
+      /** A swipe checkpoints drafts at the current branch end, as Save does. */
+      swipe: Schema.optionalKey(Schema.Boolean),
+      /** The history end, where a new turn checkpoints its chat notes. */
       leafSlotId: Schema.NullOr(SlotId),
       /** The reply's number in the chat, from 1. */
       message: Schema.Int,
@@ -6834,6 +6836,8 @@ const ReadOpsOwn = RpcGroup.make(
       /** The viewed leaf when reading an earlier position; forkId takes precedence. */
       leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
       slotId: Schema.NullOr(SlotId),
+      /** Current branch settings for a reply. A running version id includes that reply's own effects. */
+      reply: Schema.optionalKey(Schema.Union([Schema.Literal(true), VersionId])),
       /** Composer/next-state read: include the tip’s trailing insertions when slotId is the tip. */
       displayEnd: Schema.optionalKey(Schema.Boolean),
       /** Whose selections decide the version-attached events (absent or null: the fork through the slot, forkAt). */
@@ -6843,11 +6847,17 @@ const ReadOpsOwn = RpcGroup.make(
     error: Schema.Union([NotFound, StorageError])
   }),
   /**
-   * The state a reply at `slotId` is written with, and its position: everything the fork shows before
-   * the reply, the messages inserted there included, and nothing of its own or later.
+   * The display position before the reply and the events for planning it. A swipe also
+   * receives current user changes on its branch, independently of that history position.
    */
   Rpc.make("StateBeforeSlot", {
-    payload: { userId: UserId, chatId: ChatId, slotId: SlotId, forkId: Schema.NullOr(ForkId) },
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      slotId: SlotId,
+      forkId: Schema.NullOr(ForkId),
+      swipe: Schema.optionalKey(Schema.Boolean)
+    },
     success: Schema.Struct({
       slotId: Schema.NullOr(SlotId),
       forkId: Schema.NullOr(ForkId),
@@ -7459,6 +7469,7 @@ const ReadOpsOwn = RpcGroup.make(
    */
   Rpc.make("ChatNoteEntries", {
     payload: {
+      replyVersionId: Schema.optionalKey(VersionId),
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
@@ -8766,6 +8777,7 @@ const ReadOpsOwn = RpcGroup.make(
       chatId: ChatId,
       forkId: Schema.NullOr(ForkId),
       leafSlotId: Schema.NullOr(SlotId),
+      replySlotId: Schema.optionalKey(SlotId),
       picksOverride: Schema.optionalKey(Schema.Array(Schema.String)),
       sameBinding: Schema.optionalKey(Schema.Struct({ connection: Schema.String, model: Schema.String }))
     },

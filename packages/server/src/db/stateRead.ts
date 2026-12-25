@@ -10,7 +10,7 @@ import {
 } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import { pathEvents } from "./pathSegments.ts"
-import { displayEvents, displayThrough, type PathPiece } from "./displayPath.ts"
+import { displayEvents, displayThrough, pathPieces, positionOf, slotPlace, type PathPiece } from "./displayPath.ts"
 import { attachedApplies, eventApplies, eventOrder, slotDeletedIn } from "./forkState.ts"
 
 /**
@@ -70,6 +70,64 @@ const displayIn = (sql: SqlClient.SqlClient, chatId: ChatId, slotId: SlotId | nu
     return (yield* displayThrough(sql, chatId, id, slotId))?.pieces ?? null
   })
 
+type PositionedRow = ProvenancedEventRow & { readonly origin_ref: string | null; readonly depth: number | null }
+
+/** Retain display depths for historical macros and event ids for frozen requests. */
+export const positionedStateRows = (
+  sql: SqlClient.SqlClient,
+  chatId: ChatId,
+  leaf: SlotId | null,
+  fork: string | null,
+  shown: ReadonlyArray<PathPiece> | null,
+  as: string | null = null,
+  keys: ReadonlyArray<string> | null = null
+) =>
+  eventsOnPath<PositionedRow>(
+    sql,
+    chatId,
+    leaf,
+    fork,
+    `ev.id, ev.origin, ev.origin_ref, ev.version_id, ev.slot_id, ev.key, ev.scope, ev.value_json,
+   ${shown === null ? "ev.slot_depth" : "ev.position"} AS depth`,
+    shown,
+    keys,
+    as
+  )
+
+/**
+ * The transcript stops before the reply. User changes apply even when made at that
+ * reply or later on this branch. Imported history and effects of other versions
+ * stay at their own positions. A running stage can also see its own writes, even
+ * after another swipe was selected. Keep the original fold order and depths.
+ */
+export const replyStateRows = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  chatId: ChatId,
+  slotId: string,
+  fork: string | null,
+  as: string | null = null,
+  keys: ReadonlyArray<string> | null = null
+) {
+  const [branch] = yield* sql<{ id: string; tip_slot_id: SlotId | null }>`
+    SELECT id, tip_slot_id FROM forks WHERE chat_id = ${chatId}
+      AND id = coalesce(${fork}, (SELECT current_fork_id FROM chats WHERE id = ${chatId}))`
+  const slot = yield* slotPlace(sql, chatId, slotId)
+  if (!branch || !slot) return []
+  const pieces = yield* pathPieces(sql, chatId, branch.id, branch.tip_slot_id)
+  const depth = positionOf(pieces, slot)
+  // Never project another path's settings onto an off-path position.
+  const path = depth === null ? yield* pathPieces(sql, chatId, branch.id, slotId) : pieces
+  const cut = depth ?? positionOf(path, slot)
+  const rows = yield* positionedStateRows(sql, chatId, branch.tip_slot_id, branch.id, path, as, keys)
+  return rows.filter(
+    (row) =>
+      row.depth === null ||
+      (cut !== null && row.depth < cut) ||
+      (row.version_id === null && (row.origin === "user" || row.origin === "changeset")) ||
+      (as !== null && row.slot_id === slotId && row.version_id === as)
+  )
+})
+
 /**
  * The chat's state at `slotId` (null: the fork's end), folded from `keys` alone: enough for a write
  * that depends on a few settings, inside its own transaction.
@@ -113,18 +171,20 @@ export const stateOfKeys = (
 const eventsAsReply =
   (keys: ReadonlyArray<StateEventData["key"]>) =>
   (sql: SqlClient.SqlClient, chatId: ChatId, slotId: SlotId | null, fork: string, versionId: string | null) =>
-    Effect.flatMap(displayIn(sql, chatId, slotId, fork), (shown) =>
-      eventsOnPath<StateEventRow & Pick<ProvenancedEventRow, "slot_id" | "version_id">>(
-        sql,
-        chatId,
-        slotId,
-        fork,
-        "ev.key, ev.scope, ev.value_json, ev.slot_id, ev.version_id",
-        shown,
-        keys,
-        versionId
-      )
-    )
+    versionId && slotId
+      ? replyStateRows(sql, chatId, slotId, fork, versionId, keys)
+      : Effect.flatMap(displayIn(sql, chatId, slotId, fork), (shown) =>
+          eventsOnPath<StateEventRow & Pick<ProvenancedEventRow, "slot_id" | "version_id">>(
+            sql,
+            chatId,
+            slotId,
+            fork,
+            "ev.key, ev.scope, ev.value_json, ev.slot_id, ev.version_id",
+            shown,
+            keys,
+            versionId
+          )
+        )
 /** The stored-function events. */
 export const functionEventsThrough = eventsAsReply([
   "function.bind",
@@ -142,19 +202,23 @@ export const tasksStillMatch = (
   chatId: ChatId,
   slotId: SlotId | null,
   fork: string | null,
-  expected: string
+  expected: string,
+  versionId?: string
 ) =>
   Effect.gen(function* () {
-    const shown = yield* displayIn(sql, chatId, slotId, fork)
-    const rows = yield* eventsOnPath<StateEventRow>(
-      sql,
-      chatId,
-      slotId,
-      fork,
-      "ev.key, ev.scope, ev.value_json",
-      shown,
-      ["workshop.task", "workshop.task_edit", "workshop.task_remove"]
-    )
+    const keys = ["workshop.task", "workshop.task_edit", "workshop.task_remove"]
+    const rows =
+      versionId && slotId
+        ? yield* replyStateRows(sql, chatId, slotId, fork, versionId, keys)
+        : yield* eventsOnPath<StateEventRow>(
+            sql,
+            chatId,
+            slotId,
+            fork,
+            "ev.key, ev.scope, ev.value_json",
+            yield* displayIn(sql, chatId, slotId, fork),
+            keys
+          )
     let list: ReadonlyArray<TaskEntry> = []
     for (const row of rows)
       list = applyTaskEvent(list, { key: row.key, value: JSON.parse(row.value_json) } as TaskEvent)

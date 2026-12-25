@@ -5,7 +5,7 @@ import { Schema } from "effect"
 import { revisionNumber } from "./revisionNumbers.ts"
 import { lcmPath } from "./lcmPath.ts"
 import { inFork, viewAt } from "./forkState.ts"
-import { stateEventRowsThrough } from "./stateRead.ts"
+import { replyStateRows, stateEventRowsThrough } from "./stateRead.ts"
 import { agentWrittenNotes, notesCreated } from "./agentNotes.ts"
 import { chatFork, readSnippet } from "./snippets.ts"
 // The editors' read handlers (ARCHITECTURE.md "Editing the library"), in the reader workers.
@@ -195,7 +195,7 @@ export const makeEditorReadHandlers = Effect.gen(function* () {
         )
       }).pipe(query("ListCardNotes")),
 
-    ChatNoteEntries: ({ userId, chatId, forkId, slotId, cards }) =>
+    ChatNoteEntries: ({ userId, chatId, forkId, slotId, cards, replyVersionId }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ n: number }>`
           SELECT count(*) AS n FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
@@ -207,13 +207,31 @@ export const makeEditorReadHandlers = Effect.gen(function* () {
                OR json_extract(h.doc_json, '$.owner.card') IN (SELECT value FROM json_each(?))))`,
           [userId, chatId, JSON.stringify(cards)]
         )
+        const replyRows =
+          replyVersionId && slotId
+            ? yield* replyStateRows(sql, chatId, slotId, yield* viewAt(sql, chatId, slotId), replyVersionId)
+            : undefined
+        const bindings = new Map<string, string>()
+        for (const event of replyRows ?? []) {
+          if (event.key !== "note.binding") continue
+          const { note, revision } = JSON.parse(event.value_json)
+          bindings.set(note, revision)
+        }
         const notes = yield* Effect.forEach(
           rows.toSorted((a, b) => (a.entity_id < b.entity_id ? -1 : 1)),
           (row) =>
             Effect.gen(function* () {
               const doc = yield* lib.loadDoc(row.head_revision_id)
               if ((doc.owner as { chat?: string } | undefined)?.chat !== chatId) return { row, doc }
-              const resolved = yield* noteAt(sql, lib, userId, row, { chatId, forkId: forkId ?? null, slotId })
+              const resolved = yield* noteAt(
+                sql,
+                lib,
+                userId,
+                row,
+                { chatId, forkId: forkId ?? null, slotId },
+                false,
+                replyRows ? (bindings.get(row.entity_id) ?? row.head_revision_id) : undefined
+              )
               return { row: resolved.ref, doc: resolved.doc }
             })
         )
@@ -231,7 +249,7 @@ export const makeEditorReadHandlers = Effect.gen(function* () {
           byAgent.size > 0
             ? yield* notesCreated(
                 sql,
-                yield* stateEventRowsThrough(sql, chatId, slotId, yield* viewAt(sql, chatId, slotId)),
+                replyRows ?? (yield* stateEventRowsThrough(sql, chatId, slotId, yield* viewAt(sql, chatId, slotId))),
                 byAgent
               )
             : new Set<string>()

@@ -10,7 +10,8 @@ export const attachedStory = Effect.fnUntraced(function* (ctx: ToolContext) {
       userId: ctx.userId,
       chatId: ctx.chatId,
       forkId: ctx.forkId,
-      slotId: ctx.leafSlotId
+      slotId: ctx.slotId,
+      reply: ctx.versionId
     })
   ).workshopAttached
 })

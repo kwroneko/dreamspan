@@ -1,7 +1,4 @@
-// The model the composer shows at a reply (spec/AGENTIC.md §12.3): the chat's binding as it
-// stands after the reply, so a model chosen while a stopped or failed reply is the last one
-// applies when that reply is resumed, continued or given a new version. A generation's own
-// assembly reads the state before the reply, which leaves such a choice out.
+// Regeneration and Continue use the current branch choice even on an earlier message.
 import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
@@ -14,7 +11,7 @@ export interface ShownModel {
   readonly model: ModelId
 }
 
-/** Resolve the default here too: assembly at the parent must not recover a removed binding. */
+/** Resolve the default here too, including a chat binding the user cleared. */
 export const shownModel = <E>(
   reader: {
     readonly GetGenerationDefaults: (payload: { readonly userId: UserId }) => Effect.Effect<GenerationDefaults, E>
@@ -23,13 +20,13 @@ export const shownModel = <E>(
       readonly chatId: ChatId
       readonly slotId: SlotId | null
       readonly forkId: ForkId | null
-      readonly displayEnd: boolean
+      readonly reply: true
     }) => Effect.Effect<ReadonlyArray<FoldableEvent>, E>
   },
   at: { readonly userId: UserId; readonly chatId: ChatId; readonly slotId: SlotId; readonly forkId: ForkId | null }
 ): Effect.Effect<ShownModel | null, E> =>
   Effect.gen(function* () {
-    const events = yield* reader.StateEventsAt({ ...at, displayEnd: true })
+    const events = yield* reader.StateEventsAt({ ...at, reply: true })
     const binding = foldState(events).modelBindings[""]
     return binding
       ? { connection: binding.connection as ConnectionId, model: binding.model as ModelId }

@@ -17,7 +17,8 @@ export const declarePresence = (context: ToolContext, names: ReadonlyArray<strin
       yield* context.reader.StateEventsAt({
         userId: context.userId,
         chatId: context.chatId,
-        slotId: context.leafSlotId,
+        slotId: context.slotId,
+        reply: context.versionId,
         forkId: context.forkId
       })
     )

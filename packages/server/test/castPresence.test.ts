@@ -358,7 +358,7 @@ describe("cast participation", () => {
     )
   )
 
-  it.live("an actual earlier-message generation records its assembled cast, not a later tip join", () =>
+  it.live("a generated swipe of an earlier message uses and records a later cast join", () =>
     Effect.gen(function* () {
       const mock = yield* Effect.acquireRelease(
         Effect.promise(() =>
@@ -388,13 +388,13 @@ describe("cast participation", () => {
       const target = path.entries[0]!
       yield* api.Regenerate({ slotId: target.slotId, expectedRowVersion: target.rowVersion })
       yield* eventually(() => mock.requests().length >= 2)
-      assert.notInclude(JSON.stringify(mock.requests().at(-1)!.body), "Visitor")
+      assert.include(JSON.stringify(mock.requests().at(-1)!.body), "Visitor")
       yield* api.ChangeCast({
         chatId: chat.id,
         slotId: version.slotId,
         change: { _tag: "Leave", entityId: guest.entityId }
       })
-      assert.strictEqual((yield* api.ListCardUsage()).find((c) => c.entityId === guest.entityId)!.chats, 0)
+      assert.strictEqual((yield* api.ListCardUsage()).find((c) => c.entityId === guest.entityId)!.chats, 1)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 })

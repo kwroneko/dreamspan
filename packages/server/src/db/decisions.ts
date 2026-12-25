@@ -28,7 +28,7 @@ import { ownedModel } from "./generationSettings.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
 import { correctPresence } from "./presenceCorrection.ts"
 import { selectionIn } from "./forkState.ts"
-import { stateEventsThrough } from "./stateRead.ts"
+import { replyStateRows } from "./stateRead.ts"
 import { withoutPurged } from "./stateRefs.ts"
 import { decisionStateStamp, decisionWindowStamp, PRESENCE_WINDOW_SIZE } from "../decision/stateStamp.ts"
 import { NotFound, type ReadOps, type WriteOps } from "./ops.ts"
@@ -405,7 +405,7 @@ export const makeDecisionWriteHandlers = (bin: Bin) =>
             (yield* selectionIn(sql, fork, version.slot_id))?.shown_id !== versionId
           )
             return false
-          const rows = yield* stateEventsThrough(sql, decision.chat_id as ChatId, version.slot_id as SlotId, fork)
+          const rows = yield* replyStateRows(sql, decision.chat_id as ChatId, version.slot_id, fork, versionId)
           const current = yield* withoutPurged(
             sql,
             rows.map((row) => ({

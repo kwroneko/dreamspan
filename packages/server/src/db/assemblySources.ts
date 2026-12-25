@@ -12,12 +12,11 @@ import { hasVersionPayload, libraryDocuments } from "./libraryAttachments.ts"
 import { bookSourceName } from "@dreamspan/shared/lorebookLink.ts"
 import { sharedNote } from "./sharedNotes.ts"
 import { originalReply, type ReplySections } from "@dreamspan/shared/replySections.ts"
-import { eventApplies, eventOrder } from "./forkState.ts"
+import { positionedStateRows, replyStateRows } from "./stateRead.ts"
 import { withModelSettings } from "@dreamspan/shared/modelSettings.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
-import { pathEvents, pathSegments } from "./pathSegments.ts"
+import { pathSegments } from "./pathSegments.ts"
 import {
-  attachedApplies,
   imageExcludedIn,
   originalSql,
   shownIn,
@@ -37,7 +36,7 @@ import { resolveEffectiveWireApi } from "@dreamspan/shared/providerWire.ts"
 import { CurrentProviderDefinitions } from "../providers/definitions.ts"
 import { prefillUnavailable } from "../assembler/prefill.ts"
 import { mappingCapabilities } from "../providers/mapping.ts"
-import type { ChatId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 import { CardDoc } from "@dreamspan/shared/docs/card.ts"
 import { LorebookDoc } from "@dreamspan/shared/docs/lorebook.ts"
 import { NoteDoc } from "@dreamspan/shared/docs/note.ts"
@@ -89,7 +88,6 @@ import { previousStartIn, withHistoryCheckpoint } from "./historyStart.ts"
 import {
   displayEnd,
   displayEndOf,
-  displayEvents,
   displayLength,
   displaySlots,
   displayThrough,
@@ -239,7 +237,13 @@ type Settings = {
   readonly stageKind?: "reply" | "stage"
 } & (
   | { readonly userId: UserId; readonly chatId: ChatId; readonly slotId: string; readonly versionId: string }
-  | { readonly userId: UserId; readonly chatId: ChatId; readonly next: true; readonly leafSlotId?: string | null }
+  | {
+      readonly userId: UserId
+      readonly chatId: ChatId
+      readonly next: true
+      readonly leafSlotId?: string | null
+      readonly replySlotId?: string
+    }
 )
 
 /** A snapshot to read again: its pins and its inputs. */
@@ -334,9 +338,6 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
   // leaf): its selections, as it replaces them.
   const shown = (leaf: string | null, s: string) =>
     Effect.map(viewAt(sql, chatId, leaf), (fork) => shownIn(sql, fork, s))
-  // Whether an event attached to a version applies there in that fork (`attachedApplies`).
-  const attached = (leaf: string | null, s: string, column: string) =>
-    Effect.map(viewAt(sql, chatId, leaf), (fork) => attachedApplies(sql, fork, s, column))
   // The display path through a slot in the fork in view (spec/MESSAGE-INSERT.md §3.2), when
   // the fork places insertions: positions then stand for depths in everything read below
   // (a message's, an event's, the target's, the history start's). Null without insertions,
@@ -742,54 +743,32 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           : Effect.succeed(cached)
       }),
 
-    // The events at `at` (StateEventsAt's query), with the depth of the message each follows.
+    // A new swipe reads today's settings without extending its transcript. Next-request
+    // previews, summaries and historical reads keep their own cut. Rebuilds use pins.
     events: (at) =>
       Effect.gen(function* () {
-        const applies = yield* attached(at, "s", "e.version_id")
+        const [access] = yield* sql<{ ok: number }>`SELECT ${owned} AS ok`
+        if (!access?.ok) return []
         const eventFork = yield* viewAt(sql, chatId, at)
-        const shown = yield* display(at)
-        const rows = yield* sql<{
-          id: string
-          key: string
-          scope: string | null
-          value_json: string
-          version_id: string | null
-          origin: string
-          origin_ref: string | null
-          depth: number | null
-        }>`
-          ${shown === null ? pathEvents(sql, chatId, at) : displayEvents(sql, chatId, shown.pieces)}
-          SELECT e.id, e.key, e.scope, e.value_json, e.version_id, e.origin, e.origin_ref,
-            ${sql.literal(shown === null ? "e.slot_depth" : "e.position")} AS depth
-          FROM path_events e LEFT JOIN slots s ON s.id = e.slot_id
-          WHERE ${owned} AND ${eventApplies(sql, eventFork, "e")}
-            AND (e.slot_id IS NULL OR NOT ${slotDeletedIn(sql, eventFork, "s")})
-            AND ${applies}
-          ORDER BY ${sql.literal(shown === null ? eventOrder("e") : eventOrder("e", "e.position"))}`
-        const versionRows =
-          settings.includeVersionState && "versionId" in settings
-            ? yield* sql<{
-                id: string
-                key: string
-                scope: string | null
-                value_json: string
-                version_id: string | null
-                origin: string
-                origin_ref: string | null
-                depth: number | null
-              }>`
-                SELECT e.id, e.key, e.scope, e.value_json, e.version_id, e.origin, e.origin_ref,
-                  s.depth AS depth
-                FROM state_events e JOIN slots s ON s.id = e.slot_id
-                WHERE e.chat_id = ${chatId} AND ${owned}
-                  AND e.slot_id = ${settings.slotId}
-                  -- A manual stage runs on this version, but audience edits apply across swipes.
-                  AND (e.version_id = ${settings.versionId} OR (e.version_id IS NULL AND e.key = 'note.audience'))
-                  AND NOT ${slotDeletedIn(sql, eventFork, "s")}
-                  AND ${eventApplies(sql, eventFork, "e")}
-                ORDER BY e.seq ASC, e.id ASC`
-            : []
-        const applicable = yield* withoutOrphanNoteActivations(sql, [...rows, ...versionRows])
+        const rows =
+          "next" in settings && settings.replySlotId
+            ? yield* replyStateRows(sql, chatId, settings.replySlotId, eventFork)
+            : "versionId" in settings && ((pins.target?.ordinal ?? 0) > 0 || settings.includeVersionState)
+              ? yield* replyStateRows(
+                  sql,
+                  chatId,
+                  settings.slotId,
+                  eventFork,
+                  settings.includeVersionState ? settings.versionId : null
+                )
+              : yield* positionedStateRows(
+                  sql,
+                  chatId,
+                  at as SlotId | null,
+                  eventFork,
+                  (yield* display(at))?.pieces ?? null
+                )
+        const applicable = yield* withoutOrphanNoteActivations(sql, rows)
         const events = yield* Effect.forEach(applicable, (row) =>
           decodeEvent({ scope: row.scope, data: { key: row.key, value: JSON.parse(row.value_json) } }).pipe(
             Effect.map((event) => ({ ...event, depth: row.depth, id: row.id })),

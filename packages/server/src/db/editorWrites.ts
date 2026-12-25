@@ -474,7 +474,7 @@ export const makeEditorWriteHandlers = (steps: LibrarySteps, bin: Bin) => {
         return { reverted }
       }).pipe(transaction(sql, "RevertEditorDrafts")),
 
-    CheckpointLiveText: ({ userId, chatId, forkId, slotId, versionId, summary, leafSlotId, message, used }) =>
+    CheckpointLiveText: ({ userId, chatId, forkId, slotId, versionId, swipe, summary, leafSlotId, message, used }) =>
       Effect.gen(function* () {
         const usedBy = JSON.stringify({
           usedBy: { chatId, forkId, slotId, versionId, message, ...(summary ? { summary } : {}) }
@@ -536,7 +536,11 @@ export const makeEditorWriteHandlers = (steps: LibrarySteps, bin: Bin) => {
           const valid = validateDoc(ref.kind, applied.doc)
           // A draft that wouldn't make a valid document leaves the entry as saved: Save says why.
           if (!valid.ok || droppedDrafts(ref.kind, applied.doc, valid.doc, kept).length > 0) continue
-          const notePosition = resolved ? { ...position, forkId: resolved.fork } : undefined
+          // A swipe's history may end before a later saved binding. Checkpoint the user's
+          // draft at the same branch position as Save, so that binding cannot mask it.
+          const notePosition = resolved
+            ? { ...position, forkId: resolved.fork, slotId: swipe ? resolved.tip : leafSlotId }
+            : undefined
           if (ref.kind === "note") {
             const checked = yield* steps.checkReferences(userId, valid.doc).pipe(
               Effect.as(true),

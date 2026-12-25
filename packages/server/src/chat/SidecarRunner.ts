@@ -12,7 +12,7 @@ import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { compatiblePlan, type SavedPlan } from "../agent/stageResume.ts"
 import { noteAgentId } from "@dreamspan/shared/noteAudience.ts"
-import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
+import { foldState } from "@dreamspan/shared/state.ts"
 import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import {
   cascadeAutoBackgroundStages,
@@ -351,6 +351,7 @@ export class SidecarRunner extends Context.Service<
 
             const effectiveImageModels = input.availableImageModels ?? []
             const runTools = yield* offeredFor(input.tools, {
+              replySlotId: input.slotId,
               reader,
               userId: input.userId,
               chatId: input.chatId,
@@ -897,70 +898,60 @@ export class SidecarRunner extends Context.Service<
           const version = versions.find((v) => v.id === versionId) ?? slot.entry.version
           if (!version || version.id !== versionId) return yield* new NotFound({ entity: "version", id: versionId })
 
-          const readWorkflowAt = (atSlotId: SlotId | null) =>
-            Effect.gen(function* () {
-              const positioned = yield* reader
-                .StateAtDisplayPosition({ userId, chatId, slotId: atSlotId, forkId: effectiveFork })
-                .pipe(Effect.orElseSucceed(() => ({ slotId: atSlotId, forkId: effectiveFork, events: [] })))
-              const folded = foldState(positioned.events as unknown as ReadonlyArray<FoldableEvent>)
-              const mainPresetBinding = folded.presetBindings[""]
-              const mainModelBinding = folded.modelBindings[""]
-              const workflow = yield* reader
-                .ReadStoryWorkflow({
-                  userId,
-                  ...(folded.workflowBinding
-                    ? {
-                        workflowBinding: {
-                          ref: folded.workflowBinding.ref,
-                          ...(folded.workflowBinding.revision
-                            ? { revision: folded.workflowBinding.revision as RevisionId }
-                            : {})
-                        }
-                      }
-                    : {}),
-                  ...(folded.slotModelBindings ? { slotModelBindings: folded.slotModelBindings } : {}),
-                  ...(folded.slotPresetBindings
-                    ? {
-                        slotPresetBindings: Object.fromEntries(
-                          Object.entries(folded.slotPresetBindings).map(([k, v]) => [
-                            k,
-                            { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
-                          ])
-                        )
-                      }
-                    : {}),
-                  ...(folded.slotToolBindings ? { slotToolBindings: folded.slotToolBindings } : {}),
-                  mainModelBinding: mainModelBinding ?? null,
-                  mainPresetBinding:
-                    mainPresetBinding !== undefined
-                      ? {
-                          ref: mainPresetBinding.ref ?? null,
-                          ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
-                          locked: true
-                        }
-                      : null
-                })
-                .pipe(
-                  Effect.catchTag(["StorageError", "RpcClientError"], () =>
-                    Effect.fail(new NotFound({ entity: "workflow", id: versionId }))
-                  )
+          const { state, workflowData, plan } = yield* Effect.gen(function* () {
+            const events = yield* reader
+              .StateEventsAt({ userId, chatId, slotId, forkId: effectiveFork, reply: versionId })
+              .pipe(
+                Effect.catchTag(["StorageError", "RpcClientError"], () =>
+                  Effect.fail(new NotFound({ entity: "workflow", id: versionId }))
                 )
-              return { state: folded, workflowData: workflow, plan: planWorkflowStages(workflow.doc) }
-            })
+              )
+            const folded = foldState(events)
+            const mainPresetBinding = folded.presetBindings[""]
+            const mainModelBinding = folded.modelBindings[""]
+            const workflow = yield* reader
+              .ReadStoryWorkflow({
+                userId,
+                ...(folded.workflowBinding
+                  ? {
+                      workflowBinding: {
+                        ref: folded.workflowBinding.ref,
+                        ...(folded.workflowBinding.revision
+                          ? { revision: folded.workflowBinding.revision as RevisionId }
+                          : {})
+                      }
+                    }
+                  : {}),
+                ...(folded.slotModelBindings ? { slotModelBindings: folded.slotModelBindings } : {}),
+                ...(folded.slotPresetBindings
+                  ? {
+                      slotPresetBindings: Object.fromEntries(
+                        Object.entries(folded.slotPresetBindings).map(([k, v]) => [
+                          k,
+                          { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
+                        ])
+                      )
+                    }
+                  : {}),
+                ...(folded.slotToolBindings ? { slotToolBindings: folded.slotToolBindings } : {}),
+                mainModelBinding: mainModelBinding ?? null,
+                mainPresetBinding:
+                  mainPresetBinding !== undefined
+                    ? {
+                        ref: mainPresetBinding.ref ?? null,
+                        ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
+                        locked: true
+                      }
+                    : null
+              })
+              .pipe(
+                Effect.catchTag(["StorageError", "RpcClientError"], () =>
+                  Effect.fail(new NotFound({ entity: "workflow", id: versionId }))
+                )
+              )
+            return { state: folded, workflowData: workflow, plan: planWorkflowStages(workflow.doc) }
+          })
 
-          let resolved = yield* readWorkflowAt(slotId)
-          if (stageId !== undefined && !resolved.plan.backgroundStages.some((s) => s.stage.id === stageId)) {
-            const forks = yield* reader.ListForks({ userId, chatId }).pipe(Effect.orElseSucceed(() => []))
-            const tipSlotId = forks.find((f) => f.id === effectiveFork)?.tipSlotId ?? chatRow.activeLeafSlotId ?? null
-            if (tipSlotId !== slotId) {
-              const atTip = yield* readWorkflowAt(tipSlotId).pipe(Effect.orElseSucceed(() => null))
-              if (atTip && atTip.plan.backgroundStages.some((s) => s.stage.id === stageId)) {
-                resolved = atTip
-              }
-            }
-          }
-
-          const { state, workflowData, plan } = resolved
           const saved = (JSON.parse(material.snapshot) as { workflow?: SavedPlan }).workflow
           const mayReplay = compatiblePlan(saved, workflowData.workflowKey, workflowData.workflowRef, workflowData.doc)
           const resolvedSlots = JSON.parse(workflowData.resolvedSlotsJson) as ResolvedWorkflowSlots
@@ -1111,6 +1102,7 @@ export class SidecarRunner extends Context.Service<
                   defaults,
                   stage: bg.stage,
                   hasTools: yield* offersWork(resolvedTools.tools, {
+                    replySlotId: slotId,
                     reader,
                     userId,
                     chatId,

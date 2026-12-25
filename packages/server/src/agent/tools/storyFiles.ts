@@ -140,7 +140,8 @@ export const makeStoryFileTools = (deps: {
         userId: context.userId,
         chatId: context.chatId,
         forkId: context.forkId,
-        slotId: context.slotId
+        slotId: context.slotId,
+        reply: true
       })
       const stored = foldState(events).storyReferenceFolder
       if (!stored) return { ok: false as const, error: "No reference folder is attached to this chat." }
@@ -189,7 +190,8 @@ export const makeStoryFileTools = (deps: {
           userId: context.userId,
           chatId: context.chatId,
           forkId: context.forkId,
-          slotId: context.leafSlotId
+          slotId: context.replySlotId ?? context.leafSlotId,
+          ...(context.replySlotId ? { reply: true as const } : {})
         })
         .pipe(
           Effect.map((events) => (foldState(events).storyReferenceFolder !== undefined ? getTool() : null)),

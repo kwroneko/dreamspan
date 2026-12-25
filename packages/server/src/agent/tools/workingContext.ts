@@ -134,7 +134,8 @@ export const pinContext: RolloutTool<{
           userId: context.userId,
           chatId: context.chatId,
           forkId: context.forkId,
-          slotId: context.slotId
+          slotId: context.slotId,
+          reply: context.versionId
         })
         const state = foldState(events)
         const currentPins = state.workingPins ?? []
@@ -238,7 +239,8 @@ export const unpinContext: RolloutTool<{
           userId: context.userId,
           chatId: context.chatId,
           forkId: context.forkId,
-          slotId: context.slotId
+          slotId: context.slotId,
+          reply: context.versionId
         })
         const currentPins = foldState(events).workingPins ?? []
         if (currentPins.length === 0) return { text: "Working context is already empty." }

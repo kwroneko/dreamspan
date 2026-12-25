@@ -18,7 +18,7 @@ import { onForkPath } from "./forks.ts"
 import type { makeGraphWrites } from "./graphWrites.ts"
 import { NotFound, StorageError } from "./ops.ts"
 import type { ForkRow } from "./rows.ts"
-import { stateEventRowsThrough } from "./stateRead.ts"
+import { replyStateRows, stateEventRowsThrough } from "./stateRead.ts"
 import { resolveStoryWorkflow } from "./workflowReads.ts"
 
 const decodeEvent = Schema.decodeUnknownSync(FoldableEvent)
@@ -169,7 +169,7 @@ export const checkAgentWrites = Effect.fnUntraced(function* (
   notes: ReadonlyArray<{ readonly note: string; readonly switched: boolean }>
 ) {
   if (notes.length === 0) return
-  const rows = yield* stateEventRowsThrough(sql, at.chatId as ChatId, at.slotId as SlotId, at.forkId)
+  const rows = yield* replyStateRows(sql, at.chatId as ChatId, at.slotId, at.forkId)
   const audiences = foldState(
     rows.map((row) => decodeEvent({ scope: row.scope, data: { key: row.key, value: JSON.parse(row.value_json) } }))
   ).noteAudiences

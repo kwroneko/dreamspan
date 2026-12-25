@@ -25,7 +25,8 @@ export const noteAt = Effect.fnUntraced(function* (
   userId: UserId,
   ref: RefRow,
   position: ChatNotePosition,
-  latest = false
+  latest = false,
+  replyRevision?: string
 ) {
   const { chatId } = position
   let slotId = position.slotId
@@ -56,8 +57,10 @@ export const noteAt = Effect.fnUntraced(function* (
   if (latest) slotId = end
   // In a fork with insertions, the binding nearest before the slot in display order.
   const shown = yield* displayThrough(sql, chatId, fork, slotId)
-  const [binding] = shown
-    ? yield* sql<{ revision: string }>`
+  const [binding] = replyRevision
+    ? [{ revision: replyRevision }]
+    : shown
+      ? yield* sql<{ revision: string }>`
       ${displayEvents(sql, chatId, shown.pieces)}
       SELECT json_extract(e.value_json, '$.revision') AS revision FROM path_events e LEFT JOIN slots s ON s.id = e.slot_id
       WHERE e.key = 'note.binding' AND json_extract(e.value_json, '$.note') = ${ref.entity_id}
@@ -65,7 +68,7 @@ export const noteAt = Effect.fnUntraced(function* (
         AND (e.slot_id IS NULL OR NOT ${slotDeletedIn(sql, fork, "s")})
         AND ${attachedApplies(sql, fork, "s", "e.version_id")}
       ORDER BY coalesce(e.position, -1) DESC, e.seq DESC LIMIT 1`
-    : yield* sql<{ revision: string }>`
+      : yield* sql<{ revision: string }>`
       WITH RECURSIVE path(id) AS (
         SELECT id FROM slots WHERE id = ${slotId} AND chat_id = ${chatId}
         UNION ALL

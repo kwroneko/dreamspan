@@ -6,7 +6,7 @@ import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { slotBefore } from "./displayPath.ts"
-import { stateEventsThrough } from "./stateRead.ts"
+import { replyStateRows, stateEventsThrough } from "./stateRead.ts"
 import { withoutPurged } from "./stateRefs.ts"
 
 /**
@@ -22,9 +22,13 @@ export const presenceAt = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   chatId: string,
   leaf: string | null,
-  fork: string | null
+  fork: string | null,
+  swipe = false
 ) {
-  const rows = yield* stateEventsThrough(sql, chatId as ChatId, leaf as SlotId | null, fork)
+  const rows =
+    swipe && leaf
+      ? yield* replyStateRows(sql, chatId as ChatId, leaf, fork)
+      : yield* stateEventsThrough(sql, chatId as ChatId, leaf as SlotId | null, fork)
   const state = foldState(
     yield* withoutPurged(
       sql,
@@ -46,8 +50,10 @@ export const presenceBefore = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   chatId: string,
   slotId: string,
-  fork: string
+  fork: string,
+  swipe = false
 ) {
+  if (swipe) return yield* presenceAt(sql, chatId, slotId, fork, true)
   return yield* presenceAt(sql, chatId, yield* slotBefore(sql, chatId, fork, slotId), fork)
 })
 

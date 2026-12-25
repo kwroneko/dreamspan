@@ -1,6 +1,4 @@
-// Causal wire evidence: positioned context changes affect N+1, not N's context.
-// New and regenerated replies use the model selected now (DESIGN §3.1).
-// Regenerating an earlier reply retains its byte-identical causal context.
+// Swipes use the current branch settings and only the messages before the target.
 // All transports are synthetic loopback recorders. Mute changes automatic speaker selection,
 // not the bytes for a speaker explicitly picked by the user.
 import { assert, it } from "@effect/vitest"
@@ -9,7 +7,7 @@ import { join } from "node:path"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import { type ForkId, type SlotId } from "@dreamspan/shared/chat.ts"
-import { newChatNote } from "@dreamspan/shared/editing.ts"
+import { newChatNote, textField } from "@dreamspan/shared/editing.ts"
 import { Effect } from "effect"
 import { Writer } from "../src/db/Database.ts"
 import { importStPreset } from "../src/formats/preset.ts"
@@ -21,9 +19,7 @@ import { completionChunks, sse, startMockProvider } from "./support/mockProvider
 
 for (const kind of ["cast", "mute", "notes", "model", "preset", "lorebooks", "settings"] as const) {
   it.live(
-    kind === "model"
-      ? "new and regenerated replies use the model selected now, with unchanged earlier context"
-      : `wire position of ${kind}: after N, never in N's regeneration`,
+    `a change to ${kind} applies to swipes of the message it follows and the next one`,
     () => {
       const config = testConfig()
       return Effect.gen(function* () {
@@ -143,9 +139,124 @@ for (const kind of ["cast", "mute", "notes", "model", "preset", "lorebooks", "se
         if (kind === "model") {
           assert.strictEqual(JSON.parse(afterN!).model, "marker-model")
           assert.deepStrictEqual(JSON.parse(afterN!).messages, JSON.parse(beforeN!).messages)
-        } else assert.strictEqual(afterN, beforeN)
+        } else if (kind === "mute") assert.strictEqual(afterN, beforeN)
+        else {
+          assert.notStrictEqual(afterN, beforeN)
+          if (kind !== "settings") {
+            const sentinel = kind === "notes" ? "NOTE" : kind === "lorebooks" ? "LORE" : kind.toUpperCase()
+            for (const raw of [afterN, afterNext]) assert.include(raw, sentinel + "-SENTINEL")
+          }
+        }
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     },
     120_000
+  )
+}
+
+for (const modelKey of ["deepseek/deepseek-r1", "google/gemini-4-neon"]) {
+  it.live(`${modelKey} sends a newly saved chat note on swipes and Continue, including on an earlier reply`, () =>
+    Effect.gen(function* () {
+      const mock = yield* Effect.acquireRelease(
+        Effect.promise(() => startMockProvider((_request, res) => sse(res, completionChunks(["ORIGINAL-REPLY"], {})))),
+        (m) => Effect.promise(() => m.close())
+      )
+      const api = yield* client()
+      const { chat, version, events } = yield* generateReply(api, {
+        connection: { kind: "openrouter", baseUrl: `${mock.url}/v1`, apiKey: "sk-or-test-0000" },
+        modelKey,
+        model: {}
+      })
+      const chatId = chat.id
+      const forkId = chat.currentForkId!
+      const slotId = version.slotId
+      const at = { chatId, forkId, slotId }
+      const note = yield* api.CreateChatNote({ chatId, forkId, title: "Note", use: { slotId, agents: null } })
+      const save = (content: string, chatNote = at, commit = true) =>
+        Effect.gen(function* () {
+          const opened = yield* api.OpenEditor({ refId: note.id, chatNote })
+          const draft = yield* api.SaveEditorDraft({
+            refId: note.id,
+            scope: opened.chatNote!.scope,
+            field: textField(["content"]),
+            content,
+            draftId: null,
+            expectedRowVersion: null,
+            expectedSession: null,
+            baseRevisionId: opened.ref.headRevisionId
+          })
+          if (!commit) return
+          yield* api.CommitEditorDrafts({
+            refId: note.id,
+            chatNote,
+            expectedRowVersion: opened.ref.rowVersion,
+            fields: [{ field: draft.key.field, draftId: draft.id, expectedRowVersion: draft.rowVersion }],
+            message: null
+          })
+        })
+      const swipe = (expected: string | null, carry = false, branch = forkId) =>
+        Effect.gen(function* () {
+          const page = yield* api.ReadPath({
+            chatId,
+            forkId: branch,
+            leafSlotId: null,
+            range: { _tag: "Bottom" },
+            limit: 10
+          })
+          const entry = page.entries.find((e) => e.slotId === slotId)!
+          const args = { forkId: branch, expectedRowVersion: entry.rowVersion }
+          const reply = carry
+            ? yield* api.ContinueVersion({ ...args, versionId: entry.version.id })
+            : yield* api.Regenerate({ ...args, slotId })
+          yield* eventually(() => finished(events, reply.version.id) !== undefined)
+          assert.strictEqual(finished(events, reply.version.id)!.status, "complete")
+          const run = yield* api.GetRunContext({ versionId: reply.version.id })
+          const sent = mock.requests().at(-1)!.raw!
+          for (const raw of [JSON.stringify(run.messages.map((m) => m.content)), sent]) {
+            assert.notInclude(raw, "LATER-MESSAGE")
+            if (!carry) assert.notInclude(raw, "ORIGINAL-REPLY")
+            assert.deepStrictEqual(raw.match(/SAVED-NOTE-\d/g) ?? [], expected ? [expected] : [])
+          }
+        })
+      yield* save("SAVED-NOTE-1")
+      yield* swipe("SAVED-NOTE-1")
+      yield* swipe("SAVED-NOTE-1")
+      yield* swipe("SAVED-NOTE-1", true)
+      const side = (yield* api.CreateFork({ chatId, fromForkId: forkId, atSlotId: slotId })).fork
+      const later = yield* posted(
+        api.SendMessage({ chatId, forkId, parentSlotId: slotId, branch: false, content: "LATER-MESSAGE", reply: false })
+      )
+      const there = { ...at, slotId: later.entry.slotId }
+      yield* save("SAVED-NOTE-2", there)
+      yield* swipe("SAVED-NOTE-2")
+      const writer = yield* Writer
+      const userId = (yield* api.Whoami()).id
+      const audience = (agents: string[] | null) =>
+        writer.AddStateEvent({
+          ...there,
+          userId,
+          scope: null,
+          versionId: null,
+          data: { key: "note.audience", value: { note: note.entityId, agents } }
+        })
+      yield* audience(["other/stage"])
+      yield* swipe(null)
+      yield* audience(null)
+      yield* save("SAVED-NOTE-3", there, false)
+      yield* swipe("SAVED-NOTE-3")
+      // A change belonging to a later version cannot affect an earlier reply.
+      yield* writer.AddStateEvent({
+        ...there,
+        userId,
+        scope: null,
+        versionId: later.entry.version.id,
+        data: { key: "note.deactivate", value: { note: note.entityId } }
+      })
+      yield* swipe("SAVED-NOTE-3")
+      yield* api.ChangeCast({ ...there, change: { _tag: "Note", entityId: note.entityId, active: false } })
+      yield* swipe(null)
+      yield* swipe("SAVED-NOTE-1", false, side.id)
+      const original = yield* api.GetRunContext({ versionId: version.id })
+      assert.notInclude(JSON.stringify(original.messages), "SAVED-NOTE")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 }

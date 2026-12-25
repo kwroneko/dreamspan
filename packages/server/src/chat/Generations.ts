@@ -993,6 +993,7 @@ export class Generations extends Context.Service<
               userId: given.userId,
               chatId: given.chatId,
               slotId: given.slotId,
+              reply: true,
               forkId: given.forkId ?? null
             }),
             given.model

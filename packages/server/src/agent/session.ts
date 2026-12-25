@@ -2709,7 +2709,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                       userId: request.userId,
                       chatId: request.chatId,
                       forkId: request.forkId ?? null,
-                      slotId: working.slotId
+                      slotId: working.slotId,
+                      reply: working.versionId
                     }),
                     { signal }
                   )

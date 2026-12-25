@@ -229,7 +229,8 @@ const agentVersionResumer = Effect.gen(function* () {
         yield* reader.StateEventsAt({
           userId,
           chatId,
-          slotId: slot.entry.parentSlotId,
+          slotId: slot.entry.slotId,
+          reply: true,
           forkId
         })
       )

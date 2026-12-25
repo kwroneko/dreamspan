@@ -429,7 +429,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
       deps.reader.StateEventsAt({
         userId: ctx.userId,
         chatId: ctx.chatId,
-        slotId: ctx.leafSlotId,
+        slotId: ctx.slotId,
+        reply: true,
         forkId: ctx.forkId
       }),
       (events) => foldState(events).workshopFolder ?? null
