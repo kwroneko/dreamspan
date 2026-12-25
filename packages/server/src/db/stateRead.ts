@@ -105,8 +105,9 @@ const functionKeys = [
 const boardKeys = ["board.put", "board.remove", "board.active"] as const
 const taskKeys = ["workshop.task", "workshop.task_edit", "workshop.task_remove"] as const
 
-// These events describe state at a point in the conversation. User note edits
-// still follow current settings pending the historical note decision (DESIGN §3.4).
+// These events describe state at a point in the conversation (DESIGN §3.4).
+// Note revisions and switches follow the scene. The current note.audience
+// still controls who may receive that text or access it through tools.
 const timelineKeys: ReadonlySet<string> = new Set<StateEventData["key"]>([
   "participant.join",
   "participant.leave",
@@ -114,6 +115,9 @@ const timelineKeys: ReadonlySet<string> = new Set<StateEventData["key"]>([
   "away.set",
   "cast.role",
   "played_by_me.set",
+  "note.binding",
+  "note.activate",
+  "note.deactivate",
   ...boardKeys,
   ...functionKeys,
   ...taskKeys,

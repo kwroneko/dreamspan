@@ -43,7 +43,7 @@ Your model provider receives the context needed to answer, which may include mes
 
 Open **This chat** in the side panel to switch personas, choose the next reply or turn summaries on or off. Select a row to change its settings, then use **← This chat** to return.
 
-When you generate a new swipe or use **Continue**, Dreamspan uses your current settings on that branch, including notes you’ve enabled or edited. Swiping the last reply keeps your changes and undoes the reply’s own actions, including edits it made to notes. Swiping an earlier reply uses the messages, cast, presence, maps and variables from just before that reply. Selecting an existing swipe brings back its changes and keeps its original request in the inspector.
+New swipes and **Continue** use your current generation settings. When you swipe the last message, Dreamspan keeps your changes, including notes you just edited or enabled, and undoes the reply’s own actions. When you swipe an earlier message, Dreamspan uses the history, chat notes, note switches, cast, presence, maps and variables from just before that message. This applies even if the only message after it is your own response. Selecting an existing swipe brings back its changes and keeps its original request in the inspector.
 
 - **Who sees what** controls whether characters share the whole conversation or only see scenes they were in. Merged chats also have a layout choice here.
 - **Thinking across turns** controls how much prior reasoning goes back to the model. Open it to review any warnings.
