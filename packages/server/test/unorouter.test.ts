@@ -585,7 +585,7 @@ describe("UnoRouter listing, balance, and RouteGuard runtime", () => {
   )
 
   it.live(
-    "runs inline base64 vision probes on Chat and Gemini /v1beta and catches model substitution and mixed-channel drift",
+    "runs inline base64 vision probes on Chat and Gemini /v1beta, allowing low-res Neon while catching inflated vision billing and mixed-channel drift",
     () =>
       Effect.gen(function* () {
         const db = makeStubDb()
@@ -600,8 +600,8 @@ describe("UnoRouter listing, balance, and RouteGuard runtime", () => {
                 model_name: "gemini-4-neon",
                 model_ratio: 1,
                 completion_ratio: 5,
-                enable_groups: ["honest-neon", "sub-258", "roulette-drift"],
-                group_ratio: { "honest-neon": 1, "sub-258": 0.5, "roulette-drift": 0.5 },
+                enable_groups: ["honest-neon", "lowres-258", "inflated-vis", "roulette-drift"],
+                group_ratio: { "honest-neon": 1, "lowres-258": 0.9, "inflated-vis": 0.5, "roulette-drift": 0.5 },
                 metadata: { supportsVision: true, isReasoning: true }
               }),
               { status: 200, headers: { "content-type": "application/json" } }
@@ -661,13 +661,21 @@ describe("UnoRouter listing, balance, and RouteGuard runtime", () => {
             // Cold=12000, Repeat=11963 (-37 token channel roulette shift!)
             promptTokens = n === 1 ? 12_000 : 11_963
             cachedTokens = 0
-          } else if (group === "sub-258") {
+          } else if (group === "lowres-258") {
             if (isCacheCall) {
               promptTokens = 12_000
               cachedTokens = n === 2 ? 11_000 : 0
             } else {
-              // Substituted Gemini 2.5 vision tokenizer: 14 text -> 272 image (+258)
+              // Legitimate low-res / proxy Neon channel: 14 text -> 272 image (+258)
               promptTokens = hasImage ? 272 : 14
+            }
+          } else if (group === "inflated-vis") {
+            if (isCacheCall) {
+              promptTokens = 12_000
+              cachedTokens = n === 2 ? 11_000 : 0
+            } else {
+              // Inflated image billing: 42 text -> 2866 image (+2824 for a 64x64 PNG)
+              promptTokens = hasImage ? 2866 : 42
             }
           }
 
@@ -713,19 +721,31 @@ describe("UnoRouter listing, balance, and RouteGuard runtime", () => {
         assert.isTrue(honest.cacheProbe?.visionProbe?.ok)
         assert.strictEqual(honest.cacheProbe?.visionProbe?.imageDelta, 1091)
 
-        // 2. Group that passes cache probe but substitutes 14 -> 272 (+258) vision is quarantined as billing
-        const sub = yield* guard.verifyGroup({
+        // 2. Legitimate low-res Neon channel (14 -> 272, +258) passes without false substitution quarantine
+        const lowRes = yield* guard.verifyGroup({
           ctx: chatCtx,
           modelKey: "gemini-4-neon",
-          group: "sub-258",
+          group: "lowres-258",
           mode: "full",
           isReasoning: true
         })
-        assert.strictEqual(sub.verdict, "billing")
-        assert.isFalse(sub.cacheProbe?.visionProbe?.ok)
-        assert.include(sub.reason ?? "", "Gemini 4")
+        assert.strictEqual(lowRes.verdict, "good")
+        assert.isTrue(lowRes.cacheProbe?.visionProbe?.ok)
+        assert.strictEqual(lowRes.cacheProbe?.visionProbe?.imageDelta, 258)
 
-        // 3. Mixed-channel 37-token drift on identical repeat is caught as billing without running vision calls
+        // 3. Inflated image billing (+2824 for a 64x64 PNG) is quarantined as billing
+        const inflated = yield* guard.verifyGroup({
+          ctx: chatCtx,
+          modelKey: "gemini-4-neon",
+          group: "inflated-vis",
+          mode: "full",
+          isReasoning: true
+        })
+        assert.strictEqual(inflated.verdict, "billing")
+        assert.isFalse(inflated.cacheProbe?.visionProbe?.ok)
+        assert.include(inflated.reason ?? "", "inflated image billing")
+
+        // 4. Mixed-channel 37-token drift on identical repeat is caught as billing without running vision calls
         const drift = yield* guard.verifyGroup({
           ctx: chatCtx,
           modelKey: "gemini-4-neon",

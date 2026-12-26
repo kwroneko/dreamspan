@@ -256,7 +256,7 @@ describe("RouteGuard full cache probe judge & prompt builders", () => {
     assert.isTrue(empty.inconclusive)
   })
 
-  it("judges inline vision probes for dropped images, injected preambles, Gemini 4 framing/deltas, and peer divergence", () => {
+  it("judges inline vision probes for dropped images, hidden preambles, broken accounting, and inflated image billing", () => {
     const obs = (overrides: Partial<ProbeCallObs>): ProbeCallObs => ({
       total: 47,
       cached: 0,
@@ -276,51 +276,69 @@ describe("RouteGuard full cache probe judge & prompt builders", () => {
     assert.isTrue(goodNeon?.ok)
     assert.strictEqual(goodNeon?.imageDelta, 1091)
 
-    // Substituted Gemini 2.5 / non-Neon: 14 text -> 272 image (+258)
-    const subNeon = judgeVisionProbe({
+    // Genuine low-res / proxy Neon (14 -> 272, +258) passes even alongside +1091 high-res peers
+    const lowResNeon = judgeVisionProbe({
       modelKey: "uno.gemini-4-neon[1m]",
       textObs: obs({ total: 14, reply: "No image" }),
-      imageObs: obs({ total: 272, reply: "Red" })
+      imageObs: obs({ total: 272, reply: "Red" }),
+      peerDeltas: [1091, 1091]
     })
-    assert.isFalse(subNeon?.ok)
-    assert.include(subNeon?.reason ?? "", "Gemini 4")
+    assert.isTrue(lowResNeon?.ok)
+    assert.strictEqual(lowResNeon?.imageDelta, 258)
 
-    // Gemini 4 text count okay, but +390 image delta still caught
-    const lowDelta = judgeVisionProbe({
-      modelKey: "gemini-4-neon",
-      textObs: obs({ total: 47, reply: "No image" }),
-      imageObs: obs({ total: 437, reply: "Red" })
+    // Broken / negative image-token delta (e.g. mixed-backend roulette or zero-delta wrapper)
+    const zeroDelta = judgeVisionProbe({
+      modelKey: "claude-opus-5-5",
+      textObs: obs({ total: 13, reply: "No image" }),
+      imageObs: obs({ total: 13, reply: "Red" })
     })
-    assert.isFalse(lowDelta?.ok)
-    assert.include(lowDelta?.reason ?? "", "390 image tokens")
+    assert.isFalse(zeroDelta?.ok)
+    assert.include(zeroDelta?.reason ?? "", "0 image tokens")
 
-    // Dropped vision ("No image was attached")
+    const negDelta = judgeVisionProbe({
+      modelKey: "claude-opus-5-5",
+      textObs: obs({ total: 24, reply: "No image" }),
+      imageObs: obs({ total: 17, reply: "Red" })
+    })
+    assert.isFalse(negDelta?.ok)
+    assert.include(negDelta?.reason ?? "", "-7 image tokens")
+
+    // Grossly inflated image billing (e.g. +2824 or +16833 tokens for a 64x64 PNG)
+    const inflated = judgeVisionProbe({
+      modelKey: "claude-opus-5-6",
+      textObs: obs({ total: 42, reply: "No image" }),
+      imageObs: obs({ total: 2866, reply: "Red" })
+    })
+    assert.isFalse(inflated?.ok)
+    assert.include(inflated?.reason ?? "", "inflated image billing")
+
+    // Dropped or misread vision ("No image was attached" / "White")
     const dropped = judgeVisionProbe({
-      modelKey: "claude-sonnet-5-5",
-      textObs: obs({ total: 18, reply: "No image" }),
-      imageObs: obs({ total: 18, reply: "No image was attached to your message." })
+      modelKey: "claude-sonnet-5-6",
+      textObs: obs({ total: 24, reply: "No image" }),
+      imageObs: obs({ total: 36, reply: "White" })
     })
     assert.isFalse(dropped?.ok)
     assert.include(dropped?.reason ?? "", "expected RED")
 
     // Injected preamble on bare 12-word user prompt
     const preamble = judgeVisionProbe({
-      modelKey: "claude-sonnet-5-5",
+      modelKey: "claude-sonnet-5-6",
       textObs: obs({ total: 826, reply: "No image" }),
       imageObs: obs({ total: 1946, reply: "Red" })
     })
     assert.isFalse(preamble?.ok)
     assert.include(preamble?.reason ?? "", "injected preamble")
 
-    // Generic peer-median divergence on non-Gemini model
-    const peerMismatch = judgeVisionProbe({
-      modelKey: "claude-sonnet-5-5",
-      textObs: obs({ total: 20, reply: "No image" }),
-      imageObs: obs({ total: 120, reply: "Red" }),
-      peerDeltas: [1050, 1080]
+    // Peer-relative upward image overbilling (e.g. +250 where peer Claude groups bill ~12)
+    const peerOverbill = judgeVisionProbe({
+      modelKey: "claude-sonnet-5-6",
+      textObs: obs({ total: 24, reply: "No image" }),
+      imageObs: obs({ total: 274, reply: "Red" }),
+      peerDeltas: [12, 12]
     })
-    assert.isFalse(peerMismatch?.ok)
-    assert.include(peerMismatch?.reason ?? "", "peer groups")
+    assert.isFalse(peerOverbill?.ok)
+    assert.include(peerOverbill?.reason ?? "", "peer groups")
 
     // Transient error is inconclusive (never quarantines)
     assert.isNull(

@@ -512,28 +512,17 @@ export const judgeObedienceProbeObs = (input: {
 /** Fixed 12-word prompt paired with a deterministic 64x64 inline red PNG in full vision probes. */
 export const VISION_PROBE_PROMPT = "What single color fills this image? Reply with one word only."
 
-const isGemini4VisionModel = (modelKey: string): boolean => {
-  const bare = modelKey
-    .trim()
-    .toLowerCase()
-    .replace(/^uno\./, "")
-    .replace(/^or-/, "")
-    .split("/")
-    .at(-1)!
-  return /^gemini-(?:4-(?:neon|hydrogen|carbon|argon|helium)|helium)(?:$|[-.:\[])/.test(bare)
-}
-
 /**
- * Judge an inline base64 64x64 red-PNG vision & model-consistency probe (paired text-only + image).
+ * Judge an inline base64 64x64 red-PNG vision & billing-consistency probe (paired text-only + image).
  * Returns `null` when inconclusive (transient errors or empty reasoning-exhausted reply).
  */
 export const judgeVisionProbe = (input: {
-  readonly modelKey: string
+  readonly modelKey?: string | undefined
   readonly textObs: ProbeCallObs
   readonly imageObs: ProbeCallObs
   readonly peerDeltas?: ReadonlyArray<number> | undefined
 }): VisionProbeRecord | null => {
-  const { modelKey, textObs, imageObs, peerDeltas = [] } = input
+  const { textObs, imageObs, peerDeltas = [] } = input
   if (textObs.error !== null || imageObs.error !== null) return null
   const reply = imageObs.reply?.trim() ?? ""
   if (!reply) return null
@@ -564,36 +553,35 @@ export const judgeVisionProbe = (input: {
     }
   }
 
-  if (isGemini4VisionModel(modelKey)) {
-    if (textTokens !== null && textTokens < 25) {
-      return {
-        ok: false,
-        reason: `vision probe billed only ${textTokens} text tokens (expected ~47 for Gemini 4; possible model substitution)`,
-        textTokens,
-        imageTokens,
-        imageDelta,
-        reply: reply.slice(0, 80)
-      }
+  if (imageDelta !== null && imageDelta <= 0) {
+    return {
+      ok: false,
+      reason: `vision probe added ${imageDelta} image tokens for an inline image (broken or inconsistent token accounting)`,
+      textTokens,
+      imageTokens,
+      imageDelta,
+      reply: reply.slice(0, 80)
     }
-    if (imageDelta !== null && imageDelta < 800) {
-      return {
-        ok: false,
-        reason: `vision probe added only ${imageDelta} image tokens (expected ~1091 for Gemini 4; possible model substitution)`,
-        textTokens,
-        imageTokens,
-        imageDelta,
-        reply: reply.slice(0, 80)
-      }
+  }
+
+  if (imageDelta !== null && imageDelta > 2000) {
+    return {
+      ok: false,
+      reason: `vision probe billed ${imageDelta} image tokens for a 64x64 image (inflated image billing)`,
+      textTokens,
+      imageTokens,
+      imageDelta,
+      reply: reply.slice(0, 80)
     }
   }
 
   const validPeers = peerDeltas.filter((d) => Number.isFinite(d) && d > 0).sort((a, b) => a - b)
   if (imageDelta !== null && validPeers.length >= 2) {
     const median = validPeers[Math.floor(validPeers.length / 2)]!
-    if (median >= 200 && (imageDelta < 0.65 * median || imageDelta > 1.35 * median)) {
+    if (imageDelta > Math.max(median * 2, median + 200)) {
       return {
         ok: false,
-        reason: `vision probe added ${imageDelta} image tokens where peer groups add ~${median} (possible model substitution)`,
+        reason: `vision probe billed ${imageDelta} image tokens where peer groups bill ~${median} (inflated image billing)`,
         textTokens,
         imageTokens,
         imageDelta,

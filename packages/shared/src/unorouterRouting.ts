@@ -200,8 +200,6 @@ export const unoRouterBuiltInBlocks = [
   "gemini-rapi1",
   "gemini-anti-pol",
   "Gemini-pol",
-  "Gemini-pol-3",
-  "key-pol",
   "GeminiUltra-cent",
   "zhen1",
   "a7-supplier-id-1251-5971",
