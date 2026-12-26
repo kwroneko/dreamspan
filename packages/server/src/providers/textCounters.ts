@@ -112,11 +112,15 @@ const anthropic: TextTokenCounter = {
   }
 }
 
+/** Only direct Google AI Studio connections expose `:countTokens`; routers fall back cleanly. */
 const google: TextTokenCounter = {
   id: "google-count-tokens",
   label: (model) => `${model}'s own count (Gemini's countTokens)`,
   remote: true,
-  appliesTo: (target) => target.api === "google-generative-ai",
+  appliesTo: (target) =>
+    target.api === "google-generative-ai" &&
+    target.kind === "google" &&
+    (target.provider === undefined || target.provider === "google"),
   count: (request) => {
     const auth: Record<string, string> = request.apiKey ? { "x-goog-api-key": request.apiKey } : {}
     const model = request.model.replace(/^models\//, "")

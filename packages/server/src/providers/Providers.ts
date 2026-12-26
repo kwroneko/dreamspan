@@ -133,7 +133,7 @@ import { describeRoute, proxyUrlProblem, requestRoute, type Route } from "../net
 import { REDACTED } from "../redacted.ts"
 import { Secrets } from "../secrets.ts"
 import { isReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
-import { catalogEntry, withCatalog } from "./catalog.ts"
+import { catalogEntry, piCatalogs, withCatalog } from "./catalog.ts"
 import {
   applyClaudeThinkingPayload,
   claudeAlwaysOnThinking,
@@ -146,7 +146,7 @@ import {
 import { type ConnectionLimits, ConnectionPausedError, makeConnectionLimiter } from "./connectionLimiter.ts"
 import { withCatalogs } from "./contextCatalog.ts"
 import type { ListedModel } from "./modelLists.ts"
-import { hasRetryShim, applyShims, providerRules, withShims } from "./shims.ts"
+import { hasRetryShim, applyShims, providerRules, shimmedUpstream, withShims } from "./shims.ts"
 import { statedContextLimit, statedOutputLimit } from "./contextLimits.ts"
 import {
   classify,
@@ -1521,6 +1521,26 @@ export const layer = (options: ProvidersOptions = {}) =>
         }
 
       /**
+       * Multi-dialect routers (UnoRouter / new-api and InferHub) require `Authorization: Bearer`
+       * on `/v1beta` (and also accept `x-goog-api-key`). Replaces the SDK's `TRANSPORT_AUTH`
+       * placeholder with the decrypted key while preserving any explicit user-configured headers.
+       */
+      const routerGoogleTransport: NonNullable<ProviderKindEntry["transport"]> = (send, ctx) => async (input, init) => {
+        const headers = new Headers(init?.headers)
+        if (ctx.apiKey) {
+          if (!headers.has("x-goog-api-key") || headers.get("x-goog-api-key") === TRANSPORT_AUTH) {
+            headers.set("x-goog-api-key", ctx.apiKey)
+          }
+          if (!headers.has("authorization")) {
+            headers.set("authorization", `Bearer ${ctx.apiKey}`)
+          }
+        } else if (headers.get("x-goog-api-key") === TRANSPORT_AUTH) {
+          headers.delete("x-goog-api-key")
+        }
+        return send(input, { ...init, headers })
+      }
+
+      /**
        * Resolves a connection's effective wire dialect, base URL, stream adapter, and auth
        * transport for one model on a multi-dialect router (OpenRouter, UnoRouter, InferHub, NagaAI).
        */
@@ -1530,9 +1550,18 @@ export const layer = (options: ProvidersOptions = {}) =>
           kind: prepared.kind.id,
           api: prepared.api,
           key: model.key,
-          wireApi: model.overrides.settings?.wireApi ?? model.upstream.settings?.wireApi
+          wireApi: model.overrides.settings?.wireApi ?? model.upstream.settings?.wireApi,
+          baseUrl: prepared.baseUrl,
+          supportedEndpoints: model.upstream.supportedEndpoints
         })
-        if (effectiveApi === prepared.api) return prepared
+        const routerTarget = {
+          provider: prepared.provider,
+          kind: prepared.kind.id,
+          baseUrl: prepared.baseUrl
+        }
+        const needsRouterGoogleAuth =
+          effectiveApi === "google-generative-ai" && (isUnoRouterTarget(routerTarget) || isInferHubTarget(routerTarget))
+        if (effectiveApi === prepared.api && !needsRouterGoogleAuth) return prepared
         const nextBaseUrl = wireBaseUrl(prepared.baseUrl, effectiveApi, prepared.kind.api)
         const piProvider =
           effectiveApi === "anthropic-messages"
@@ -1540,25 +1569,23 @@ export const layer = (options: ProvidersOptions = {}) =>
             : effectiveApi === "google-generative-ai"
               ? "google"
               : prepared.kind.piProvider
-        const needsOpenRouterBearer =
-          effectiveApi === "anthropic-messages" &&
-          isOpenRouterTarget({
-            provider: prepared.provider,
-            kind: prepared.kind.id,
-            baseUrl: prepared.baseUrl
-          })
+        const needsOpenRouterBearer = effectiveApi === "anthropic-messages" && isOpenRouterTarget(routerTarget)
         const prevTransport = prepared.kind.transport
+        const wrapTransport = (wrapper: NonNullable<ProviderKindEntry["transport"]>): ProviderKindEntry["transport"] =>
+          prevTransport ? (send, ctx) => wrapper(prevTransport(send, ctx), ctx) : wrapper
         const transport: ProviderKindEntry["transport"] = needsOpenRouterBearer
-          ? prevTransport
-            ? (send, ctx) => openRouterAnthropicTransport(prevTransport(send, ctx), ctx)
-            : openRouterAnthropicTransport
-          : prevTransport
+          ? wrapTransport(openRouterAnthropicTransport)
+          : needsRouterGoogleAuth
+            ? wrapTransport(routerGoogleTransport)
+            : prevTransport
         const limitOutput = outputLimiters[effectiveApi]
+        const nextCatalog = piCatalogs[piProvider]
         const nextKind: ProviderKindEntry = {
           ...prepared.kind,
           api: effectiveApi,
           piProvider,
           streams: streamsForApi(effectiveApi),
+          ...(nextCatalog ? { catalog: nextCatalog } : {}),
           ...(limitOutput ? { limitOutput } : {}),
           ...(transport ? { transport } : {})
         }
@@ -1569,6 +1596,24 @@ export const layer = (options: ProvidersOptions = {}) =>
           baseUrl: nextBaseUrl
         }
       }
+
+      /**
+       * Re-applies registered shims for a model's resolved runtime wire API so per-model `wireApi`
+       * overrides (and models added before a wire change) always receive matching capabilities
+       * (e.g. Gemini 4 `xhigh` `thinkingLevels`) without requiring a model-list refresh.
+       */
+      const modelWithRuntimeShims = <M extends Pick<Model, "key" | "upstream" | "overrides">>(
+        prepared: Prepared,
+        model: M
+      ): M => ({
+        ...model,
+        upstream: shimmedUpstream(
+          registry.shims.list(),
+          { provider: prepared.provider, api: prepared.api },
+          model.key,
+          model.upstream
+        )
+      })
 
       const scrubbed = (prepared: Prepared, error: ProviderError) =>
         providerError(error.reason, prepared.scrub(error.message), error)
@@ -1830,7 +1875,12 @@ export const layer = (options: ProvidersOptions = {}) =>
         userId,
         connectionId: prepared.connection.id,
         baseUrl: prepared.baseUrl,
-        wire: prepared.api === "anthropic-messages" ? "anthropic" : "chat",
+        wire:
+          prepared.api === "anthropic-messages"
+            ? "anthropic"
+            : prepared.api === "google-generative-ai"
+              ? "google"
+              : "chat",
         apiKey: prepared.apiKey,
         accessToken: prepared.accessToken,
         headers: prepared.headers,
@@ -1907,13 +1957,14 @@ export const layer = (options: ProvidersOptions = {}) =>
         }) => Effect.Effect<A, E>
       ) =>
         Effect.gen(function* () {
-          const prepared = yield* prepare(userId, connectionId)
-          if (!check(prepared))
-            return yield* providerError("bad_request", `${prepared.connection.name} is not ${label} connection`)
+          const rawPrepared = yield* prepare(userId, connectionId)
+          if (!check(rawPrepared))
+            return yield* providerError("bad_request", `${rawPrepared.connection.name} is not ${label} connection`)
           const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
           const model = models.find((m) => m.key === modelKey) ?? null
           if (rejectImageOnly && model && isImageOnlyModel(model))
             return yield* providerError("unusable", `${modelKey} generates images only; chat route probes don't apply`)
+          const prepared = prepareForModel(rawPrepared, model ?? { key: modelKey, upstream: {}, overrides: {} })
           const isReasoning = model ? (model.overrides.reasoning ?? model.upstream.reasoning ?? null) : null
           return yield* withGatedFetch(
             prepared,
@@ -2112,13 +2163,28 @@ export const layer = (options: ProvidersOptions = {}) =>
        * catalog (price, reasoning, vision, thinking levels), then the registered ones for a
        * window; then the compatibility shims.
        */
-      const describeModels = (kind: ProviderKindEntry, provider: string, listed: ReadonlyArray<ListedModel>) =>
+      const describeModels = (
+        kind: ProviderKindEntry,
+        provider: string,
+        listed: ReadonlyArray<ListedModel>,
+        baseUrl?: string | null
+      ) =>
         Effect.gen(function* () {
           const fromKind = yield* withCatalog(kind, listed)
           const filled = yield* withCatalogs(registry.catalogs.list(), kind.id, fromKind)
           const shims = registry.shims.list()
-          const on = { provider, api: kind.api }
-          return filled.map((model, i) => withShims(shims, on, { key: listed[i]!.key, upstream: model.upstream }))
+          return filled.map((model, i) => {
+            const key = listed[i]!.key
+            const effectiveApi = resolveEffectiveWireApi({
+              provider,
+              kind: kind.id,
+              api: kind.api,
+              key,
+              baseUrl,
+              supportedEndpoints: model.upstream.supportedEndpoints
+            })
+            return withShims(shims, { provider, api: effectiveApi }, { key, upstream: model.upstream })
+          })
         })
 
       const refreshModels: ProvidersShape["refreshModels"] = (userId, connectionId) =>
@@ -2126,7 +2192,7 @@ export const layer = (options: ProvidersOptions = {}) =>
           const prepared = yield* prepare(userId, connectionId)
           let route: string | null = null
           const listed = yield* listModels(prepared, (d) => (route = d))
-          const models = yield* describeModels(prepared.kind, prepared.provider, listed)
+          const models = yield* describeModels(prepared.kind, prepared.provider, listed, prepared.baseUrl)
           const result = yield* fromStorage(
             writer.SyncFetchedModels({ userId, connectionId, models, fetchedAt: Date.now() })
           )
@@ -2585,7 +2651,7 @@ export const layer = (options: ProvidersOptions = {}) =>
             const kind = registry.kinds.get(connection.kind)
             const provider = providerOf(connection)?.id ?? connection.provider
             return kind
-              ? describeModels(kind, provider, [{ key, upstream: {} }])
+              ? describeModels(kind, provider, [{ key, upstream: {} }], connection.baseUrl)
               : Effect.succeed<ReadonlyArray<ListedModel>>([{ key, upstream: {} }])
           }),
           Effect.map(([model]) => model!.upstream),
@@ -2660,7 +2726,7 @@ export const layer = (options: ProvidersOptions = {}) =>
           model.overrides,
           prepared.connection.compat,
           prepared.settings,
-          { kind: prepared.kind.id, api: prepared.api, provider: prepared.provider }
+          { kind: prepared.kind.id, api: prepared.api, provider: prepared.provider, baseUrl: prepared.baseUrl }
         )
         // What this provider checks of signed blocks sent back (thinkingBinding.ts `replayTerms`):
         // honors model thinkingBinding overrides/learned/catalog for BOTH plain chats AND tool runs (B5, B9).
@@ -3135,6 +3201,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                   routing: inferHub.routing,
                   sessionId: inferHub.sessionId,
                   extraExcludePrefixes: inferHub.excludePrefixes,
+                  onUpstream: (upstream) => {
+                    state.capture.upstream ??= upstream
+                  },
                   onError: (err) => {
                     state.inferHubError = err
                   }
@@ -4081,17 +4150,18 @@ export const layer = (options: ProvidersOptions = {}) =>
                 "unusable",
                 `${rawPrepared.connection.name} generates images only; choose another connection for replies`
               )
-            const model = yield* fromStorage(reader.GetModel({ userId: request.userId, modelId: request.modelId }))
-            if (model.connectionId !== rawPrepared.connection.id) {
+            const rawModel = yield* fromStorage(reader.GetModel({ userId: request.userId, modelId: request.modelId }))
+            if (rawModel.connectionId !== rawPrepared.connection.id) {
               return yield* providerError("unusable", "that model belongs to another connection")
             }
-            if (isImageOnlyModel(model)) {
+            if (isImageOnlyModel(rawModel)) {
               return yield* providerError(
                 "unusable",
-                `${model.key} is an image-generation model and cannot write chat replies`
+                `${rawModel.key} is an image-generation model and cannot write chat replies`
               )
             }
-            const prepared = prepareForModel(rawPrepared, model)
+            const prepared = prepareForModel(rawPrepared, rawModel)
+            const model = modelWithRuntimeShims(prepared, rawModel)
             const pricing = {
               settings: yield* fromStorage(reader.GetCostSettings({ userId: request.userId })),
               kind: prepared.kind.id,
@@ -4703,10 +4773,13 @@ export const layer = (options: ProvidersOptions = {}) =>
           if (rawPrepared.kind.decide)
             return done(providerError("unusable", "this API type answers decision questions only"))
           if (rawPrepared.kind.imageOnly) return done(providerError("unusable", "this API type generates images only"))
-          const [described] = yield* describeModels(rawPrepared.kind, rawPrepared.provider, [
-            listed.find((model) => model.key === key) ?? { key, upstream: {} }
-          ])
-          const model = new Model({
+          const [described] = yield* describeModels(
+            rawPrepared.kind,
+            rawPrepared.provider,
+            [listed.find((model) => model.key === key) ?? { key, upstream: {} }],
+            rawPrepared.baseUrl
+          )
+          const rawModel = new Model({
             id: uuidv7() as ModelId,
             connectionId: rawPrepared.connection.id,
             key,
@@ -4718,7 +4791,8 @@ export const layer = (options: ProvidersOptions = {}) =>
             missingSince: null,
             rowVersion: 0
           })
-          const prepared = prepareForModel(rawPrepared, model)
+          const prepared = prepareForModel(rawPrepared, rawModel)
+          const model = modelWithRuntimeShims(prepared, rawModel)
           if (isImageOnlyModel(model))
             return done(providerError("unusable", `${key} generates images only; choose a chat model to test replies`))
           const effective = resolveModel(key, model.upstream, {}, prepared.connection.compat, prepared.settings, {
@@ -5247,7 +5321,13 @@ export const layer = (options: ProvidersOptions = {}) =>
       ) =>
         Effect.gen(function* () {
           const own = yield* prepare(userId, connectionId)
-          const ownTarget = { kind: own.kind.id, api: own.api, model: modelKey, baseUrl: own.baseUrl }
+          const ownTarget = {
+            kind: own.kind.id,
+            provider: own.provider,
+            api: own.api,
+            model: modelKey,
+            baseUrl: own.baseUrl
+          }
           if (via === null || via === connectionId)
             return {
               own,
@@ -5264,7 +5344,16 @@ export const layer = (options: ProvidersOptions = {}) =>
           return {
             own,
             ownTarget,
-            remote: { prepared: other, target: { kind: other.kind.id, api: other.api, model, baseUrl: other.baseUrl } }
+            remote: {
+              prepared: other,
+              target: {
+                kind: other.kind.id,
+                provider: other.provider,
+                api: other.api,
+                model,
+                baseUrl: other.baseUrl
+              }
+            }
           }
         })
 
@@ -5382,10 +5471,31 @@ export const layer = (options: ProvidersOptions = {}) =>
               "unusable",
               `${prepared.connection.name} does not support image generation; choose an image-capable connection`
             )
-          const wireKind = imageWireOf(model, prepared.kind.id)
+          const effectiveApi = resolveEffectiveWireApi({
+            provider: prepared.provider,
+            kind: prepared.kind.id,
+            api: prepared.api,
+            key: model.key,
+            wireApi: model.overrides.settings?.wireApi ?? model.upstream.settings?.wireApi,
+            baseUrl: prepared.baseUrl,
+            supportedEndpoints: model.upstream.supportedEndpoints
+          })
+          const wireKind = imageWireOf(model, prepared.kind.id, effectiveApi)
           const adapter = registry.imageGenerators.get(wireKind)
           if (!adapter)
             return yield* providerError("unusable", `No image generation adapter is available for ${wireKind}.`)
+          const useRouterGoogleImage =
+            (wireKind === "google-gemini" || wireKind === "google-imagen") &&
+            (isUnoRouterPrepared(prepared) || isInferHubPrepared(prepared))
+          const imageBaseUrl = useRouterGoogleImage
+            ? wireBaseUrl(prepared.baseUrl, "google-generative-ai", prepared.kind.api)
+            : prepared.baseUrl
+          const imageHeaders =
+            useRouterGoogleImage &&
+            prepared.apiKey &&
+            !Object.keys(prepared.headers).some((k) => k.toLowerCase() === "authorization")
+              ? { ...prepared.headers, authorization: `Bearer ${prepared.apiKey}` }
+              : prepared.headers
           const auto = request.attribution.auto ?? null
           if (auto !== null) yield* authorizeAuto(request.userId, auto)
           const requestId = uuidv7() as LlmRequestId
@@ -5532,9 +5642,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                   }
                   return yield* adapter
                     .generate({
-                      baseUrl: prepared.baseUrl,
+                      baseUrl: imageBaseUrl,
                       apiKey: prepared.apiKey,
-                      headers: prepared.headers,
+                      headers: imageHeaders,
                       fetch: guardedFetch,
                       fetchRemoteImage: fetchExternalImageBytes,
                       scrub: prepared.scrub,

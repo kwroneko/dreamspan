@@ -106,6 +106,62 @@ import { REFUSAL_RETRY_KEYS, refusalRetryAtom } from "../decisions/data.ts"
 import { FallbackChainEditor } from "../decisions/FallbackChainEditor.tsx"
 import { useModelChoiceList } from "../chat/modelChoices.ts"
 
+/**
+ * Computes the Wire API dropdown options and effective Auto label for a multi-dialect router
+ * connection (shared by single-model and mass-edit forms and unit-tested directly).
+ */
+export const wireApiSelectOptions = (input: {
+  readonly wires: ReadonlyArray<{
+    readonly provider: string
+    readonly kind: string
+    readonly api: string
+    readonly baseUrl: string | null
+  }>
+  readonly one: Pick<Model, "key" | "upstream"> | null
+  readonly rawWire: unknown
+}): {
+  readonly currentWire: "auto" | RouterWireApi
+  readonly items: ReadonlyArray<{
+    readonly value: "auto" | RouterWireApi
+    readonly label: string
+    readonly description?: string
+  }>
+} | null => {
+  const firstWire = input.wires[0]
+  const sameRouter =
+    firstWire !== undefined && input.wires.every((w) => w.provider === firstWire.provider && w.kind === firstWire.kind)
+  const wireOptions = sameRouter ? routerWireOptions(firstWire.provider, firstWire.kind) : null
+  if (!wireOptions || !firstWire) return null
+  const currentWire =
+    typeof input.rawWire === "string" && (wireOptions as ReadonlyArray<string>).includes(input.rawWire)
+      ? (input.rawWire as RouterWireApi)
+      : ("auto" as const)
+  const autoWire = input.one
+    ? (defaultRouterWireApi({
+        provider: firstWire.provider,
+        kind: firstWire.kind,
+        api: firstWire.api,
+        key: input.one.key,
+        baseUrl: firstWire.baseUrl,
+        supportedEndpoints: input.one.upstream.supportedEndpoints
+      }) as RouterWireApi)
+    : null
+  return {
+    currentWire,
+    items: [
+      {
+        value: "auto" as const,
+        label: autoWire ? `Auto (${WIRE_API_LABELS[autoWire] ?? autoWire})` : "Auto (per model)",
+        description: "Automatically uses the model’s native wire API on this router."
+      },
+      ...wireOptions.map((api) => ({
+        value: api,
+        label: WIRE_API_LABELS[api] ?? api
+      }))
+    ]
+  }
+}
+
 /** The model settings fields a link can open at. */
 export type ModelField = "context" | "maxOutput" | "openai_max_context" | "openai_max_tokens"
 
@@ -955,14 +1011,33 @@ export function ModelFields({
     return hint === undefined ? undefined : { text: "Limited", hint }
   }
 
+  const wireApiSetting = getAt(settings, ["wireApi"])
+  const effectiveWires = knownWires.map((wire, idx) => {
+    const m = models[idx]
+    const ownWire = (m?.overrides.settings?.wireApi ?? m?.upstream.settings?.wireApi) as RouterWireApi | undefined
+    const chosenWire = typeof wireApiSetting === "string" ? (wireApiSetting as RouterWireApi) : ownWire
+    return {
+      ...wire,
+      api: resolveEffectiveWireApi({
+        provider: wire.provider,
+        kind: wire.kind,
+        api: wire.api,
+        key: wire.key,
+        wireApi: chosenWire,
+        baseUrl: wire.baseUrl,
+        supportedEndpoints: m?.upstream.supportedEndpoints
+      })
+    }
+  })
+
   // What any of the models takes (all of it while a connection is unknown).
   const sent = known
-    ? SAMPLER_KEYS.filter((key) => knownWires.some((wire) => samplersSent(wire).includes(key)))
+    ? SAMPLER_KEYS.filter((key) => effectiveWires.some((wire) => samplersSent(wire).includes(key)))
     : SAMPLER_KEYS
   const shownSamplers = SAMPLER_KEYS.filter((key) => sent.includes(key) || sampler(key) !== undefined)
   const verbosity = sampler("verbosity")
   const showVerbosity =
-    !known || knownWires.some(takesVerbosity) || (typeof verbosity === "string" && verbosity !== "auto")
+    !known || effectiveWires.some(takesVerbosity) || (typeof verbosity === "string" && verbosity !== "auto")
   const isRouter =
     !known || knownWires.some((wire) => isOpenRouterTarget(wire)) || Object.keys(routingRecord).length > 0
   const isUnoRouter =
@@ -976,28 +1051,12 @@ export function ModelFields({
     (nagaRoutingValue !== undefined && Object.keys(nagaRoutingValue).length > 0)
   const showBias =
     !known ||
-    knownWires.some((wire) => wire.api === "openai-completions") ||
+    effectiveWires.some((wire) => wire.api === "openai-completions") ||
     Object.keys(rowsOf(settings.logit_bias)).length > 0
   const effort = sampler("reasoning_effort")
   const thinkingDisplay = getAt(settings, ["thinkingDisplay"])
-  const wireApiSetting = getAt(settings, ["wireApi"])
   const showThinkingDisplay =
-    !known ||
-    knownWires.some((wire, idx) => {
-      const m = models[idx]
-      const ownWire = (m?.overrides.settings?.wireApi ?? m?.upstream.settings?.wireApi) as RouterWireApi | undefined
-      const effectiveWire = typeof wireApiSetting === "string" ? (wireApiSetting as RouterWireApi) : ownWire
-      return (
-        resolveEffectiveWireApi({
-          provider: wire.provider,
-          kind: wire.kind,
-          api: wire.api,
-          key: wire.key,
-          wireApi: effectiveWire
-        }) === "anthropic-messages"
-      )
-    }) ||
-    thinkingDisplay !== undefined
+    !known || effectiveWires.some((wire) => wire.api === "anthropic-messages") || thinkingDisplay !== undefined
   const anyAlwaysOnClaude = models.some((m) =>
     /claude-(?:(?:fable|mythos)-|(?:opus|sonnet|haiku)-5[.-][5-9]|(?:opus|sonnet|haiku)-(?:[6-9]|[1-9]\d)(?!\d))/i.test(
       m.key
@@ -1420,45 +1479,21 @@ export function ModelFields({
             </Field>
           )}
           {(() => {
-            const firstWire = knownWires[0]
-            const sameRouter =
-              firstWire !== undefined &&
-              knownWires.every((w) => w.provider === firstWire.provider && w.kind === firstWire.kind)
-            const wireOptions = sameRouter ? routerWireOptions(firstWire.provider, firstWire.kind) : null
-            if (!wireOptions || !firstWire) return null
-            const rawWire = getAt(values.settings, ["wireApi"])
-            const currentWire =
-              typeof rawWire === "string" && (wireOptions as ReadonlyArray<string>).includes(rawWire)
-                ? (rawWire as RouterWireApi)
-                : ("auto" as const)
-            const autoWire = one
-              ? (defaultRouterWireApi({
-                  provider: firstWire.provider,
-                  kind: firstWire.kind,
-                  api: firstWire.api,
-                  key: one.key
-                }) as RouterWireApi)
-              : null
-            const wireItems = [
-              {
-                value: "auto" as const,
-                label: autoWire ? `Auto (${WIRE_API_LABELS[autoWire] ?? autoWire})` : "Auto (per model)",
-                description: "Automatically uses the model’s native wire API on this router."
-              },
-              ...wireOptions.map((api) => ({
-                value: api,
-                label: WIRE_API_LABELS[api] ?? api
-              }))
-            ]
+            const wireSelect = wireApiSelectOptions({
+              wires: knownWires,
+              one,
+              rawWire: getAt(values.settings, ["wireApi"])
+            })
+            if (!wireSelect) return null
             return wrap(
               "wireApi",
               <Field
                 label="Wire API"
-                about="Which endpoint dialect to use for this model on this router. Auto picks each model’s best native wire (e.g. Anthropic Messages for Claude, Responses for OpenAI GPT-5/6+)."
+                about="Which endpoint dialect to use for this model on this router. Auto picks each model’s best native wire (e.g. Anthropic Messages for Claude, Responses for OpenAI GPT-5/6+, Gemini API for supported Gemini models)."
               >
                 <Select
-                  items={wireItems}
-                  value={currentWire}
+                  items={wireSelect.items}
+                  value={wireSelect.currentWire}
                   onValueChange={(next: "auto" | RouterWireApi) =>
                     update({
                       ...values,

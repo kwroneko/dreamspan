@@ -207,13 +207,15 @@ const withoutBreakpoints = (payload: Record<string, unknown>) => {
 }
 
 // Gemini 4 uses levels and keeps thinking on. These models are absent from pi-ai 1.0.3's catalog.
+// Matches direct Google as well as multi-dialect routers (InferHub, UnoRouter) with optional
+// router prefixes (`models/`, `google/`, `<prefix>/`, `uno.`) and suffixes (`[1m]`, `:free`).
 const googleGemini4Thinking = {
   id: "google-gemini-4-thinking-levels",
   label: "Thinking stays on, with low, medium or high effort.",
   models: "Gemini 4 except Neon and Hydrogen",
-  providers: ["google"],
+  providers: ["google", "inferhub", "unorouter"],
   apis: ["google-generative-ai"],
-  model: /^(?:models\/)?gemini-4-(?!(?:neon|hydrogen)(?:-|$))/i,
+  model: /^(?:(?:[\w.-]+\/){1,3})?(?:uno\.)?gemini-4-(?!(?:neon|hydrogen)(?:-|$|\[|:))/i,
   capabilities: {
     reasoning: true,
     vision: true,
@@ -260,9 +262,9 @@ export const builtinShims: ReadonlyArray<CompatShim> = [
     id: "google-gemini-2.5-pro-thinking-on",
     label: "Thinking stays on: this model can’t turn it off.",
     models: "Gemini 2.5 Pro",
-    providers: ["google"],
+    providers: ["google", "inferhub", "unorouter"],
     apis: ["google-generative-ai"],
-    model: /^(?:models\/)?gemini-2\.5-pro(?:-|$)/i,
+    model: /^(?:(?:[\w.-]+\/){1,3})?(?:uno\.)?gemini-2\.5-pro(?:-|$|\[|:)/i,
     capabilities: { thinkingLevels: { off: null } },
     payload: (payload) => {
       const thinking = object(object(payload.config)?.thinkingConfig)
@@ -276,7 +278,7 @@ export const builtinShims: ReadonlyArray<CompatShim> = [
     id: "google-gemini-4-xhigh-thinking-levels",
     label: "Thinking stays on, with low, medium, high or extra high effort.",
     models: "Gemini 4 Neon and Hydrogen",
-    model: /^(?:models\/)?gemini-4-(?:neon|hydrogen)(?:-|$)/i,
+    model: /^(?:(?:[\w.-]+\/){1,3})?(?:uno\.)?gemini-4-(?:neon|hydrogen)(?:-|$|\[|:)/i,
     capabilities: {
       ...googleGemini4Thinking.capabilities,
       thinkingLevels: { ...googleGemini4Thinking.capabilities.thinkingLevels, xhigh: "xhigh" }

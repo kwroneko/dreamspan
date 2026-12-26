@@ -624,7 +624,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             kind: conn.kind,
             api: kindEntry?.api ?? conn.api ?? activeModel.api,
             key: fetched.key,
-            wireApi: resolvedMeta.settings.wireApi
+            wireApi: resolvedMeta.settings.wireApi,
+            baseUrl: conn.baseUrl,
+            supportedEndpoints: fetched.upstream.supportedEndpoints
           })
           const nextModel: ModelInput = {
             ...activeModel,

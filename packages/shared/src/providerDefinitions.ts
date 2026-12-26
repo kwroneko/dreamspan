@@ -282,12 +282,14 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
   {
     id: "openrouter",
     label: "OpenRouter",
-    about: "Many providers’ models through one key. Automatically uses each model’s native wire API (Messages for Claude, Responses for OpenAI reasoning models, Chat Completions otherwise).",
+    about:
+      "Many providers’ models through one key. Automatically uses each model’s native wire API (Messages for Claude, Responses for OpenAI reasoning models, Chat Completions otherwise).",
     apis: [
       {
         id: "openrouter",
         label: "OpenRouter",
-        about: "Unified OpenRouter connection: routes Claude via Messages, OpenAI GPT-5/6+/o-series via Responses, and other models via Chat Completions (overridable per model)."
+        about:
+          "Unified OpenRouter connection: routes Claude via Messages, OpenAI GPT-5/6+/o-series via Responses, and other models via Chat Completions (overridable per model)."
       }
     ],
     baseUrl: "https://openrouter.ai/api/v1",
@@ -314,7 +316,7 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
         id: "unorouter",
         label: "UnoRouter",
         about:
-          "Unified UnoRouter connection: automatically routes OpenAI GPT-5/6+/o-series via Responses and other models via Chat Completions (overridable per model, including Messages (Anthropic))."
+          "Unified UnoRouter connection: automatically routes OpenAI GPT-5/6+/o-series via Responses, native Gemini models via Gemini API, and other models via Chat Completions (overridable per model, including Messages (Anthropic))."
       }
     ],
     baseUrl: "https://api.unorouter.com/v1",
@@ -341,7 +343,7 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
         id: "inferhub",
         label: "InferHub",
         about:
-          "Unified InferHub connection: automatically routes Claude via Messages, OpenAI GPT-5/6+/Codex via Responses, and other models via Chat Completions (overridable per model, including Gemini API)."
+          "Unified InferHub connection: automatically routes Claude via Messages, OpenAI GPT-5/6+/Codex via Responses, Gemini via Gemini API, and other models via Chat Completions (overridable per model)."
       }
     ],
     baseUrl: "https://api.inferhub.dev/v1",

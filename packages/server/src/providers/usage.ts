@@ -52,6 +52,15 @@ export const captureUsageHeaders = (headers: Headers, capture: Capture) => {
   if (hit !== null) capture.headerCacheRead = Option.getOrNull(decodeHeaderCount(hit))
   const unoReqId = headers.get("x-oneapi-request-id") ?? headers.get("x-request-id")
   if (unoReqId !== null && unoReqId.trim().length > 0) capture.upstreamRequestId = unoReqId.trim()
+  if (capture.upstream === null) {
+    const ihModel = headers.get("x-inferhub-model")?.trim()
+    const ihPublisher = headers.get("x-inferhub-publisher")?.trim()
+    const served =
+      (ihModel && ihModel.includes("/") ? ihModel : null) ??
+      (ihPublisher && ihPublisher.length > 0 ? ihPublisher : null) ??
+      (ihModel && ihModel.length > 0 ? ihModel : null)
+    if (served) capture.upstream = served
+  }
 }
 
 const record = (value: unknown) => (Predicate.isObject(value) ? (value as Record<string, unknown>) : null)
@@ -126,7 +135,12 @@ export const usageObservers: Record<string, (data: unknown, capture: Capture) =>
   "google-generative-ai": (data, capture) => {
     const event = record(data)
     const usage = record(event?.usageMetadata)
-    if (usage) capture.rawUsage = usage
+    if (usage) {
+      capture.rawUsage = { ...capture.rawUsage, ...usage }
+      const cost = reportedUsageCost(usage)
+      if (cost !== null) capture.reportedCost = cost
+    }
+    if (Predicate.isString(event?.provider) && event.provider.length > 0) capture.upstream = event.provider
     // A blocked prompt has no candidate/finish reason. Keep this provider-specific
     // feedback in the observer, so the common error path records a refusal, not EOF.
     const blocked = record(event?.promptFeedback)?.blockReason

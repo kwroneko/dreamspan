@@ -355,6 +355,7 @@ export const listUnoRouterModels = (request: ListRequest): Effect.Effect<Array<L
         !isFree && cat?.originalInputPrice != null && cat.originalOutputPrice != null
           ? { input: roundPrice(cat.originalInputPrice), output: roundPrice(cat.originalOutputPrice) }
           : undefined
+      const supportedEndpoints = endpoints.size > 0 ? [...endpoints].sort() : undefined
       const upstream: ModelUpstream = {
         ...(context !== undefined ? { context } : {}),
         ...(maxOutput !== undefined ? { maxOutput } : {}),
@@ -362,6 +363,7 @@ export const listUnoRouterModels = (request: ListRequest): Effect.Effect<Array<L
         ...(tags.has("tools") ? { tools: true } : {}),
         ...(tags.has("reasoning") ? { reasoning: true } : {}),
         ...(isImageGen ? { imageGen: true, imageWire: "openai-images" as const } : {}),
+        ...(supportedEndpoints !== undefined ? { supportedEndpoints } : {}),
         ...(price !== undefined ? { price, priceFrom: "list" as const } : {}),
         ...(originalPrice !== undefined ? { originalPrice } : {})
       }
@@ -527,8 +529,34 @@ export const fetchUnoRouterLogEntries = (
 
 // --- UnoRouter error & consent classification ----------------------------------------
 
+const googleStatusToHttp = (status: string): number | undefined => {
+  switch (status.toUpperCase()) {
+    case "INVALID_ARGUMENT":
+    case "FAILED_PRECONDITION":
+    case "OUT_OF_RANGE":
+      return 400
+    case "UNAUTHENTICATED":
+      return 401
+    case "PERMISSION_DENIED":
+      return 403
+    case "NOT_FOUND":
+      return 404
+    case "RESOURCE_EXHAUSTED":
+      return 429
+    case "UNAVAILABLE":
+      return 503
+    case "DEADLINE_EXCEEDED":
+      return 504
+    case "INTERNAL":
+      return 500
+    default:
+      return undefined
+  }
+}
+
 /**
  * Detect UnoRouter HTTP-200 error bodies (`{"error": { ... }}` with no choices/content/output/candidates).
+ * Handles both OpenAI/new-api string error codes and Google REST numeric codes + gRPC statuses.
  * Returns synthetic HTTP status + message + code when an error body was wrapped in 200 OK.
  */
 export const classifyUnoRouterHttp200Error = (
@@ -547,10 +575,17 @@ export const classifyUnoRouterHttp200Error = (
     return null
   }
   const message = str(err.message) ?? "UnoRouter upstream error"
-  const code = str(err.code) ?? str(err.type) ?? ""
+  const numericCode = num(err.code)
+  const googleStatus = str(err.status) ?? ""
+  const code =
+    str(err.code) ?? str(err.type) ?? (googleStatus || (numericCode !== undefined ? String(numericCode) : ""))
   const statusMatch = /status_code=(\d{3})/.exec(message)
   const status =
     (statusMatch ? Number(statusMatch[1]) : undefined) ??
+    (numericCode !== undefined && Number.isInteger(numericCode) && numericCode >= 400 && numericCode <= 599
+      ? numericCode
+      : undefined) ??
+    (googleStatus ? googleStatusToHttp(googleStatus) : undefined) ??
     (code === "model_not_found"
       ? 404
       : code === "consent_required" || code === "consent_business" || code === "own_purpose_objected"
@@ -572,36 +607,65 @@ export const isUnoRouterErrorEvent = (
   if (!root) return null
   const classifyReason = (
     message: string,
-    code?: string
+    code?: string,
+    numericCode?: number,
+    googleStatus?: string
   ): "refused" | "auth" | "unusable" | "rate_limited" | "context_overflow" | "bad_request" | "overloaded" => {
-    const lower = `${code ?? ""} ${message}`.toLowerCase()
+    const lower = `${code ?? ""} ${googleStatus ?? ""} ${message}`.toLowerCase()
     if (
       lower.includes("content_filter") ||
       lower.includes("content filter") ||
       lower.includes("safety") ||
+      lower.includes("prohibited_content") ||
       lower.includes("refusal") ||
       lower.includes("moderation") ||
       lower.includes("policy_violation")
     ) {
       return "refused"
     }
-    if (lower.includes("context_length") || lower.includes("context length") || lower.includes("maximum context")) {
+    if (
+      lower.includes("context_length") ||
+      lower.includes("context length") ||
+      lower.includes("maximum context") ||
+      lower.includes("exceeds the maximum number of tokens") ||
+      lower.includes("input token count")
+    ) {
       return "context_overflow"
     }
-    if (lower.includes("invalid_api_key") || lower.includes("unauthorized") || lower.includes("status_code=401")) {
+    if (
+      numericCode === 401 ||
+      numericCode === 403 ||
+      googleStatus?.toUpperCase() === "UNAUTHENTICATED" ||
+      googleStatus?.toUpperCase() === "PERMISSION_DENIED" ||
+      lower.includes("invalid_api_key") ||
+      lower.includes("unauthorized") ||
+      lower.includes("status_code=401")
+    ) {
       return "auth"
     }
     if (
+      numericCode === 402 ||
       lower.includes("insufficient_quota") ||
       lower.includes("insufficient_balance") ||
       lower.includes("status_code=402")
     ) {
       return "unusable"
     }
-    if (lower.includes("rate_limit") || lower.includes("too many requests") || lower.includes("status_code=429")) {
+    if (
+      numericCode === 429 ||
+      googleStatus?.toUpperCase() === "RESOURCE_EXHAUSTED" ||
+      lower.includes("rate_limit") ||
+      lower.includes("too many requests") ||
+      lower.includes("status_code=429")
+    ) {
       return "rate_limited"
     }
     if (
+      numericCode === 400 ||
+      numericCode === 404 ||
+      googleStatus?.toUpperCase() === "INVALID_ARGUMENT" ||
+      googleStatus?.toUpperCase() === "FAILED_PRECONDITION" ||
+      googleStatus?.toUpperCase() === "NOT_FOUND" ||
       lower.includes("invalid_request") ||
       lower.includes("bad_request") ||
       lower.includes("status_code=400") ||
@@ -614,24 +678,30 @@ export const isUnoRouterErrorEvent = (
   }
   const err = record(root.error)
   if (err) {
-    const code = str(err.code) ?? str(err.type)
+    const numericCode = num(err.code)
+    const googleStatus = str(err.status)
+    const code = str(err.code) ?? str(err.type) ?? googleStatus
     const message = str(err.message) ?? code ?? "UnoRouter stream error"
-    return { message, reason: classifyReason(message, code) }
+    return { message, reason: classifyReason(message, code, numericCode, googleStatus) }
   }
   if (root.type === "error") {
     const inner = record(root.error)
-    const code = str(inner?.code) ?? str(inner?.type)
+    const numericCode = num(inner?.code)
+    const googleStatus = str(inner?.status)
+    const code = str(inner?.code) ?? str(inner?.type) ?? googleStatus
     const message = str(inner?.message) ?? str(root.message) ?? "UnoRouter stream error"
-    return { message, reason: classifyReason(message, code) }
+    return { message, reason: classifyReason(message, code, numericCode, googleStatus) }
   }
   if (Array.isArray(root.choices)) {
     for (const choice of root.choices) {
       const c = record(choice)
       if (c?.finish_reason === "error") {
         const inner = record(c.error)
-        const code = str(inner?.code) ?? str(inner?.type)
+        const numericCode = num(inner?.code)
+        const googleStatus = str(inner?.status)
+        const code = str(inner?.code) ?? str(inner?.type) ?? googleStatus
         const message = str(inner?.message) ?? "UnoRouter stream ended with finish_reason: error"
-        return { message, reason: classifyReason(message, code) }
+        return { message, reason: classifyReason(message, code, numericCode, googleStatus) }
       }
     }
   }

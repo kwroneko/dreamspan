@@ -72,10 +72,12 @@ export const cacheIdentity = (input: {
 }): Identity => {
   const { payload, api, mode, retention, sources, end } = input
   if (mode === "none" || retention === "none" || end < 0) return empty
-  const explicit = mode === "explicit" || api === "anthropic-messages"
+  const google = api === "google-generative-ai"
+  // Native Google Gemini uses implicit prefix caching (no wire `cache_control` markers), even
+  // when a multi-dialect router connection enables `explicit` breakpoints for Claude.
+  const explicit = !google && (mode === "explicit" || api === "anthropic-messages")
   const automaticMarker =
     api === "anthropic-messages" && marker(payload.cache_control) ? payload.cache_control : undefined
-  const google = api === "google-generative-ai"
   const messageField = google ? "contents" : api === "openai-responses" ? "input" : "messages"
   if (!["google-generative-ai", "openai-responses", "openai-completions", "anthropic-messages"].includes(api))
     return empty

@@ -29,8 +29,8 @@ import { providerHeadersToRecord } from "@earendil-works/pi-ai/utils/headers"
 import { getPiUserAgent } from "@earendil-works/pi-ai/utils/pi-user-agent"
 import { sanitizeSurrogates } from "@earendil-works/pi-ai/utils/sanitize-unicode"
 import { Schema } from "effect"
-import { googleRequest } from "./googleRequest.ts"
-import { gemini4 as isGemini4, googleBudget } from "./googleThinking.ts"
+import { encodeGoogleModelResource, googleRequest } from "./googleRequest.ts"
+import { canonicalGeminiId, gemini4 as isGemini4, googleBudget } from "./googleThinking.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 
 type RestGoogleOptions = Omit<GoogleOptions, "thinking"> & {
@@ -78,11 +78,7 @@ const Chunk = Schema.StructWithRest(
   [Schema.Record(Schema.String, Schema.Unknown)]
 )
 const parseChunk = Schema.decodeUnknownSync(Schema.fromJsonString(Chunk))
-const decodeChunk = (value: string) => {
-  const chunk = parseChunk(value)
-  if (chunk.error) throw new Error(JSON.stringify({ error: chunk.error }))
-  return chunk
-}
+const decodeChunk = (value: string) => parseChunk(value)
 
 // SSE records can span arbitrary TCP chunks, and data lines can span a record.
 async function* chunks(response: Response) {
@@ -163,7 +159,8 @@ export const stream: StreamFunction<"google-generative-ai", RestGoogleOptions> =
       const normalized = collapseSystemMessages(context)
       const tools = getCurrentTools(normalized.messages)
       const system = getInitialSystemMessage(normalized.messages)
-      const strict = supportsGoogleStrictToolSampling(model.id)
+      const canonicalId = canonicalGeminiId(model.id)
+      const strict = supportsGoogleStrictToolSampling(canonicalId)
       const mode = tools.length ? resolveGoogleFunctionCallingMode(tools, options.toolChoice, strict) : undefined
       const config: Record<string, unknown> = {
         ...(options.signal ? { abortSignal: options.signal } : {}),
@@ -187,7 +184,26 @@ export const stream: StreamFunction<"google-generative-ai", RestGoogleOptions> =
             }
           : {})
       }
-      const contents = convertMessages(model, normalized)
+      // pi-ai's Google converter checks `^gemini-(\d+)` on `model.id` for Gemini 3+ tool call IDs
+      // and multimodal function responses; normalize router-prefixed IDs during conversion while
+      // preserving exact `isSameProviderAndModel` matching for thought signatures.
+      const convertModel = canonicalId === model.id ? model : { ...model, id: canonicalId }
+      const convertContext =
+        canonicalId === model.id
+          ? normalized
+          : {
+              ...normalized,
+              messages: normalized.messages.map((m) =>
+                m.role !== "assistant" || m.provider !== model.provider
+                  ? m
+                  : m.model === model.id
+                    ? { ...m, model: canonicalId }
+                    : m.model === canonicalId
+                      ? { ...m, model: `${canonicalId}\0other` }
+                      : m
+              )
+            }
+      const contents = convertMessages(convertModel, convertContext)
       // Google Gemini 3/4 rejects historical `functionCall` parts that lack a `thoughtSignature`
       // (e.g., after switching from Claude/OpenAI/DeepSeek mid-chat) unless Google's documented
       // bypass sentinel is attached. Injected post-`convertMessages` because pi-ai validates
@@ -203,7 +219,7 @@ export const stream: StreamFunction<"google-generative-ai", RestGoogleOptions> =
       const original = { model: model.id, contents, config }
       const payload = ((await options.onPayload?.(original, model)) ?? original) as typeof original
       const { model: resource, body } = googleRequest(payload)
-      const url = `${model.baseUrl.replace(/\/$/, "")}/${resource}:streamGenerateContent?alt=sse`
+      const url = `${model.baseUrl.replace(/\/$/, "")}/${encodeGoogleModelResource(resource)}:streamGenerateContent?alt=sse`
       const response = await options.fetch(url, {
         method: "POST",
         ...(options.signal ? { signal: options.signal } : {}),
@@ -239,6 +255,7 @@ export const stream: StreamFunction<"google-generative-ai", RestGoogleOptions> =
       }
       for await (const chunk of chunks(response)) {
         await options.onProviderStreamEvent?.(chunk, model)
+        if (chunk.error) throw new Error(JSON.stringify({ error: chunk.error }))
         if (chunk.responseId) output.responseId ||= chunk.responseId
         const blocked = chunk.promptFeedback?.blockReason
         if (blocked && blocked !== "BLOCK_REASON_UNSPECIFIED") {
@@ -317,11 +334,17 @@ export const stream: StreamFunction<"google-generative-ai", RestGoogleOptions> =
         }
         if (chunk.usageMetadata) {
           const u = chunk.usageMetadata
-          output.usage.input = (u.promptTokenCount ?? 0) - (u.cachedContentTokenCount ?? 0)
-          output.usage.cacheRead = u.cachedContentTokenCount ?? 0
-          output.usage.output = (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0)
-          output.usage.reasoning = u.thoughtsTokenCount ?? 0
-          output.usage.totalTokens = u.totalTokenCount ?? 0
+          if (u.promptTokenCount !== undefined || u.cachedContentTokenCount !== undefined) {
+            const prompt = u.promptTokenCount ?? output.usage.input + output.usage.cacheRead
+            const cached = u.cachedContentTokenCount ?? 0
+            output.usage.input = Math.max(0, prompt - cached)
+            output.usage.cacheRead = cached
+          }
+          if (u.candidatesTokenCount !== undefined || u.thoughtsTokenCount !== undefined) {
+            output.usage.output = (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0)
+            output.usage.reasoning = u.thoughtsTokenCount ?? 0
+          }
+          if (u.totalTokenCount !== undefined) output.usage.totalTokens = u.totalTokenCount
           calculateCost(model, output.usage)
         }
       }
@@ -353,9 +376,9 @@ export const stream: StreamFunction<"google-generative-ai", RestGoogleOptions> =
 // pi-ai 1.0.3 predates Gemini 4's thinkingLevel control and xhigh.
 const gemini4 = (model: { readonly id: string }) => isGemini4(model.id)
 const usesGoogleThinkingLevel = (model: Parameters<typeof piUsesThinkingLevel>[0]) =>
-  gemini4(model) || piUsesThinkingLevel(model)
+  gemini4(model) || piUsesThinkingLevel({ ...model, id: canonicalGeminiId(model.id) })
 const getDisabledGoogleThinkingConfig = (model: Parameters<typeof piDisabledThinkingConfig>[0]) =>
-  gemini4(model) ? { thinkingLevel: "LOW" } : piDisabledThinkingConfig(model)
+  gemini4(model) ? { thinkingLevel: "LOW" } : piDisabledThinkingConfig({ ...model, id: canonicalGeminiId(model.id) })
 
 export const streamSimple: StreamFunction<"google-generative-ai", SimpleStreamOptions> = (
   model,

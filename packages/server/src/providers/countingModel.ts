@@ -5,7 +5,12 @@
 // it, else the key without a router's `vendor/` prefix, matched against that connection's
 // models with dots and dashes alike, else the bare key as it is.
 
-const bare = (key: string) => key.replace(/^models\//, "").replace(/^[^/]+\//, "")
+const bare = (key: string) =>
+  key
+    .replace(/^models\//, "")
+    .replace(/^[^/]+\//, "")
+    .replace(/^(?:uno\.|or-)/i, "")
+    .replace(/\[[^\]]+\]$/, "")
 const loose = (key: string) => bare(key).toLowerCase().replace(/[.:_]/g, "-")
 
 export const countingModelKey = (modelKey: string, listed: ReadonlyArray<string>): string => {

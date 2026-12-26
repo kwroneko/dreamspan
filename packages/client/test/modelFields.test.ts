@@ -4,6 +4,7 @@ import type { Model, ModelId } from "@dreamspan/shared/providers.ts"
 import { expect, it } from "vitest"
 import { commonOf, copyFields, fieldsChanged, fieldsSet, massPatches } from "../src/features/connections/modelFields.ts"
 import { afterSave, draftOf } from "../src/features/connections/modelForm.ts"
+import { wireApiSelectOptions } from "../src/features/connections/ModelSettingsEditor.tsx"
 
 const model = (id: string, overrides: Model["overrides"]) => ({ id: id as ModelId, overrides }) as unknown as Model
 
@@ -116,4 +117,67 @@ it("a Save clears the typed text it saved, and keeps what was typed while it was
     drafts: { "settings.context_target": "12.5" },
     rows: { "settings.stop": [{ name: "", value: "END" }] }
   })
+})
+
+it("shows Gemini API wire options and Auto labels for UnoRouter and InferHub, respecting custom baseUrls and catalog endpoints", () => {
+  const unoDirect = wireApiSelectOptions({
+    wires: [{ provider: "unorouter", kind: "unorouter", api: "openai-completions", baseUrl: null }],
+    one: { key: "gemini-4-neon", upstream: { supportedEndpoints: ["gemini", "openai"] } },
+    rawWire: undefined
+  })!
+  expect(unoDirect.currentWire).toBe("auto")
+  expect(unoDirect.items[0]?.label).toBe("Auto (Gemini API)")
+  expect(unoDirect.items.map((item) => item.value)).toContain("google-generative-ai")
+
+  const unoOpenAiOnly = wireApiSelectOptions({
+    wires: [
+      {
+        provider: "unorouter",
+        kind: "unorouter",
+        api: "openai-completions",
+        baseUrl: "https://api.unorouter.com/v1"
+      }
+    ],
+    one: { key: "or-gemini-4-neon", upstream: { supportedEndpoints: ["openai"] } },
+    rawWire: undefined
+  })!
+  expect(unoOpenAiOnly.items[0]?.label).toBe("Auto (Chat Completions)")
+  expect(unoOpenAiOnly.items.map((item) => item.value)).toContain("google-generative-ai")
+
+  const unoCustomProxy = wireApiSelectOptions({
+    wires: [
+      {
+        provider: "unorouter",
+        kind: "unorouter",
+        api: "openai-completions",
+        baseUrl: "https://proxy.example.com/v1"
+      }
+    ],
+    one: { key: "gemini-4-neon", upstream: { supportedEndpoints: ["gemini", "openai"] } },
+    rawWire: "google-generative-ai"
+  })!
+  expect(unoCustomProxy.currentWire).toBe("google-generative-ai")
+  expect(unoCustomProxy.items[0]?.label).toBe("Auto (Chat Completions)")
+
+  const inferHub = wireApiSelectOptions({
+    wires: [{ provider: "inferhub", kind: "inferhub", api: "openai-completions", baseUrl: null }],
+    one: { key: "ag/gemini-4-hydrogen", upstream: {} },
+    rawWire: undefined
+  })!
+  expect(inferHub.items[0]?.label).toBe("Auto (Gemini API)")
+  expect(inferHub.items.map((item) => item.value)).toContain("google-generative-ai")
+
+  const openRouter = wireApiSelectOptions({
+    wires: [{ provider: "openrouter", kind: "openrouter", api: "openai-completions", baseUrl: null }],
+    one: { key: "google/gemini-4-neon", upstream: {} },
+    rawWire: undefined
+  })!
+  expect(openRouter.items.map((item) => item.value)).not.toContain("google-generative-ai")
+
+  const naga = wireApiSelectOptions({
+    wires: [{ provider: "naga", kind: "naga", api: "openai-completions", baseUrl: null }],
+    one: { key: "google/gemini-4-neon", upstream: {} },
+    rawWire: undefined
+  })!
+  expect(naga.items.map((item) => item.value)).not.toContain("google-generative-ai")
 })

@@ -93,15 +93,47 @@ const generationFields = [
   "enableEnhancedCivicAnswers"
 ]
 
+const MODEL_SEGMENT = /^[A-Za-z0-9_][\w.-]*$/
+const LAST_MODEL_SEGMENT = /^[A-Za-z0-9_](?:[\w.-]|\[[\w.-]+\])*(?::[\w.-]+)?$/
+
+/**
+ * Validates a Google Gemini model resource name, allowing multi-segment router IDs
+ * (`ag/gemini-4-hydrogen`, `free/google/gemini-3-flash`), bracketed context aliases
+ * (`gemini-4-neon[1m]`, `uno.gemini-4-neon[1m]`), and variant suffixes (`gemini-3-flash:free`)
+ * while rejecting traversal (`..`), whitespace, control characters, query/fragment delimiters,
+ * percent escapes, and URL schemes.
+ */
+export const validateGoogleModelResource = (value: unknown): string => {
+  if (typeof value !== "string" || value.length === 0 || value.includes("..")) {
+    throw new Error("Invalid Google model resource name")
+  }
+  const prefixed = /^(?:models|tunedModels)\//.test(value)
+  const rest = prefixed ? value.slice(value.indexOf("/") + 1) : value
+  const segments = rest.split("/")
+  if (segments.length < 1 || segments.length > 4) {
+    throw new Error("Invalid Google model resource name")
+  }
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!
+    const pattern = i === segments.length - 1 ? LAST_MODEL_SEGMENT : MODEL_SEGMENT
+    if (!pattern.test(seg)) throw new Error("Invalid Google model resource name")
+  }
+  return prefixed ? value : `models/${value}`
+}
+
+/**
+ * Encodes a validated Google model resource path for URLs: preserves `/` and `:` separators while
+ * percent-encoding brackets (`[` -> `%5B`, `]` -> `%5D`) for RFC 3986 path compliance.
+ */
+export const encodeGoogleModelResource = (resource: string): string =>
+  resource
+    .split("/")
+    .map((segment) => encodeURI(segment))
+    .join("/")
+
 export const googleRequest = (payload: unknown) => {
   const p = fields(payload, ["model", "contents", "config"], "parameters")
-  if (
-    typeof p.model !== "string" ||
-    !/^(?:(?:models|tunedModels)\/)?[\w.-]+(?:\/[\w.-]+){0,3}$/.test(p.model) ||
-    p.model.includes("..")
-  )
-    throw new Error("Invalid Google model resource name")
-  const model = /^(?:models|tunedModels)\//.test(p.model) ? p.model : `models/${p.model}`
+  const model = validateGoogleModelResource(p.model)
   const config = fields(
     p.config ?? {},
     [

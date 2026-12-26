@@ -1363,7 +1363,9 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           kind: c.kind,
           api: c.api,
           key: m.key,
-          wireApi: effective.settings.wireApi
+          wireApi: effective.settings.wireApi,
+          baseUrl: c.baseUrl,
+          supportedEndpoints: m.upstream.supportedEndpoints
         })
         resolvedModel = {
           openRouterResponses: effectiveApi === "openai-responses" && isOpenRouterEndpoint(c.baseUrl),

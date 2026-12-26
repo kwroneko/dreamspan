@@ -296,14 +296,17 @@ export const fetchInferHubUsage = (request: ListRequest): Effect.Effect<InferHub
     }
   })
 
-/** Parse an InferHub HTTP error or in-stream SSE error event (`error.error_class`, `error.code`, `error.source`). */
+/** Parse an InferHub HTTP error or in-stream SSE error event (`error.error_class`, `error.code`, `error.source`, or Google REST error shape). */
 export const parseInferHubErrorPayload = (status: number | null, raw: unknown): InferHubClassifiedError | null => {
   const root = record(raw)
   if (!root) return null
   const err = record(root.error)
   if (!err && root.type !== "error") return null
   const target = err ?? root
-  const code = str(target.code) ?? str(target.type) ?? ""
+  const numericCode = num(target.code)
+  const googleStatus = str(target.status)?.toUpperCase() ?? ""
+  const code =
+    str(target.code) ?? str(target.type) ?? (googleStatus || (numericCode !== undefined ? String(numericCode) : ""))
   const errorClass = str(target.error_class) ?? ""
   const source = str(target.source) ?? null
   const message = str(target.message) ?? "InferHub request failed"
@@ -311,17 +314,28 @@ export const parseInferHubErrorPayload = (status: number | null, raw: unknown): 
   const minOut = num(target.min_output_per_mtok) ?? num(root.min_output_per_mtok) ?? null
   const resolvedStatus =
     status ??
-    (errorClass === "insufficient_balance" || code === "insufficient_balance"
-      ? 402
-      : errorClass === "price_cap_unmet" || code === "no_provider_under_bid"
-        ? 422
-        : errorClass === "unauthorized"
-          ? 401
-          : errorClass === "content_refused" || errorClass === "invalid_request"
-            ? 400
-            : errorClass === "rate_limit" || code === "capacity_saturated"
-              ? 429
-              : 503)
+    (numericCode !== undefined && Number.isInteger(numericCode) && numericCode >= 400 && numericCode <= 599
+      ? numericCode
+      : errorClass === "insufficient_balance" || code === "insufficient_balance"
+        ? 402
+        : errorClass === "price_cap_unmet" || code === "no_provider_under_bid"
+          ? 422
+          : errorClass === "unauthorized" || googleStatus === "UNAUTHENTICATED"
+            ? 401
+            : googleStatus === "PERMISSION_DENIED"
+              ? 403
+              : googleStatus === "NOT_FOUND"
+                ? 404
+                : errorClass === "content_refused" ||
+                    errorClass === "invalid_request" ||
+                    googleStatus === "INVALID_ARGUMENT" ||
+                    googleStatus === "FAILED_PRECONDITION"
+                  ? 400
+                  : errorClass === "rate_limit" ||
+                      code === "capacity_saturated" ||
+                      googleStatus === "RESOURCE_EXHAUSTED"
+                    ? 429
+                    : 503)
   return {
     status: resolvedStatus,
     code,
@@ -357,6 +371,7 @@ export const wrapInferHubFetch = (
     readonly routing: EffectiveInferHubRouting
     readonly sessionId: string | null
     readonly extraExcludePrefixes?: ReadonlyArray<string> | undefined
+    readonly onUpstream?: (upstream: string) => void
     readonly onError?: (err: InferHubClassifiedError) => void
   }
 ): typeof fetch => {
@@ -395,6 +410,13 @@ export const wrapInferHubFetch = (
     }
 
     const response = await baseFetch(input, { ...init, headers })
+    const ihModel = response.headers.get("x-inferhub-model")?.trim()
+    const ihPublisher = response.headers.get("x-inferhub-publisher")?.trim()
+    const served =
+      (ihModel && inferHubUpstreamPrefix(ihModel) ? ihModel : null) ??
+      (ihPublisher && ihPublisher.length > 0 ? ihPublisher : null) ??
+      (ihModel && ihModel.length > 0 ? ihModel : null)
+    if (served) options.onUpstream?.(served)
     if (!response.ok) {
       const ct = (response.headers.get("content-type") ?? "").toLowerCase()
       if (ct.includes("application/json")) {

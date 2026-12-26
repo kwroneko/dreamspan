@@ -517,6 +517,8 @@ export const ModelUpstream = Schema.Struct({
   routes: Schema.optionalKey(Schema.Array(RouteRule)),
   /** OpenRouter's endpoint list for the model, fetched when its routing pins one provider. Kept across refreshes. */
   endpoints: Schema.optionalKey(ModelEndpoints),
+  /** Upstream-advertised endpoint types (e.g. UnoRouter `supported_endpoint_types`: `"gemini"`, `"openai"`). */
+  supportedEndpoints: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
    * Where `price` came from (spec/PRICES.md §3.1): the provider's model list, or the built-in table.
    * Absent on models stored before it was recorded: treated as built-in.
@@ -748,6 +750,7 @@ type ModelConnection = {
   readonly kind: string
   readonly api: string
   readonly provider?: string | null
+  readonly baseUrl?: string | null
 }
 
 const normalizeClaudeKey = (key: string) =>
@@ -870,8 +873,10 @@ const providerVision = (connection: ModelConnection | undefined, key: string): b
   ((connection.kind === "deepseek" && /(?:^|[./])deepseek-(?:flash|v4-flash(?:-vision-exp)?)(?:$|-)/i.test(key)) ||
     (connection.api === "anthropic-messages" &&
       /(?:^|[./])claude-(?:(?:sonnet|opus|haiku|fable|mythos)-)?[3-9](?:$|[-.@])/i.test(key)) ||
-    (connection.kind === "google" &&
-      /(?:^|[./])gemini-(?:2\.5|[3-9](?:\.\d+)?)-(?:flash|pro|argon|carbon|hydrogen|neon)(?:$|-)/i.test(key)) ||
+    ((connection.kind === "google" || connection.api === "google-generative-ai") &&
+      /(?:^|[./])gemini-(?:2\.5|[3-9](?:\.\d+)?)-(?:flash|pro|argon|carbon|helium|hydrogen|neon)(?:$|[-.:\[])/i.test(
+        key
+      )) ||
     ((connection.provider === "openai" || connection.provider === "openai-bedrock") &&
       (connection.api === "openai-completions" || connection.api === "openai-responses") &&
       openAIStructuredTools.test(key)))
@@ -902,7 +907,9 @@ export const resolveModel = (
           kind: connection.kind,
           api: connection.api,
           key,
-          wireApi: overrides.settings?.wireApi ?? listed.settings?.wireApi
+          wireApi: overrides.settings?.wireApi ?? listed.settings?.wireApi,
+          baseUrl: connection.baseUrl,
+          supportedEndpoints: listed.supportedEndpoints
         })
       }
     : undefined
@@ -1067,14 +1074,15 @@ export const imageWireOf = (
     readonly upstream: Pick<ModelUpstream, "imageWire">
     readonly overrides: Pick<ModelOverrides, "imageWire">
   },
-  connectionKind: string
+  connectionKind: string,
+  effectiveApi?: string
 ): ImageWireKind => {
   const explicit = model.overrides.imageWire ?? model.upstream.imageWire
   if (explicit) return explicit
   if (connectionKind === "novelai") return "novelai"
   if (connectionKind === "fal") return "fal"
   if (connectionKind === "openrouter" || connectionKind === "openrouter-responses") return "openrouter"
-  if (connectionKind === "google" || connectionKind === "inferhub-google") {
+  if (connectionKind === "google" || connectionKind === "inferhub-google" || effectiveApi === "google-generative-ai") {
     return /(?:^|\/)imagen-/i.test(model.key) ? "google-imagen" : "google-gemini"
   }
   return "openai-images"

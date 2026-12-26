@@ -899,7 +899,11 @@ export const googleGeminiImageAdapter: ImageGeneratorAdapter = {
   id: "google-gemini",
   generate: ({ baseUrl, apiKey, headers, fetch: fetchFn, scrub, request, signal }) =>
     Effect.gen(function* () {
-      const modelPath = `models/${encodeURIComponent(googleModelSlug(request.modelKey))}:generateContent`
+      const slug = googleModelSlug(request.modelKey)
+        .split("/")
+        .map((segment) => encodeURIComponent(segment))
+        .join("/")
+      const modelPath = `models/${slug}:generateContent`
       const url = joinUrl(baseUrl, modelPath)
       const parts: Array<Record<string, unknown>> = (request.references ?? []).map((ref) => ({
         inlineData: { mimeType: ref.mime, data: Buffer.from(ref.bytes).toString("base64") }

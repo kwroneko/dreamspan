@@ -118,18 +118,25 @@ export const documentedCachePolicy = (target: Target, payload: Record<string, un
     return null
   }
   if (provider === "unorouter") {
-    const key = model.replace(/^(?:uno\.|or-)/, "").split(":", 1)[0]!
+    const key = model
+      .replace(/^(?:models\/|uno\.|or-)/, "")
+      .replace(/\[[^\]]+\]$/, "")
+      .split(":", 1)[0]!
     if (target.api === "anthropic-messages") return policy(hour ? 3600 : 300, unoRouterSource)
     if (/^(?:anthropic\/)?claude/.test(key)) return explicit ? policy(hour ? 3600 : 300, unoRouterSource) : null
-    if (/^(?:google\/)?gemini/.test(key)) return policy(explicit ? 300 : 180, unoRouterSource)
+    if (/^(?:google\/)?gemini/.test(key))
+      return policy(target.api === "google-generative-ai" ? 180 : explicit ? 300 : 180, unoRouterSource)
     if (knownOpenAI(key)) return openaiPolicy(key, payload, unoRouterSource)
     return null
   }
   if (provider === "inferhub") {
-    const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model
+    const bare = (model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model)
+      .replace(/\[[^\]]+\]$/, "")
+      .split(":", 1)[0]!
     if (target.api === "anthropic-messages") return policy(hour ? 3600 : 300, inferHubSource)
     if (/^claude/.test(bare)) return explicit ? policy(hour ? 3600 : 300, inferHubSource) : null
-    if (/^gemini/.test(bare)) return policy(explicit ? 300 : 180, inferHubSource)
+    if (/^gemini/.test(bare))
+      return policy(target.api === "google-generative-ai" ? 180 : explicit ? 300 : 180, inferHubSource)
     if (knownOpenAI(bare)) return openaiPolicy(bare, payload, inferHubSource)
     return null
   }
@@ -227,19 +234,36 @@ export const documentedCacheMinimum = (target: Target): number | null => {
   // Google generateContent implicit caching, read 2026-11-12. No minimum is
   // inferred for unlisted models, including Flash-Lite aliases.
   if (provider === "google" && target.api === "google-generative-ai") {
-    if (/^gemini-2\.5-(?:flash|pro)(?:-\d+)?$/.test(model)) return 2048
-    if (/^gemini-(?:4-(?:argon|carbon)|3\.[68]-flash|3\.1-pro-preview)(?:-\d+)?$/.test(model)) return 4096
+    const bare = model.replace(/^models\//, "")
+    if (/^gemini-2\.5-(?:flash|pro)(?:-\d+)?$/.test(bare)) return 2048
+    if (/^gemini-(?:4-(?:argon|carbon|helium|hydrogen|neon)|3\.[68]-flash|3\.1-pro-preview)(?:-\d+)?$/.test(bare))
+      return 4096
+  }
+  const geminiRouterMinimum = (raw: string, api: string): number => {
+    const bare = raw
+      .replace(/^(?:models\/|google\/|uno\.|or-)/, "")
+      .replace(/\[[^\]]+\]$/, "")
+      .split(":", 1)[0]!
+    if (/^gemini-4-(?:argon|carbon|helium|hydrogen|neon)(?:-|$)/.test(bare)) return 4096
+    if (/^gemini-3\.[68]-flash(?:-|$)/.test(bare)) return 4096
+    if (api === "google-generative-ai" && /^gemini-2\.5-(?:flash|pro)(?:-\d+)?$/.test(bare)) return 2048
+    return /pro/.test(bare) ? 4096 : 1024
   }
   // routerSource: Gemini Pro 4,096, Flash 1,024.
   if (provider === "openrouter" && /^google\/gemini/.test(model)) return /pro/.test(model) ? 4096 : 1024
   if (provider === "unorouter") {
-    const key = model.replace(/^(?:uno\.|or-)/, "").split(":", 1)[0]!
-    if (/^(?:google\/)?gemini/.test(key)) return /pro/.test(key) ? 4096 : 1024
+    const key = model
+      .replace(/^(?:models\/|uno\.|or-)/, "")
+      .replace(/\[[^\]]+\]$/, "")
+      .split(":", 1)[0]!
+    if (/^(?:google\/)?gemini/.test(key)) return geminiRouterMinimum(key, target.api)
     if (knownOpenAI(key)) return 1024
   }
   if (provider === "inferhub" || provider === "naga") {
-    const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model
-    if (/^gemini/.test(bare)) return /pro/.test(bare) ? 4096 : 1024
+    const bare = (model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model)
+      .replace(/\[[^\]]+\]$/, "")
+      .split(":", 1)[0]!
+    if (/^gemini/.test(bare)) return geminiRouterMinimum(bare, target.api)
     if (knownOpenAI(bare)) return 1024
   }
   return null

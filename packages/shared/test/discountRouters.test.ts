@@ -11,6 +11,8 @@ import {
 } from "../src/inferhubRouting.ts"
 import { buildNagaRoutingPayload, isNagaTarget, mergeNagaRouting, nagaApiOrigin } from "../src/nagaRouting.ts"
 import { emptyPassiveStats, type RouteGuardEntry } from "../src/routeGuard.ts"
+import { defaultRouterWireApi, resolveEffectiveWireApi, routerWireOptions, wireBaseUrl } from "../src/providerWire.ts"
+import { imageWireOf, resolveModel } from "../src/providers.ts"
 import { unoRouterCatalogName } from "../src/unorouterRouting.ts"
 
 const NOW = 1_750_000_000_000
@@ -158,5 +160,167 @@ describe("UnoRouter catalog name normalization", () => {
     assert.strictEqual(unoRouterCatalogName("uno.claude-sonnet-5-5[1m]"), "claude-sonnet-5-5")
     assert.strictEqual(unoRouterCatalogName("uno.gemini-4-carbon"), "gemini-4-carbon")
     assert.strictEqual(unoRouterCatalogName("claude-opus-5-5[1m]"), "claude-opus-5-5")
+  })
+})
+
+describe("Multi-dialect router native Google Gemini wire selection & model resolution", () => {
+  it("exposes google-generative-ai on UnoRouter and InferHub, excluding OpenRouter and NagaAI", () => {
+    assert.include(routerWireOptions("unorouter", "unorouter") ?? [], "google-generative-ai")
+    assert.include(routerWireOptions("inferhub", "inferhub") ?? [], "google-generative-ai")
+    assert.notInclude(routerWireOptions("openrouter", "openrouter") ?? [], "google-generative-ai")
+    assert.notInclude(routerWireOptions("naga", "naga") ?? [], "google-generative-ai")
+  })
+
+  it("auto-selects google-generative-ai for direct UnoRouter native Gemini models and excludes aliases, OpenAI-only :free, and custom proxy baseUrls", () => {
+    const uno = (
+      key: string,
+      extra?: { readonly baseUrl?: string | null; readonly supportedEndpoints?: ReadonlyArray<string> }
+    ) =>
+      defaultRouterWireApi({
+        provider: "unorouter",
+        kind: "unorouter",
+        api: "openai-completions",
+        key,
+        ...extra
+      })
+
+    // Direct UnoRouter host (null / undefined / api.unorouter.com / unorouter.com)
+    for (const key of [
+      "gemini-4-neon",
+      "gemini-4-helium",
+      "gemini-4-hydrogen",
+      "gemini-4-carbon",
+      "gemini-4-argon",
+      "gemini-4-neon[1m]",
+      "uno.gemini-4-neon",
+      "uno.gemini-4-neon[1m]",
+      "gemini-3.8-flash",
+      "gemini-3.5-flash",
+      "gemini-3.1-pro",
+      "gemini-2.5-flash"
+    ]) {
+      assert.strictEqual(uno(key), "google-generative-ai", key)
+      assert.strictEqual(uno(key, { baseUrl: "https://api.unorouter.com/v1" }), "google-generative-ai", key)
+      assert.strictEqual(
+        uno(key, { baseUrl: "https://unorouter.com/v1", supportedEndpoints: ["gemini", "openai"] }),
+        "google-generative-ai",
+        key
+      )
+    }
+
+    // OpenRouter aliases, supplier-prefixed aliases, and OpenAI-only :free models stay on openai-completions
+    assert.strictEqual(uno("or-gemini-4-neon"), "openai-completions")
+    assert.strictEqual(uno("or-gemini-3.1-pro", { supportedEndpoints: ["openai"] }), "openai-completions")
+    assert.strictEqual(uno("uno.or-gemini-4-neon"), "openai-completions")
+    assert.strictEqual(uno("si-gemini-4-neon"), "openai-completions")
+    assert.strictEqual(uno("gemini-3-flash:free"), "openai-completions")
+    assert.strictEqual(uno("gemini-3-flash:free", { supportedEndpoints: ["openai"] }), "openai-completions")
+    assert.strictEqual(uno("gemini-3-flash:free", { supportedEndpoints: ["gemini", "openai"] }), "google-generative-ai")
+    // Catalog explicitly marking a model OpenAI-only prevents native /v1beta auto-dispatch
+    assert.strictEqual(uno("gemini-2.5-flash", { supportedEndpoints: ["openai"] }), "openai-completions")
+
+    // Custom proxy/gateway baseUrl keeps Auto on openai-completions, while explicit wireApi override still works
+    assert.strictEqual(
+      uno("gemini-4-neon", { baseUrl: "https://proxy.example.com/v1", supportedEndpoints: ["gemini", "openai"] }),
+      "openai-completions"
+    )
+    assert.strictEqual(
+      resolveEffectiveWireApi({
+        provider: "unorouter",
+        kind: "unorouter",
+        api: "openai-completions",
+        key: "gemini-4-neon",
+        baseUrl: "https://proxy.example.com/v1",
+        wireApi: "google-generative-ai"
+      }),
+      "google-generative-ai"
+    )
+    // OpenRouter stays on openai-completions even if google-generative-ai is requested
+    assert.strictEqual(
+      resolveEffectiveWireApi({
+        provider: "openrouter",
+        kind: "openrouter",
+        api: "openai-completions",
+        key: "google/gemini-4-neon",
+        wireApi: "google-generative-ai"
+      }),
+      "openai-completions"
+    )
+  })
+
+  it("adapts router base URLs across /v1, /v1beta, root, trailing slashes, and subpaths", () => {
+    assert.strictEqual(
+      wireBaseUrl("https://api.unorouter.com/v1", "google-generative-ai", "openai-completions"),
+      "https://api.unorouter.com/v1beta"
+    )
+    assert.strictEqual(
+      wireBaseUrl("https://api.unorouter.com/v1/", "google-generative-ai", "openai-completions"),
+      "https://api.unorouter.com/v1beta"
+    )
+    assert.strictEqual(
+      wireBaseUrl("https://api.unorouter.com", "google-generative-ai", "openai-completions"),
+      "https://api.unorouter.com/v1beta"
+    )
+    assert.strictEqual(
+      wireBaseUrl("https://api.inferhub.dev/v1beta", "openai-completions", "google-generative-ai"),
+      "https://api.inferhub.dev/v1"
+    )
+    assert.strictEqual(
+      wireBaseUrl("https://api.inferhub.dev/v1beta/", "anthropic-messages", "google-generative-ai"),
+      "https://api.inferhub.dev"
+    )
+    assert.strictEqual(
+      wireBaseUrl("https://proxy.example.com/uno/v1", "google-generative-ai", "openai-completions"),
+      "https://proxy.example.com/uno/v1beta"
+    )
+    assert.strictEqual(
+      wireBaseUrl("https://proxy.example.com/uno/V1BETA", "openai-responses", "google-generative-ai"),
+      "https://proxy.example.com/uno/v1"
+    )
+  })
+
+  it("applies Gemini capabilities (maxImages, vision, thinkingBinding) and imageWireOf on unified UnoRouter & InferHub", () => {
+    const unoModel = resolveModel(
+      "uno.gemini-4-helium[1m]",
+      { supportedEndpoints: ["gemini", "openai"] },
+      {},
+      {},
+      {},
+      { provider: "unorouter", kind: "unorouter", api: "openai-completions", baseUrl: "https://api.unorouter.com/v1" }
+    )
+    assert.strictEqual(unoModel.maxImages.value, 500)
+    assert.strictEqual(unoModel.maxImages.source, "provider")
+    assert.deepEqual(unoModel.vision, { value: true, source: "provider" })
+    assert.deepEqual(unoModel.thinkingBinding, { value: "unbound", source: "catalog" })
+
+    const ihModel = resolveModel(
+      "ag/gemini-4-hydrogen",
+      {},
+      {},
+      {},
+      {},
+      { provider: "inferhub", kind: "inferhub", api: "openai-completions", baseUrl: "https://api.inferhub.dev/v1" }
+    )
+    assert.strictEqual(ihModel.maxImages.value, 500)
+    assert.deepEqual(ihModel.vision, { value: true, source: "provider" })
+    assert.deepEqual(ihModel.thinkingBinding, { value: "unbound", source: "catalog" })
+
+    // Explicit openai-images stays respected; unset imageWire follows effective google-generative-ai wire
+    assert.strictEqual(
+      imageWireOf(
+        { key: "gemini-nano-banana-2.1", upstream: { imageWire: "openai-images" }, overrides: {} },
+        "unorouter",
+        "google-generative-ai"
+      ),
+      "openai-images"
+    )
+    assert.strictEqual(
+      imageWireOf({ key: "gemini-nano-banana-2.1", upstream: {}, overrides: {} }, "inferhub", "google-generative-ai"),
+      "google-gemini"
+    )
+    assert.strictEqual(
+      imageWireOf({ key: "ag/imagen-4", upstream: {}, overrides: {} }, "inferhub", "google-generative-ai"),
+      "google-imagen"
+    )
   })
 })

@@ -72,6 +72,8 @@ import {
   inferHubUpstreamsForModel,
   type InferHubCatalogModel
 } from "./inferhub.ts"
+import { encodeGoogleModelResource, validateGoogleModelResource } from "./googleRequest.ts"
+import { gemini4 as isGemini4 } from "./googleThinking.ts"
 import { type ListRequest, ModelListError } from "./modelLists.ts"
 import { applyNagaRoutingPayload, fetchNagaBalance, fetchNagaCatalog, type NagaCatalogModel } from "./naga.ts"
 import {
@@ -115,7 +117,7 @@ export interface UnoRouterConnectionContext {
   readonly userId: UserId
   readonly connectionId: ConnectionId
   readonly baseUrl: string
-  readonly wire?: "chat" | "anthropic" | undefined
+  readonly wire?: "chat" | "anthropic" | "google" | undefined
   readonly apiKey: string | null
   readonly accessToken: string | null
   readonly headers: Readonly<Record<string, string>>
@@ -146,8 +148,8 @@ interface SessionTurnState {
   readonly at: number
 }
 
-/** Parses SSE data lines from a streamed Chat Completions probe response. */
-const parseSseProbeResponse = (
+/** Parses SSE data lines (or a single JSON object fallback) from Chat Completions, Anthropic Messages, or Gemini `/v1beta` probe responses. */
+export const parseSseProbeResponse = (
   text: string
 ): {
   readonly reply: string
@@ -162,6 +164,87 @@ const parseSseProbeResponse = (
   let cached = 0
   let written = 0
 
+  const consumeChunk = (parsed: Record<string, unknown>) => {
+    const errEvent = isUnoRouterErrorEvent(parsed)
+    if (errEvent) {
+      error = errEvent.message
+      return
+    }
+    const choices = Array.isArray(parsed.choices) ? parsed.choices : []
+    for (const choice of choices) {
+      const delta = (choice as Record<string, unknown>)?.delta as Record<string, unknown> | undefined
+      if (typeof delta?.content === "string") reply += delta.content
+    }
+    // Anthropic Messages SSE deltas (`content_block_delta`).
+    if (parsed.type === "content_block_delta") {
+      const delta = parsed.delta as Record<string, unknown> | undefined
+      if (delta?.type === "text_delta" && typeof delta.text === "string") reply += delta.text
+    }
+    // Google Gemini `/v1beta` prompt block feedback & candidate text parts (skipping `thought: true`).
+    const promptFeedback = parsed.promptFeedback as Record<string, unknown> | undefined
+    const blockReason = typeof promptFeedback?.blockReason === "string" ? promptFeedback.blockReason : undefined
+    if (blockReason && blockReason !== "BLOCK_REASON_UNSPECIFIED") {
+      error = `blocked: ${blockReason}`
+    }
+    const candidates = Array.isArray(parsed.candidates) ? parsed.candidates : []
+    for (const candidate of candidates) {
+      const content = (candidate as Record<string, unknown> | undefined)?.content as Record<string, unknown> | undefined
+      const parts = Array.isArray(content?.parts) ? content.parts : []
+      for (const part of parts) {
+        const p = part as Record<string, unknown> | undefined
+        if (p?.thought === true) continue
+        if (typeof p?.text === "string") reply += p.text
+      }
+    }
+    const usageMeta = parsed.usageMetadata as Record<string, unknown> | undefined
+    if (usageMeta && typeof usageMeta === "object") {
+      const promptCount = typeof usageMeta.promptTokenCount === "number" ? usageMeta.promptTokenCount : undefined
+      const cachedCount =
+        typeof usageMeta.cachedContentTokenCount === "number" ? usageMeta.cachedContentTokenCount : undefined
+      if (cachedCount !== undefined && (cachedCount > 0 || cached === 0)) cached = cachedCount
+      if (promptCount !== undefined && (promptCount > 0 || total === 0)) total = promptCount
+    }
+    const messageObj = parsed.message as Record<string, unknown> | undefined
+    const usage = (parsed.usage ?? messageObj?.usage) as Record<string, unknown> | undefined
+    if (usage && typeof usage === "object") {
+      const promptTokens = typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : undefined
+      const anthropicInput = typeof usage.input_tokens === "number" ? usage.input_tokens : undefined
+      const details = usage.prompt_tokens_details as Record<string, unknown> | undefined
+      const inputDetails = usage.input_tokens_details as Record<string, unknown> | undefined
+      const cacheCreation = usage.cache_creation as Record<string, unknown> | undefined
+      const c5m =
+        typeof cacheCreation?.ephemeral_5m_input_tokens === "number"
+          ? cacheCreation.ephemeral_5m_input_tokens
+          : undefined
+      const c1h =
+        typeof cacheCreation?.ephemeral_1h_input_tokens === "number"
+          ? cacheCreation.ephemeral_1h_input_tokens
+          : undefined
+      const creationFromObj = c5m !== undefined || c1h !== undefined ? (c5m ?? 0) + (c1h ?? 0) : undefined
+      const cachedTokens =
+        (typeof details?.cached_tokens === "number" ? details.cached_tokens : undefined) ??
+        (typeof inputDetails?.cached_tokens === "number" ? inputDetails.cached_tokens : undefined) ??
+        (typeof usage.cache_read_input_tokens === "number" ? usage.cache_read_input_tokens : undefined)
+      const creationTokens = [
+        typeof details?.cached_creation_tokens === "number" ? details.cached_creation_tokens : undefined,
+        typeof details?.cache_write_tokens === "number" ? details.cache_write_tokens : undefined,
+        typeof inputDetails?.cache_write_tokens === "number" ? inputDetails.cache_write_tokens : undefined,
+        typeof usage.claude_cache_creation_5_m_tokens === "number" ? usage.claude_cache_creation_5_m_tokens : undefined,
+        typeof usage.cache_creation_input_tokens === "number" ? usage.cache_creation_input_tokens : undefined,
+        creationFromObj
+      ].find((v) => v !== undefined && v > 0)
+      // Never let a trailing Anthropic `message_delta` zero clobber positive `message_start` counts.
+      if (cachedTokens !== undefined && (cachedTokens > 0 || cached === 0)) cached = cachedTokens
+      if (creationTokens !== undefined && creationTokens > 0) written = creationTokens
+      if (promptTokens !== undefined && promptTokens > 0) {
+        total = promptTokens
+      } else if (anthropicInput !== undefined && (anthropicInput > 0 || total === 0)) {
+        total = Math.max(total, anthropicInput + cached + written)
+      }
+    }
+  }
+
+  let sawData = false
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim()
     if (!line.startsWith("data:")) continue
@@ -169,63 +252,18 @@ const parseSseProbeResponse = (
     if (!data || data === "[DONE]") continue
     try {
       const parsed = JSON.parse(data) as Record<string, unknown>
-      const errEvent = isUnoRouterErrorEvent(parsed)
-      if (errEvent) {
-        error = errEvent.message
-        continue
-      }
-      const choices = Array.isArray(parsed.choices) ? parsed.choices : []
-      for (const choice of choices) {
-        const delta = (choice as Record<string, unknown>)?.delta as Record<string, unknown> | undefined
-        if (typeof delta?.content === "string") reply += delta.content
-      }
-      // Anthropic Messages SSE deltas (`content_block_delta`).
-      if (parsed.type === "content_block_delta") {
-        const delta = parsed.delta as Record<string, unknown> | undefined
-        if (delta?.type === "text_delta" && typeof delta.text === "string") reply += delta.text
-      }
-      const messageObj = parsed.message as Record<string, unknown> | undefined
-      const usage = (parsed.usage ?? messageObj?.usage) as Record<string, unknown> | undefined
-      if (usage && typeof usage === "object") {
-        const promptTokens = typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : undefined
-        const anthropicInput = typeof usage.input_tokens === "number" ? usage.input_tokens : undefined
-        const details = usage.prompt_tokens_details as Record<string, unknown> | undefined
-        const inputDetails = usage.input_tokens_details as Record<string, unknown> | undefined
-        const cacheCreation = usage.cache_creation as Record<string, unknown> | undefined
-        const c5m =
-          typeof cacheCreation?.ephemeral_5m_input_tokens === "number"
-            ? cacheCreation.ephemeral_5m_input_tokens
-            : undefined
-        const c1h =
-          typeof cacheCreation?.ephemeral_1h_input_tokens === "number"
-            ? cacheCreation.ephemeral_1h_input_tokens
-            : undefined
-        const creationFromObj = c5m !== undefined || c1h !== undefined ? (c5m ?? 0) + (c1h ?? 0) : undefined
-        const cachedTokens =
-          (typeof details?.cached_tokens === "number" ? details.cached_tokens : undefined) ??
-          (typeof inputDetails?.cached_tokens === "number" ? inputDetails.cached_tokens : undefined) ??
-          (typeof usage.cache_read_input_tokens === "number" ? usage.cache_read_input_tokens : undefined)
-        const creationTokens = [
-          typeof details?.cached_creation_tokens === "number" ? details.cached_creation_tokens : undefined,
-          typeof details?.cache_write_tokens === "number" ? details.cache_write_tokens : undefined,
-          typeof inputDetails?.cache_write_tokens === "number" ? inputDetails.cache_write_tokens : undefined,
-          typeof usage.claude_cache_creation_5_m_tokens === "number"
-            ? usage.claude_cache_creation_5_m_tokens
-            : undefined,
-          typeof usage.cache_creation_input_tokens === "number" ? usage.cache_creation_input_tokens : undefined,
-          creationFromObj
-        ].find((v) => v !== undefined && v > 0)
-        // Never let a trailing Anthropic `message_delta` zero clobber positive `message_start` counts.
-        if (cachedTokens !== undefined && (cachedTokens > 0 || cached === 0)) cached = cachedTokens
-        if (creationTokens !== undefined && creationTokens > 0) written = creationTokens
-        if (promptTokens !== undefined && promptTokens > 0) {
-          total = promptTokens
-        } else if (anthropicInput !== undefined && (anthropicInput > 0 || total === 0)) {
-          total = Math.max(total, anthropicInput + cached + written)
-        }
-      }
+      sawData = true
+      consumeChunk(parsed)
     } catch {
       // Ignore malformed SSE lines.
+    }
+  }
+  if (!sawData && text.trimStart().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) consumeChunk(parsed)
+    } catch {
+      // Ignore unparseable JSON fallback.
     }
   }
   return { reply, error, total, cached, written }
@@ -605,37 +643,101 @@ export const makeRouteGuardService = (deps: {
       }
       const origin = inferHubApiOrigin(ctx.baseUrl)
       const isAnthropic = ctx.wire === "anthropic"
-      const url = isAnthropic ? `${origin}/v1/messages` : `${origin}/v1/chat/completions`
-      const wireBody = isAnthropic
+      const isGoogle = ctx.wire === "google"
+      const extractProbeText = (content: unknown): string => {
+        if (typeof content === "string") return content
+        if (!Array.isArray(content)) return ""
+        return content
+          .map((block) =>
+            block && typeof block === "object" && typeof (block as Record<string, unknown>).text === "string"
+              ? ((block as Record<string, unknown>).text as string)
+              : ""
+          )
+          .filter(Boolean)
+          .join("\n")
+      }
+      let googleResource: string | null = null
+      if (isGoogle) {
+        const targetModel = typeof body.model === "string" ? body.model : modelKey
+        try {
+          googleResource = encodeGoogleModelResource(validateGoogleModelResource(targetModel))
+        } catch {
+          return {
+            obs: {
+              total: 0,
+              cached: 0,
+              written: 0,
+              costUsdMicros: 0,
+              servedGroup: null,
+              error: `Invalid Google model resource name: ${ctx.scrub(targetModel).slice(0, 120)}`,
+              reply: null
+            },
+            consent: null
+          }
+        }
+      }
+      const url = isGoogle
+        ? `${origin}/v1beta/${googleResource!}:streamGenerateContent?alt=sse`
+        : isAnthropic
+          ? `${origin}/v1/messages`
+          : `${origin}/v1/chat/completions`
+      const wireBody = isGoogle
         ? (() => {
             const rawMessages = Array.isArray(body.messages)
               ? (body.messages as ReadonlyArray<Record<string, unknown>>)
               : []
-            const systemBlocks: Array<Record<string, unknown>> = []
-            for (const m of rawMessages) {
-              if (m.role !== "system") continue
-              if (typeof m.content === "string") {
-                systemBlocks.push({ type: "text", text: m.content })
-              } else if (Array.isArray(m.content)) {
-                for (const block of m.content) {
-                  if (block && typeof block === "object") systemBlocks.push(block as Record<string, unknown>)
-                }
-              }
-            }
-            const nonSystem = rawMessages
+            const systemTexts = rawMessages
+              .filter((m) => m.role === "system")
+              .map((m) => extractProbeText(m.content))
+              .filter((t) => t.length > 0)
+            const contents = rawMessages
               .filter((m) => m.role !== "system")
-              .map((m) => ({ role: m.role, content: m.content }))
-            return {
-              model: body.model,
-              max_tokens: body.max_tokens ?? 512,
+              .map((m) => ({
+                role: m.role === "assistant" ? "model" : "user",
+                parts: [{ text: extractProbeText(m.content) }]
+              }))
+            const targetModel = typeof body.model === "string" ? body.model : modelKey
+            const generationConfig: Record<string, unknown> = {
+              maxOutputTokens: typeof body.max_tokens === "number" ? body.max_tokens : 512,
               ...(body.temperature !== undefined ? { temperature: body.temperature } : {}),
-              ...(body.routing !== undefined ? { routing: body.routing } : {}),
-              ...(systemBlocks.length > 0 ? { system: systemBlocks } : {}),
-              messages: nonSystem,
-              stream: true
+              ...(isGemini4(targetModel) ? { thinkingConfig: { thinkingLevel: "LOW" } } : {})
+            }
+            return {
+              ...(systemTexts.length > 0 ? { systemInstruction: { parts: [{ text: systemTexts.join("\n\n") }] } } : {}),
+              contents,
+              generationConfig
             }
           })()
-        : body
+        : isAnthropic
+          ? (() => {
+              const rawMessages = Array.isArray(body.messages)
+                ? (body.messages as ReadonlyArray<Record<string, unknown>>)
+                : []
+              const systemBlocks: Array<Record<string, unknown>> = []
+              for (const m of rawMessages) {
+                if (m.role !== "system") continue
+                if (typeof m.content === "string") {
+                  systemBlocks.push({ type: "text", text: m.content })
+                } else if (Array.isArray(m.content)) {
+                  for (const block of m.content) {
+                    if (block && typeof block === "object") systemBlocks.push(block as Record<string, unknown>)
+                  }
+                }
+              }
+              const nonSystem = rawMessages
+                .filter((m) => m.role !== "system")
+                .map((m) => ({ role: m.role, content: m.content }))
+              return {
+                model: body.model,
+                max_tokens: body.max_tokens ?? 512,
+                ...(body.temperature !== undefined ? { temperature: body.temperature } : {}),
+                ...(body.routing !== undefined ? { routing: body.routing } : {}),
+                ...(systemBlocks.length > 0 ? { system: systemBlocks } : {}),
+                messages: nonSystem,
+                stream: true
+              }
+            })()
+          : body
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
 
@@ -646,6 +748,7 @@ export const makeRouteGuardService = (deps: {
             headers: {
               "content-type": "application/json",
               authorization: `Bearer ${ctx.apiKey}`,
+              ...(isGoogle && ctx.apiKey ? { "x-goog-api-key": ctx.apiKey } : {}),
               ...(isAnthropic && ctx.apiKey ? { "x-api-key": ctx.apiKey } : {}),
               ...(isAnthropic ? { "anthropic-version": "2023-06-01" } : {}),
               ...(group ? { "x-group": group } : {}),
@@ -737,7 +840,13 @@ export const makeRouteGuardService = (deps: {
       let total = sse.total
       let cached = sse.cached
       let written = sse.written
-      let servedGroup: string | null = group
+      const ihHeaderModel = res.headers.get("x-inferhub-model")?.trim() || null
+      const ihHeaderPublisher = res.headers.get("x-inferhub-publisher")?.trim() || null
+      let servedGroup: string | null =
+        group ??
+        (ihHeaderModel && inferHubUpstreamPrefix(ihHeaderModel) ? ihHeaderModel : null) ??
+        ihHeaderPublisher ??
+        ihHeaderModel
       let costUsdMicros = 0
 
       // Estimate probe cost from group price; if Access Token is configured and request id exists,
@@ -1013,7 +1122,7 @@ export const makeRouteGuardService = (deps: {
 
       const nonce = randomUUID().replace(/-/g, "")
       const prompt = buildFullCacheProbePrompt(nonce, facts)
-      const needsMarker = ctx.wire === "anthropic" || modelNeedsCacheControl(wireModelKey)
+      const needsMarker = ctx.wire !== "google" && (ctx.wire === "anthropic" || modelNeedsCacheControl(wireModelKey))
       const systemContent = needsMarker
         ? [{ type: "text", text: prompt.system, cache_control: { type: "ephemeral" } }]
         : prompt.system
