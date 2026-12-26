@@ -513,4 +513,229 @@ describe("UnoRouter listing, balance, and RouteGuard runtime", () => {
       assert.strictEqual(promoted?.passive.warmHits, 1)
     })
   )
+
+  it.live("quarantines >500-token injected preambles and cold-nonce fake cache during obedience probes", () =>
+    Effect.gen(function* () {
+      const db = makeStubDb()
+      const fetchMock: typeof fetch = async (input, init) => {
+        const url = String(input)
+        if (url.includes("/api/pricing/catalog/model")) {
+          return new Response(
+            JSON.stringify({
+              model_name: "gemini-4-neon",
+              model_ratio: 1,
+              completion_ratio: 5,
+              enable_groups: ["preamble-group", "fakecache-group"],
+              group_ratio: { "preamble-group": 0.4, "fakecache-group": 0.4 }
+            }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          )
+        }
+        const headers = new Headers(init?.headers)
+        const group = headers.get("x-group")
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+          messages?: Array<{ role: string; content: string }>
+        }
+        const sys = parsed.messages?.[0]?.content ?? ""
+        const codeWord = /Output only:\s*([A-Z]+)/.exec(sys)?.[1] ?? "OK"
+        const usage =
+          group === "preamble-group"
+            ? { prompt_tokens: 826, completion_tokens: 4 }
+            : { prompt_tokens: 240, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 180 } }
+        const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: codeWord } }], usage })}\n\ndata: [DONE]\n`
+        return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+      }
+
+      const guard = makeRouteGuardService({ reader: db.reader, writer: db.writer, now: () => NOW })
+      const ctx: UnoRouterConnectionContext = {
+        userId: USER_ID,
+        connectionId: CONN_ID,
+        baseUrl: "https://api.unorouter.com/v1",
+        apiKey: "sk-test",
+        accessToken: null,
+        headers: {},
+        fetch: fetchMock,
+        scrub: (s) => s
+      }
+
+      const preamble = yield* guard.verifyGroup({
+        ctx,
+        modelKey: "gemini-4-neon",
+        group: "preamble-group",
+        mode: "obedience",
+        isReasoning: true
+      })
+      assert.strictEqual(preamble.verdict, "ignores_system")
+      assert.strictEqual(preamble.obedience?.obeys, false)
+      assert.strictEqual(preamble.obedience?.fails, 2)
+      assert.include(preamble.reason ?? "", "826")
+
+      const fakeCache = yield* guard.verifyGroup({
+        ctx,
+        modelKey: "gemini-4-neon",
+        group: "fakecache-group",
+        mode: "obedience",
+        isReasoning: true
+      })
+      assert.strictEqual(fakeCache.verdict, "fake_cache")
+      assert.strictEqual(fakeCache.obedience?.obeys, false)
+      assert.strictEqual(fakeCache.obedience?.fails, 2)
+      assert.include(fakeCache.reason ?? "", "180 of 240")
+    })
+  )
+
+  it.live(
+    "runs inline base64 vision probes on Chat and Gemini /v1beta and catches model substitution and mixed-channel drift",
+    () =>
+      Effect.gen(function* () {
+        const db = makeStubDb()
+        let seenGoogleInlinePng = false
+        const callCounts = new Map<string, number>()
+
+        const fetchMock: typeof fetch = async (input, init) => {
+          const url = String(input)
+          if (url.includes("/api/pricing/catalog/model")) {
+            return new Response(
+              JSON.stringify({
+                model_name: "gemini-4-neon",
+                model_ratio: 1,
+                completion_ratio: 5,
+                enable_groups: ["honest-neon", "sub-258", "roulette-drift"],
+                group_ratio: { "honest-neon": 1, "sub-258": 0.5, "roulette-drift": 0.5 },
+                metadata: { supportsVision: true, isReasoning: true }
+              }),
+              { status: 200, headers: { "content-type": "application/json" } }
+            )
+          }
+          const headers = new Headers(init?.headers)
+          const group = headers.get("x-group") ?? "unknown"
+          const n = (callCounts.get(group) ?? 0) + 1
+          callCounts.set(group, n)
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+
+          if (url.includes("/v1beta/")) {
+            const contents = (parsed.contents as Array<{ parts?: Array<Record<string, unknown>> }>) ?? []
+            const allParts = contents.flatMap((c) => c.parts ?? [])
+            const hasInlinePng = allParts.some(
+              (p) =>
+                p.inlineData != null &&
+                (p.inlineData as Record<string, unknown>).mimeType === "image/png" &&
+                typeof (p.inlineData as Record<string, unknown>).data === "string"
+            )
+            if (hasInlinePng) seenGoogleInlinePng = true
+            const sysText =
+              (parsed.systemInstruction as { parts?: Array<{ text?: string }> } | undefined)?.parts?.[0]?.text ?? ""
+            const isCacheCall = sysText.length > 500
+            const word = /exactly one word:\s*([A-Z]+)/.exec(sysText)?.[1] ?? "Red"
+            const promptTokenCount = isCacheCall ? 12_000 : hasInlinePng ? 1138 : 47
+            const cachedContentTokenCount = isCacheCall && n === 2 ? 11_000 : 0
+            const chunk = {
+              candidates: [{ content: { parts: [{ text: isCacheCall ? word : hasInlinePng ? "Red" : "None" }] } }],
+              usageMetadata: { promptTokenCount, cachedContentTokenCount, candidatesTokenCount: 2 }
+            }
+            return new Response(`data: ${JSON.stringify(chunk)}\n\n`, {
+              status: 200,
+              headers: { "content-type": "text/event-stream" }
+            })
+          }
+
+          const messages = (parsed.messages as Array<{ role: string; content: unknown }>) ?? []
+          const sysMsg = messages.find((m) => m.role === "system")
+          const sysText =
+            typeof sysMsg?.content === "string"
+              ? sysMsg.content
+              : Array.isArray(sysMsg?.content)
+                ? String((sysMsg.content[0] as Record<string, unknown>)?.text ?? "")
+                : ""
+          const isCacheCall = sysText.length > 500
+          const word = /exactly one word:\s*([A-Z]+)/.exec(sysText)?.[1] ?? "OK"
+          const userContent = messages.find((m) => m.role === "user")?.content
+          const hasImage =
+            Array.isArray(userContent) && userContent.some((b) => (b as Record<string, unknown>)?.type === "image_url")
+
+          let promptTokens = 12_000
+          let cachedTokens = 0
+          const reply = isCacheCall ? word : hasImage ? "Red" : "No image"
+
+          if (group === "roulette-drift") {
+            // Cold=12000, Repeat=11963 (-37 token channel roulette shift!)
+            promptTokens = n === 1 ? 12_000 : 11_963
+            cachedTokens = 0
+          } else if (group === "sub-258") {
+            if (isCacheCall) {
+              promptTokens = 12_000
+              cachedTokens = n === 2 ? 11_000 : 0
+            } else {
+              // Substituted Gemini 2.5 vision tokenizer: 14 text -> 272 image (+258)
+              promptTokens = hasImage ? 272 : 14
+            }
+          }
+
+          const sse = `data: ${JSON.stringify({
+            choices: [{ delta: { content: reply } }],
+            usage: {
+              prompt_tokens: promptTokens,
+              completion_tokens: 4,
+              prompt_tokens_details: { cached_tokens: cachedTokens }
+            }
+          })}\n\ndata: [DONE]\n`
+          return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+        }
+
+        const guard = makeRouteGuardService({ reader: db.reader, writer: db.writer, now: () => NOW })
+        const googleCtx: UnoRouterConnectionContext = {
+          userId: USER_ID,
+          connectionId: CONN_ID,
+          baseUrl: "https://api.unorouter.com/v1beta",
+          wire: "google",
+          apiKey: "sk-test",
+          accessToken: null,
+          headers: {},
+          fetch: fetchMock,
+          scrub: (s) => s
+        }
+        const chatCtx: UnoRouterConnectionContext = {
+          ...googleCtx,
+          baseUrl: "https://api.unorouter.com/v1",
+          wire: "chat"
+        }
+
+        // 1. Honest Neon over native Gemini /v1beta sends inlineData PNG and passes with +1091 image delta
+        const honest = yield* guard.verifyGroup({
+          ctx: googleCtx,
+          modelKey: "gemini-4-neon",
+          group: "honest-neon",
+          mode: "full",
+          isReasoning: true
+        })
+        assert.isTrue(seenGoogleInlinePng)
+        assert.strictEqual(honest.verdict, "good")
+        assert.isTrue(honest.cacheProbe?.visionProbe?.ok)
+        assert.strictEqual(honest.cacheProbe?.visionProbe?.imageDelta, 1091)
+
+        // 2. Group that passes cache probe but substitutes 14 -> 272 (+258) vision is quarantined as billing
+        const sub = yield* guard.verifyGroup({
+          ctx: chatCtx,
+          modelKey: "gemini-4-neon",
+          group: "sub-258",
+          mode: "full",
+          isReasoning: true
+        })
+        assert.strictEqual(sub.verdict, "billing")
+        assert.isFalse(sub.cacheProbe?.visionProbe?.ok)
+        assert.include(sub.reason ?? "", "Gemini 4")
+
+        // 3. Mixed-channel 37-token drift on identical repeat is caught as billing without running vision calls
+        const drift = yield* guard.verifyGroup({
+          ctx: chatCtx,
+          modelKey: "gemini-4-neon",
+          group: "roulette-drift",
+          mode: "full",
+          isReasoning: true
+        })
+        assert.strictEqual(drift.verdict, "billing")
+        assert.include(drift.reason ?? "", "12000 then 11963")
+        assert.isUndefined(drift.cacheProbe?.visionProbe)
+      })
+  )
 })

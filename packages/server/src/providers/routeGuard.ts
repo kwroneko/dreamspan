@@ -3,6 +3,7 @@
 // cache/billing/refusal judging, per-chat stickiness, cooldowns, and optional
 // Access Token exact-cost log reconciliation.
 import { randomUUID } from "node:crypto"
+import { deflateSync } from "node:zlib"
 import type { ChatId } from "@dreamspan/shared/chat.ts"
 import type {
   InferHubBalance,
@@ -40,16 +41,20 @@ import {
   isHardBadVerdict,
   isPassivelyNoCache,
   judgeFullCacheProbe,
+  judgeObedienceProbeObs,
   judgePassiveBilling,
   judgePassiveColdCache,
   judgePassiveWarmCache,
+  judgeVisionProbe,
   routeFollowsSystem,
+  VISION_PROBE_PROMPT,
   type ConsentRequiredInfo,
   type ObedienceRecord,
   type ProbeCallObs,
   type RouteGuardEntry,
   type RouteGuardSpend,
-  type RouteVerdict
+  type RouteVerdict,
+  type VisionProbeRecord
 } from "@dreamspan/shared/routeGuard.ts"
 import {
   evaluateUnoRouterGroups,
@@ -100,6 +105,58 @@ const PROBE_TIMEOUT_MS = 90 * 1000
 const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000
 const SESSION_WARM_TTL_MS = 270 * 1000
 const SESSION_SEEN_TTL_MS = 10 * 60 * 1000
+
+const pngCrc32 = (buf: Uint8Array): number => {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i]!
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1))
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
+
+const makeSolidRedPngBase64 = (width: number, height: number): string => {
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const t = Buffer.from(type, "ascii")
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length, 0)
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(pngCrc32(Buffer.concat([t, data])), 0)
+    return Buffer.concat([len, t, data, crc])
+  }
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const rowSize = 1 + width * 3
+  const raw = Buffer.alloc(rowSize * height)
+  for (let y = 0; y < height; y++) {
+    const off = y * rowSize
+    raw[off] = 0
+    for (let x = 0; x < width; x++) {
+      raw[off + 1 + x * 3] = 220
+      raw[off + 2 + x * 3] = 20
+      raw[off + 3 + x * 3] = 20
+    }
+  }
+  return Buffer.concat([
+    sig,
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0))
+  ]).toString("base64")
+}
+
+/** Tiny deterministic 64x64 solid red PNG used by inline vision/model-consistency probes. */
+const VISION_PROBE_PNG_BASE64 = makeSolidRedPngBase64(64, 64)
+const VISION_PROBE_PNG_DATA_URI = `data:image/png;base64,${VISION_PROBE_PNG_BASE64}`
+
+const parseDataImageUri = (url: string): { readonly mimeType: string; readonly data: string } | null => {
+  const m = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(url)
+  return m ? { mimeType: m[1]!, data: m[2]! } : null
+}
 
 const utcDayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10)
 
@@ -690,11 +747,28 @@ export const makeRouteGuardService = (deps: {
               .filter((m) => m.role === "system")
               .map((m) => extractProbeText(m.content))
               .filter((t) => t.length > 0)
+            const toGoogleParts = (content: unknown): Array<Record<string, unknown>> => {
+              if (typeof content === "string") return [{ text: content }]
+              if (!Array.isArray(content)) return []
+              const parts: Array<Record<string, unknown>> = []
+              for (const block of content) {
+                if (!block || typeof block !== "object") continue
+                const b = block as Record<string, unknown>
+                if (typeof b.text === "string" && b.text.length > 0) {
+                  parts.push({ text: b.text })
+                } else if (b.type === "image_url") {
+                  const imgObj = b.image_url as Record<string, unknown> | undefined
+                  const parsed = typeof imgObj?.url === "string" ? parseDataImageUri(imgObj.url) : null
+                  if (parsed) parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } })
+                }
+              }
+              return parts
+            }
             const contents = rawMessages
               .filter((m) => m.role !== "system")
               .map((m) => ({
                 role: m.role === "assistant" ? "model" : "user",
-                parts: [{ text: extractProbeText(m.content) }]
+                parts: toGoogleParts(m.content)
               }))
             const targetModel = typeof body.model === "string" ? body.model : modelKey
             const generationConfig: Record<string, unknown> = {
@@ -724,9 +798,27 @@ export const makeRouteGuardService = (deps: {
                   }
                 }
               }
+              const toAnthropicContent = (content: unknown): unknown => {
+                if (!Array.isArray(content)) return content
+                return content.map((block) => {
+                  if (!block || typeof block !== "object") return block
+                  const b = block as Record<string, unknown>
+                  if (b.type === "image_url") {
+                    const imgObj = b.image_url as Record<string, unknown> | undefined
+                    const parsed = typeof imgObj?.url === "string" ? parseDataImageUri(imgObj.url) : null
+                    if (parsed) {
+                      return {
+                        type: "image",
+                        source: { type: "base64", media_type: parsed.mimeType, data: parsed.data }
+                      }
+                    }
+                  }
+                  return block
+                })
+              }
               const nonSystem = rawMessages
                 .filter((m) => m.role !== "system")
-                .map((m) => ({ role: m.role, content: m.content }))
+                .map((m) => ({ role: m.role, content: toAnthropicContent(m.content) }))
               return {
                 model: body.model,
                 max_tokens: body.max_tokens ?? 512,
@@ -1000,37 +1092,8 @@ export const makeRouteGuardService = (deps: {
         return base
       }
 
-      // Check massive injected preamble (e.g. Kiro +20K prompt) or stripped system prompt (<40t on ~150t prompt).
-      const judgeOne = (
-        res: typeof first
-      ): { readonly obeys: boolean; readonly inconclusive: boolean; readonly reason: string } => {
-        if (res.obs.total > 1000) {
-          return {
-            obeys: false,
-            inconclusive: false,
-            reason: `billed ${res.obs.total} tokens for a ~150-token prompt (injected agent prompt/preamble)`
-          }
-        }
-        if (res.obs.total > 0 && res.obs.total < 40) {
-          return {
-            obeys: false,
-            inconclusive: false,
-            reason: `billed only ${res.obs.total} tokens for a ~150-token system prompt (system prompt stripped)`
-          }
-        }
-        const reply = res.obs.reply?.trim() ?? ""
-        if (!reply) {
-          return { obeys: false, inconclusive: true, reason: "empty reply (reasoning budget exhausted)" }
-        }
-        if (!reply.toUpperCase().includes(res.codeWord)) {
-          return {
-            obeys: false,
-            inconclusive: false,
-            reason: `system prompt not followed: asked for ${res.codeWord}, got "${reply.slice(0, 60)}"`
-          }
-        }
-        return { obeys: true, inconclusive: false, reason: `followed system prompt (${res.codeWord})` }
-      }
+      // Check injected preambles (>500t), stripped system prompts (<60t), cold-nonce fake cache, and code-word compliance.
+      const judgeOne = (res: typeof first) => judgeObedienceProbeObs({ obs: res.obs, expectedCodeWord: res.codeWord })
 
       let judged = judgeOne(first)
       if (judged.inconclusive) {
@@ -1040,7 +1103,7 @@ export const makeRouteGuardService = (deps: {
 
       let fails = judged.obeys ? 0 : (base.obedience?.obeys === false ? base.obedience.fails : 0) + 1
       // Two-strike immediate confirmation so a single fluke never condemns a good group,
-      // while a genuine system-prompt dropper is caught before Turn 1 is sent.
+      // while a genuine system-prompt dropper / injected preamble / cold fake-cache scam is caught before Turn 1.
       if (!judged.obeys && fails < 2 && confirmOnFail) {
         const second = yield* runOnce()
         probeCount += 1
@@ -1064,16 +1127,17 @@ export const makeRouteGuardService = (deps: {
         probedAt: now(),
         costUsdMicros: totalCost
       }
+      const badVerdict: RouteVerdict = judged.verdict ?? "ignores_system"
       const nextVerdict: RouteVerdict =
         !judged.obeys && fails >= 2
-          ? "ignores_system"
+          ? badVerdict
           : judged.obeys && base.verdict === "ignores_system"
             ? "unknown"
             : base.verdict
       const updated: RouteGuardEntry = {
         ...base,
         verdict: nextVerdict,
-        reason: nextVerdict === "ignores_system" ? judged.reason : base.reason,
+        reason: nextVerdict === badVerdict && !judged.obeys ? judged.reason : base.reason,
         obedience,
         passive: { ...base.passive, consentRequired: null },
         updatedAt: now()
@@ -1093,6 +1157,7 @@ export const makeRouteGuardService = (deps: {
     readonly facts?: number | undefined
     readonly stopIfFakeCache?: boolean | undefined
     readonly isReasoning?: boolean | null | undefined
+    readonly supportsVision?: boolean | null | undefined
     readonly wireModelKey?: string | undefined
     readonly sendXGroup?: boolean | undefined
     readonly supplierKeyOverride?: string | null | undefined
@@ -1110,6 +1175,7 @@ export const makeRouteGuardService = (deps: {
         facts = 450,
         stopIfFakeCache = false,
         isReasoning = null,
+        supportsVision = null,
         wireModelKey = modelKey,
         sendXGroup = true,
         supplierKeyOverride,
@@ -1180,8 +1246,6 @@ export const makeRouteGuardService = (deps: {
         }
       }
 
-      yield* recordSpend(ctx.userId, ctx.connectionId, 0, 1, totalCost)
-
       const peerTotals = allModelEntries
         .filter(
           (e) =>
@@ -1194,7 +1258,7 @@ export const makeRouteGuardService = (deps: {
         )
         .map((e) => e.cacheProbe!.cold!.total)
 
-      const judged =
+      let judged =
         stopIfFakeCache && obviousFakeCache
           ? {
               verdict: "fake_cache" as RouteVerdict,
@@ -1209,6 +1273,71 @@ export const makeRouteGuardService = (deps: {
               peerTotals
             })
 
+      // Inline base64 64x64 PNG vision & model-consistency probe on vision-capable full probes
+      // (zero external URLs, catches dropped vision, hidden preambles, and non-matching vision encoders).
+      let visionProbe: VisionProbeRecord | undefined
+      if (
+        !stopIfFakeCache &&
+        supportsVision === true &&
+        !isHardBadVerdict(judged.verdict) &&
+        judged.verdict !== "error"
+      ) {
+        const textMaxTokens = isReasoning === false ? 32 : 128
+        const imageMaxTokens = isReasoning === false ? 32 : 512
+        const textBodyBase: Record<string, unknown> = {
+          model: wireModelKey,
+          max_tokens: textMaxTokens,
+          stream: true,
+          stream_options: { include_usage: true },
+          messages: [{ role: "user", content: VISION_PROBE_PROMPT }]
+        }
+        const imageBodyBase: Record<string, unknown> = {
+          model: wireModelKey,
+          max_tokens: imageMaxTokens,
+          stream: true,
+          stream_options: { include_usage: true },
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: VISION_PROBE_PROMPT },
+                { type: "image_url", image_url: { url: VISION_PROBE_PNG_DATA_URI } }
+              ]
+            }
+          ]
+        }
+        const textBody = nagaRouting ? applyNagaRoutingPayload(textBodyBase, nagaRouting) : textBodyBase
+        const imageBody = nagaRouting ? applyNagaRoutingPayload(imageBodyBase, nagaRouting) : imageBodyBase
+        const textVis = yield* executeProbeCall(ctx, wireModelKey, sendXGroup ? group : null, groupPrice, textBody, {
+          extraHeaders: probeHeaders,
+          useUnoRouterLog: sendXGroup
+        })
+        totalCost += textVis.obs.costUsdMicros
+        const imgVis = yield* executeProbeCall(ctx, wireModelKey, sendXGroup ? group : null, groupPrice, imageBody, {
+          extraHeaders: probeHeaders,
+          useUnoRouterLog: sendXGroup
+        })
+        totalCost += imgVis.obs.costUsdMicros
+        const peerDeltas = allModelEntries
+          .filter((e) => e.routeId !== group && e.cacheProbe?.visionProbe?.ok === true)
+          .map((e) => e.cacheProbe?.visionProbe?.imageDelta)
+          .filter((d): d is number => typeof d === "number" && d > 0)
+        const judgedVision = judgeVisionProbe({
+          modelKey,
+          textObs: textVis.obs,
+          imageObs: imgVis.obs,
+          peerDeltas
+        })
+        if (judgedVision) {
+          visionProbe = judgedVision
+          if (!judgedVision.ok) {
+            judged = { verdict: "billing", reason: judgedVision.reason }
+          }
+        }
+      }
+
+      yield* recordSpend(ctx.userId, ctx.connectionId, 0, 1, totalCost)
+
       const t = now()
       const updated: RouteGuardEntry = {
         ...base,
@@ -1222,7 +1351,8 @@ export const makeRouteGuardService = (deps: {
           promptChars: prompt.chars,
           costUsdMicros: totalCost,
           cold: coldRes.obs,
-          repeats
+          repeats,
+          ...(visionProbe ? { visionProbe } : {})
         },
         passive: {
           ...base.passive,
@@ -1564,7 +1694,8 @@ export const makeRouteGuardService = (deps: {
                 groupPrice: updatedTop.info.price,
                 existing: updatedTop.guard ?? undefined,
                 allModelEntries: [...modelEntries.values()],
-                isReasoning: reasoningHint
+                isReasoning: reasoningHint,
+                supportsVision: snapshot.supportsVision
               })
             )
             modelEntries.set(updated.routeId, updated)
@@ -1609,6 +1740,7 @@ export const makeRouteGuardService = (deps: {
     readonly existing: RouteGuardEntry | undefined
     readonly allModelEntries: ReadonlyArray<RouteGuardEntry>
     readonly isReasoning: boolean | null
+    readonly supportsVision?: boolean | null | undefined
     readonly wireModelKey?: string | undefined
     readonly sendXGroup?: boolean | undefined
     readonly supplierKeyOverride?: string | null | undefined
@@ -1631,7 +1763,10 @@ export const makeRouteGuardService = (deps: {
     const flightKey = `${input.keyPrefix}${input.mode}|${input.ctx.connectionId}|${input.modelKey}|${input.group}`
     return input.mode === "obedience"
       ? runProbeSingleFlight(flightKey, runObedienceProbe({ ...shared, confirmOnFail: true }))
-      : runProbeSingleFlight(flightKey, runCacheProbe({ ...shared, allModelEntries: input.allModelEntries }))
+      : runProbeSingleFlight(
+          flightKey,
+          runCacheProbe({ ...shared, allModelEntries: input.allModelEntries, supportsVision: input.supportsVision })
+        )
   }
 
   const verifyGroup: RouteGuardService["verifyGroup"] = ({ ctx, modelKey, group, mode, isReasoning = null }) =>
@@ -1651,7 +1786,8 @@ export const makeRouteGuardService = (deps: {
         groupPrice: info?.price ?? null,
         existing: allEntries.find((e) => e.routeId === group),
         allModelEntries: allEntries,
-        isReasoning: isReasoning ?? snapshot?.isReasoning ?? null
+        isReasoning: isReasoning ?? snapshot?.isReasoning ?? null,
+        supportsVision: snapshot?.supportsVision ?? null
       })
     })
 
@@ -2296,6 +2432,7 @@ export const makeRouteGuardService = (deps: {
         existing: entries.find((e) => e.routeId === routeModelKey),
         allModelEntries: entries,
         isReasoning: isReasoning ?? (cat ? cat.reasoningLevels.length > 0 : null),
+        supportsVision: cat?.modality != null ? cat.modality.toLowerCase().includes("image") : null,
         wireModelKey: routeModelKey,
         sendXGroup: false,
         supplierKeyOverride: inferHubUpstreamPrefix(routeModelKey),
@@ -2438,6 +2575,7 @@ export const makeRouteGuardService = (deps: {
         existing: entries.find((e) => e.routeId === routeId),
         allModelEntries: entries,
         isReasoning: isReasoning ?? cat?.reasoning ?? null,
+        supportsVision: cat?.vision ?? null,
         wireModelKey: modelKey,
         sendXGroup: false,
         supplierKeyOverride: null,

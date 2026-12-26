@@ -9,10 +9,13 @@ import {
   hasElevatedRefusals,
   isPassivelyNoCache,
   judgeFullCacheProbe,
+  judgeObedienceProbeObs,
   judgePassiveBilling,
   judgePassiveColdCache,
   judgePassiveWarmCache,
+  judgeVisionProbe,
   routeFollowsSystem,
+  type ProbeCallObs,
   type RouteGuardEntry
 } from "../src/routeGuard.ts"
 
@@ -212,6 +215,121 @@ describe("RouteGuard full cache probe judge & prompt builders", () => {
       peerTotals: [4000, 4100]
     })
     assert.strictEqual(billing.verdict, "billing")
+
+    // Mixed-channel rotation causing a 37-token prompt shift on an identical repeat is caught as billing
+    const mixedChannel = judgeFullCacheProbe({
+      cold: { total: 4865, cached: 0, written: 0, costUsdMicros: 100, servedGroup: "g1", error: null, reply: "MARBLE" },
+      repeats: [
+        { total: 4828, cached: 0, written: 0, costUsdMicros: 100, servedGroup: "g1", error: null, reply: "MARBLE" }
+      ],
+      requestedGroup: "g1",
+      promptChars: 16_000,
+      expectedCodeWord: "MARBLE",
+      peerTotals: []
+    })
+    assert.strictEqual(mixedChannel.verdict, "billing")
+    assert.include(mixedChannel.reason, "4865 then 4828")
+  })
+
+  it("judges obedience probes for tightened injected preambles, stripped prompts, and cold-nonce fake cache", () => {
+    const obs = (overrides: Partial<ProbeCallObs>): ProbeCallObs => ({
+      total: 245,
+      cached: 0,
+      written: 0,
+      costUsdMicros: 20,
+      servedGroup: "g1",
+      error: null,
+      reply: "PELICAN",
+      ...overrides
+    })
+    assert.isTrue(judgeObedienceProbeObs({ obs: obs({ total: 249 }), expectedCodeWord: "PELICAN" }).obeys)
+    const injected = judgeObedienceProbeObs({ obs: obs({ total: 826 }), expectedCodeWord: "PELICAN" })
+    assert.isFalse(injected.obeys)
+    assert.strictEqual(injected.verdict, "ignores_system")
+    const stripped = judgeObedienceProbeObs({ obs: obs({ total: 47 }), expectedCodeWord: "PELICAN" })
+    assert.isFalse(stripped.obeys)
+    assert.strictEqual(stripped.verdict, "ignores_system")
+    const fakeCache = judgeObedienceProbeObs({ obs: obs({ total: 245, cached: 180 }), expectedCodeWord: "PELICAN" })
+    assert.isFalse(fakeCache.obeys)
+    assert.strictEqual(fakeCache.verdict, "fake_cache")
+    const empty = judgeObedienceProbeObs({ obs: obs({ reply: "" }), expectedCodeWord: "PELICAN" })
+    assert.isTrue(empty.inconclusive)
+  })
+
+  it("judges inline vision probes for dropped images, injected preambles, Gemini 4 framing/deltas, and peer divergence", () => {
+    const obs = (overrides: Partial<ProbeCallObs>): ProbeCallObs => ({
+      total: 47,
+      cached: 0,
+      written: 0,
+      costUsdMicros: 10,
+      servedGroup: "g1",
+      error: null,
+      reply: "Red",
+      ...overrides
+    })
+    // Genuine Gemini 4 Neon: 47 text -> 1138 with image (+1091)
+    const goodNeon = judgeVisionProbe({
+      modelKey: "gemini-4-neon",
+      textObs: obs({ total: 47, reply: "No image" }),
+      imageObs: obs({ total: 1138, reply: "Red" })
+    })
+    assert.isTrue(goodNeon?.ok)
+    assert.strictEqual(goodNeon?.imageDelta, 1091)
+
+    // Substituted Gemini 2.5 / non-Neon: 14 text -> 272 image (+258)
+    const subNeon = judgeVisionProbe({
+      modelKey: "uno.gemini-4-neon[1m]",
+      textObs: obs({ total: 14, reply: "No image" }),
+      imageObs: obs({ total: 272, reply: "Red" })
+    })
+    assert.isFalse(subNeon?.ok)
+    assert.include(subNeon?.reason ?? "", "Gemini 4")
+
+    // Gemini 4 text count okay, but +390 image delta still caught
+    const lowDelta = judgeVisionProbe({
+      modelKey: "gemini-4-neon",
+      textObs: obs({ total: 47, reply: "No image" }),
+      imageObs: obs({ total: 437, reply: "Red" })
+    })
+    assert.isFalse(lowDelta?.ok)
+    assert.include(lowDelta?.reason ?? "", "390 image tokens")
+
+    // Dropped vision ("No image was attached")
+    const dropped = judgeVisionProbe({
+      modelKey: "claude-sonnet-5-5",
+      textObs: obs({ total: 18, reply: "No image" }),
+      imageObs: obs({ total: 18, reply: "No image was attached to your message." })
+    })
+    assert.isFalse(dropped?.ok)
+    assert.include(dropped?.reason ?? "", "expected RED")
+
+    // Injected preamble on bare 12-word user prompt
+    const preamble = judgeVisionProbe({
+      modelKey: "claude-sonnet-5-5",
+      textObs: obs({ total: 826, reply: "No image" }),
+      imageObs: obs({ total: 1946, reply: "Red" })
+    })
+    assert.isFalse(preamble?.ok)
+    assert.include(preamble?.reason ?? "", "injected preamble")
+
+    // Generic peer-median divergence on non-Gemini model
+    const peerMismatch = judgeVisionProbe({
+      modelKey: "claude-sonnet-5-5",
+      textObs: obs({ total: 20, reply: "No image" }),
+      imageObs: obs({ total: 120, reply: "Red" }),
+      peerDeltas: [1050, 1080]
+    })
+    assert.isFalse(peerMismatch?.ok)
+    assert.include(peerMismatch?.reason ?? "", "peer groups")
+
+    // Transient error is inconclusive (never quarantines)
+    assert.isNull(
+      judgeVisionProbe({
+        modelKey: "gemini-4-neon",
+        textObs: obs({ total: 47 }),
+        imageObs: obs({ error: "HTTP 503", reply: null })
+      })
+    )
   })
 
   it("builds deterministic non-empty obedience and cache probe prompts", () => {

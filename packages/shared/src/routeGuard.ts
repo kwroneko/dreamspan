@@ -63,9 +63,7 @@ export const dedupeStrings = (
 }
 
 /** Retain only finite numeric fields from a price-cap object, returning null when empty. */
-export const cleanPriceCaps = <T extends Record<string, number | undefined>>(
-  value: T | null | undefined
-): T | null => {
+export const cleanPriceCaps = <T extends Record<string, number | undefined>>(value: T | null | undefined): T | null => {
   if (!value) return null
   const out: Record<string, number> = {}
   for (const [k, v] of Object.entries(value)) {
@@ -98,6 +96,17 @@ export const ProbeCallObs = Schema.Struct({
 })
 export type ProbeCallObs = typeof ProbeCallObs.Type
 
+/** Result of the inline base64 vision & model-consistency probe run with a full probe. */
+export const VisionProbeRecord = Schema.Struct({
+  ok: Schema.Boolean,
+  reason: Schema.String,
+  textTokens: Schema.NullOr(Schema.Int),
+  imageTokens: Schema.NullOr(Schema.Int),
+  imageDelta: Schema.NullOr(Schema.Int),
+  reply: Schema.optionalKey(Schema.NullOr(Schema.String))
+})
+export type VisionProbeRecord = typeof VisionProbeRecord.Type
+
 /** Result of a full cold+repeat cache & billing probe (or passive promotion). */
 export const CacheProbeRecord = Schema.Struct({
   verdict: RouteVerdict,
@@ -108,7 +117,8 @@ export const CacheProbeRecord = Schema.Struct({
   promptChars: Schema.optionalKey(Schema.Int),
   costUsdMicros: Schema.Int,
   cold: Schema.optionalKey(ProbeCallObs),
-  repeats: Schema.optionalKey(Schema.Array(ProbeCallObs))
+  repeats: Schema.optionalKey(Schema.Array(ProbeCallObs)),
+  visionProbe: Schema.optionalKey(VisionProbeRecord)
 })
 export type CacheProbeRecord = typeof CacheProbeRecord.Type
 
@@ -357,11 +367,12 @@ export const judgeFullCacheProbe = (input: {
       reason: `billed ${cold.total} tokens for ${promptChars} characters`
     }
   }
+  const maxIdenticalDrift = Math.min(20, Math.max(8, Math.floor(0.01 * Math.max(1, cold.total))))
   for (const repeat of repeats) {
-    if (Math.abs(repeat.total - cold.total) > 0.02 * Math.max(1, cold.total)) {
+    if (Math.abs(repeat.total - cold.total) > maxIdenticalDrift) {
       return {
         verdict: "billing",
-        reason: `identical prompt billed ${cold.total} then ${repeat.total} tokens`
+        reason: `identical prompt billed ${cold.total} then ${repeat.total} tokens (inconsistent billing or mixed upstream channels)`
       }
     }
   }
@@ -442,6 +453,164 @@ export const buildSmallObediencePrompt = (nonce: string): { readonly system: str
     `Output only: ${codeWord}`
   ].join(" ")
   return { system, codeWord }
+}
+
+/**
+ * Judge a single ~150-token obedience probe observation: catches injected agent preambles (>500t),
+ * stripped system prompts (<60t), impossible cold-nonce cache hits, and unfollowed code words.
+ */
+export const judgeObedienceProbeObs = (input: {
+  readonly obs: ProbeCallObs
+  readonly expectedCodeWord: string
+}): {
+  readonly obeys: boolean
+  readonly verdict: "ignores_system" | "fake_cache" | null
+  readonly inconclusive: boolean
+  readonly reason: string
+} => {
+  const { obs, expectedCodeWord } = input
+  if (obs.total > 500) {
+    return {
+      obeys: false,
+      verdict: "ignores_system",
+      inconclusive: false,
+      reason: `billed ${obs.total} tokens for a ~150-token prompt (injected agent prompt/preamble)`
+    }
+  }
+  if (obs.total > 0 && obs.total < 60) {
+    return {
+      obeys: false,
+      verdict: "ignores_system",
+      inconclusive: false,
+      reason: `billed only ${obs.total} tokens for a ~150-token system prompt (system prompt stripped)`
+    }
+  }
+  const coldCacheFloor = Math.max(128, Math.floor(obs.total * 0.25))
+  if (obs.total > 0 && obs.cached > coldCacheFloor) {
+    return {
+      obeys: false,
+      verdict: "fake_cache",
+      inconclusive: false,
+      reason: `reported ${obs.cached} of ${obs.total} tokens cached on a fresh random-nonce obedience prompt`
+    }
+  }
+  const reply = obs.reply?.trim() ?? ""
+  if (!reply) {
+    return { obeys: false, verdict: null, inconclusive: true, reason: "empty reply (reasoning budget exhausted)" }
+  }
+  if (!reply.toUpperCase().includes(expectedCodeWord.toUpperCase())) {
+    return {
+      obeys: false,
+      verdict: "ignores_system",
+      inconclusive: false,
+      reason: `system prompt not followed: asked for ${expectedCodeWord}, got "${reply.slice(0, 60)}"`
+    }
+  }
+  return { obeys: true, verdict: null, inconclusive: false, reason: `followed system prompt (${expectedCodeWord})` }
+}
+
+/** Fixed 12-word prompt paired with a deterministic 64x64 inline red PNG in full vision probes. */
+export const VISION_PROBE_PROMPT = "What single color fills this image? Reply with one word only."
+
+const isGemini4VisionModel = (modelKey: string): boolean => {
+  const bare = modelKey
+    .trim()
+    .toLowerCase()
+    .replace(/^uno\./, "")
+    .replace(/^or-/, "")
+    .split("/")
+    .at(-1)!
+  return /^gemini-(?:4-(?:neon|hydrogen|carbon|argon|helium)|helium)(?:$|[-.:\[])/.test(bare)
+}
+
+/**
+ * Judge an inline base64 64x64 red-PNG vision & model-consistency probe (paired text-only + image).
+ * Returns `null` when inconclusive (transient errors or empty reasoning-exhausted reply).
+ */
+export const judgeVisionProbe = (input: {
+  readonly modelKey: string
+  readonly textObs: ProbeCallObs
+  readonly imageObs: ProbeCallObs
+  readonly peerDeltas?: ReadonlyArray<number> | undefined
+}): VisionProbeRecord | null => {
+  const { modelKey, textObs, imageObs, peerDeltas = [] } = input
+  if (textObs.error !== null || imageObs.error !== null) return null
+  const reply = imageObs.reply?.trim() ?? ""
+  if (!reply) return null
+
+  const textTokens = textObs.total > 0 ? textObs.total : null
+  const imageTokens = imageObs.total > 0 ? imageObs.total : null
+  const imageDelta = textTokens !== null && imageTokens !== null ? imageTokens - textTokens : null
+
+  if (!/\bRED\b/i.test(reply)) {
+    return {
+      ok: false,
+      reason: `vision probe failed: expected RED for inline red image, got "${reply.slice(0, 60)}"`,
+      textTokens,
+      imageTokens,
+      imageDelta,
+      reply: reply.slice(0, 80)
+    }
+  }
+
+  if (textTokens !== null && textTokens > 350) {
+    return {
+      ok: false,
+      reason: `vision probe billed ${textTokens} tokens for a 12-word prompt (injected preamble)`,
+      textTokens,
+      imageTokens,
+      imageDelta,
+      reply: reply.slice(0, 80)
+    }
+  }
+
+  if (isGemini4VisionModel(modelKey)) {
+    if (textTokens !== null && textTokens < 25) {
+      return {
+        ok: false,
+        reason: `vision probe billed only ${textTokens} text tokens (expected ~47 for Gemini 4; possible model substitution)`,
+        textTokens,
+        imageTokens,
+        imageDelta,
+        reply: reply.slice(0, 80)
+      }
+    }
+    if (imageDelta !== null && imageDelta < 800) {
+      return {
+        ok: false,
+        reason: `vision probe added only ${imageDelta} image tokens (expected ~1091 for Gemini 4; possible model substitution)`,
+        textTokens,
+        imageTokens,
+        imageDelta,
+        reply: reply.slice(0, 80)
+      }
+    }
+  }
+
+  const validPeers = peerDeltas.filter((d) => Number.isFinite(d) && d > 0).sort((a, b) => a - b)
+  if (imageDelta !== null && validPeers.length >= 2) {
+    const median = validPeers[Math.floor(validPeers.length / 2)]!
+    if (median >= 200 && (imageDelta < 0.65 * median || imageDelta > 1.35 * median)) {
+      return {
+        ok: false,
+        reason: `vision probe added ${imageDelta} image tokens where peer groups add ~${median} (possible model substitution)`,
+        textTokens,
+        imageTokens,
+        imageDelta,
+        reply: reply.slice(0, 80)
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    reason:
+      imageDelta !== null ? `vision probe passed (RED, +${imageDelta} image tokens)` : "vision probe passed (RED)",
+    textTokens,
+    imageTokens,
+    imageDelta,
+    reply: reply.slice(0, 80)
+  }
 }
 
 /** Build a ~12K-token full cache/billing verification prompt starting with a fresh nonce. */

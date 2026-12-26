@@ -225,7 +225,10 @@ describe("UnoRouter built-in blocklist", () => {
   const evaluate = (settings: UnoRouterRouting = {}) =>
     evaluateUnoRouterGroups({ ...input, routing: mergeUnoRouterRouting(settings, undefined).effective })
   it("applies only the exact Neon groups, before pricing, stickiness, pins and failover", () => {
-    assert.strictEqual(new Set(unoRouterBuiltInBlocks.map((r) => r.group)).size, 13)
+    assert.strictEqual(new Set(unoRouterBuiltInBlocks.map((r) => r.group)).size, 16)
+    for (const added of ["a7-supplier-id-1997-7334", "Gemini-pol-3", "key-pol"]) {
+      assert.isTrue(unoRouterBuiltInBlocks.some((r) => r.supplier === added && r.model === "gemini-4-neon"))
+    }
     const routing = mergeUnoRouterRouting(
       { protection: "off", ignore: ["vertex-global"] },
       { ignoreMode: "replace" }

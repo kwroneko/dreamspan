@@ -200,12 +200,15 @@ export const unoRouterBuiltInBlocks = [
   "gemini-rapi1",
   "gemini-anti-pol",
   "Gemini-pol",
+  "Gemini-pol-3",
+  "key-pol",
   "GeminiUltra-cent",
   "zhen1",
   "a7-supplier-id-1251-5971",
   "Gemini-Vertex-4-ddt1",
   "a7-supplier-id-2220-7472",
   "a7-supplier-id-1844-7303",
+  "a7-supplier-id-1997-7334",
   "a7-supplier-id-1176-5496"
 ].map((supplier) => ({ model: "gemini-4-neon", supplier, group: supplier + "-gemini-4-neon" }))
 
