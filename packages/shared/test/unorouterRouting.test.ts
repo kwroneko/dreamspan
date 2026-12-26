@@ -224,14 +224,16 @@ describe("UnoRouter built-in blocklist", () => {
   }
   const evaluate = (settings: UnoRouterRouting = {}) =>
     evaluateUnoRouterGroups({ ...input, routing: mergeUnoRouterRouting(settings, undefined).effective })
-  it("applies only the exact Neon groups, before pricing, stickiness, pins and failover", () => {
-    assert.strictEqual(new Set(unoRouterBuiltInBlocks.map((r) => r.group)).size, 14)
+  it("applies only the exact listed model/group pairs, before pricing, stickiness, pins and failover", () => {
+    assert.strictEqual(new Set(unoRouterBuiltInBlocks.map((r) => r.group)).size, 22)
     assert.isTrue(
       unoRouterBuiltInBlocks.some((r) => r.supplier === "a7-supplier-id-1997-7334" && r.model === "gemini-4-neon")
     )
     for (const unblocked of ["Gemini-pol-3", "key-pol"]) {
       assert.isFalse(unoRouterBuiltInBlocks.some((r) => r.supplier === unblocked && r.model === "gemini-4-neon"))
     }
+    const neonRules = unoRouterBuiltInBlocks.filter((r) => r.model === "gemini-4-neon")
+    assert.strictEqual(neonRules.length, 14)
     const routing = mergeUnoRouterRouting(
       { protection: "off", ignore: ["vertex-global"] },
       { ignoreMode: "replace" }
@@ -239,10 +241,7 @@ describe("UnoRouter built-in blocklist", () => {
     const result = evaluateUnoRouterGroups({
       ...input,
       routing,
-      groups: [
-        ...unoRouterBuiltInBlocks.map((r) => makeGroup({ group: r.group, supplierKey: r.supplier, ratio: 0.1 })),
-        makeGroup()
-      ]
+      groups: [...neonRules.map((r) => makeGroup({ group: r.group, supplierKey: r.supplier, ratio: 0.1 })), makeGroup()]
     })
     assert.deepEqual(
       result.orderedCandidates.map((r) => r.info.group),
@@ -258,6 +257,48 @@ describe("UnoRouter built-in blocklist", () => {
     ]) {
       assert.isNull(evaluateUnoRouterGroups({ ...input, ...changes, routing }).groups[0]!.builtInStatus)
     }
+
+    // Claude 5.x built-in blocks match exact hyphenated/dotted catalog group IDs and respect connection exceptions
+    assert.strictEqual(unoRouterSupplierKey("claude-fish-claude-opus-5-6", "claude-opus-5.6"), "claude-fish")
+    const claudeOpusEval = evaluateUnoRouterGroups({
+      modelKey: "claude-opus-5.6[1m]",
+      groups: [
+        makeGroup({ group: "claude-fish-claude-opus-5-6", supplierKey: "claude-fish", ratio: 0.5 }),
+        makeGroup({ group: "claudemax-fish-claude-opus-5-6", supplierKey: "claudemax-fish", ratio: 0.8 }),
+        makeGroup({ group: "CC-pol-claude-opus-5-6", supplierKey: "CC-pol", ratio: 0.63 })
+      ],
+      routing: mergeUnoRouterRouting(undefined, undefined).effective,
+      guards: new Map(),
+      now: NOW
+    })
+    assert.deepEqual(
+      claudeOpusEval.orderedCandidates.map((r) => r.info.group),
+      ["CC-pol-claude-opus-5-6"]
+    )
+    const opusStatus = (g: string) => claudeOpusEval.groups.find((r) => r.info.group === g)?.builtInStatus
+    assert.strictEqual(opusStatus("claude-fish-claude-opus-5-6"), "blocked")
+    assert.strictEqual(opusStatus("claudemax-fish-claude-opus-5-6"), "blocked")
+    assert.isNull(opusStatus("CC-pol-claude-opus-5-6"))
+    // Connection-level exception on claude-fish unblocks both claude-opus-5.6 and claude-sonnet-5-6
+    const connExc = mergeUnoRouterRouting({ builtInExceptions: ["claude-fish"] }, undefined).effective
+    const sonnetEval = evaluateUnoRouterGroups({
+      modelKey: "claude-sonnet-5-6",
+      groups: [
+        makeGroup({ group: "claude-fish-claude-sonnet-5-6", supplierKey: "claude-fish", ratio: 0.5 }),
+        makeGroup({ group: "default-fish-claude-sonnet-5-6", supplierKey: "default-fish", ratio: 0.99 })
+      ],
+      routing: connExc,
+      guards: new Map(),
+      now: NOW
+    })
+    assert.strictEqual(
+      sonnetEval.groups.find((r) => r.info.group === "claude-fish-claude-sonnet-5-6")?.builtInStatus,
+      "connection"
+    )
+    assert.strictEqual(
+      sonnetEval.groups.find((r) => r.info.group === "default-fish-claude-sonnet-5-6")?.builtInStatus,
+      "blocked"
+    )
   })
   it("preserves user rules and quarantine when exceptions lift the default", () => {
     assert.strictEqual(evaluate().groups[0]!.builtInStatus, "blocked")

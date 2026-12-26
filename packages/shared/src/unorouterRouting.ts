@@ -194,21 +194,38 @@ export const unoRouterCatalogName = (modelKey: string): string => {
 /** Maintainer recommendations are specific to a catalog model and its exact group IDs.
  * Never use prefix matching here, or copy these into either user ignore list. */
 export const unoRouterBuiltInBlocks = [
-  "a7-supplier-id-2687-7904",
-  "a7-supplier-id-2688-7903",
-  "Gemini-AG-7-ddt1",
-  "gemini-rapi1",
-  "gemini-anti-pol",
-  "Gemini-pol",
-  "GeminiUltra-cent",
-  "zhen1",
-  "a7-supplier-id-1251-5971",
-  "Gemini-Vertex-4-ddt1",
-  "a7-supplier-id-2220-7472",
-  "a7-supplier-id-1844-7303",
-  "a7-supplier-id-1997-7334",
-  "a7-supplier-id-1176-5496"
-].map((supplier) => ({ model: "gemini-4-neon", supplier, group: supplier + "-gemini-4-neon" }))
+  ...[
+    "a7-supplier-id-2687-7904",
+    "a7-supplier-id-2688-7903",
+    "Gemini-AG-7-ddt1",
+    "gemini-rapi1",
+    "gemini-anti-pol",
+    "Gemini-pol",
+    "GeminiUltra-cent",
+    "zhen1",
+    "a7-supplier-id-1251-5971",
+    "Gemini-Vertex-4-ddt1",
+    "a7-supplier-id-2220-7472",
+    "a7-supplier-id-1844-7303",
+    "a7-supplier-id-1997-7334",
+    "a7-supplier-id-1176-5496"
+  ].map((supplier) => ({ model: "gemini-4-neon", supplier, group: supplier + "-gemini-4-neon" })),
+  ...["a7-supplier-id-75-8108", "a7-supplier-id-2579-7797", "a7-supplier-id-169-687"].map((supplier) => ({
+    model: "claude-opus-5.5",
+    supplier,
+    group: supplier + "-claude-opus-5.5"
+  })),
+  ...["claude-fish", "claudemax-fish", "default-fish"].map((supplier) => ({
+    model: "claude-sonnet-5-6",
+    supplier,
+    group: supplier + "-claude-sonnet-5-6"
+  })),
+  ...["claude-fish", "claudemax-fish"].map((supplier) => ({
+    model: "claude-opus-5.6",
+    supplier,
+    group: supplier + "-claude-opus-5-6"
+  }))
+]
 
 export const UnoRouterBuiltInStatus = Schema.Literals(["blocked", "model", "connection", "auto", "disabled"])
 export type UnoRouterBuiltInStatus = typeof UnoRouterBuiltInStatus.Type
@@ -245,9 +262,10 @@ export const unoRouterBlockReason = "Blocked by Dreamspan"
  */
 export const unoRouterSupplierKey = (group: string, modelKey: string): string | null => {
   const base = unoRouterCatalogName(modelKey)
-  const suffix = `-${base}`
-  if (group.length > suffix.length && group.endsWith(suffix)) {
-    return group.slice(0, -suffix.length)
+  for (const suffix of [`-${base}`, `-${base.replace(/\./g, "-")}`]) {
+    if (group.length > suffix.length && group.endsWith(suffix)) {
+      return group.slice(0, -suffix.length)
+    }
   }
   const match = /^(a7-supplier-id-\d+-\d+|a7-[a-z0-9-]+?-\d+)-/i.exec(group)
   return match?.[1] ?? null
@@ -258,8 +276,11 @@ export const shortUnoRouterGroup = (group: string, modelKey?: string): string =>
   let out = group.replace(/^a7-supplier-id-/, "")
   if (modelKey) {
     const base = unoRouterCatalogName(modelKey)
-    if (out.endsWith(`-${base}`) && out.length > base.length + 1) {
-      out = out.slice(0, -(base.length + 1))
+    for (const suffix of [`-${base}`, `-${base.replace(/\./g, "-")}`]) {
+      if (out.endsWith(suffix) && out.length > suffix.length) {
+        out = out.slice(0, -suffix.length)
+        break
+      }
     }
   }
   return out
